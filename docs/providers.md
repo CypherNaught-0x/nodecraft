@@ -47,7 +47,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Topaz Precision through fal** | `fal` | the existing fal key | one upright image → Standard V2 upscale PNG | Native streamed project storage required; integer 1–4× within one $0.08 output block. Existing queue/resume and no ambiguous paid replay; see below. |
 | **Seedream 4.5 (BytePlus ModelArk)** | `seedream` | API key (`Authorization: Bearer`) | text → one image; ordered multi-reference editing | Dated `seedream-4-5-251128`; one JPEG, 2K/4K, up to 14 references. No automatic paid replay or remote cancellation; no builtin browser no-redirect transport. |
 | **Seedance 2.5 and 2.0 (BytePlus ModelArk)** | `seedance` | the Seedream key (`Authorization: Bearer`) | text, a first (and last) frame or reference images → video with sound | 2.5, 2.0, 2.0 Fast and 2.0 Mini, dated; 4–30 s (2.5) or 4–15 s, 480p to 1080p (4K on 2.0). Quoted per second at an upper bound; billed only when a video succeeds. Cancel while queued; no automatic paid replay. See below. |
-| **Tripo** | `tripo` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multiview (front/left/back/right) → 3D | One textured PBR GLB per task on a Generate 3D card; dated per-task estimates. No remote cancellation and no automatic paid replay. See below. |
+| **Tripo** | `tripo` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multiview (front/left/back/right) → 3D | One textured PBR GLB per task on a Generate 3D card; five model versions, each with its dated per-task estimate. No remote cancellation and no automatic paid replay. See below. |
 | **Meshy** | `meshy` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multi-image → 3D, retexture and remesh a wired GLB | One GLB per task on a Generate 3D card; dated per-task estimates. Tasks can't be cancelled. No automatic paid replay. See below. |
 | **Higgsfield** | `higgsfield` | key id and secret, stored as `id:secret` (`Authorization: Key`) | SOUL 2 text, or text and one scene image, → 1 or 4 images, optionally with an account Soul ID; Kling 2.5 Turbo Pro image → video; Genjutsu motion transfer and object swap (video + images → video); Soul ID training (images → identity) | Credits priced by plan, so SOUL and Kling prices are unknown; the adapter can ask Higgsfield for an estimate. Genjutsu is quoted per second of source at list price, an upper bound. Idempotent submits, replayed after a lost reply; cancel while queued. See below. |
 | **Runway** | `runway` (feature `runway`) | API key (`Authorization: Bearer`, keychain account `runway`) | Gen-4.5 text or first frame → video; Gen-4 Turbo first frame → video | Standard MP4, 2–10 seconds. 0.12/0.05 USD per second before tax. No submission deduplication; uncertain creates are never replayed. See below. |
@@ -551,7 +551,7 @@ request was not billed. The browser build has the total timeout only.
 
 A run sends each provider at most 4 jobs at once. A provider with a lower or higher documented
 limit sets its own, `Provider::max_jobs_at_once`: Black Forest Labs 6 (Kontext max's limit), Meshy
-10 (its Pro plan's) and Tripo 5 (its P1 pool's). A ComfyUI server's "jobs at once" and a provider
+10 (its Pro plan's) and Tripo 5 (its P series' limit). A ComfyUI server's "jobs at once" and a provider
 package's `concurrency` work the same way. Such a limit is one number for the account or server,
 so it is counted over every run of the app: a job over it waits in the queue instead of being
 refused by the provider, and while two runs share a provider the one with fewer jobs there goes
@@ -1508,42 +1508,83 @@ spending authorization; it requests one Geometry model for about **$0.225** and 
 
 ## Tripo 3D tasks
 
-The optional `tripo` adapter drives the [Tripo v2 API](https://docs.tripo3d.ai) at the fixed base
-`https://api.tripo3d.ai/v2/openapi`. Three catalog models share it, one per task type, and appear on
-the **Generate 3D** card (`generation.mesh`, which also offers fal's Trellis):
+The optional `tripo` adapter drives [version 3 of Tripo's API](https://developers.tripo3d.ai/en/docs)
+at the fixed base `https://openapi.tripo3d.ai/v3` (Tripo takes no custom base URL in NodeCraft).
+Three catalog models share it, one per task type, and appear on the **Generate 3D** card
+(`generation.mesh`, which also offers fal's Trellis):
 
-| Catalog model | Task | Inputs | Estimate |
+| Catalog model | Endpoint | Inputs |
+|---|---|---|
+| `tripo.text-to-3d` | `generation/text-to-model` | a prompt (1–1,024 characters), optional negative prompt (255) |
+| `tripo.image-to-3d` | `generation/image-to-model` | one image |
+| `tripo.multiview-to-3d` | `generation/multiview-to-model` | a front view plus one to three of left, back, right |
+
+The **model version** sets the price of a task and the most triangles its face limit can ask for:
+
+| Version | Text | Image, multiview | Face limit |
 |---|---|---|---|
-| `tripo.text-to-3d` | `text_to_model` | a prompt (1–1,024 characters), optional negative prompt (255) | 0.20 USD |
-| `tripo.image-to-3d` | `image_to_model` | one image | 0.30 USD |
-| `tripo.multiview-to-3d` | `multiview_to_model` | a front view plus one to three of left, back, right | 0.30 USD |
+| v3.5 (`v3.5-20261108`), the default | 0.40 USD | 0.40 USD | 2,000,000 |
+| v3.1 (`v3.1-20260211`) | 0.20 USD | 0.30 USD | 1,500,000 |
+| v3.0 (`v3.0-20250812`) | 0.20 USD | 0.30 USD | 1,000,000 |
+| P2, low poly (`P2-20260801`) | 1.10 USD | 1.10 USD | 50,000 |
+| P1, low poly (`P1-20260311`) | 0.40 USD | 0.50 USD | 20,000 |
 
-Estimates were verified 2026-10-21 (1 credit = 0.01 USD) and are per task, not actual charges. A
-finished task is charged what Tripo says it cost: the credits its status names (`consumed_credit`,
-`credits_consumed` in the [current API](https://developers.tripo3d.ai/en/docs/task-query)) at
+v3.5 is the version Tripo [recommends](https://developers.tripo3d.ai/en/docs/models-and-versions).
+Prices were read on 2026-12-23 from Tripo's [pricing page](https://developers.tripo3d.ai/en/pricing)
+(1 credit = 0.01 USD); v3.0 isn't in the page's table, only in its price calculator. They cover a
+textured PBR model at standard quality, so the adapter always sends `texture` and `pbr` as true and
+exposes no other setting that changes the price (detailed textures or geometry, quad meshes, smart
+low-poly). They are estimates: a finished task is charged the `credits_consumed` its
+[status](https://developers.tripo3d.ai/en/docs/task-query) names, at
 [0.01 USD each](https://developers.tripo3d.ai/en/docs/billing), or the estimate when it names none.
-They cover a textured PBR model at standard quality, so the adapter always sends `texture` and
-`pbr` as true and exposes no setting that would change the price (detailed textures, quad meshes,
-smart low-poly). The settings it does expose are `model_version` (v2.5, v3.0 or v3.1, dated),
-shape and texture seeds and a face limit (1,000–1,500,000).
+The amount of a queued or running task is only reserved, and is ignored. A face limit over the chosen
+version's is refused on the card and in the quote, so before anything upstream of it is paid for; the
+adapter checks it once more before sending.
+
+**v2.5 is gone.** Tripo switched `v2.5-20250123` off on 2026-12-01 and refuses it. A card saved with
+it opens as it was, says so, and can't run; **Update card** (`node.migrate`) gives it v3.1, which
+costs what v2.5 was estimated at. Models made before the change, with v2.5 or another version, stay
+current and keep feeding other cards. See the [decision](decisions/2026-12-23-tripo-api-v3.md).
+
+**Tasks from before version 3.** The saved handle says which API a task belongs to: `{"v": 2, "api":
+"v3", "type": …}`, or `{"v": 1, "type": …}` from an older NodeCraft. Those are followed on version 2
+(`https://api.tripo3d.ai/v2/openapi/task/…`), with its field names (`consumed_credit`, `pbr_model`),
+to their result. Following sends nothing, so no task is created or charged a second time. Nothing is
+created on version 2.
 
 Images (PNG, JPEG or WebP whose bytes match their type, at most 20 MB each) are uploaded first;
 each upload returns a token and creates no task, so a failed upload is a proved non-acceptance.
 The task request comes next and is the paid step: from then on a lost reply may have billed, and
 there is no idempotency key, so a submit is never retried automatically. The exceptions are the
-refusals in Tripo's error table that happen before a task exists, each at its documented status:
-401 `1002`, 400 `1003`/`1004`, 429 `1007`/`2000` and 403 `2010` (too little credit "to create this
-task"). They release the reservation, and the rate limits are retried with back-off (#631).
-Polling is every three seconds and reports Tripo's queue position and percentage. Tripo has no
-cancel endpoint, so cancelling a run stops waiting but not the task.
+refusals in Tripo's [error table](https://developers.tripo3d.ai/en/docs/error-handling) that happen
+before a task exists, each at its documented status and only when the reply names no task:
 
-A finished task names short-lived (about five minutes) result links. The adapter takes the PBR
-model, then the plain or base model, and downloads it **without the key**, from public `https`
-hosts only (no IP literals, single-label or internal names such as `*.internal` or `*.local`,
-ports or credentials in the link). A failed download is retryable: the next poll hands out a
-fresh link, so an expired one never loses a billed model. The download must be a whole glTF 2.0
-binary (`glTF` magic, version 2, length matching) of at most 256 MiB; anything else is refused as
-malformed, and since the task already ran it may still have been billed. Error replies map
+| Status | Codes | What the person reads |
+|---|---|---|
+| 400 | `1003`, `1004`, `2002`, `2003`, `2004` (a request or file it can't use) | Tripo's reason |
+| 400 | `2008` (content policy) | change the prompt or the image |
+| 400 | `2015` (a version it switched off) | choose another model version on the card |
+| 401 | `2`, `1002` (the key) | Tripo's reason |
+| 403 | `2010` (too little credit "to create this task") | add credits at Tripo |
+| 404 | `4001` (no such address) | Tripo's reason |
+| 429 | `1007`, `2000` (rate and task limits) | retried with back-off |
+
+They release the reservation (#631). Every other failure of the create, a 5xx included, keeps it.
+Polling is every three seconds and reports the percentage when Tripo gives one. A state that is
+neither success nor failure (`unknown`, or a new one) keeps the task waiting as long as any job may.
+A failed task shows Tripo's `error_message`; its `error_code` has other numbers than the table above
+and is not read. Tripo documents no way to cancel a task, so cancelling a run stops waiting but not
+the task.
+
+A finished task names a short-lived result link. The adapter downloads it at once, **without the
+key**, from public `https` hosts only (no IP literals, single-label or internal names such as
+`*.internal` or `*.local`, ports or credentials in the link). A failed download is retryable: the
+next poll hands out a fresh link, so an expired one never loses a billed model, and its message says
+the task isn't bought again. Tripo deletes the files
+[7 days after the task](https://developers.tripo3d.ai/en/blog/asset-retention-policy): a task
+followed later than that ends with a message that says so, and stays charged. The download must be a
+whole glTF 2.0 binary (`glTF` magic, version 2, length matching) of at most 256 MiB; anything else is
+refused as malformed, and since the task already ran it may still have been billed. Error replies map
 Tripo's codes onto the shared kinds (auth, rate limit and quota with `Retry-After`, content
 policy, credit, input errors, server); their messages are cut short and withheld if they echo
 the key. Limits can only be lowered.
@@ -1551,6 +1592,9 @@ the key. Limits can only be lowered.
 The multiview task needs the front view and at least one other; the card accepts a front view
 alone and the adapter refuses it before anything is uploaded. Tripo is native only: the adapter
 fetches results with no-redirect requests, which the builtin browser transport refuses.
+
+**Nothing of version 3 has been verified live yet:** the adapter and its fixtures follow Tripo's
+documentation.
 
 **Not verified live yet:** the model files Tripo returns are expected to be plain GLBs. A GLB that
 needs an extension the mesh decoder doesn't read (meshopt or Draco compression, say) still

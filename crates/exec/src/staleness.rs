@@ -459,7 +459,7 @@ impl InputHasher {
                             Err(rejected) => Err(rejected),
                             Ok(resolved) => {
                                 if nodecraft_nodes::generation::is_generation(&node.kind) {
-                                    let mut contract = kind.instance_contract(node)?;
+                                    let mut contract = kind.identity_contract(node)?;
                                     // Whether a list port fans out or collects is hashed per
                                     // feed instead (#519): only a batch behind it changes what
                                     // the node makes, so declaring it never makes results stale.

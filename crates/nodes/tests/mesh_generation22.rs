@@ -16,6 +16,8 @@ fn role(role: &str, modality: Modality, min: u16, max: u16, inline: bool) -> Gen
 fn model(id: &str, mode: &str, inputs: Vec<GenerationRole>) -> GenerationModel {
     GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: id.into(),
         provider: "tripo".into(),
         remote: id.into(),
@@ -101,6 +103,8 @@ fn the_image_card_plans_an_image_only_mode_too() {
     // An upscaler (fal's ESRGAN) has no prompt role: the image card plans it with just its image.
     let upscale = GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         modes: vec![GenerationMode {
             id: ModeId::new("upscale").unwrap(),
             inputs: vec![role("image", Modality::Image, 1, 1, false)],

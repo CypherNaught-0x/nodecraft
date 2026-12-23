@@ -51,7 +51,7 @@ fn run(replies: Vec<Result<HttpResponse, ProviderError>>) -> (Scheduler, Vec<Eve
     let (scheduler, events, http, slept, budget) = drive(replies, |http| {
         let job = ProviderJob {
             model: TEXT.into(),
-            params: Default::default(),
+            params: serde_json::json!({"model_version": "v3.1-20260211"}).as_object().cloned().unwrap(),
             inputs: vec![nodecraft_providers::JobInput::Text { role: "prompt".into(), text: "a red chair".into() }],
             idempotency_key: String::new(),
         };
@@ -116,10 +116,13 @@ fn refusals_to_the_end_release_the_charge() {
     assert_eq!((sent, retries(&events)), (3, 2));
     assert!(matches!(scheduler.state(JobId(1)), Some(JobState::Failed { .. })));
     assert_eq!(spent(&budget), 0, "no task was ever created");
-    // Too little credit isn't transient: one try, nothing kept.
-    let (_, events, sent, _, budget) = run(vec![reply(403, 2010)]);
-    assert_eq!((sent, retries(&events)), (1, 0));
-    assert_eq!(spent(&budget), 0);
+    // Too little credit, a version Tripo switched off (#1221) and its content policy aren't
+    // transient: one try, nothing kept.
+    for refusal in [(403, 2010), (400, 2015), (400, 2008)] {
+        let (_, events, sent, _, budget) = run(vec![reply(refusal.0, refusal.1)]);
+        assert_eq!((sent, retries(&events)), (1, 0), "{refusal:?}");
+        assert_eq!(spent(&budget), 0, "{refusal:?}");
+    }
 }
 
 #[test]

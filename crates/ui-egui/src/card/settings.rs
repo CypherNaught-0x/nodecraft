@@ -60,7 +60,8 @@ pub(super) struct Settings<'a> {
     pub in_footer: Option<&'a str>,
     /// The file the card has no value for yet, which its empty slot says.
     pub missing: Option<&'a ParamSpec>,
-    pub outdated: bool,
+    /// Why the card needs an update, when it does.
+    pub outdated: Option<&'a str>,
     pub export_folder: Option<&'a str>,
     pub include_recipe: bool,
 }
@@ -101,7 +102,7 @@ impl<'a> Settings<'a> {
 
     /// Whether something stands above the rows.
     fn has_notes(&self) -> bool {
-        self.outdated || self.descriptor.is_none() || self.node.kind == nodecraft_nodes::export::ID || self.holds_folder()
+        self.outdated.is_some() || self.descriptor.is_none() || self.node.kind == nodecraft_nodes::export::ID || self.holds_folder()
     }
 
     /// It is a folder's card, and not empty: an empty one has all it says and offers in its slot.
@@ -133,8 +134,8 @@ impl<'a> Settings<'a> {
                 (Some(_), nodecraft_nodes::export::ID) => row * 3.0,
                 _ => 0.0,
             };
-            if self.outdated {
-                height += line * 2.0 + row;
+            if let Some(why) = self.outdated {
+                height += why_height(ui, why, width, t) + rows::GAP * 2.0 + row;
             }
         }
         if height > 0.0 {
@@ -142,6 +143,13 @@ impl<'a> Settings<'a> {
         }
         height + error.map_or(0.0, |error| error_height(ui, error, width, t))
     }
+}
+
+/// How much room `why` takes above the rows.
+fn why_height(ui: &egui::Ui, why: &str, width: f32, t: &Tokens) -> f32 {
+    let mut job = egui::text::LayoutJob::single_section(why.to_owned(), Role::Body.format(t.text_muted));
+    job.wrap.max_width = width.max(1.0);
+    ui.painter().layout_job(job).size().y
 }
 
 /// How much room `error` takes under the rows.
@@ -255,14 +263,14 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
         ui.add(egui::Label::new(Role::Body.text(text, t.text_muted)).wrap());
     };
     // Another version's ports or settings may not fit this one's schema at all.
-    if settings.outdated {
-        say(ui, "This card was made with another version of its plugin.".into());
+    if let Some(why) = settings.outdated {
+        say(ui, why.into());
         if button("Update card").show(ui, t).clicked() {
             intents.push(Intent::Migrate);
         }
     }
     match settings.descriptor {
-        None if settings.outdated => {}
+        None if settings.outdated.is_some() => {}
         None if let Some(lock) = nodecraft_engine::plugin_runtime::PluginLock::of(node) => say(ui, missing_plugin(&lock)),
         None => {
             say(ui, "This node kind or its controls are unavailable. Check its schema and view cache budget.".into());

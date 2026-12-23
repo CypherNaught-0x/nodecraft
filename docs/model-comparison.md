@@ -186,9 +186,9 @@ The Luma download limit is NodeCraft's own 256 MiB per-result bound, not a vendo
 | `stability.image-core` | [Documentation](https://docs.stability.ai/api-reference/generate/stable-image-core) | 2026-10-27 |
 | `together.deepseek-v4.1-flash` | [Documentation](https://docs.together.ai/docs/serverless-models) | 2026-12-18 |
 | `together.glm-5.3` | [Documentation](https://docs.together.ai/docs/serverless-models) | 2026-12-18 |
-| `tripo.image-to-3d` | [Documentation](https://docs.tripo3d.ai/model-generation/text-to-model-v3-0-v3-1.html) | 2026-10-27 |
-| `tripo.multiview-to-3d` | [Documentation](https://docs.tripo3d.ai/model-generation/text-to-model-v3-0-v3-1.html) | 2026-10-27 |
-| `tripo.text-to-3d` | [Documentation](https://docs.tripo3d.ai/model-generation/text-to-model-v3-0-v3-1.html) | 2026-10-27 |
+| `tripo.image-to-3d` | [Documentation](https://developers.tripo3d.ai/en/docs/models-and-versions) | 2026-12-23 |
+| `tripo.multiview-to-3d` | [Documentation](https://developers.tripo3d.ai/en/docs/models-and-versions) | 2026-12-23 |
+| `tripo.text-to-3d` | [Documentation](https://developers.tripo3d.ai/en/docs/models-and-versions) | 2026-12-23 |
 | `xai.grok-4.3` | [Documentation](https://docs.x.ai/developers/pricing) | 2026-11-08 |
 | `xai.grok-4.7` | [Documentation](https://docs.x.ai/developers/models) | 2026-11-08 |
 | `zai.glm-5.3` | [Documentation](https://docs.z.ai/guides/llm/glm-5.3) | 2026-12-18 |
