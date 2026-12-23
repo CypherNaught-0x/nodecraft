@@ -211,6 +211,21 @@ fn a_problem_stands_at_its_field_and_goes_when_it_is_fixed() {
 }
 
 #[test]
+fn what_one_use_costs_is_said_as_far_as_it_is_known() {
+    let said = |jobs: serde_json::Value, price: serde_json::Value| {
+        let found = json!({"issues": [], "nodes": [], "jobs": jobs, "price": price, "version": 1, "since": null, "changes": [], "uses": []});
+        super::each_use(&serde_json::from_value(found).unwrap())
+    };
+    let usd = json!({"USD": {"currency": "USD", "micros": 120_000, "text": "$0.12"}});
+    let priced = said(json!(3), json!({"totals": usd, "complete": true, "up_to": false}));
+    assert!(priced.starts_with("Each use: 3 jobs · ") && priced.contains("$0.12"), "{priced}");
+    let partly = said(json!(3), json!({"totals": usd, "complete": false, "up_to": false}));
+    assert_ne!(partly, priced, "a part of the price isn't given as all of it");
+    assert_eq!(said(json!(1), json!(null)), "Each use: 1 job");
+    assert_eq!(said(json!(null), json!(null)), "");
+}
+
+#[test]
 fn inputs_outputs_and_settings_are_taken_out_and_put_back() {
     let mut h = harness(postcard());
     open_from_menu(&mut h, &[PLACE, LINE, PHOTO, SOFT]);
