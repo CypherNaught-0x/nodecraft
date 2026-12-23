@@ -107,6 +107,19 @@ impl Session {
         })
     }
 
+    /// `recovery.*`: the unsaved work the host kept from sessions that ended uncleanly.
+    pub(super) fn kept_copy_request(&mut self, command: &'static str, request: crate::recovery_cmds::Request) -> Result<Value, Error> {
+        use crate::recovery_cmds::Request as Kept;
+        if let Kept::Open { id, discard_dirty, background } = request {
+            return self.open_copy(command, CopyFrom::KeptCopy { id }, discard_dirty, background);
+        }
+        let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
+        storage.with_storage(|storage| match request {
+            Kept::Delete { id } => storage.delete_kept_copy(&id).map(|()| json!({"deleted": true})),
+            Kept::List | Kept::Open { .. } => Ok(crate::recovery_cmds::summary(&storage.kept_copies()?)),
+        })
+    }
+
     /// Replaces the document with a copy of a kept state of a project, untitled and unsaved, as
     /// opening a file replaces it: refused over unsaved changes unless told to discard them, and
     /// with `background` it runs on the save runner until [`Self::poll_file`] says it opened.

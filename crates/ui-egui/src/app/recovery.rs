@@ -28,6 +28,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, SystemTime};
 
 pub(super) mod origin;
+pub(super) mod window;
 
 /// What a kept journal held.
 pub struct Found {
@@ -141,6 +142,8 @@ pub struct RecoveryOffer {
     last_save_failed: bool,
     /// Older copies whose work this one holds.
     from: Vec<origin::KeptCopy>,
+    /// How many other copies are kept.
+    others: usize,
     /// The live document over which this question was attached.
     offered_over: Option<nodecraft_engine::session::DocumentLineage>,
 }
@@ -171,16 +174,10 @@ impl RecoveryOffer {
             snapshot: recovered.snapshot,
         });
         let worked = super::when::written(&kept);
-        let (origin, file_unknown) = match origin::recorded(&kept) {
-            Some(origin) if origin.is_of(checkpoint) => (origin, false),
-            // Another journal's: neither its file nor the copies it names are this work's.
-            Some(_) => (origin::Origin::default(), true),
-            // From before there were any: the location is all there is.
-            None => (origin::Origin { file: storage::recorded_location(&kept), ..Default::default() }, false),
-        };
+        let (origin, file_unknown) = origin::belonging(&kept, checkpoint);
         let origin::Origin { file: location, baseline, from, .. } = origin;
         let saved = location.as_ref().map(|location| SavedFile::look(location, baseline, worked, earlier, cancel));
-        Self { kept, location, found, unreadable, worked, earlier, saved, watch: None, file_unknown, last_save_failed: false, from, offered_over: None }
+        Self { kept, location, found, unreadable, worked, earlier, saved, watch: None, file_unknown, last_save_failed: false, from, others: 0, offered_over: None }
     }
 
     /// The question about an earlier copy that still replays (work recovered and never saved),
@@ -259,9 +256,16 @@ impl RecoveryOffer {
         self.kept.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
+    /// Counts the copies this question isn't about.
+    fn count_others(&mut self) {
+        let of = self.kept.file_name().and_then(|name| name.to_str()).and_then(|name| name.rsplit_once(".unrecovered-"));
+        let journal = of.map(|(journal, _)| self.kept.with_file_name(journal));
+        self.others = journal.map_or(0, |journal| storage::kept_journals(&journal).iter().filter(|copy| **copy != self.kept).count());
+    }
+
     /// Resolve only the copy explicitly offered: discarding it says nothing about the others.
     fn remove_selected(&self) -> std::io::Result<()> {
-        remove_copy(&self.kept)
+        nodecraft_format::kept_copies::remove(&self.kept)
     }
 
     /// The copy and the older ones its work was recovered from, now that work is saved. Other
@@ -295,22 +299,7 @@ fn release(kept: &Path, partial: bool) -> std::io::Result<()> {
         origin::mark_unreadable(kept);
         return Ok(());
     }
-    remove_copy(kept)
-}
-
-fn remove_copy(kept: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(kept) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    for record in origin::records(kept) {
-        if let Err(error) = std::fs::remove_file(record)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("recovery: a removed copy's record couldn't be removed: {error}");
-        }
-    }
-    Ok(())
+    nodecraft_format::kept_copies::remove(kept)
 }
 
 /// A recovered copy is released only by an actual save of this adopted document.
@@ -338,17 +327,38 @@ fn flag(value: &serde_json::Value, key: &str) -> bool {
 }
 
 fn quoted(title: &str) -> String {
-    let title = title.trim();
-    if title.is_empty() {
-        return "an untitled project".to_owned();
+    let short = plain(title);
+    if short.is_empty() { "an untitled project".to_owned() } else { format!("“{short}”") }
+}
+
+/// [`quoted`] as a heading.
+fn untitled(title: &str) -> String {
+    let short = plain(title);
+    if short.is_empty() { "Untitled project".to_owned() } else { short }
+}
+
+/// A name from an untrusted file as one short readable line.
+fn plain(name: &str) -> String {
+    let mut readable = name.trim().chars().filter(|c| !c.is_control());
+    let mut short: String = readable.by_ref().take(80).collect();
+    if readable.next().is_some() {
+        short.push('…');
     }
-    // A title from an untrusted file stays one readable line.
-    let short: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
-    if short.chars().count() < title.chars().count() { format!("“{short}…”") } else { format!("“{short}”") }
+    short
+}
+
+/// The way to the other copies, for a question about one of them; an answer beside the main one.
+fn others(ui: &mut egui::Ui, offer: &RecoveryOffer, t: &Tokens) -> bool {
+    let label = match offer.others {
+        0 => return false,
+        1 => "See 1 other copy…".to_owned(),
+        n => format!("See {n} other copies…"),
+    };
+    controls::button(&label).look(Look::Quiet).show(ui, t).clicked()
 }
 
 /// The question's text and answers for work that replayed; the answer clicked, if any.
-fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Tokens) -> Option<Choice> {
+fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, see_others: &mut bool, t: &Tokens) -> Option<Choice> {
     let file = offer.file_name();
     let title = file.clone().unwrap_or_else(|| quoted(&found.title));
     let what = match found.changes {
@@ -417,6 +427,7 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         if controls::button("Recover").look(Look::Primary).show(ui, t).clicked() {
             choice = Some(Choice::Recover);
         }
+        *see_others = others(ui, offer, t);
         // Without a file there is nothing to go back to, now or while the question is open.
         if offer.saved.is_none() && crate::floating::apart(ui, t, controls::button(DISCARD).look(Look::Danger).enabled(wait)).clicked() {
             choice = Some(Choice::Discard);
@@ -475,6 +486,19 @@ fn lose_the_work(ui: &mut egui::Ui, last_save: bool, discard: bool, wait: Option
     choice
 }
 
+/// Keys, text, scrolling and drops this frame were the question's; none may edit the document behind
+/// it (a paste would land, unseen, in the work about to be replaced).
+fn swallow_input(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.clear();
+        i.raw.events.clear();
+        i.raw.dropped_files.clear();
+        i.keys_down.clear();
+        i.modifiers = egui::Modifiers::NONE;
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+    });
+}
+
 /// What decides which answers the question has, and where they stand.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
@@ -530,8 +554,10 @@ impl NodeCraftApp {
         if self.session.file_status().available {
             self.recovery = offer;
             if let Some(offer) = &mut self.recovery {
+                offer.count_others();
                 offer.offered_over = Some(self.session.document_lineage());
             }
+            self.recovery_window.journal = Some(journal.clone());
             self.recovery_journal = Some(journal);
             self.hold_while_asking();
         }
@@ -552,6 +578,7 @@ impl NodeCraftApp {
             saved.change = FileChange::Missing;
         }
         if self.recovery.is_none() {
+            offer.count_others();
             self.recovery = Some(offer);
             self.hold_while_asking();
         }
@@ -560,6 +587,12 @@ impl NodeCraftApp {
     /// The startup question, while one is pending. It's modal: the canvas waits for the answer,
     /// and no key or drop reaches it meanwhile.
     pub(super) fn recovery_dialog(&mut self, ctx: &egui::Context, t: &Tokens) {
+        // The other copies, looked at from the File menu or in place of the question.
+        if self.recovery_window_shown(ctx, t) {
+            self.hold_while_asking();
+            swallow_input(ctx);
+            return;
+        }
         if self.recovery.is_none() {
             return;
         }
@@ -578,11 +611,11 @@ impl NodeCraftApp {
         // reach the canvas either.
         let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
         let mut choice = keys.enter.then_some(if offer.found.is_ok() { Choice::Recover } else { Choice::Keep });
-        let mut reveal = false;
+        let (mut reveal, mut see_others) = (false, false);
         const TITLE: &str = "Recover unsaved work?";
         crate::floating::ask(ctx, id, TITLE, t, |ui| match &offer.found {
             Ok(found) => {
-                choice = offer_found(ui, offer, found, t).or(choice.take());
+                choice = offer_found(ui, offer, found, &mut see_others, t).or(choice.take());
             }
             Err(why) => {
                 ui.label(format!("NodeCraft ended with unsaved work last time, but its record of that work can't be replayed ({why})."));
@@ -598,6 +631,7 @@ impl NodeCraftApp {
                         choice = Some(Choice::Keep);
                     }
                     reveal = controls::button("Show in folder").show(ui, t).clicked();
+                    see_others = others(ui, offer, t);
                     if offer.unreadable && crate::floating::apart(ui, t, controls::button("Delete").look(Look::Danger).enabled(wait)).clicked() {
                         choice = Some(Choice::Delete);
                     }
@@ -607,23 +641,15 @@ impl NodeCraftApp {
         if reveal && let Err(error) = super::reveal::in_folder(&offer.kept) {
             self.notice = self.notices.error(format!("The recovery folder couldn't be opened ({error})."));
         }
+        if see_others && choice.is_none() {
+            self.open_recovery_window(ctx);
+        }
         if let Some(choice) = choice {
             // Asked again after this, even in the next pass, it is a new question.
             ctx.data_mut(|data| data.remove::<Answers>(answers_id()));
             self.decide_recovery(choice);
         }
-        {
-            // Keys, text, scrolling and drops this frame were the modal's; none may edit the
-            // document behind it (a paste would land, unseen, in the work about to be replaced).
-            ctx.input_mut(|i| {
-                i.events.clear();
-                i.raw.events.clear();
-                i.raw.dropped_files.clear();
-                i.keys_down.clear();
-                i.modifiers = egui::Modifiers::NONE;
-                i.smooth_scroll_delta = egui::Vec2::ZERO;
-            });
-        }
+        swallow_input(ctx);
     }
 
     fn decide_recovery(&mut self, choice: Choice) {
@@ -764,7 +790,7 @@ impl NodeCraftApp {
     /// save" open still running (whose failure asks it again), or not yet worked out while the
     /// earlier journal is kept aside (#1053).
     pub(super) fn recovery_deciding(&self) -> bool {
-        self.recovery.is_some() || self.last_save_opening() || self.keeping_aside()
+        self.recovery.is_some() || self.recovery_window.decides() || self.last_save_opening() || self.keeping_aside()
     }
 
     /// Every frame: keeps the record of which file this session has open, what that file held, and

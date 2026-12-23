@@ -25,6 +25,11 @@ day for a month, within 5 GiB a project and 20 GiB in all. `file.versions` lists
 `file.restore_version` opens one as an untitled copy and `file.forget_versions` deletes them. They are kept
 under the resolved path of the file, so a project that is moved starts a new list.
 
+Unsaved work of a session that ended uncleanly is kept beside the journal, as
+`<journal>.unrecovered-1` to `-99` ([decision](decisions/2026-12-22-recovery-window.md)). `recovery.list` lists the
+copies, `recovery.open_copy` opens one as an untitled project and leaves it there, and `recovery.delete`
+deletes one with its records. `nodecraft_format::kept_copies::glance` reads what one holds without its media, for showing only.
+
 Native output selects current graph version v3 when the actual stored-ZIP layout fits every
 small limit and uses no ZIP64 field or footer; otherwise it selects streaming container v4,
 carrying the same current graph vocabulary. Both outputs stay sealed StreamingV2 plans;

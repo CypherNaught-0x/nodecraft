@@ -69,7 +69,7 @@ enum Started {
 }
 
 /// Canonical safety-copy slots. Exhaustion refuses replacement of the live journal.
-pub const MAX_KEPT: u32 = 99;
+pub const MAX_KEPT: u32 = nodecraft_format::kept_copies::MAX_KEPT;
 
 /// Whether a journal of `length` holds work worth keeping: edits after its checkpoint, or
 /// damage or an old format that recovery has to look at. A journal holding only the checkpoint
@@ -142,22 +142,9 @@ pub fn record_location(journal: &Path, location: Option<&Path>) -> std::io::Resu
 const MAX_LOCATION_BYTES: usize = 4096;
 const MAX_LOCATION_FILE_BYTES: usize = MAX_LOCATION_BYTES + 1;
 
-/// Canonical kept copies, ordered by slot number (not a proof of chronology).
-/// Unknown names are untouched. At most MAX_KEPT paths and metadata probes are retained.
+/// The kept copies, ordered by slot number (not a proof of chronology). Unknown names are untouched.
 pub fn kept_journals(recovery: &Path) -> Vec<PathBuf> {
-    let Some(name) = recovery.file_name().and_then(|n| n.to_str()) else {
-        return Vec::new();
-    };
-    (1..=MAX_KEPT)
-        .filter_map(|n| {
-            let path = recovery.with_file_name(format!("{name}.unrecovered-{n}"));
-            match std::fs::symlink_metadata(&path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                // An uncertain or nonregular name is not free or implicitly deletable.
-                _ => Some(path),
-            }
-        })
-        .collect()
+    nodecraft_format::kept_copies::paths(recovery)
 }
 
 impl NodeCraftApp {
@@ -175,6 +162,18 @@ impl NodeCraftApp {
     /// over once it has settled ([`Self::keep_aside_frame`]), so `kept` is `None` and the window
     /// doesn't yet own storage.
     pub(super) fn from_storage_setup_with(
+        services: nodecraft_engine::commands::Services,
+        setup: Option<StorageSetup>,
+        missing_reason: &str,
+        spawn: &super::keep_aside::Spawn,
+    ) -> Result<(Self, Option<PathBuf>, bool), Error> {
+        let journal = setup.as_ref().map(|setup| setup.recovery.clone());
+        let (mut app, kept, owns) = Self::start_from_setup(services, setup, missing_reason, spawn)?;
+        // Known even where the storage couldn't be had: the copies beside it can still be looked at.
+        app.recovery_window.journal = journal;
+        Ok((app, kept, owns))
+    }
+    fn start_from_setup(
         services: nodecraft_engine::commands::Services,
         setup: Option<StorageSetup>,
         missing_reason: &str,

@@ -16,6 +16,8 @@ mod format_family;
 mod frame_plan147;
 #[path = "image_meta393.rs"]
 mod image_meta393;
+#[path = "kept_copies.rs"]
+mod kept_copies;
 #[path = "lazy_assets147.rs"]
 mod lazy_assets147;
 #[path = "migration.rs"]

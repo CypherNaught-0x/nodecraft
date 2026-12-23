@@ -65,6 +65,19 @@ pub struct EarlierSave {
     pub bytes: u64,
 }
 
+/// Unsaved work of a session that ended uncleanly, kept beside the recovery journal
+/// ([`ProjectStorage::kept_copies`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptCopy {
+    /// Names this copy, and no other that takes its place later.
+    pub id: String,
+    /// Its file in the recovery folder.
+    pub name: String,
+    pub bytes: u64,
+    /// When its last change was made, in milliseconds since 1970, where the file says.
+    pub changed_ms: Option<u64>,
+}
+
 /// A storage instance belongs to one session. `save`/`checkpoint` errors MUST mean that the
 /// replacement was not published. Success means published (not a guarantee against hardware
 /// failure). An append error may have written a partial or complete frame; stop appending and
@@ -110,6 +123,19 @@ pub trait ProjectStorage {
     /// Reads one of [`Self::earlier_saves`], without making it the active project.
     fn earlier_save(&mut self, _location: &StorageLocation, _id: &str, _cancel: &TransferCancel, _metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
         Err(Error::new(ErrorKind::Unsupported, "earlier saves are not kept here"))
+    }
+    /// The unsaved work kept from sessions that ended uncleanly, the last changed first; none where
+    /// the host keeps no copies.
+    fn kept_copies(&mut self) -> Result<Vec<KeptCopy>, Error> {
+        Ok(Vec::new())
+    }
+    /// Reads one of [`Self::kept_copies`] as far as it can be read, and leaves it as it is.
+    fn kept_copy(&mut self, _id: &str, _cancel: &TransferCancel, _metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
+        Err(Error::new(ErrorKind::Unsupported, "recovery copies are not kept here"))
+    }
+    /// Deletes one of [`Self::kept_copies`] for good.
+    fn delete_kept_copy(&mut self, _id: &str) -> Result<(), Error> {
+        Err(Error::new(ErrorKind::Unsupported, "recovery copies are not kept here"))
     }
     /// Deletes the earlier saves of `location`, and says how many there were.
     fn forget_earlier_saves(&mut self, _location: &StorageLocation) -> Result<usize, Error> {
@@ -620,6 +646,20 @@ pub(crate) mod native {
         }
         fn forget_earlier_saves(&mut self, location: &StorageLocation) -> Result<usize, Error> {
             self.earlier(location)?.map_or(Ok(0), |(earlier, path)| earlier.forget(&path))
+        }
+        fn kept_copies(&mut self) -> Result<Vec<KeptCopy>, Error> {
+            Ok(crate::kept_copies::list(&self.recovery))
+        }
+        fn kept_copy(&mut self, id: &str, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
+            let kept = crate::kept_copies::find(&self.recovery, id)?;
+            let bytes = std::fs::metadata(&kept).map_err(|_| io_error("cannot inspect the recovery copy"))?.len();
+            // Its replay copies the checkpoint beside it, and the session then copies the media over.
+            crate::space::SpaceInventory::replay_journal(bytes)?.check(&self.space_probe(&StorageLocation::Path(self.recovery.clone())))?;
+            Ok(NativeStorage::new(kept)?.recover_with(cancel, metrics)?.snapshot)
+        }
+        fn delete_kept_copy(&mut self, id: &str) -> Result<(), Error> {
+            let kept = crate::kept_copies::find(&self.recovery, id)?;
+            crate::kept_copies::remove(&kept).map_err(|_| io_error("cannot delete the recovery copy"))
         }
         fn load(&mut self, location: &StorageLocation) -> Result<Vec<u8>, Error> {
             let loaded = self.prepare_open(location)?;

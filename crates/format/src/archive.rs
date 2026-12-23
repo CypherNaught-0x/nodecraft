@@ -167,6 +167,12 @@ pub fn decode_indexed(index: &crate::zip_index::ArchiveIndex, context: crate::As
     }
     Ok(snapshot)
 }
+/// The project alone, whose media nothing has looked for: enough to show it, never to adopt it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn decode_indexed_graph(index: &crate::zip_index::ArchiveIndex) -> Result<Project, Error> {
+    let json = migrate(index.version(), index.manifest())?;
+    Ok(Manifest::read(json)?.project)
+}
 pub(crate) fn decode_indexed_presence(index: &crate::zip_index::ArchiveIndex, context: crate::AssetContext) -> Result<Snapshot, Error> {
     migrate(index.version(), index.manifest())?;
     let manifest = Manifest::read(index.manifest())?;

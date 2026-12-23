@@ -503,7 +503,12 @@ impl NodeCraftApp {
         }
         self.files.own_frame(ctx);
         self.notice = None;
-        self.choose_next(Next::Copy(kept), Stamp::capture(self));
+        // The sample project nobody touched is nothing to ask about.
+        if self.session.file_status().location.is_none() && self.session.untouched() {
+            self.start_copy(kept, true);
+        } else {
+            self.choose_next(Next::Copy(kept), Stamp::capture(self));
+        }
         ctx.request_repaint();
     }
     /// Opens the copy on the save runner, as [`Self::start_background_open`] opens a file.
@@ -916,6 +921,7 @@ impl NodeCraftApp {
         let mut save_results = false;
         let mut save_copy = false;
         let mut versions = false;
+        let mut recovery = false;
         let mut focus_owner = false;
         let mut storage = false;
         let mut appearance = None;
@@ -994,6 +1000,7 @@ impl NodeCraftApp {
                 let refused = copies.as_ref().err().map(|error| error.message.as_str());
                 save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
                 versions = super::topbar::versions_item(ui, t).clicked();
+                recovery = super::topbar::recovery_item(ui, t).clicked();
                 ui.separator();
                 save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
@@ -1023,6 +1030,7 @@ impl NodeCraftApp {
             || save_results
             || save_copy
             || versions
+            || recovery
             || storage
             || appearance.is_some()
             || diagnostics
@@ -1036,6 +1044,9 @@ impl NodeCraftApp {
         }
         if versions {
             self.versions.open();
+        }
+        if recovery {
+            self.open_recovery_window(ui.ctx());
         }
         if storage {
             self.project_storage.open();

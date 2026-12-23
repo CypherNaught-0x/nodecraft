@@ -21,6 +21,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("file.cancel", "Stops the save or open in progress"),
     ("file.focus_owner", "Brings the window that keeps your recovery forward"),
     ("file.versions", "What this project's file held before each save"),
+    ("recovery.list", "Unsaved work kept from earlier sessions"),
     ("file.status", "Whether the project has unsaved changes"),
     ("run.changed", "Prices and runs every card that changed"),
     ("run.workflow", "Prices and runs every card on this canvas"),

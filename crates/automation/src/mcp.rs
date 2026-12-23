@@ -367,6 +367,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "version.rename",
     // What the project's file held before each save (documents-i1). Opening or deleting it is `HUMAN_ONLY`.
     "file.versions",
+    "recovery.list",
     // A local export preview resolves names from the document and writes nothing (#98). Running an
     // export is `HUMAN_ONLY`: writing files into a folder is a person's decision.
     "export.local_plan",
@@ -399,6 +400,8 @@ pub const HUMAN_ONLY: &[&str] = &[
     "version.open",
     "file.restore_version",
     "file.forget_versions",
+    "recovery.open_copy",
+    "recovery.delete",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.

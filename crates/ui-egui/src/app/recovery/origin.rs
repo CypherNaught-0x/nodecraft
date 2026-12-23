@@ -146,7 +146,8 @@ fn origin_file(journal: &Path) -> PathBuf {
 fn unreadable_file(kept: &Path) -> PathBuf {
     beside(kept, ".unreadable")
 }
-/// Every record that goes with the copy `kept` when it is removed.
+/// Every record there may be beside `kept`.
+#[cfg(test)]
 pub(super) fn records(kept: &Path) -> [PathBuf; 3] {
     [storage::location_file(kept), origin_file(kept), unreadable_file(kept)]
 }
@@ -182,6 +183,17 @@ pub(super) fn recorded(journal: &Path) -> Option<Origin> {
     let mut origin: Origin = read(&file).unwrap_or_default();
     origin.from.truncate(storage::MAX_KEPT as usize);
     Some(origin)
+}
+/// What the work in `kept`, which replayed from `checkpoint`, descends from, and whether that isn't
+/// known because the record there is another journal's: neither its file nor the copies it names are
+/// this work's then.
+pub(super) fn belonging(kept: &Path, checkpoint: Option<Blake3>) -> (Origin, bool) {
+    match recorded(kept) {
+        Some(origin) if origin.is_of(checkpoint) => (origin, false),
+        Some(_) => (Origin::default(), true),
+        // From before there were any: the location is all there is.
+        None => (Origin { file: storage::recorded_location(kept), ..Default::default() }, false),
+    }
 }
 pub(super) fn record(journal: &Path, origin: &Origin) -> std::io::Result<()> {
     let nothing = origin.file.is_none() && origin.from.is_empty();

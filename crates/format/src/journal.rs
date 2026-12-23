@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 pub const MAX_JOURNAL_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
-const MAX_CHANGES_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_CHANGES_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"NCRJ0003";
 const V2_MAGIC: &[u8; 8] = b"NCRJ0002";
 const LEGACY_MAGIC: &[u8; 8] = b"NCRJ0001";

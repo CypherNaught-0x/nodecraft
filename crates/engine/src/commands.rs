@@ -216,6 +216,10 @@ pub enum Effect {
     EarlierSave {
         request: crate::earlier_save_cmds::Request,
     },
+    /// Reads, opens or deletes unsaved work the host kept from an earlier session, `recovery.*`.
+    KeptCopy {
+        request: crate::recovery_cmds::Request,
+    },
     Open {
         location: nodecraft_format::StorageLocation,
         discard_dirty: bool,
@@ -395,6 +399,7 @@ impl Registry {
             crate::save_copy_cmds::specs,
             crate::version_cmds::specs,
             crate::earlier_save_cmds::specs,
+            crate::recovery_cmds::specs,
             crate::timeline_cmds::specs,
             crate::interchange_cmds::specs,
             crate::timeline_captions::specs,

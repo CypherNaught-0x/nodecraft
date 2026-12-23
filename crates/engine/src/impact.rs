@@ -166,7 +166,8 @@ impl Impact {
     /// a run is about, are the session's to say ([`crate::Session::impact`]).
     pub(crate) fn of(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Result<Self, Error> {
         Ok(match effect {
-            Effect::None { .. } | Effect::Elements { request: ElementRequest::List } | Effect::Assets { request: AssetRequest::List { .. } } => Self::Read,
+            Effect::None { .. } | Effect::Elements { request: ElementRequest::List } | Effect::Assets { request: AssetRequest::List { .. } }
+            | Effect::KeptCopy { request: crate::recovery_cmds::Request::List } => Self::Read,
             Effect::TemplateAdd { template } => {
                 let mut said = Gather::default();
                 said.mark(&template.entry.blake3);
@@ -208,6 +209,7 @@ impl Impact {
             Effect::Open { .. }
             | Effect::Version { .. }
             | Effect::EarlierSave { .. }
+            | Effect::KeptCopy { .. }
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Save { .. }
@@ -256,6 +258,15 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
             if *discard_dirty {
                 said.line("Throws away changes that aren't saved".into(), true);
             }
+        }
+        Effect::KeptCopy { request: crate::recovery_cmds::Request::Open { discard_dirty, .. } } => {
+            said.line("Opens unsaved work from an earlier session in place of this project".into(), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::KeptCopy { request: crate::recovery_cmds::Request::Delete { .. } } => {
+            said.line("Deletes unsaved work from an earlier session for good".into(), true);
         }
         Effect::EarlierSave { request: crate::earlier_save_cmds::Request::Forget { location } } => {
             said.line(format!("Deletes the earlier saves of {} for good", place(location)), true);

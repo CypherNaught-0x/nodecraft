@@ -227,6 +227,8 @@ pub(crate) enum CopyFrom {
     Snapshot(Box<Snapshot>),
     /// What the host kept of a project file from before a save.
     EarlierSave { location: StorageLocation, id: String },
+    /// Unsaved work the host kept from a session that ended uncleanly.
+    KeptCopy { id: String },
 }
 /// A checkpoint replacing the journal's frames, on the runner. Nothing waits for it: whatever needs
 /// the storage stops it first.
@@ -986,7 +988,7 @@ impl Persistence {
     ) -> Result<Started<Box<OpenedDocument>>, Error> {
         self.idle()?;
         self.stop_compacting();
-        // An earlier save is read, and its room checked, with the rest of the work.
+        // An earlier save or a recovery copy is read, and its room checked, with the rest of the work.
         if let CopyFrom::Snapshot(snapshot) = &from {
             self.preflight_recover(snapshot, &context)?;
         }
@@ -999,6 +1001,7 @@ impl Persistence {
                     let snapshot = match from {
                         CopyFrom::Snapshot(snapshot) => *snapshot,
                         CopyFrom::EarlierSave { location, id } => storage.earlier_save(&location, &id, &control.cancel, &metrics)?,
+                        CopyFrom::KeptCopy { id } => storage.kept_copy(&id, &control.cancel, &metrics)?,
                     };
                     restore(storage, snapshot, None, context, capability, &control, &metrics)
                 });

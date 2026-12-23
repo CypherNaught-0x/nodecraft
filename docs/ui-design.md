@@ -783,7 +783,7 @@ there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-Save a copy… and Versions…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
+Save a copy…, Versions… and Recovery copies…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
 is shown in a panel, and copied from there) and Open log folder. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
@@ -798,6 +798,17 @@ Open recent list scroll in a short window, and it closes on Escape, when an entr
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
 control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Versions…, Project storage… and
 Copy diagnostics…, with the same rules: while it is open the canvas gets no keys or clicks.
+
+**Recovery copies** (from the File menu or the palette, desktop only) is a question listing every copy of
+unsaved work kept from sessions that ended unexpectedly, the last changed first: the project file's name or
+the title, when it was last changed, how many unsaved changes it holds, its size, whether the project file
+is newer, and the cards of its first canvas drawn as plain blocks. What a copy holds is read on a thread
+of its own, so the rows fill in one by one. Each has Open as copy, Show in folder and Delete…, which asks in the row. The
+startup question has "See 2 other copies…" beside Recover while there are others: the list then takes
+its place, the project stays held, and closing the list asks again. Opening a copy from there answers the
+question and leaves the work it was about under File > Recovery copies; a copy that doesn't open brings
+the question back. It opens without project storage too, where copies can only be deleted: with every slot
+taken, that is what lets the next launch keep its work. The browser asks about its slots one at a time instead.
 
 **Project storage** (from the File menu or the palette) shows how much of its limits the project and
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
@@ -1098,6 +1109,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
 | Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
+| Recovery copies (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape closes it, back to the recovery question if that is waiting |
 | Recovery (desktop and browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter recovers (or keeps a copy that can't be read); Escape does nothing |
 | Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |

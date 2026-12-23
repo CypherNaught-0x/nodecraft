@@ -581,6 +581,9 @@ pub struct NodeCraftApp {
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
+    /// The window of every kept copy of unsaved work.
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery_window: recovery::window::RecoveryWindow,
     /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
     recorded_origin: recovery::origin::Recording,
@@ -1373,6 +1376,8 @@ impl NodeCraftApp {
             keep_aside: None,
             #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            recovery_window: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             recorded_origin: Default::default(),
             title: String::new(),
@@ -2851,9 +2856,16 @@ impl NodeCraftApp {
                     self.project_storage.open();
                     palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
                 }
-                palette::Outcome::Chosen(palette::Target::Command("version.list")) => {
+                palette::Outcome::Chosen(palette::Target::Command("recovery.list")) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.open_recovery_window(ui.ctx());
+                    #[cfg(target_arch = "wasm32")]
+                    self.notify(NoticeKind::Info, "In the browser, NodeCraft asks about unsaved work when the page opens.");
+                    palette::remember(ui.ctx(), &palette::Target::Command("recovery.list"));
+                }
+                palette::Outcome::Chosen(palette::Target::Command(id @ ("version.list" | "file.versions"))) => {
                     self.versions.open();
-                    palette::remember(ui.ctx(), &palette::Target::Command("version.list"));
+                    palette::remember(ui.ctx(), &palette::Target::Command(id));
                 }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.

@@ -146,6 +146,8 @@ mod perf_clock370;
 mod persistence_faults367;
 #[path = "project_identity879.rs"]
 mod project_identity879;
+#[path = "recovery_copies.rs"]
+mod recovery_copies;
 #[path = "prompt_assist582.rs"]
 mod prompt_assist582;
 #[path = "provider_mock.rs"]

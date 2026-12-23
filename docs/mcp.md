@@ -259,6 +259,8 @@ restore first keeps the project as it is as a version of its own. `version.delet
 `version.open` are human only: a version is the person's way back from what an agent did, and
 opening one closes the project they have open. `file.versions` lists what the project's file held
 before each of its last saves; `file.restore_version` and `file.forget_versions` are human only for the same reasons.
+`recovery.list` lists the unsaved work kept from sessions that ended unexpectedly; `recovery.open_copy`
+and `recovery.delete` are human only too.
 Sharing a project live (`share.start`, or `share.resume` in its last room) and opening someone
 else's (`share.join`) are the person's call too; agents can read how it is going with
 `share.status`, which also lists who else is in the room and where (#120), and end it
