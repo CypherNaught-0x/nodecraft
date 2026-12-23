@@ -119,10 +119,10 @@ fn press_top(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     press_at(h, pos, egui::PointerButton::Primary);
 }
 
-/// Right-clicks the picture card's header.
+/// Right-clicks the picture card, beside its picture.
 fn menu(h: &mut Harness<'static, NodeCraftApp>) {
-    let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&PICTURE).unwrap());
-    press_at(h, rect.left_top() + Vec2::splat(6.0), egui::PointerButton::Secondary);
+    let at = crate::app::tests::card_grip(h.state(), PICTURE);
+    press_at(h, at, egui::PointerButton::Secondary);
 }
 
 fn recipe_in(bytes: &[u8]) -> Option<String> {

@@ -305,8 +305,8 @@ fn save967_closed_card_menus_retain_at_most_one_snapshot_across_projects() {
         h.state_mut().session = replacement;
         h.run_steps(3);
         let id = NodeId::from_bytes([byte; 16]);
-        let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&id).unwrap());
-        secondary(&mut h, rect.left_top() + Vec2::splat(3.0));
+        let at = super::tests::card_grip(h.state(), id);
+        secondary(&mut h, at);
         h.get_by_label("Save as…");
         h.key_press(egui::Key::Escape);
         h.run_steps(3);

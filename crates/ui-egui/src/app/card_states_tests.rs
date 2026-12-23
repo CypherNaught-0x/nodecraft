@@ -304,7 +304,7 @@ fn the_results_of_a_card_close_like_any_popover_and_step_by_keyboard() {
     assert!(!open(&h), "and a press elsewhere");
 
     // With the card focused, the arrow keys step through its results.
-    click(&mut h, card.left_top() + Vec2::new(60.0, -14.0));
+    click(&mut h, super::tests::title_in(card));
     assert_eq!(active(&h), Some(2));
     h.key_press(egui::Key::ArrowLeft);
     h.run();

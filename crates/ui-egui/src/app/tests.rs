@@ -30,6 +30,39 @@ pub(super) fn node(app: &NodeCraftApp) -> &nodecraft_graph::Node {
 pub(super) fn screen(app: &NodeCraftApp) -> Rect {
     app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node(app), app.theme.tokens()))
 }
+/// Where a card is on screen: as painted, or else where it would be.
+pub(super) fn card_on_screen(app: &NodeCraftApp, id: NodeId) -> Rect {
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
+    app.view.rect_to_screen(app.viewport.min, card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens()))
+}
+/// Where to take hold of a card shown at `card` on screen: the margin at its foot, clear of its title,
+/// its ports and everything it holds.
+pub(super) fn grip(card: Rect, zoom: f32) -> Pos2 {
+    Pos2::new(card.left() + 24.0 * zoom, card.bottom() - 4.0 * zoom)
+}
+/// The same for the card `id`.
+pub(super) fn card_grip(app: &NodeCraftApp, id: NodeId) -> Pos2 {
+    grip(card_on_screen(app, id), app.view.zoom)
+}
+/// On the title of a card shown at `card` on screen at 100 %.
+pub(super) fn title_in(card: Rect) -> Pos2 {
+    card.left_top() + Vec2::new(50.0, -12.0)
+}
+/// In the words of a Text card shown at `card` on screen at 100 %.
+pub(super) fn words_in(card: Rect) -> Pos2 {
+    Pos2::new(card.left() + 50.0, card.bottom() - 40.0)
+}
+/// Where a port of a card is on screen, by its name.
+pub(super) fn port_at(app: &NodeCraftApp, id: NodeId, side: noodle::Side, port: &str) -> Pos2 {
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
+    let ports = match side {
+        noodle::Side::Input => app.input_ports.get(node),
+        noodle::Side::Output => &node.outputs,
+    };
+    let index = ports.iter().position(|p| p.name == port).unwrap();
+    let rect = card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens());
+    app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, index, ports.len()))
+}
 fn click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     h.hover_at(pos);
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -69,7 +102,7 @@ fn background_pan_and_right_drag_preserve_document() {
     h.run();
     assert!((h.state().view.pan - pan - Vec2::new(100.0, 40.0)).length() < 1.0);
     let pan = h.state().view.pan;
-    let p = screen(h.state()).left_center() + Vec2::new(5.0, 0.0);
+    let p = grip(screen(h.state()), 1.0);
     h.hover_at(p);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
     h.run();
@@ -94,7 +127,7 @@ fn zoomed_card_drag_is_one_world_space_undo_step() {
         h.run();
         let before = h.state().session.document().clone();
         let pos = node(h.state()).pos;
-        let p = screen(h.state()).left_center() + Vec2::new(5.0 * zoom, 0.0);
+        let p = grip(screen(h.state()), zoom);
         h.drag_at(p);
         h.run();
         h.hover_at(p + Vec2::new(20.0, -10.0));
@@ -122,7 +155,7 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
     let mut h = harness();
     let before = node(h.state()).clone();
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Moonlit mountains".into()));
     h.run();
@@ -145,7 +178,7 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
 fn title_edit_and_escape_use_view_drafts() {
     let mut h = harness();
     let before = node(h.state()).clone();
-    let p = screen(h.state()).left_top() + Vec2::new(50.0, -12.0);
+    let p = title_in(screen(h.state()));
     // Two clicks with a short interval produce the native double-click path.
     double_click(&mut h, p);
     h.run();
@@ -328,7 +361,7 @@ fn focused_zoom_button_does_not_block_document_shortcuts() {
     let mut h = harness();
     let before = node(h.state()).clone();
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Mountain".into()));
     h.run();
@@ -490,7 +523,7 @@ fn four_large_prompts_use_lazy_drafts_and_keep_unseen_tail_on_cancel_and_commit(
     }
     assert_eq!(h.state().editors.values().map(EditorState::draft_count).sum::<usize>(), 0);
     let before = node(h.state()).params.get("text").unwrap().clone();
-    let p = screen(h.state()).min + Vec2::new(50.0, 55.0);
+    let p = words_in(screen(h.state()));
     click(&mut h, p);
     h.key_press(egui::Key::End);
     h.event(egui::Event::Text("cancelled".into()));
@@ -591,7 +624,7 @@ fn exact_one_mib_prompt_is_not_truncated_by_preview_focus_or_cancel() {
     Change::SetNode { canvas, node: item }.apply(&mut document).unwrap();
     h.state_mut().session = Session::new(document).unwrap();
     h.run();
-    let p = screen(h.state()).min + Vec2::new(50.0, 55.0);
+    let p = words_in(screen(h.state()));
     click(&mut h, p);
     h.key_press(egui::Key::Escape);
     h.run();
@@ -605,7 +638,7 @@ fn separate_drag_gestures_remain_separate_undo_steps() {
     let mut h = harness();
     let before = node(h.state()).pos;
     for _ in 0..2 {
-        let p = screen(h.state()).left_center() + Vec2::new(5.0, 0.0);
+        let p = grip(screen(h.state()), 1.0);
         h.drag_at(p);
         h.run();
         h.hover_at(p + Vec2::new(30.0, 0.0));
@@ -997,18 +1030,18 @@ fn selection_shortcuts_yield_to_text_fields() {
     let mut h = harness();
     let id = node(h.state()).id;
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::splat(4.0));
+    click(&mut h, grip(rect, 1.0));
     assert_eq!(h.state().selection.nodes(), &[id].into_iter().collect());
     // Start empty so a leaked ⌘A would visibly select the node.
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(h.state().selection.is_empty());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run();
     assert!(h.state().selection.is_empty());
-    click(&mut h, rect.min + Vec2::splat(4.0));
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, grip(rect, 1.0));
+    click(&mut h, words_in(rect));
     h.key_press(egui::Key::Escape);
     h.run();
     // ⌘A went to the text field, and Escape only left it (egui drops focus before the frame).
@@ -1275,8 +1308,8 @@ fn delete_keys_yield_to_text_fields() {
     let mut h = harness();
     let id = node(h.state()).id;
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::splat(4.0));
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, grip(rect, 1.0));
+    click(&mut h, words_in(rect));
     for key in [egui::Key::Backspace, egui::Key::Delete] {
         h.key_press(key);
         h.run();
@@ -1286,7 +1319,7 @@ fn delete_keys_yield_to_text_fields() {
     // Outside the text field the same key deletes the selected node, as one undo step.
     h.key_press(egui::Key::Escape);
     h.run();
-    click(&mut h, rect.min + Vec2::splat(4.0));
+    click(&mut h, grip(rect, 1.0));
     h.key_press(egui::Key::Delete);
     h.run();
     assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().is_empty());
@@ -1667,7 +1700,7 @@ fn quick_add_keys_create_kinds_under_the_pointer_as_one_step() {
     assert_eq!(h.state().session.document(), &before);
     // Typing in a text field never quick-adds.
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press(egui::Key::V);
     h.event(egui::Event::Text("v".into()));
     h.run();
@@ -1908,7 +1941,7 @@ fn plain_text_pastes_as_a_text_node_but_not_into_a_focused_field() {
     h.run();
     // With a text field focused, the paste goes into the field, not onto the canvas.
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.event(egui::Event::Paste("into the field".into()));
     h.run();
     assert_eq!(nodes_of(&h, "source.text").len(), 1);
@@ -4029,7 +4062,7 @@ fn floating_window_keeps_empty_canvas_and_card_quick_add_available() {
     h.state_mut().open = true;
     h.run();
     let document = h.state().app.session.document().clone();
-    let card = screen(&h.state().app).min + Vec2::new(5.0, 10.0);
+    let card = grip(screen(&h.state().app), 1.0);
     for pointer in [Pos2::new(800.0, 120.0), card] {
         assert!(!h.state().rect.contains(pointer));
         h.hover_at(pointer);
@@ -4068,7 +4101,7 @@ fn thousand_painted_cards_do_not_exhaust_floating_area_admission() {
     let areas = h.ctx.memory(|m| m.areas().visible_layer_ids().len());
     eprintln!("1000 painted cards: {areas} floating Area IDs");
     assert!(areas < MAX_QUICK_ADD_AREAS, "card child layers must not count as floating Areas: {areas}");
-    h.hover_at(screen(h.state()).min + Vec2::new(5.0, 10.0));
+    h.hover_at(grip(screen(h.state()), 1.0));
     h.step();
     h.key_press(egui::Key::T);
     h.run();
@@ -4090,7 +4123,7 @@ fn palette_closes_on_node_drag_and_late_card_pan_without_extra_history() {
         let document = h.state().session.document().clone();
         let card = screen(h.state());
         let palette = egui::AreaState::load(&h.ctx, egui::Id::new("quick_add_palette")).map(|area| area.rect()).unwrap_or(Rect::NOTHING);
-        let start = card.left_center() + Vec2::new(5.0, 0.0);
+        let start = grip(card, 1.0);
         assert!(card.contains(start) && !palette.contains(start), "fixture: {start:?} must be card, not palette {palette:?}");
         h.hover_at(start);
         h.step();

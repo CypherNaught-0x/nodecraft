@@ -118,8 +118,7 @@ fn tall_lower_ports_survive_broadphase_and_start_their_own_wire() {
         let app = h.state();
         let body = *app.painted.get(&id).unwrap_or_else(|| panic!("{count} ports: visible lower body was culled"));
         assert!(body.top() < -900.0);
-        let screen = app.view.rect_to_screen(app.viewport.min, body);
-        let at = noodle::anchor(screen, Side::Output, count - 1, count);
+        let at = super::tests::port_at(app, id, Side::Output, &format!("out{}", count - 1));
         assert!(app.viewport.contains(at), "{at:?} not in {:?}", app.viewport);
         pointer(&mut h, at, true);
         h.hover_at(at + Vec2::new(5.0, 0.0));

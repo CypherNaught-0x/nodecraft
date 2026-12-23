@@ -32,9 +32,7 @@ fn harness_for(render: bool, zoom: f32, target_kind: &str) -> Harness<'static, N
 fn source(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&SOURCE).unwrap();
-    let rect = app.painted.get(&SOURCE).copied().unwrap();
-    let at = noodle::port_anchor(node, rect, Side::Output, &node.outputs.first().unwrap().name).unwrap();
-    app.view.to_screen(app.viewport.min, at)
+    super::tests::port_at(app, SOURCE, Side::Output, &node.outputs.first().unwrap().name)
 }
 
 fn body(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
@@ -50,10 +48,7 @@ fn body_of(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> Pos2 {
 }
 
 fn point(h: &Harness<'static, NodeCraftApp>, id: NodeId, side: Side, name: &str) -> Pos2 {
-    let app = h.state();
-    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-    let rect = app.painted.get(&id).copied().unwrap();
-    app.view.to_screen(app.viewport.min, noodle::port_anchor(node, rect, side, name).unwrap())
+    super::tests::port_at(h.state(), id, side, name)
 }
 
 fn highlighted(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> bool {

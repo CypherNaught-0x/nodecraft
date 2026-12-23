@@ -198,8 +198,15 @@ fn port(name: String) -> nodecraft_graph::Port {
     nodecraft_graph::Port { name, port_type: nodecraft_types::PortType { modality: nodecraft_types::Modality::Text, many: false } }
 }
 
+/// Where a port of the card is on screen. Its place is known on the card at 100 %.
+fn port_at(card: Rect, side: Side, index: usize, count: usize) -> Pos2 {
+    let zoom = card.width() / crate::theme::DARK.card_width;
+    let place = noodle::anchor(Rect::from_min_size(Pos2::ZERO, card.size() / zoom), side, index, count);
+    card.min + place.to_vec2() * zoom
+}
+
 fn press_port(h: &mut Harness<'static, State>, side: Side, index: usize, count: usize, name: &str) {
-    let at = noodle::anchor(h.state().body, side, index, count);
+    let at = port_at(h.state().body, side, index, count);
     h.state_mut().wire_starts.clear();
     h.hover_at(at);
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });

@@ -220,14 +220,14 @@ fn card_menu_moves_nodes_into_a_field_and_out_again() {
         .unwrap();
     h.run();
     let node = member(&h);
-    let at = card(&h).unwrap().left_top() + Vec2::new(30.0, 12.0);
+    let at = super::tests::grip(card(&h).unwrap(), h.state().view.zoom);
     open_menu(&mut h, at);
     h.get_by_role_and_label(Role::Button, "Field").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Move into Shots").click();
     h.run();
     assert_eq!(canvas(&h).nodes().get(&node).unwrap().field, Some(id));
-    let at = card(&h).unwrap().left_top() + Vec2::new(30.0, 12.0);
+    let at = super::tests::grip(card(&h).unwrap(), h.state().view.zoom);
     open_menu(&mut h, at);
     h.get_by_role_and_label(Role::Button, "Field").click();
     h.run();

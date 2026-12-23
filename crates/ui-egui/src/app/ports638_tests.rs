@@ -47,15 +47,7 @@ fn harness(moving: bool) -> Harness<'static, NodeCraftApp> {
     h
 }
 fn point(h: &Harness<'static, NodeCraftApp>, id: NodeId, side: Side, port: &str) -> Pos2 {
-    let app = h.state();
-    let node = app.session.document().canvases().get(&C).unwrap().nodes().get(&id).unwrap();
-    let rect = *app.painted.get(&id).unwrap();
-    let ports = match side {
-        Side::Input => app.input_ports.get(node),
-        Side::Output => &node.outputs,
-    };
-    let at = ports.iter().position(|input| input.name == port).unwrap();
-    app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, at, ports.len()))
+    super::tests::port_at(h.state(), id, side, port)
 }
 fn saved_inputs(h: &Harness<'static, NodeCraftApp>) -> Vec<String> {
     h.state().session.document().canvases().get(&C).unwrap().nodes().get(&OLD).unwrap().inputs.iter().map(|port| port.name.clone()).collect()
