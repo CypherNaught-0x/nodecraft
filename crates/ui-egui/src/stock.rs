@@ -156,7 +156,8 @@ impl StockUi for Ui {
         // one with more rows came to lie over the bar.
         let top = self.clip_rect().top();
         let around = egui::Frame::menu(self.style()).total_margin().sum().y + t.space_s;
-        let below = if top < screen.center().y { screen.bottom() - top - around } else { f32::INFINITY };
+        let hangs = top <= screen.top() + t.navigation_margin * 2.0 + t.bar_height;
+        let below = if hangs { screen.bottom() - top - around } else { f32::INFINITY };
         let shown = SubMenu::new().config(config).show(self, &row, |ui| {
             ui.set_min_width(width.min(room));
             ui.set_max_width(width.min(room));
@@ -594,6 +595,34 @@ mod tests {
             harness.get_by_label("Field").click_secondary();
             harness.run();
             assert_eq!(harness.get_by_label("Copy").rect().width(), wanted, "{window}");
+        }
+    }
+
+    /// A menu in the middle of the window, as a card's, has no bar above it: its own menus move up rather
+    /// than scroll while the window has room for all their rows.
+    #[test]
+    fn a_menu_in_the_middle_opens_one_that_uses_the_whole_window() {
+        let mut harness = Harness::builder().with_size([700.0, 600.0]).build_ui(|ui| {
+            crate::theme::apply(ui.ctx(), ThemeKind::Dark);
+            ui.add_space(220.0);
+            let card = ui.add_sized([80.0, 40.0], egui::Label::new("Card").sense(egui::Sense::click()));
+            context_menu(&card, None, |ui| {
+                ui.submenu(crate::icons::Icon::Tag, "Tags", 200.0, |ui| {
+                    for n in 0..15 {
+                        ui.menu_row(crate::icons::Icon::Tag, &format!("Tag {n}"), None);
+                    }
+                });
+            });
+        });
+        harness.run();
+        harness.get_by_label("Card").click_secondary();
+        harness.run();
+        harness.get_by_label("Tags").click();
+        harness.run_steps(8);
+        let screen = harness.ctx.content_rect();
+        for name in ["Tag 0", "Tag 14"] {
+            let row = harness.get_by_label(name).rect();
+            assert!(screen.contains_rect(row), "{name} {row:?} has to be scrolled to");
         }
     }
 
