@@ -454,8 +454,8 @@ mod queue_panel;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
-#[cfg(not(target_arch = "wasm32"))]
 mod result_details;
+#[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
 mod run_pictures;
