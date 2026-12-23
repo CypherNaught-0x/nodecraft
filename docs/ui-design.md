@@ -913,13 +913,45 @@ first problem and a count of the rest. Windows that can't download (the CLI has 
 without the fetch service) disable Update and say "Bundled templates only". Nothing in the panel
 touches the network until Update is pressed.
 
+## Publishing a Technique
+
+**Publish as Technique…** stands in a card's menu (for the selection), in the palette and in the
+Techniques panel (both for the selection when it has two or more cards, else for the whole canvas). It opens
+one floating panel (`app/publish_technique.rs`) that `technique.draft` has filled in, so that **Publish**
+can be the first click:
+
+- **Name** and **What it does**, then **Inputs**, **Outputs** and **Settings**, each a section head with one
+  sentence that says what it means for the person who uses the Technique later. Each row has the
+  picture or kind of its card (`object_picture`), its name to edit, and in a line below what it is and
+  what is on the card now ("Text · for example “Lisbon”"). **Say what … is for** opens a line for a
+  description, which the app's form shows. **Take out** removes a row; **Add an input**, **Add an output** and
+  **Add a setting** list what else there is and bring a removed row back as it was.
+- `technique.check` runs again whenever the draft or the document changes. What it finds stands
+  below the field it is about; an input or a setting none of the outputs is made from says so and is left
+  out. The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
+  things there are to fix. It is only local work: nothing is sent to a provider.
+- **Cards inside** says how many cards are copied, and how many of them weren't selected; **Select them** shows
+  which.
+
+Afterwards the panel gives way to **Published**: where the version went, **Use it here** (primary), **Open as
+app**, **Add to library**, and **Upgrade** while cards run an older version (`technique.upgrade_all`, one
+undo step).
+
+**Publish new version…** is in the menu of any card on the canvas a Technique was published from, and
+beside its last version in the Techniques panel. It starts from the last version, says under **Since
+version N** what is different, and warns in the section concerned when cards that use it would lose a wire or
+a value. **Publish as** switches between the next version and a new Technique.
+
+`pictures_of_publishing` (an ignored test) draws all of it at every size in both themes.
+
 ## Library browsers
 
 The Techniques panel (#96) has four tabs: **Library** (published techniques, the shared
 technique and shader libraries, starter templates), **Assets**, **History** and **Styles**, in a
 `segmented` row that stays in view while the list below it scrolls. What the Library tab holds are
 `controls::Entry` rows under section heads: a name with its version, its description below, **Place**
-and one icon (**Add to library**, **Remove**) at the right end. Remove asks in the row's place, with
+and an icon (**Add to library**, **Remove**) at the right end, and before them **Publish new version…** on
+the last version of a Technique whose canvas is here. **Publish as Technique…** ends the project's list. Remove asks in the row's place, with
 the focus on **Keep**. Each browser shows a page of 20 entries with Previous and Next, read with a read-only command when
 the tab opens and again whenever the document or a filter changes, so a large project never
 draws more than a page.
@@ -1163,7 +1195,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
 | Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
-| Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
+| Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Publish as Technique, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Application row, Tag filter, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |
 | Comment pins, generation toolbar, Save result toolbar | attached to their card or comment | with the canvas | no | deselect |
@@ -1207,6 +1239,7 @@ and no crossing controls inside their `Dialog` node.
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
+| Publish as Technique, Published | a card's menu, the palette `technique.draft`, the Techniques panel | floating panel | `publish_technique_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | Copy diagnostics | File menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | Update banner | an update check that finds a newer release | notice | `updates::tests` (below the top bar, Release notes, Dismiss) |
@@ -1400,7 +1433,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
 | `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
-| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
+| `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
 
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,

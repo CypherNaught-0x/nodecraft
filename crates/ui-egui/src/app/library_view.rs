@@ -126,6 +126,8 @@ enum Action {
     UpdateTemplates,
     /// `templates.clear_cache`.
     ClearTemplates,
+    /// Publish this canvas or the selection, or the next version of a technique from its canvas.
+    Publish(Option<(TechniqueId, CanvasId)>),
     /// Keep the project's version in the library.
     Add(CanvasId),
     /// Place a version from the library.
@@ -226,6 +228,17 @@ impl NodeCraftApp {
         let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
         let panel = crate::floating::panel(ctx, "Techniques", egui::Id::new("nodecraft.techniques"), crate::floating::Home::RightTop, t);
         let panel = panel.open(&mut open).default_width(width);
+        let publishable = self.can_publish();
+        // The latest version of each, while the canvas it came from is here to be published again.
+        let sources: Vec<(CanvasId, CanvasId)> = own
+            .iter()
+            .filter(|(_, technique, version, ..)| !own.iter().any(|other| other.1 == *technique && other.2 > *version))
+            .filter_map(|(canvas, ..)| {
+                let canvases = self.session.document().canvases();
+                let source = canvases.get(canvas)?.technique_info()?.source.filter(|source| canvases.contains_key(source))?;
+                Some((*canvas, source))
+            })
+            .collect();
         let mut tab = self.library.browsers.tab;
         let mut ticked = self.library.browsers.ticked(&self.session, self.canvas);
         // The tabs stay above what scrolls, where there is the room.
@@ -238,7 +251,7 @@ impl NodeCraftApp {
             }
             controls::section_head(ui, t, "This project", "");
             if own.is_empty() {
-                controls::note(ui, t, "Nothing published yet. Select nodes and publish them as a technique.");
+                controls::note(ui, t, "Nothing published yet. A Technique packs wired cards into one, to use again or open as an app.");
             }
             for (canvas, technique, version, name, description) in &own {
                 let name = format!("{} · v{version}", sheet_view::line(name));
@@ -255,8 +268,20 @@ impl NodeCraftApp {
                     if place_button(ui, t, "A node running this version, in the middle of the view") {
                         action = Some(Action::Place(*canvas));
                     }
+                    if let Some(source) = sources.iter().find(|(published, _)| published == canvas).map(|(_, source)| *source)
+                        && controls::icon_button(ui, t, Icon::Publish, "Publish new version…", None, Size::Card, false).clicked()
+                    {
+                        action = Some(Action::Publish(Some((*technique, source))));
+                    }
                 });
             }
+            controls::entry_buttons(ui, t, |ui| {
+                let why_not = publishable.as_ref().err().map(String::as_str);
+                let publish = controls::button(super::publish_technique::LABEL).size(Size::Card).icon(Icon::Publish).enabled(why_not).show(ui, t);
+                if publish.on_hover_text("The selected cards, or this whole canvas when fewer than two are selected").clicked() {
+                    action = Some(Action::Publish(None));
+                }
+            });
             controls::section_head(ui, t, "Library", "");
             match &self.library.listed {
                 _ if !library => {
@@ -498,6 +523,15 @@ impl NodeCraftApp {
         }
         let result = match action {
             Action::Ask(_) | Action::Keep => Ok(()),
+            Action::Publish(None) => {
+                self.publish_canvas(None);
+                return;
+            }
+            Action::Publish(Some((technique, source))) => {
+                self.open_canvas(source);
+                self.open_publishing(source, Vec::new(), Some(technique));
+                return;
+            }
             Action::UpdateTemplates => self.session.dispatch("templates.update", &json!({})).map(|_| ()),
             Action::ClearTemplates => self.session.dispatch("templates.clear_cache", &json!({})).map(|_| ()),
             Action::RetrieveTemplate(ref identity) => {
@@ -532,7 +566,7 @@ impl NodeCraftApp {
 
     /// Dispatches `command` (`technique.place`, `library.place` or `shader.place`) with `params` for a new node
     /// centred in the view, and selects it.
-    fn place_technique(&mut self, t: &Tokens, command: &str, mut params: Json) -> Result<(), Error> {
+    pub(super) fn place_technique(&mut self, t: &Tokens, command: &str, mut params: Json) -> Result<(), Error> {
         let usable = self.usable_canvas(t);
         let centre = self.view.to_world(self.viewport.min, usable.center());
         if !canvas::valid_rect(usable) || !centre.is_finite() {

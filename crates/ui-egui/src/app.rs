@@ -410,6 +410,7 @@ mod notice_actions;
 mod notices;
 mod price_cache;
 mod project_storage;
+mod publish_technique;
 mod recipe;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
@@ -706,6 +707,7 @@ pub struct NodeCraftApp {
     comfy_nodes: Option<comfy_nodes::ComfyNodesFetcher>,
     /// View-only draft of an existing workflow card's field selection (#947).
     comfy_mapping: Option<comfy_mapping::Editor>,
+    publishing: Option<publish_technique::Publishing>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -1447,6 +1449,7 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             comfy_nodes: None,
             comfy_mapping: None,
+            publishing: None,
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -2800,6 +2803,7 @@ impl NodeCraftApp {
         self.publish_floating_bounds(ui.ctx());
         self.shared_panels(ui.ctx(), t);
         self.comfy_mapping_window(ui.ctx(), t);
+        self.publishing_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
         self.cover_navigation(ui.ctx(), true);
@@ -2923,6 +2927,7 @@ impl NodeCraftApp {
         }
         let open = [
             self.comfy_mapping.as_ref().map(|editor| (ToolEscape::Mapping, editor.panel_id())),
+            self.publishing.as_ref().map(|publishing| (ToolEscape::Publishing, publishing.panel_id())),
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
@@ -3695,6 +3700,7 @@ impl NodeCraftApp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolEscape {
     Mapping,
+    Publishing,
     Batch,
     Shortcuts,
 }

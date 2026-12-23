@@ -529,7 +529,7 @@ impl View<'_> {
         let t = self.t;
         let label = ui.label(crate::type_roles::Role::Name.text(&input.name, t.text));
         if !input.description.is_empty() {
-            controls::note(ui, &t, &input.description);
+            controls::note(ui, t, &input.description);
         }
         if input.feed == "wired" {
             label.on_hover_text("Remove its wires on the canvas to fill it here");

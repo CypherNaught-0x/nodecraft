@@ -66,7 +66,7 @@ pub(super) fn menu(ui: &mut egui::Ui, project: &Project, node: &Node) -> Option<
     }
     let edit = ui.menu_row(Icon::Sliders, "Edit technique", offer.source.is_none().then_some("The canvas it was published from is gone"));
     if let Some(canvas) = offer.source
-        && edit.on_hover_text("Open the canvas it was published from, to change and publish it again").clicked()
+        && edit.on_hover_text("Open the canvas it was published from. Change it there, then publish a new version").clicked()
     {
         action = Some(TechniqueAction::Edit(canvas));
     }
