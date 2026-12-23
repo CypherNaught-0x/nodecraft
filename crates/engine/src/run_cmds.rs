@@ -1079,6 +1079,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+mod ahead;
 mod estimate;
 mod media_room;
 mod media_size;
@@ -1086,6 +1087,7 @@ mod request_size;
 mod reuse;
 mod storage;
 mod whole;
+pub use ahead::quote_ahead;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};
 pub(crate) use media_room::of_job as media_of_job;
