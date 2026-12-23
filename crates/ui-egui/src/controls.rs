@@ -272,6 +272,52 @@ fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, 
     response
 }
 
+/// What a [`chip`] shows.
+#[derive(Clone, Copy)]
+pub enum Chip<'a> {
+    Icon(Icon),
+    Words(&'a str),
+}
+
+impl Chip<'_> {
+    /// How wide it is.
+    pub fn width(self, ui: &Ui, t: &Tokens) -> f32 {
+        match self {
+            Self::Icon(_) => t.min_target,
+            Self::Words(words) => (width_of(ui, words, Role::Label.weight(500.0)) + t.space_xs * 2.0).max(t.min_target),
+        }
+    }
+}
+
+/// A small button in a row as tall as `interact_size`, for a strip of them on a card. It has no edge;
+/// `on` marks the one of them in use, `off` one that can't be used now.
+pub fn chip(ui: &mut Ui, t: &Tokens, face: Chip<'_>, name: &str, on: bool, off: bool) -> Response {
+    let size = vec2(face.width(ui, t), ui.spacing().interact_size.y);
+    switched(ui, off.then_some(""), |ui| {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), name, None));
+        if ui.is_rect_visible(rect) {
+            let ink = if off {
+                t.text_off
+            } else {
+                let rest = if on { t.control_fill_pressed } else { Color32::TRANSPARENT };
+                let over = if on { t.control_fill_pressed } else { t.control_fill_hover };
+                ui.painter().rect_filled(rect, t.key_radius, fill(ui, &response, rest, over, t.control_fill_pressed));
+                if on || state(ui, &response) != State::Rest { t.text } else { t.text_muted }
+            };
+            match face {
+                Chip::Icon(icon) => icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_small_size)), ink, t),
+                Chip::Words(words) => {
+                    let words = line(ui, words, Role::Label.weight(500.0));
+                    ui.painter().galley(rect.center() - words.size() / 2.0, words, ink);
+                }
+            }
+            ring(ui, &response, rect, f32::from(t.key_radius), t);
+        }
+        response
+    })
+}
+
 /// One of a few, side by side in a trough. `name` says what is being chosen; every part keeps its own
 /// name and stays a button that is pressed or not, as a selectable label is. The response has changed
 /// when `value` has.

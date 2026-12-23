@@ -1,9 +1,11 @@
 //! The history strip on a card with results (#81): step through them, pick the active one
 //! (what downstream nodes use), and delete, extract, export or clear them. It only reports intents; the
 //! app turns them into `history.*` commands.
+use crate::controls::{self, Chip};
+use crate::icons::Icon;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
-use egui::{RichText, Sense};
+use crate::type_roles::Role;
 use nodecraft_graph::{Generation, Node};
 use nodecraft_types::{GenerationId, Value};
 
@@ -189,20 +191,15 @@ pub fn window(count: usize, active: Option<usize>, fit: usize) -> std::ops::Rang
 }
 
 /// How many chips of the widest label (`count`'s digits) fit in `ui`'s row.
-fn chips_that_fit(ui: &egui::Ui, count: usize) -> usize {
-    let widest = egui::WidgetText::from("0".repeat(count.to_string().len())).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
-    let spacing = ui.spacing();
-    let chip = galley_width(&widest) + spacing.button_padding.x * 2.0 + spacing.item_spacing.x;
-    let room = ui.available_width() + spacing.item_spacing.x;
+fn chips_that_fit(ui: &egui::Ui, count: usize, t: &Tokens) -> usize {
+    let spacing = ui.spacing().item_spacing.x;
+    let chip = Chip::Words(&"0".repeat(count.to_string().len())).width(ui, t) + spacing;
+    let room = ui.available_width() + spacing;
     if !(chip.is_finite() && chip > 0.0 && room.is_finite() && room > 0.0) {
         return 1;
     }
     // Bounded by MAX_CHIPS before the cast, so it can't overflow.
     (room / chip).floor().clamp(1.0, MAX_CHIPS as f32) as usize
-}
-
-fn galley_width(galley: &std::sync::Arc<egui::Galley>) -> f32 {
-    galley.size().x
 }
 
 /// Gives a glyph button a spoken name.
@@ -237,34 +234,41 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
     let follow = ui.data(|d| d.get_temp::<bool>(follow_key)).unwrap_or(false);
     let mut button_focus = false;
     ui.horizontal(|ui| {
-        let previous = named(ui.add_enabled(older, egui::Button::new("‹")), "Previous result");
+        let previous = controls::chip(ui, t, Chip::Icon(Icon::Left), "Previous result", false, !older);
         button_focus |= focus_on_click(&previous);
         if previous.on_hover_text("Previous result (←)").clicked() {
             intent = Some(HistoryIntent::Previous);
         }
         let position = active.map_or_else(|| format!("– / {count}"), |index| format!("{} / {count}", index + 1));
-        ui.label(RichText::new(position).color(t.text_muted));
-        let next = named(ui.add_enabled(newer, egui::Button::new("›")), "Next result");
+        ui.label(Role::Label.text(position, t.text_muted));
+        let next = controls::chip(ui, t, Chip::Icon(Icon::Right), "Next result", false, !newer);
         button_focus |= focus_on_click(&next);
         if next.on_hover_text("Next result (→)").clicked() {
             intent = Some(HistoryIntent::Next);
         }
-        let clear = named(ui.button("Clear"), "Clear results");
-        button_focus |= clear.has_focus();
-        if clear.on_hover_text("Remove every result of this node (undoable)").clicked() {
-            intent = Some(HistoryIntent::Clear);
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let clear = controls::chip(ui, t, Chip::Words("Clear"), "Clear results", false, false);
+            button_focus |= clear.has_focus();
+            if clear.on_hover_text("Remove every result of this node (undoable)").clicked() {
+                intent = Some(HistoryIntent::Clear);
+            }
+        });
     });
     focused |= button_focus;
     let mut chip_focus = false;
     ui.horizontal(|ui| {
-        let shown = window(count, active, chips_that_fit(ui, count));
+        let shown = window(count, active, chips_that_fit(ui, count, t));
         for (index, generation) in node.history.iter().enumerate().skip(shown.start).take(shown.len()) {
             let is_active = active == Some(index);
             // Keyed by the result, so focus stays with it when the window moves.
-            let chip = ui.push_id(generation.id, |ui| ui.add(egui::Button::selectable(is_active, format!("{}", index + 1)).sense(Sense::click()))).inner;
-            let state = if is_active { ", active" } else { "" };
-            chip.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_active, format!("Result {} of {count}{state}", index + 1)));
+            let chip = ui.push_id(generation.id, |ui| {
+                let state = if is_active { ", active" } else { "" };
+                let name = format!("Result {} of {count}{state}", index + 1);
+                let chip = controls::chip(ui, t, Chip::Words(&format!("{}", index + 1)), &name, is_active, false);
+                chip.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_active, &name));
+                chip
+            });
+            let chip = chip.inner;
             if is_active && follow && !button_focus && !chip.has_focus() {
                 chip.request_focus();
             }
@@ -275,80 +279,8 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
             // Built only while hovered: a preview walks the result's text.
             let chip = if chip.hovered() { chip.on_hover_text(preview(generation, t)) } else { chip };
             crate::stock::context_menu(&chip, |ui| {
-                if ui.add_enabled(!is_active, egui::Button::new("Use this result")).clicked() {
-                    intent = Some(HistoryIntent::Select(generation.id));
-                    ui.close();
-                }
-                let targets = extract_targets(node, generation);
-                match targets.as_slice() {
-                    [(_, port, item)] => {
-                        if ui.button("Extract to canvas").clicked() {
-                            intent = Some(HistoryIntent::Extract { generation: generation.id, port: port.clone(), item: *item });
-                            ui.close();
-                        }
-                    }
-                    [] => {
-                        ui.add_enabled(false, egui::Button::new("Extract to canvas"));
-                    }
-                    _ => {
-                        ui.menu("Extract to canvas", |ui| {
-                            for (label, port, item) in &targets {
-                                if ui.button(label).clicked() {
-                                    intent = Some(HistoryIntent::Extract { generation: generation.id, port: port.clone(), item: *item });
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                }
-                let result = export_targets(node, generation);
-                let targets = result.as_deref().unwrap_or_default();
-                match targets {
-                    [(_, port, item, name)] => {
-                        if ui.button("Export…").clicked() {
-                            intent = Some(HistoryIntent::Export { generation: generation.id, port: port.clone(), item: *item, name: name.clone() });
-                            ui.close();
-                        }
-                    }
-                    [] => {
-                        ui.add_enabled(false, egui::Button::new("Export…"))
-                            .on_disabled_hover_text(result.as_ref().err().map_or("Only media results export to a file.", |e| e.message.as_str()));
-                    }
-                    _ => {
-                        ui.menu("Export", |ui| {
-                            for (label, port, item, name) in targets {
-                                if ui.button(label).clicked() {
-                                    intent = Some(HistoryIntent::Export { generation: generation.id, port: port.clone(), item: *item, name: name.clone() });
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                }
-                let targets = copy_targets(node, generation);
-                match targets.as_slice() {
-                    [(_, port, item)] => {
-                        if ui.button("Copy").clicked() {
-                            intent = Some(HistoryIntent::Copy { generation: generation.id, port: port.clone(), item: *item });
-                            ui.close();
-                        }
-                    }
-                    [] => {
-                        ui.add_enabled(false, egui::Button::new("Copy")).on_disabled_hover_text("Only text and image results copy.");
-                    }
-                    _ => {
-                        ui.menu("Copy", |ui| {
-                            for (label, port, item) in &targets {
-                                if ui.button(label).clicked() {
-                                    intent = Some(HistoryIntent::Copy { generation: generation.id, port: port.clone(), item: *item });
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                }
-                if ui.button("Delete result").clicked() {
-                    intent = Some(HistoryIntent::Delete(generation.id));
+                if let Some(chosen) = result_menu(ui, node, generation, is_active, t) {
+                    intent = Some(chosen);
                     ui.close();
                 }
             });
@@ -367,6 +299,63 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
     }
     ui.data_mut(|d| d.insert_temp(follow_key, stepped && chip_focus));
     intent
+}
+
+/// What a right click on a result offers.
+fn result_menu(ui: &mut egui::Ui, node: &Node, result: &Generation, is_active: bool, t: &Tokens) -> Option<HistoryIntent> {
+    let width = t.file_menu_width.min((ui.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height));
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+    let generation = result.id;
+    let mut intent = None;
+    if ui.menu_row(Icon::Check, "Use this result", is_active.then_some("Its card uses it already")).clicked() {
+        intent = Some(HistoryIntent::Select(generation));
+    }
+    let targets = extract_targets(node, result);
+    if let Some((_, port, item)) = one_of(ui, Icon::Plus, ["Extract to canvas"; 2], "It has no output to put there", &targets, |(label, ..)| label) {
+        intent = Some(HistoryIntent::Extract { generation, port: port.clone(), item: *item });
+    }
+    let targets = export_targets(node, result);
+    let why_not = targets.as_ref().err().map_or("Only media results export to a file.", |error| error.message.as_str());
+    let targets = targets.as_deref().unwrap_or_default();
+    if let Some((_, port, item, name)) = one_of(ui, Icon::Download, ["Export…", "Export"], why_not, targets, |(label, ..)| label) {
+        intent = Some(HistoryIntent::Export { generation, port: port.clone(), item: *item, name: name.clone() });
+    }
+    let targets = copy_targets(node, result);
+    if let Some((_, port, item)) = one_of(ui, Icon::Copy, ["Copy"; 2], "Only text and image results copy.", &targets, |(label, ..)| label) {
+        intent = Some(HistoryIntent::Copy { generation, port: port.clone(), item: *item });
+    }
+    ui.separator();
+    if ui.menu_row(Icon::Trash, "Delete result", None).clicked() {
+        intent = Some(HistoryIntent::Delete(generation));
+    }
+    intent
+}
+
+/// A row that does its thing with a result's only target, or opens a menu of them when there are
+/// several. `names` are what it is called with one and with several, `why_not` why there is none.
+fn one_of<'a, T>(ui: &mut egui::Ui, icon: Icon, names: [&str; 2], why_not: &str, targets: &'a [T], label: impl Fn(&T) -> &String) -> Option<&'a T> {
+    let [one, several] = names;
+    match targets {
+        [] => {
+            ui.menu_row(icon, one, Some(why_not));
+            None
+        }
+        [target] => ui.menu_row(icon, one, None).clicked().then_some(target),
+        _ => {
+            let width = ui.available_width();
+            ui.submenu(icon, several, width, |ui| {
+                let mut chosen = None;
+                for target in targets {
+                    if ui.menu_row(icon, label(target), None).clicked() {
+                        chosen = Some(target);
+                    }
+                }
+                chosen
+            })
+            .flatten()
+        }
+    }
 }
 
 #[cfg(test)]
