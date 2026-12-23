@@ -75,7 +75,7 @@ impl NodeCraftApp {
     pub(super) fn discussion_rect(&self) -> Rect {
         let t = self.theme.tokens();
         let available_width = (self.viewport.width() - 2.0 * t.navigation_margin).max(1.0);
-        let width = t.comments_width.min(if self.tag_filter.open { ((available_width - t.navigation_gap) / 2.0).max(1.0) } else { available_width });
+        let width = t.side_panel_width.min(if self.tag_filter.open { ((available_width - t.navigation_gap) / 2.0).max(1.0) } else { available_width });
         let top = self.search_rect().bottom().max(self.topbar_rect().bottom()) + t.navigation_gap;
         let map_top = self.navigation.usable(self.viewport, t).bottom();
         // Prefer the space above navigation. A short viewport must still leave a usable
@@ -1878,7 +1878,7 @@ mod more_tests {
         h.run();
         let actual = h.ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap();
         let t = h.state().theme.tokens();
-        assert!(actual.width() <= t.comments_width + 2.0 * t.stroke_hairline, "real panel expanded to {actual:?}");
+        assert!(actual.width() <= t.side_panel_width + 2.0 * t.stroke_hairline, "real panel expanded to {actual:?}");
         assert!(h.state().viewport.contains_rect(actual));
         for label in ["Read reply 1", "Edit reply 1", "Delete reply 1"] {
             // The thread is longer than the panel, which scrolls.

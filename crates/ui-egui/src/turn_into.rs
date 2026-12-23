@@ -175,7 +175,7 @@ impl TurnInto {
                             ..Default::default()
                         };
                         // The bar has the margin beside the rows for itself.
-                        let response = egui::Frame::NONE.inner_margin(egui::vec2(t.space_xs, 0.0)).show(ui, |ui| choice.show(ui, t)).inner;
+                        let response = egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, 0.0)).show(ui, |ui| choice.show(ui, t)).inner;
                         if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                             self.highlighted = row;
                         }

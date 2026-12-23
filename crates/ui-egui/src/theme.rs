@@ -132,7 +132,6 @@ pub struct Tokens {
     pub file_menu_width: f32,
     /// The narrowest menu of a few short choices, such as Appearance.
     pub choice_menu_width: f32,
-    pub comments_width: f32,
     pub comments_height: f32,
     /// The shader editor window (#90): its width, its source area's height, a parameter name field's width.
     pub shader_editor_width: f32,
@@ -482,7 +481,6 @@ pub const DARK: Tokens = Tokens {
     search_button_width: 130.0,
     file_menu_width: 260.0,
     choice_menu_width: 180.0,
-    comments_width: 340.0,
     comments_height: 500.0,
     shader_editor_width: 560.0,
     shader_editor_height: 240.0,

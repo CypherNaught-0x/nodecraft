@@ -595,7 +595,7 @@ impl Palette {
                             Item::Row { entry: at, hint } => {
                                 let Some(entry) = entries.get(at) else { continue };
                                 let selected = position == self.highlighted;
-                                let rect = rect.shrink2(Vec2::new(t.space_xs, 0.0));
+                                let rect = rect.shrink2(Vec2::new(t.space_s, 0.0));
                                 let mut place = ui.new_child(egui::UiBuilder::new().id_salt(("palette_row", position)).max_rect(rect));
                                 let response = entry_row(&mut place, entry, selected, hint, t);
                                 // Follow the pointer only when it moves, so resting it doesn't fight ↑/↓.

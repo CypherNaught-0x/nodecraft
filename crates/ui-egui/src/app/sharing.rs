@@ -839,21 +839,24 @@ impl NodeCraftApp {
         };
         let mut open = true;
         let mut command: Option<(&'static str, serde_json::Value)> = None;
-        crate::floating::panel(ctx, "Share live", egui::Id::new("nodecraft.share"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
-            ui.set_max_width(t.minimap_height * 2.5);
-            if self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_some_and(|live| !live.status.people.is_empty()) {
-                ui.horizontal(|ui| self.people_avatars(ui, t));
-            }
-            let Some(sharing) = &mut self.sharing else { return };
-            let room = sharing.resumable();
-            match &sharing.live {
-                #[cfg(not(target_arch = "wasm32"))]
-                None if sharing.disk.opening() => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
-                None => idle(ui, t, room.as_ref(), &mut sharing.panel, &mut command),
-                Some(live) => shared(ui, t, live, live.status.role, &mut sharing.panel, &mut command),
-            }
-            account_bound(ui, t, handles);
-        });
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        crate::floating::panel(ctx, "Share live", egui::Id::new("nodecraft.share"), crate::floating::Home::RightTop, t)
+            .open(&mut open)
+            .default_width(width)
+            .show(ctx, |ui| {
+                if self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_some_and(|live| !live.status.people.is_empty()) {
+                    ui.horizontal(|ui| self.people_avatars(ui, t));
+                }
+                let Some(sharing) = &mut self.sharing else { return };
+                let room = sharing.resumable();
+                match &sharing.live {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    None if sharing.disk.opening() => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
+                    None => idle(ui, t, room.as_ref(), &mut sharing.panel, &mut command),
+                    Some(live) => shared(ui, t, live, live.status.role, &mut sharing.panel, &mut command),
+                }
+                account_bound(ui, t, handles);
+            });
         if let Some(sharing) = &mut self.sharing {
             sharing.panel.open &= open;
         }
