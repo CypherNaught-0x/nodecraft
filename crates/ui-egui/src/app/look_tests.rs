@@ -408,3 +408,6 @@ fn pictures_of_the_selection() {
     };
     for_both("generation-toolbar", size, one, (Role::Button, "Improve prompt"), |h| h.run_steps(8));
 }
+
+#[path = "setup_look_tests.rs"]
+mod setup;

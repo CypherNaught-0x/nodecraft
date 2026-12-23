@@ -1,7 +1,6 @@
 # egui's own buttons and selectable labels still in each file. Only ever lower a number.
 13 apps/nodecraft/src/agent_panel.rs
 12 crates/ui-egui/src/app/app_mode.rs
-4 crates/ui-egui/src/app/automation.rs
 1 crates/ui-egui/src/app/batch_review.rs
 1 crates/ui-egui/src/app/browser_providers.rs
 7 crates/ui-egui/src/app/comfy_mapping.rs
