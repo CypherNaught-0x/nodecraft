@@ -25,7 +25,8 @@
   counted).
 - **Project names.** The log is shared by every project and knew them only by id. It now keeps the
   file name (without its folder or extension) of each charged project, so spending can be shown by
-  name while another project is open. A project that was never saved has none.
+  name while another project is open. A project that was never saved has none. A name is only shown,
+  so one a log shouldn't hold is cleaned or dropped when it is read; the log is never refused for it.
 - **Quotes that keep being wrong.** A summary names a model when at least three of its latest ten
   reported jobs, and at least half of them, cost more than 10 % more or less than quoted. For a
   model whose quote is only a maximum, costing less is expected and isn't named.

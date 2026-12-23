@@ -674,3 +674,25 @@ fn a_restored_plugin_job_is_followed_only_under_the_grant_it_was_sent_under() {
         assert_eq!(mock.requests().len(), 1, "never sent again");
     }
 }
+
+/// The project's file name goes into the journal beside the charges. One that starts with a
+/// character nobody sees, then a space, must not cost the charges at the next launch.
+#[test]
+fn a_project_file_with_an_odd_name_keeps_the_journal_readable() {
+    let mock = MockProvider::new("mock", [("mock-text".to_owned(), MockModel::new(MockOutput::Text))]);
+    let journal = MemoryJournal::default();
+    let (mut first, opened) = launch(&mock, &journal, None, 0);
+    opened.unwrap();
+    first.session.attach_storage(Box::<nodecraft_format::MemoryStorage>::default()).unwrap();
+    first.session.dispatch("file.save_as", &json!({"location": "/projects/\u{200e} Harbour.ncraft"})).unwrap();
+    start(&mut first);
+    pump_until(&mut first, "the run never ended", |f| !f.host.is_busy() && !history(&f.session).is_empty());
+    let project = first.session.document().clone();
+    drop(first);
+
+    let (second, opened) = launch(&mock, &journal, Some(project), 0);
+    opened.expect("the journal is read again");
+    let log = second.budget.log.lock().unwrap();
+    assert_eq!(log.project_name(PROJECT), Some("Harbour"));
+    assert_eq!(log.spent_in("resume", Some(PROJECT)).this_project.get(&Currency::USD).unwrap().micros, 10_000);
+}

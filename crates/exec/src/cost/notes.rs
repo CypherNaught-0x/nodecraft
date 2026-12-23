@@ -103,21 +103,21 @@ impl Notes {
                 return Err(bad("a job without a price appears twice"));
             }
         }
-        if file.project_names.len() > MAX_PROJECTS {
-            return Err(bad("too many project names"));
-        }
-        if file.project_names.values().any(|name| name.is_empty() || clean(name) != *name) {
-            return Err(bad("invalid project name"));
-        }
-        Ok(Self { unpriced: std::mem::take(&mut file.unpriced).into(), dropped: file.unpriced_dropped, names: std::mem::take(&mut file.project_names) })
+        // A name is only shown. One that isn't as it would be kept is cleaned or dropped: refusing
+        // the log over it would lose the charges every budget counts.
+        let names = std::mem::take(&mut file.project_names);
+        let names = names.into_iter().map(|(id, name)| (id, clean(&name))).filter(|(_, name)| !name.is_empty()).take(MAX_PROJECTS).collect();
+        Ok(Self { unpriced: std::mem::take(&mut file.unpriced).into(), dropped: file.unpriced_dropped, names })
     }
 }
 
 /// A project's name as it is kept: on one line, without characters that can't be seen, and at most
-/// [`MAX_PROJECT_NAME`] bytes.
-fn clean(name: &str) -> String {
+/// [`MAX_PROJECT_NAME`] bytes. Cleaning a clean name changes nothing.
+pub(super) fn clean(name: &str) -> String {
     let mut out = String::new();
-    for c in name.trim().chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !billing::is_format(*c)) {
+    let seen = name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !billing::is_format(*c));
+    // Only then the start is trimmed: a space may follow a character that can't be seen.
+    for c in seen.skip_while(|c| *c == ' ') {
         if out.len().saturating_add(c.len_utf8()) > MAX_PROJECT_NAME {
             break;
         }

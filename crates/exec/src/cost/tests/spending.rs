@@ -164,8 +164,46 @@ fn a_damaged_or_hostile_file_is_refused() {
         file["unpriced"].as_array_mut().unwrap().push(job);
     });
     refused("too many jobs", &|file| file["unpriced"] = vec![file["unpriced"][0].clone(); MAX_UNPRICED + 1].into());
-    for name in ["", " x", "a\nb", "a\u{202e}b", "x".repeat(MAX_PROJECT_NAME + 1).as_str()] {
-        refused(name, &|file| file["project_names"] = serde_json::json!({(A.to_string()): name}));
+}
+
+/// The log holds what every budget counts, so no file name may make it unreadable.
+#[test]
+fn a_projects_name_never_makes_the_log_unreadable() {
+    let mut log = UsageLog::default();
+    log.record(UsageEntry { project: Some(A), ..charge("a", 1, Charge::Actual) }).unwrap();
+    for name in ["\u{200e} Harbour", "\u{feff} Harbour", "\u{200f}\u{200f} Harbour", "\u{1} \u{7}\tHarbour", " \u{feff} Harbour \u{200b} \u{1}"] {
+        log.name_project(A, "before");
+        log.name_project(A, name);
+        assert_eq!(log.project_name(A), Some("Harbour"), "{name:?}");
+        let read: UsageLog = serde_json::from_value(saved(&log)).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+        assert_eq!(read, log, "{name:?}");
+    }
+    // A file with names NodeCraft wouldn't write keeps its charges; such a name is cleaned or left out.
+    let long = "x".repeat(MAX_PROJECT_NAME + 1);
+    for (name, kept) in [("", None), ("\u{200b} ", None), (" x", Some("x")), ("a\nb", Some("a b")), ("a\u{202e}b", Some("ab")), (&long, long.get(1..))] {
+        let mut file = saved(&log);
+        file["project_names"] = serde_json::json!({(A.to_string()): name});
+        let read: UsageLog = serde_json::from_value(file).unwrap();
+        assert_eq!(read.project_name(A), kept, "{name:?}");
+        assert!(read.entries().eq(log.entries()));
+        assert_eq!(read.spent_in("now", Some(A)), log.spent_in("now", Some(A)));
+    }
+    let mut file = saved(&log);
+    let many = (0..=MAX_PROJECTS as u128).map(|n| (ProjectId::from_bytes(n.to_be_bytes()).to_string(), "x".into())).collect();
+    file["project_names"] = serde_json::Value::Object(many);
+    assert!(serde_json::from_value::<UsageLog>(file).unwrap().entries().eq(log.entries()));
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_cleaned_name_stays_as_it_is(name in proptest::collection::vec(proptest::prop_oneof![
+        proptest::char::any(),
+        proptest::sample::select(vec![' ', '\t', '\n', '\u{1}', '\u{85}', '\u{a0}', '\u{200b}', '\u{200e}', '\u{2028}', '\u{3000}', '\u{feff}', 'x', 'é']),
+    ], 0..160)) {
+        let name: String = name.into_iter().collect();
+        let once = super::super::notes::clean(&name);
+        proptest::prop_assert!(once.len() <= MAX_PROJECT_NAME && once.trim() == once);
+        proptest::prop_assert_eq!(super::super::notes::clean(&once), once);
     }
 }
 
