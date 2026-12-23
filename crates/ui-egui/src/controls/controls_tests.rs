@@ -742,3 +742,88 @@ fn a_surface_with_two_main_actions_fails_its_tests() {
     });
     h.run();
 }
+
+/// A field in a row with small buttons is still as tall as a field.
+#[test]
+fn a_field_is_as_tall_inside_a_row_with_small_buttons() {
+    let h = small(String::new(), |ui, t, text: &mut String| {
+        crate::controls::entry(ui, t, Tile::Letter("s"), 0.0, |ui| {
+            ui.spacing_mut().interact_size.y = t.card_row_height;
+            Field { label: "Address", ..Default::default() }.text(ui, t, text);
+        });
+    });
+    assert_eq!(h.get_by_role_and_label(Kind::TextInput, "Address").rect().height(), 32.0);
+}
+
+/// Where the place already says a part of it, a row draws fewer words, whole sentences as long as they
+/// fit; a screen reader and the hover have all of them.
+#[test]
+fn a_row_draws_short_words_and_says_the_long_ones() {
+    let long = "FLUX.2 pro makes pictures from a prompt. Priced by output megapixels; requires an account of your own.";
+    let brief = "Makes pictures from a prompt. Priced by output megapixels; requires an account of your own.";
+    let mut h = small((), move |ui, t, ()| {
+        let short = Some(["FLUX.2 pro", brief]);
+        ObjectRow { name: "FLUX.2 pro (BFL)", hint: long, short, right: ["0.05 USD", ""], low: true, ..Default::default() }.show(ui, t);
+    });
+    let painted = |h: &Harness<'_, ()>, wanted: &str| {
+        let is = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == wanted);
+        h.output().shapes.iter().any(|clipped| is(&clipped.shape))
+    };
+    assert!(painted(&h, "FLUX.2 pro") && painted(&h, "Makes pictures from a prompt"));
+    let row = h.get_by_label("FLUX.2 pro (BFL)");
+    assert_eq!(row.accesskit_node().value(), Some(format!("{long}, 0.05 USD")));
+    row.hover();
+    h.run_steps(60);
+    h.get_by_label(long);
+}
+
+/// Of a long list only what is in sight is drawn, and all of it has its room.
+#[test]
+fn a_long_list_draws_only_what_is_in_sight() {
+    let mut h = small(0usize, |ui, t, drawn: &mut usize| {
+        *drawn = 0;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            rows_in_view(
+                ui,
+                30.0,
+                1000,
+                |at| at,
+                |ui, at| {
+                    *drawn += 1;
+                    button(format!("Row {at}")).size(Size::Card).show(ui, t);
+                },
+            );
+            ui.label("The end");
+        });
+    });
+    assert!((10..30).contains(h.state()), "{}", h.state());
+    let (first, second) = (h.get_by_label("Row 0").rect(), h.get_by_label("Row 1").rect());
+    assert!(first.bottom() <= second.top());
+    h.get_by_label("The end").scroll_to_me();
+    h.run();
+    h.get_by_label("Row 999");
+    assert!(h.query_by_label("Row 0").is_none() && (10..30).contains(h.state()), "{}", h.state());
+}
+
+/// What a row has no room for goes at the end of a phrase, never in the middle of one while there is a
+/// better place.
+#[test]
+fn a_hint_ends_where_a_phrase_does() {
+    let h = panel(ThemeKind::Dark, vec2(240.0, 400.0), (), |ui, t, ()| {
+        for (name, hint) in [
+            ("a", "Compact pictures from a prompt that says all of what is wanted"),
+            ("b", "Edits one image (PNG, JPEG or WebP, up to 10 MiB) as a prompt describes"),
+            ("c", "Quick drafts. Priced by the megapixel of what comes out."),
+            ("d", "Uninterruptedly long-winded description without anywhere to stop"),
+        ] {
+            ObjectRow { name, hint, low: true, ..Default::default() }.show(ui, t);
+        }
+    });
+    let painted = |wanted: &str| {
+        let is = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == wanted);
+        h.output().shapes.iter().any(|clipped| is(&clipped.shape))
+    };
+    for wanted in ["Compact pictures", "Edits one image", "Quick drafts", "Uninterruptedly long-winded description without anywhere to stop"] {
+        assert!(painted(wanted), "{wanted}");
+    }
+}

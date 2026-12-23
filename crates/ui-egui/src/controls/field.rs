@@ -68,6 +68,8 @@ impl Field<'_> {
         let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, t.space_xs);
         let response = ui
             .vertical(|ui| {
+                // Whatever the controls around it are: a field is one height everywhere.
+                ui.spacing_mut().interact_size.y = t.control_height;
                 let label = ui.label(Role::Label.text(self.label, t.text_muted));
                 let response = add(ui).labelled_by(label.id);
                 if let Some(error) = self.error {
@@ -78,7 +80,7 @@ impl Field<'_> {
                     let said = ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = t.space_xs;
                         super::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
-                        ui.add(egui::Label::new(Role::Hint.text(error, t.danger)).wrap()).id
+                        ui.add(egui::Label::new(Role::Hint.text(error, t.text)).wrap()).id
                     });
                     ui.ctx().accesskit_node_builder(response.id, |node| {
                         node.set_invalid(egui::accesskit::Invalid::True);

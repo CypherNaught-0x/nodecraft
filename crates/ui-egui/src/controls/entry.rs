@@ -137,7 +137,8 @@ pub fn standing(ui: &mut Ui, t: &Tokens, icon: Icon, color: egui::Color32, text:
     let shown = ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), layout, |ui| {
         ui.spacing_mut().item_spacing.x = t.space_xs;
         super::mark(ui, t, icon, color, Role::Hint.line_height());
-        let words = if color == t.danger { color } else { t.text_muted };
+        // The colour is the sign's; what went wrong is not to be overlooked.
+        let words = if color == t.danger { t.text } else { t.text_muted };
         ui.add(egui::Label::new(Role::Hint.text(text, words)).wrap())
     });
     shown.inner

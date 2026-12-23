@@ -18,7 +18,7 @@ pub fn loading(ui: &mut Ui, t: &Tokens, what: &str, rows: usize, height: f32) ->
     let side = if height < t.object_row_height { t.control_height } else { t.object_picture };
     let bar = |left: f32, middle: f32, width: f32| {
         let rect = Rect::from_center_size(pos2(left + width / 2.0, middle), vec2(width, t.space_s));
-        ui.painter().rect_filled(rect, t.key_radius, t.control_fill);
+        ui.painter().rect_filled(rect, t.key_radius, t.control_fill_hover);
     };
     for n in 0..rows.max(1) {
         let row = Rect::from_min_size(all.min + vec2(0.0, n as f32 * (height + gap)), vec2(all.width(), height));
@@ -26,7 +26,7 @@ pub fn loading(ui: &mut Ui, t: &Tokens, what: &str, rows: usize, height: f32) ->
             continue;
         }
         let picture = Rect::from_center_size(row.left_center() + vec2(t.space_s + side / 2.0, 0.0), Vec2::splat(side));
-        ui.painter().rect_filled(picture, t.control_radius, t.control_fill);
+        ui.painter().rect_filled(picture, t.control_radius, t.control_fill_hover);
         let (left, room) = (picture.right() + t.space_m, (row.right() - picture.right() - t.space_l * 2.0).max(0.0));
         // Not all alike, as names aren't.
         let share = [0.42, 0.3, 0.5].get(n % 3).copied().unwrap_or(0.4);
@@ -81,7 +81,7 @@ fn blank(ui: &mut Ui, t: &Tokens, sign: (Icon, egui::Color32), name: &str, hint:
         let wide = widths.iter().sum::<f32>() + t.space_s * (widths.len() - 1) as f32;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = t.space_s;
-            ui.add_space(((ui.available_width() - wide) / 2.0 - t.space_s).max(0.0));
+            ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
             for (button, pressed) in shown.into_iter().zip(&mut pressed) {
                 *pressed = button.is_some_and(|button| button.show(ui, t).clicked());
             }

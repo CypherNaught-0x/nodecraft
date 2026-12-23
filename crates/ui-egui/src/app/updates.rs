@@ -444,8 +444,7 @@ impl super::NodeCraftApp {
                         let quiet = |words: &'static str| controls::button(words).look(Look::Quiet).size(Size::Card);
                         match &install {
                             Some(Some(Install::Downloading { version })) => {
-                                ui.spinner();
-                                ui.label(Role::Hint.text(format!("Downloading and verifying NodeCraft {version}…"), t.text_muted));
+                                controls::busy(ui, t, &format!("Downloading and verifying NodeCraft {version}…"));
                             }
                             Some(Some(Install::Ready { version })) if *version == available.version => {
                                 let why_not = busy.then_some("A generation is running; restart when it finishes.");

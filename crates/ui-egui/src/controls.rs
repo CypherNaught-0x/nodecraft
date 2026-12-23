@@ -26,7 +26,7 @@ pub use blank::{cant_load, empty, loading};
 pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, section_head, section_height, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +89,8 @@ pub struct Button<'a> {
     look: Look,
     size: Size,
     icon: Option<Icon>,
+    /// The icon stands after the words.
+    onward: bool,
     detail: Option<&'a str>,
     name: Option<&'a str>,
     why_not: Option<&'a str>,
@@ -98,7 +100,7 @@ pub struct Button<'a> {
 /// A button that says `text`: a verb and its object ("Clear finished"). [`Look::Secondary`] and
 /// [`Size::Panel`] unless told.
 pub fn button<'a>(text: impl Into<String>) -> Button<'a> {
-    Button { text: text.into(), look: Look::Secondary, size: Size::Panel, icon: None, detail: None, name: None, why_not: None, at_least: 0.0 }
+    Button { text: text.into(), look: Look::Secondary, size: Size::Panel, icon: None, onward: false, detail: None, name: None, why_not: None, at_least: 0.0 }
 }
 
 impl<'a> Button<'a> {
@@ -116,6 +118,12 @@ impl<'a> Button<'a> {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// An icon after the words, for a way on ("Next").
+    pub fn icon_after(mut self, icon: Icon) -> Self {
+        self.onward = true;
+        self.icon(icon)
     }
 
     /// Muted text after the words, such as a price. A screen reader hears it as the button's value.
@@ -176,8 +184,9 @@ impl<'a> Button<'a> {
             let mut at = rect.center() - vec2((icon + text.x) / 2.0, 0.0);
             if let Some(shown) = self.icon {
                 let side = Vec2::splat(t.icon_size);
-                shown.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + vec2(side.x / 2.0, 0.0), side), ink, t);
-                at.x += icon;
+                let before = if self.onward { text.x + ICON_GAP } else { 0.0 };
+                shown.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + vec2(before + side.x / 2.0, 0.0), side), ink, t);
+                at.x += if self.onward { 0.0 } else { icon };
             }
             let width = words.size().x;
             ui.painter().galley(at - vec2(0.0, text.y / 2.0), words, ink);
@@ -328,6 +337,16 @@ pub fn chip(ui: &mut Ui, t: &Tokens, face: Chip<'_>, name: &str, on: bool, off: 
 /// name and stays a button that is pressed or not, as a selectable label is. The response has changed
 /// when `value` has.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    parts(ui, t, name, value, items, WidgetType::SelectableLabel)
+}
+
+/// [`segmented`] for the answer to a question: a screen reader hears radio buttons, one of which is
+/// chosen.
+pub fn radios<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    parts(ui, t, name, value, items, WidgetType::RadioButton)
+}
+
+fn parts<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)], kind: WidgetType) -> Response {
     let words: Vec<_> = items.iter().map(|(_, text)| line(ui, text, Role::Label.weight(500.0))).collect();
     let [_, padding, _] = t.button_padding_x;
     let wanted: f32 = words.iter().map(|words| words.size().x + padding * 2.0).sum();
@@ -345,7 +364,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value
         left += width;
         let response = ui.interact(part, all.id.with(n), Sense::click());
         let chosen = *value == *item;
-        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), chosen, *text));
+        response.widget_info(|| WidgetInfo::selected(kind, ui.is_enabled(), chosen, *text));
         let rest = if chosen { t.control_fill_pressed } else { Color32::TRANSPARENT };
         let over = if chosen { t.control_fill_pressed } else { t.control_fill_hover };
         ui.painter().rect_filled(part, t.tile_radius, fill(ui, &response, rest, over, t.control_fill_pressed));
@@ -482,6 +501,16 @@ pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclus
     });
     ui.spacing_mut().item_spacing.x = gap;
     step
+}
+
+/// Something is under way, for as long as nobody knows: a small ring that turns, and what it is.
+pub fn busy(ui: &mut Ui, t: &Tokens, words: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_s;
+        ui.spacing_mut().interact_size.y = t.min_target;
+        ui.add(egui::Spinner::new().size(t.icon_size).color(t.text_muted));
+        ui.add(egui::Label::new(Role::Body.text(words, t.text)).wrap());
+    });
 }
 
 /// How far something is, as a thin line. The words beside it say the same.

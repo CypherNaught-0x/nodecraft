@@ -73,25 +73,22 @@ fn group(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let before = ui.min_rect().bottom();
     add(ui);
     if ui.min_rect().bottom() > before {
-        ui.separator();
+        ui.menu_line();
     }
 }
 
 impl CardMenu<'_> {
     pub(super) fn show(mut self, ui: &mut egui::Ui, t: &Tokens) -> Option<Action> {
         let mut action = None;
-        let width = t.file_menu_width.min((ui.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height));
-        ui.set_min_width(width);
-        ui.set_max_width(width);
         ui.add_enabled_ui(self.allowed.save, |ui| {
             action = crate::result_save::menu(ui, self.targets, self.include_recipe, t).map(|intent| Action::Save(self.node.id, intent));
         });
-        ui.separator();
+        ui.menu_line();
         group(ui, |ui| action = self.own(ui, t).or(action.take()));
         action = self.shared(ui, t).or(action);
-        ui.separator();
+        ui.menu_line();
         action = self.select(ui).or(action);
-        ui.separator();
+        ui.menu_line();
         ui.menu_head("Format selection");
         ui.add_enabled_ui(self.allowed.layout, |ui| {
             for (icon, name, mode) in [(Icon::Table, "Grid", "grid"), (Icon::Technique, "Dependency order", "layered")] {

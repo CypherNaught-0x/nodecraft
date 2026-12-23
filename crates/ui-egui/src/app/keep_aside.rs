@@ -414,10 +414,7 @@ impl NodeCraftApp {
         };
         crate::floating::ask(ctx, egui::Id::new("keep_aside1053"), heading, &t, |ui| {
             ui.label(why);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(said);
-            });
+            controls::busy(ui, &t, &said);
             if let Some(fraction) = fraction {
                 crate::controls::progress(ui, &t, fraction);
             }

@@ -65,6 +65,34 @@ pub fn tile(ui: &mut Ui, t: &Tokens, tile: Tile<'_>, side: f32) -> Response {
     response
 }
 
+/// The rows of a long list, `height` tall each, in a panel that scrolls: only those in sight are drawn.
+/// `key` tells one from another wherever it stands.
+pub fn rows_in_view<K: std::hash::Hash + std::fmt::Debug>(
+    ui: &mut Ui,
+    height: f32,
+    count: usize,
+    key: impl Fn(usize) -> K,
+    mut add: impl FnMut(&mut Ui, usize),
+) {
+    if count == 0 {
+        return;
+    }
+    let gap = ui.spacing().item_spacing.y;
+    let step = (height + gap).max(1.0);
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), step * count as f32 - gap), Sense::hover());
+    let view = ui.clip_rect().intersect(all);
+    if !view.is_positive() {
+        return;
+    }
+    let first = ((view.top() - all.top()) / step).floor().max(0.0) as usize;
+    let end = (((view.bottom() - all.top()) / step).ceil().max(0.0) as usize).min(count);
+    for at in first..end {
+        let rect = Rect::from_min_size(pos2(all.left(), all.top() + at as f32 * step), vec2(all.width(), height));
+        let id = ui.id().with(("row", key(at)));
+        add(&mut ui.new_child(egui::UiBuilder::new().id(id).max_rect(rect)), at);
+    }
+}
+
 /// The ground of a row, full width, and its response. `lit` is the row the keyboard is on.
 fn ground(ui: &mut Ui, height: f32, lit: bool, t: &Tokens) -> (Rect, Response) {
     let width = ui.available_width().max(t.control_height);
@@ -227,6 +255,9 @@ pub struct ObjectRow<'a> {
     pub name: &'a str,
     pub hint: &'a str,
     pub right: [&'a str; 2],
+    /// Shorter words to draw for the name and the hint, where the place around it says the rest. A screen reader
+    /// and the hover have them in full.
+    pub short: Option<[&'a str; 2]>,
     /// It is the one in use, and what to call that ("In use"): an outline, and a check with the word.
     pub chosen: Option<&'a str>,
     /// The keyboard is on it.
@@ -274,7 +305,9 @@ impl ObjectRow<'_> {
                 right -= widest + t.space_m;
             }
             let left = picture.right() + t.space_m;
-            let mut below = std::borrow::Cow::Borrowed(hint);
+            let [name, brief] = self.short.unwrap_or([self.name, hint]);
+            let brief = if off { hint } else { brief };
+            let mut first = "";
             if let Some(word) = self.chosen {
                 let words = line(ui, word, Role::Label.weight(500.0));
                 let wide = t.icon_small_size + t.space_xs + words.size().x;
@@ -286,13 +319,36 @@ impl ObjectRow<'_> {
                     right = at - t.space_m;
                 } else {
                     // No room beside the name: said first in the line under it.
-                    below = if hint.is_empty() { word.into() } else { format!("{word}. {hint}").into() };
+                    first = word;
                 }
             }
-            whole = two_lines(ui, left, right, rect.center().y, [(self.name, strong), (&below, quiet)]);
+            let taken = if first.is_empty() { 0.0 } else { super::width_of(ui, &format!("{first}. "), Role::Hint.weight(400.0)) };
+            let said = phrases(ui, brief, right - left - taken);
+            whole = said == hint && name == self.name;
+            let below = [first, said].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
+            whole &= two_lines(ui, left, right, rect.center().y, [(name, strong), (&below, quiet)]);
         }
         if whole { response } else { in_full(response, self.name, hint, t) }
     }
+}
+
+/// The most of `text` that fits into `room` and still reads as a phrase: whole sentences, or else the
+/// first one up to where it goes on. Text without such a place stays whole, to be cut.
+fn phrases<'a>(ui: &Ui, text: &'a str, room: f32) -> &'a str {
+    const GOES_ON: [&str; 9] = [". ", "; ", ", ", " (", " from ", " with ", " for ", " at ", " in "];
+    /// Shorter than this it would say next to nothing.
+    const LEAST: usize = 12;
+    let fits = |text: &str| super::width_of(ui, text, Role::Hint.weight(400.0)) <= room;
+    let mut out = text;
+    while !fits(out) {
+        let ends = GOES_ON.iter().filter_map(|sign| out.rfind(sign)).max();
+        let Some(shorter) = ends.and_then(|end| out.get(..end)).filter(|shorter| shorter.len() >= LEAST) else {
+            return text.split_once(". ").map_or(text, |(first, _)| first);
+        };
+        out = shorter;
+    }
+    // Not from the middle of something in brackets.
+    if out.matches('(').count() > out.matches(')').count() { out.rsplit_once(" (").map_or(out, |(before, _)| before) } else { out }
 }
 
 /// A name with a quieter line under it, centred on `middle` and cut at `right`. Without a second line

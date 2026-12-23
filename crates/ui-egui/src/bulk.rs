@@ -306,11 +306,11 @@ impl Panel {
         // Above the settings, which take all the room that is left.
         let said = self.problem().map(str::to_owned);
         // Pinned under the row; floating panels that open over it keep its header in view (#957).
-        let down = match place.rows_down {
-            Some(rows) => t.control_row_height * rows + t.navigation_margin,
-            None => crate::floating::bounds(ui.ctx(), t).area.top() - ui.ctx().content_rect().top(),
+        let corner = match place.rows_down {
+            Some(rows) => ui.ctx().content_rect().right_top() + egui::vec2(-t.navigation_margin, t.control_row_height * rows + t.navigation_margin),
+            None => crate::floating::bounds(ui.ctx(), t).home,
         };
-        let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), down, t)
+        let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), corner, t)
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().interact_size.y = Role::Hint.line_height();
@@ -336,8 +336,7 @@ impl Panel {
                     if snapshot.fields.is_empty() {
                         controls::empty(ui, t, Icon::Sliders, "No parameters are shared by this selection.", "Select cards of one kind to set them together.", None);
                     }
-                    egui::ScrollArea::vertical().max_height(ui.available_height().max(t.control_row_height))
-                        .show(ui, |ui| {
+                    crate::floating::to_the_end(ui, t, |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
                                 let mut first = true;
                                 for spec in &snapshot.descriptor.params.params {
