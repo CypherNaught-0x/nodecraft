@@ -521,6 +521,28 @@ fn two_results_name_what_they_were_made_with_differently() {
 }
 
 #[test]
+fn past_results_are_found_by_their_prompt() {
+    let long = format!("{} a lighthouse in fog at dawn", "wide view of the coast, ".repeat(20));
+    let results = vec![result(OLD, vec![made(&long, false)]), result(LATE, vec![])];
+    let mut s = session("fixture.painter", &[], results, &catalog(50));
+    let mut find = |query: &str| s.dispatch("library.history", &json!({"canvas": C, "query": query})).unwrap();
+    let found = find("Lighthouse in FOG");
+    assert_eq!(found["total"], 1);
+    let entry = &found["generations"][0];
+    let quote = entry["prompt"].as_str().unwrap();
+    assert!(quote.starts_with('\u{2026}') && quote.contains("a lighthouse in fog"), "the quote shows the match: {quote}");
+    assert_eq!((&entry["recorded"], &entry["model"]), (&json!(true), &json!("mock-image")));
+    assert_eq!(find("submarine")["total"], 0);
+    // By the card's name both are listed, and the one without settings claims no model.
+    let both = find("fox");
+    assert_eq!(
+        (&both["total"], &both["generations"][0]["recorded"], &both["generations"][0]["model"], &both["generations"][0]["prompt"]),
+        (&json!(2), &json!(false), &Json::Null, &Json::Null)
+    );
+    assert!(both["generations"][1]["prompt"].as_str().unwrap().starts_with("wide view"));
+}
+
+#[test]
 fn a_very_long_prompt_still_makes_an_answer_a_command_can_give() {
     let long = "\"\n".repeat(200_000);
     let mut s = session("fixture.painter", &[], vec![result(OLD, vec![made(&long, false)])], &catalog(50));

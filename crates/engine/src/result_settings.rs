@@ -88,6 +88,45 @@ pub fn call_of(node: &Node, generation: GenerationId, port: &str, item: Option<u
     }
 }
 
+/// Whether text recorded with a result holds `query`, in small letters: the prompt, a text input or
+/// what was typed into a ComfyUI workflow card. The first that does is returned as it may be shown.
+pub(crate) fn text_with(generation: &Generation, query: &str) -> Option<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for job in &generation.settings {
+        for input in &job.inputs {
+            let Value::Text(text) = &input.value else { continue };
+            // A batch often sends the same prompt with every item.
+            if seen.contains(&text.as_str()) {
+                continue;
+            }
+            seen.push(text);
+            let found = match input.role.as_str() {
+                nodecraft_nodes::comfy_workflow::WORKFLOW_ROLE | nodecraft_nodes::comfy_workflow::OUTPUTS_ROLE => None,
+                nodecraft_nodes::comfy_workflow::VALUES_ROLE => values::texts(text).into_iter().find_map(|text| holding(&text, query)),
+                _ => holding(text, query),
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}
+
+/// `text` as it may be shown, if it then holds `query`: what is taken out can't be searched for.
+fn holding(text: &str, query: &str) -> Option<String> {
+    if !text.to_lowercase().contains(query) {
+        return None;
+    }
+    Some(crate::recipe::scrubbed(text).0).filter(|text| text.to_lowercase().contains(query))
+}
+
+/// The prompt recorded with a result, as it may be shown.
+pub(crate) fn prompt_of(generation: &Generation) -> Option<String> {
+    let job = generation.settings.first()?;
+    prompt(job).map(|text| crate::recipe::scrubbed(text).0)
+}
+
 fn prompt(job: &JobSettings) -> Option<&str> {
     job.inputs.iter().find(|input| input.role == nodecraft_nodes::generation::PROMPT).and_then(|input| match &input.value {
         Value::Text(text) => Some(text.as_str()),

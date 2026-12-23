@@ -109,6 +109,23 @@ fn quote(text: &str) -> String {
     quoted
 }
 
+/// A short quote of `text` from a little before `found`, a search in small letters, stands in it.
+fn quote_at(text: &str, found: &str) -> String {
+    const BEFORE: usize = 24;
+    // Small letters can be longer than large ones, so the place is counted in characters, and is
+    // only near where a letter changed its length.
+    let small = text.to_lowercase();
+    let at = small.find(found).and_then(|at| small.get(..at)).map_or(0, |before| before.chars().count());
+    let from = at.saturating_sub(BEFORE);
+    if from == 0 {
+        return quote(text);
+    }
+    // From the start of a word, where one starts soon.
+    let rest: String = text.chars().skip(from).collect();
+    let word = rest.char_indices().take(BEFORE).find(|(_, c)| c.is_whitespace()).map_or(0, |(at, c)| at.saturating_add(c.len_utf8()));
+    format!("…{}", quote(rest.get(word..).unwrap_or(&rest)))
+}
+
 /// Where an asset was found: a card's parameter, or one value of one of its results.
 #[derive(Clone, Copy)]
 struct Found<'a> {
@@ -405,14 +422,16 @@ fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             let count = node.history.len();
             for (index, generation) in node.history.iter().enumerate().rev() {
                 let settings = generation.settings.first();
-                let model = settings.map(|s| s.model.as_str()).or(match node.params.get(MODEL) {
-                    Some(Value::Text(id)) if !id.is_empty() => Some(id.as_str()),
-                    _ => None,
-                });
-                if !matches(query.as_deref(), &[label(node), canvas.title(), model.unwrap_or_default()]) {
-                    continue;
+                // The card's model now says nothing about a result that recorded none.
+                let model = settings.map(|s| s.model.as_str());
+                let entry = settings.and_then(|s| s.catalog.as_ref()).map(|entry| entry.model.as_str());
+                let mut prompt = None;
+                if !matches(query.as_deref(), &[label(node), canvas.title(), model.unwrap_or_default(), entry.unwrap_or_default()]) {
+                    let Some(query) = query.as_deref() else { continue };
+                    let Some(found) = crate::result_settings::text_with(generation, query) else { continue };
+                    prompt = Some(quote_at(&found, query));
                 }
-                listed.push((*canvas, node, index, count, generation, model, settings.map(|s| s.provider.as_str())));
+                listed.push((*canvas, node, index, count, generation, model, settings.map(|s| s.provider.as_str()), prompt));
             }
         }
     }
@@ -420,8 +439,9 @@ fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         .iter()
         .skip(offset)
         .take(limit)
-        .map(|(canvas, node, index, count, generation, model, provider)| {
+        .map(|(canvas, node, index, count, generation, model, provider, prompt)| {
             let (media, text, place) = preview(node, generation);
+            let prompt = prompt.clone().or_else(|| crate::result_settings::prompt_of(generation).map(|prompt| quote(&prompt)));
             json!({
                 "canvas": canvas.id(),
                 "canvas_title": canvas.title(),
@@ -435,6 +455,8 @@ fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
                 "partial": generation.incomplete.is_some(),
                 "model": model,
                 "provider": provider,
+                "recorded": !generation.settings.is_empty(),
+                "prompt": prompt,
                 "outputs": generation.outputs.len(),
                 "media": media,
                 "text": text,
@@ -582,7 +604,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: history_schema,
-            params_doc: "{canvas?, node?: NodeId (needs canvas), query?, offset?: 0, limit?: 1-200 (50)} -> {generations: [{canvas, canvas_title, node, label, kind, generation, index, count, active, partial, model, provider, outputs, media, text, place}], total, offset, limit}; the open project's past results, card by card and newest first within a card, on every canvas, one canvas or one card. `index` counts from 1 (oldest) to `count`; `media` is the first media value and `text` quotes the first text; `place` is the {port, item} history.extract takes to place that value (null for a result made for other outputs). `query` matches card titles, canvas titles and models. Read-only. Restore one with history.select; place it as a source card with history.extract.",
+            params_doc: "{canvas?, node?: NodeId (needs canvas), query?, offset?: 0, limit?: 1-200 (50)} -> {generations: [{canvas, canvas_title, node, label, kind, generation, index, count, active, partial, model, provider, recorded, prompt, outputs, media, text, place}], total, offset, limit}; the open project's past results, card by card and newest first within a card, on every canvas, one canvas or one card. `index` counts from 1 (oldest) to `count`; `media` is the first media value and `text` quotes the first text; `place` is the {port, item} history.extract takes to place that value (null for a result made for other outputs). `query` matches card titles, canvas titles, models and the prompts and other texts recorded with the results; `prompt` quotes the prompt, around the match when that is what matched, without what looks like a key, address or file path. `recorded` is false, and `model` null, for a result whose settings weren't recorded. Read-only. See all of a result's settings with history.settings; restore one with history.select; place it as a source card with history.extract.",
             enabled: enabled_history,
             run: history,
         },
