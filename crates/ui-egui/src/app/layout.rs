@@ -70,6 +70,17 @@ impl egui::plugin::Plugin for PassiveToolbarInput {
 fn passive_toolbar(ctx: &egui::Context) {
     ctx.add_plugin(PassiveToolbarInput::default());
 }
+fn format_button(room: super::shell::Room) -> crate::controls::Button<'static> {
+    let button = crate::controls::button("Format selection").icon(Icon::Table).look(crate::controls::Look::Quiet);
+    button.size(super::shell::project_bar::bar_size(room))
+}
+
+/// How wide the bar that formats several selected cards is.
+pub(super) fn format_width(ui: &egui::Ui, room: super::shell::Room, t: &Tokens) -> f32 {
+    let around = room.bar_height(t) - super::shell::project_bar::bar_control(room, t);
+    (format_button(room).width(ui, t) + around).ceil()
+}
+
 impl NodeCraftApp {
     /// Measure a fully resolved import payload; no config defaults are copied into the UI.
     pub(super) fn creation_position(node: &Node, kinds: &nodecraft_nodes::Registry, t: &Tokens) -> nodecraft_graph::Position {
@@ -196,34 +207,21 @@ impl NodeCraftApp {
         // separately there, then checked again at scoped dispatch.
         !self.layout_busy(ctx) && host.selection.len() >= 2 && host.extents.len() == host.selection.len()
     }
-    pub(super) fn layout_toolbar_width(&self) -> f32 {
-        let t = self.theme.tokens();
-        t.layout_button_width.min((self.viewport.width() - t.navigation_margin * 2.0).max(1.0) * 0.4)
-    }
     pub(super) fn layout_overlay(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
         passive_toolbar(&ctx);
-        if self.selection.len() < 2 {
-            return false;
-        }
+        let frame = self.shell_frame();
+        let Some(rect) = frame.format else { return false };
         let popup = egui::Id::new("format_selection_popup");
         let owned_before = egui::Popup::is_id_open(&ctx, popup);
         let host = self.layout_context(&ctx, Some(popup), None);
         let can_open = !host.blocked && host.selection.len() >= 2 && host.extents.len() == host.selection.len();
         let mut mode = None;
         let t = self.theme.tokens();
-        let area = egui::Area::new(egui::Id::new("selection_format_toolbar"))
-            .order(egui::Order::Foreground)
-            .movable(false)
-            .fixed_pos(Pos2::new(self.viewport.left() + t.navigation_margin, self.topbar_rect().top()))
-            .show(&ctx, |ui| {
-                let (width, tall) = (self.layout_toolbar_width(), t.navigation_toolbar_height);
-                let button = crate::theme::bar_frame(t).inner_margin(Vec2::new(0.0, t.navigation_gap)).show(ui, |ui| {
-                    let button = crate::controls::button("Format selection").look(crate::controls::Look::Quiet).at_least(width);
-                    let button = button.enabled((!can_open).then_some(""));
-                    ui.allocate_ui_with_layout(Vec2::new(width, tall), egui::Layout::left_to_right(egui::Align::Center), |ui| button.show(ui, t)).inner
-                });
-                let button = button.inner;
+        let around = ((rect.height() - super::shell::project_bar::bar_control(frame.room, t)) / 2.0).max(0.0);
+        let layer = super::shell::bar(ui, egui::Id::new("selection_format_toolbar"), rect, t, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(around)), |ui| {
+                let button = format_button(frame.room).at_least(rect.width() - around * 2.0).enabled((!can_open).then_some("")).show(ui, t);
                 button.clone().on_hover_text("Arrange selected nodes in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected nodes and can have uneven gaps.");
                 crate::stock::menu_popup(egui::Popup::menu(&button).id(popup)).show(|ui| {
                     ui.set_min_width(t.tag_panel_width);
@@ -238,25 +236,19 @@ impl NodeCraftApp {
                     }
                 });
             });
+        });
         if !can_open
             && !egui::Popup::is_any_open(&ctx)
             && let Some(focus) = ctx.memory(|m| m.focused())
             && canvas::text_input_focused(&ctx)
         {
             let viewport = ctx.viewport_rect();
-            ctx.data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new("layout_passive_owner"),
-                    PassiveToolbar { rect: area.response.rect, layer: area.response.layer_id, focus, viewport },
-                )
-            });
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("layout_passive_owner"), PassiveToolbar { rect, layer, focus, viewport }));
         }
         if let Some(mode) = mode {
             self.apply_layout_menu(&ctx, mode, popup);
         }
-        owned_before
-            || egui::Popup::is_id_open(&ctx, popup)
-            || ctx.pointer_hover_pos().is_some_and(|p| area.response.rect.contains(p) && ctx.layer_id_at(p) == Some(area.response.layer_id))
+        owned_before || egui::Popup::is_id_open(&ctx, popup) || ctx.pointer_hover_pos().is_some_and(|p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer))
     }
     pub(super) fn apply_layout_menu(&mut self, ctx: &egui::Context, mode: &str, owner: egui::Id) {
         // Owner is an actual popup ID captured from this toolbar or the card response.

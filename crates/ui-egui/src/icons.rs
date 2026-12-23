@@ -67,6 +67,8 @@ pub enum Icon {
     Document,
     Style,
     Agent,
+    Dock,
+    FitSelected,
 }
 
 const ASSETS: &[(&str, &[u8])] = &[
@@ -128,6 +130,8 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("nodecraft-document", include_bytes!("../../../assets/icons/nodecraft/document.svg")),
     ("nodecraft-style", include_bytes!("../../../assets/icons/nodecraft/style.svg")),
     ("nodecraft-agent", include_bytes!("../../../assets/icons/nodecraft/agent.svg")),
+    ("nodecraft-dock", include_bytes!("../../../assets/icons/nodecraft/dock.svg")),
+    ("nodecraft-fit-selected", include_bytes!("../../../assets/icons/nodecraft/fit-selected.svg")),
     ("nodecraft-chart", include_bytes!("../../../assets/icons/nodecraft/chart.svg")),
 ];
 
@@ -145,7 +149,7 @@ fn catalog() -> &'static SvgIconSet {
 }
 
 impl Icon {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 61] = [
         Self::Search,
         Self::Comments,
         Self::Key,
@@ -205,6 +209,8 @@ impl Icon {
         Self::Document,
         Self::Style,
         Self::Agent,
+        Self::Dock,
+        Self::FitSelected,
     ];
 
     pub fn name(self) -> &'static str {
@@ -268,6 +274,8 @@ impl Icon {
             Self::Document => "nodecraft-document",
             Self::Style => "nodecraft-style",
             Self::Agent => "nodecraft-agent",
+            Self::Dock => "nodecraft-dock",
+            Self::FitSelected => "nodecraft-fit-selected",
         }
     }
 
@@ -332,6 +340,8 @@ impl Icon {
             Self::Document => "Document",
             Self::Style => "Style",
             Self::Agent => "Agent",
+            Self::Dock => "Dock panel",
+            Self::FitSelected => "Fit selected",
         }
     }
 

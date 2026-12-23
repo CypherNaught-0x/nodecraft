@@ -72,8 +72,8 @@ fn spending_is_answered_by_day_model_and_project_with_currencies_apart() {
     assert_eq!(
         days["rows"],
         json!([
-            {"day": "2026-12-22", "jobs": 1, "amounts": [{"currency": "USD", "total": {"micros": 300_000, "text": "0.3 USD", "jobs": 1},
-                "charged": {"micros": 300_000, "text": "0.3 USD", "jobs": 1}}]},
+            {"day": "2026-12-22", "jobs": 1, "amounts": [{"currency": "USD", "total": {"micros": 300_000, "text": "0.30 USD", "jobs": 1},
+                "charged": {"micros": 300_000, "text": "0.30 USD", "jobs": 1}}]},
             {"day": "2026-12-23", "jobs": 3, "unpriced_jobs": 1, "amounts": [
                 {"currency": "EUR", "total": {"micros": 70_000, "text": "0.07 EUR", "jobs": 1}, "estimated": {"micros": 70_000, "text": "0.07 EUR", "jobs": 1}},
                 {"currency": "USD", "total": {"micros": 250_000, "text": "0.25 USD", "jobs": 1}, "running": {"micros": 250_000, "text": "0.25 USD", "jobs": 1}}]},

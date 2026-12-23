@@ -88,6 +88,14 @@ impl VersionsPanel {
         *self = Self { open: true, ..Default::default() };
     }
 
+    pub(super) fn toggle(&mut self) {
+        if self.open {
+            self.open = false;
+        } else {
+            self.open();
+        }
+    }
+
     /// Another project is in the window: nothing said about the last one holds.
     pub(super) fn replaced(&mut self) {
         *self = Self { open: self.open, ..Default::default() };

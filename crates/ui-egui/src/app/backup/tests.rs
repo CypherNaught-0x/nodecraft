@@ -45,9 +45,7 @@ fn settle(h: &mut Window) {
     h.run_steps(8);
 }
 fn menu(h: &mut Window, item: &str) {
-    h.get_by_role_and_label(Role::Button, "File").click();
-    settle(h);
-    h.get_by_role_and_label(Role::Button, item).click();
+    crate::app::topbar_tests::open_entry(h, item);
     settle(h);
 }
 fn click(h: &mut Window, role: Role, label: &str) {
@@ -103,6 +101,7 @@ fn a_project_and_libraries_go_from_one_computer_to_the_next() {
     h.state_mut().backups.answer = Some(path);
     menu(&mut h, "Restore a backup…");
     assert!(shown(&h, "Restore a backup"));
+    fits(&mut h, "nodecraft.backup.restore");
     let folder = dir.path().join("new");
     h.state_mut().backups.answer = Some(folder.clone());
     click(&mut h, Role::Button, "Change folder…");
@@ -253,6 +252,23 @@ fn the_palette_offers_both() {
     h.state_mut().open_back_up();
     settle(&mut h);
     assert!(shown(&h, "Back up"));
+}
+
+/// The open question is whole in small windows and, in the last, at 200 %. Leaves the window as it was.
+fn fits(h: &mut Window, id: &str) {
+    for size in [(1000.0, 700.0), (640.0, 400.0), (320.0, 200.0), (1000.0, 900.0)] {
+        h.set_size(size.into());
+        settle(h);
+        crate::app::panel_check::check_question(h, egui::Id::new(id), &format!("{id} at {size:?}"));
+    }
+}
+
+#[test]
+fn backing_up_is_asked_whole_in_small_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(at_desk(dir.path(), "desk", true));
+    menu(&mut h, "Back up…");
+    fits(&mut h, "nodecraft.backup.create");
 }
 
 #[test]

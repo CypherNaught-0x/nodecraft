@@ -156,8 +156,13 @@ fn small_windows_keep_discussions_clear_of_the_minimap_which_still_pans() {
         h.state_mut().search.open = true;
         h.state_mut().comments.open = true;
         h.run();
-        let layout = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens());
+        let layout = crate::navigation::layout(h.state().beside_dock(), true, h.state().theme.tokens());
         let panel = h.state().discussion_rect();
+        if !h.state().shell_frame().beside {
+            // It has all the room, and the map's row is away.
+            assert!(h.state().navigation.covered && h.query_by_label("Fit all").is_none(), "{size:?}");
+            continue;
+        }
         assert!(!panel.intersects(layout.overlay), "{size:?}: discussions {panel:?} cross navigation {:?}", layout.overlay);
         if !layout.map_shown {
             continue;
@@ -254,15 +259,12 @@ fn right_chrome_stacks_below_search_and_stays_disjoint_from_tags_at_small_sizes(
             h.run();
             let button = h.state().comments_toolbar_rect();
             let app = h.state();
-            // At the row's right end, inside its frame (#1115 keeps Comments in a narrow row).
-            let right = app.viewport.right() - app.theme.tokens().navigation_margin;
-            assert!(
-                button.right() <= right + 1.0 && button.right() >= right - app.theme.tokens().navigation_gap - app.theme.tokens().stroke_hairline - 1.0,
-                "{button:?} at {size:?}"
-            );
-            assert!(app.topbar_rect().contains_rect(button));
+            // In the rail; a window with no room for one has Comments in a menu.
+            let frame = app.shell_frame();
+            assert!(if frame.room == shell::Room::Tiny { frame.actions } else { frame.rail.unwrap() }.contains_rect(button), "{button:?} at {size:?}");
             if search {
-                assert!(app.search_rect().top() >= app.topbar_rect().bottom() + app.theme.tokens().navigation_gap - 1.0);
+                assert!(app.search_rect().top() >= frame.project.bottom() + app.theme.tokens().navigation_gap - 1.0);
+                assert!(!app.search_rect().intersects(button));
             }
             let view = h.state().view;
             crate::app::topbar_tests::open_entry(&mut h, "Comments");
@@ -271,17 +273,24 @@ fn right_chrome_stacks_below_search_and_stays_disjoint_from_tags_at_small_sizes(
             assert!(h.state().comments.open, "real right-side button must own its click: size={size:?}, search={search}, notice={:?}", h.state().notice);
             h.state_mut().tag_filter.open = true;
             h.run();
-            let panel = h.state().discussion_rect();
             let actual = h.ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap();
             assert!(h.state().viewport.contains_rect(actual), "actual panel must fit: {actual:?}");
+            // Beside each other, or where there is only room for one the later one.
+            let beside = h.state().shell_frame().beside;
+            assert_eq!((h.state().tag_filter.open, h.state().comments.open), (true, beside), "size={size:?}");
+            if !beside {
+                h.state_mut().tag_filter.open = false;
+                h.run();
+                continue;
+            }
+            let panel = h.state().discussion_rect();
             assert!(!actual.intersects(h.state().tag_rect()));
             assert!(h.state().viewport.contains_rect(panel));
-            if size.y >= 800.0 {
-                assert!(panel.bottom() <= h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).bottom());
-            }
+            let map = crate::navigation::layout(h.state().beside_dock(), true, h.state().theme.tokens()).overlay;
+            assert!(!panel.intersects(map), "{panel:?} on the map {map:?}");
             assert!(!panel.intersects(h.state().tag_rect()));
-            assert!(panel.top() >= button.bottom());
-            assert!((panel.right() - (h.state().viewport.right() - h.state().theme.tokens().navigation_margin)).abs() < 1.0);
+            assert!(!panel.intersects(button) && panel.top() >= h.state().shell_frame().actions.bottom());
+            assert!((panel.right() - h.state().shell_frame().actions.right()).abs() < 1.0);
             h.state_mut().comments.close();
             h.state_mut().tag_filter.open = false;
             h.run();
@@ -419,7 +428,7 @@ fn edge_projected_pin_stays_reachable_without_stealing_either_port_at_all_zoom_a
                 h.run();
                 let world = h.state().navigation.geometry.rects[&node];
                 h.state_mut().view.zoom = zoom;
-                let left = if right_edge { h.state().viewport.right() - 20.0 - world.width() * zoom } else { h.state().viewport.left() + 20.0 };
+                let left = if right_edge { h.state().viewport.right() - 20.0 - world.width() * zoom } else { h.state().viewport.left() + 90.0 };
                 h.state_mut().view.pan = Vec2::new(left - h.state().viewport.left() - world.left() * zoom, 220.0 - world.top() * zoom);
                 h.state_mut()
                     .session

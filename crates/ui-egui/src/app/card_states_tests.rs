@@ -141,8 +141,6 @@ fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
 
 fn look(name: &str, size: Vec2, zoom: f32, scale: f32, app: NodeCraftApp) {
     pictured(name, size, app, |h| {
-        let ctx = h.ctx.clone();
-        h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
         h.ctx.set_zoom_factor(scale);
         h.state_mut().view = CanvasView { zoom, pan: Vec2::new(40.0, 100.0) };
         h.run_steps(30);

@@ -89,7 +89,7 @@ fn a_switched_off_version_is_replaced_from_its_card() {
     assert!(h.query_by_label(NOTICE).is_some(), "the card says what happened and what to do");
     assert_eq!(version(&h), Value::Text(OFF.into()), "opening the project changes nothing");
     click(&mut h, "Update card");
-    assert_eq!(price(&mut h).as_deref(), Some("0.2 USD est."), "the price follows the version");
+    assert_eq!(price(&mut h).as_deref(), Some("0.20 USD est."), "the price follows the version");
     shot(&mut h, "retired-version-updated");
     assert_eq!(version(&h), Value::Text("v3.1-20260211".into()));
     assert!(h.query_by_label(NOTICE).is_none() && h.query_by_label("Update card").is_none());
@@ -97,7 +97,7 @@ fn a_switched_off_version_is_replaced_from_its_card() {
 
 #[test]
 fn a_card_on_a_version_still_offered_says_nothing() {
-    for (listed, costs) in [("v3.5-20261108", "0.4 USD est."), ("v3.1-20260211", "0.2 USD est.")] {
+    for (listed, costs) in [("v3.5-20261108", "0.40 USD est."), ("v3.1-20260211", "0.20 USD est.")] {
         let mut h = harness(listed);
         assert_eq!(price(&mut h).as_deref(), Some(costs), "{listed}");
         assert!(h.query_by_label("Update card").is_none(), "{listed}");

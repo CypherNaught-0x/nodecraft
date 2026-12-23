@@ -450,6 +450,7 @@ mod server_token;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
+pub(crate) mod shell;
 mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
@@ -465,7 +466,6 @@ mod tags;
 mod technique_menu;
 mod template_fetch;
 mod timeline_editor;
-mod topbar;
 #[cfg(test)]
 mod topbar_tests;
 mod ui_scale;
@@ -631,7 +631,7 @@ pub struct NodeCraftApp {
     splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
-    topbar: topbar::Topbar,
+    shell: shell::Shell,
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
@@ -675,8 +675,6 @@ pub struct NodeCraftApp {
     cache_clock: u64,
     next_gesture: u64,
     centred: bool,
-    /// Where the "+ Add node" button was last drawn, while it is.
-    add_node_rect: Option<Rect>,
     /// Media cards draw their prompt overlays (#321). `H` hides them for a clean board. View
     /// state only: it is never a document edit, a changeset or a saved setting, so a hidden
     /// overlay leaves `session.revision()` and undo/redo exactly as they were.
@@ -1004,6 +1002,7 @@ impl NodeCraftApp {
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
         self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
+        self.navigation.visible = self.map_was_open();
         self.recipes.include = settings.export.include_recipe;
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
@@ -1285,7 +1284,6 @@ impl NodeCraftApp {
             Ok(json!({"accepted":true}))
         })?;
         let asked_views = nodecraft_engine::shell_view_cmds::Opened::default();
-        nodecraft_engine::shell_view_cmds::install(&mut session, asked_views.clone())?;
         let search_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&search_mailbox);
         session.register_host_service(nodecraft_engine::search_cmds::SERVICE, move |request| {
@@ -1317,7 +1315,7 @@ impl NodeCraftApp {
             Ok(serde_json::json!({"accepted":true}))
         })?;
         let copied = copy_result::register(&mut session)?;
-        Ok(Self {
+        let mut app = Self {
             theme: ThemeKind::default(),
             view: CanvasView::default(),
             session,
@@ -1417,7 +1415,7 @@ impl NodeCraftApp {
             split_shown: None,
             splitting: None,
             turn_into: None,
-            topbar: Default::default(),
+            shell: Default::default(),
             model_choice: None,
             run_confirm: None,
             viewer: None,
@@ -1448,7 +1446,6 @@ impl NodeCraftApp {
             cache_clock: 0,
             next_gesture: 0,
             centred: false,
-            add_node_rect: None,
             prompt_overlays: true,
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
@@ -1490,7 +1487,9 @@ impl NodeCraftApp {
             sheet: sheet_view::SheetView::default(),
             library: library_view::LibraryView::default(),
             element_library: element_library_view::ElementLibraryView::default(),
-        })
+        };
+        app.offer_views();
+        Ok(app)
     }
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
@@ -1500,7 +1499,9 @@ impl NodeCraftApp {
         next.theme = self.theme;
         next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
+        next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
         let mut discussions = std::mem::take(&mut self.comments);
@@ -1628,6 +1629,9 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let viewport = ui.max_rect();
         self.viewport = viewport;
+        self.hand_in_text(ui.ctx());
+        self.arrange_dock(ui.ctx());
+        self.keep_middle(ui.ctx());
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
         self.cover_navigation(ui.ctx(), false);
@@ -1636,7 +1640,7 @@ impl NodeCraftApp {
         #[cfg(target_arch = "wasm32")]
         let file_menu_owns_input = self.web_file_menu(ui, t);
         if file_menu_owns_input {
-            topbar::clear_menu_input(ui.ctx());
+            shell::project_menu::clear_menu_input(ui.ctx());
         }
         if !self.centred {
             let home = self.home();
@@ -2813,10 +2817,6 @@ impl NodeCraftApp {
                     }
                     palette::remember(ui.ctx(), &palette::Target::Command(id));
                 }
-                palette::Outcome::Chosen(palette::Target::Command(id @ ("version.list" | "file.versions"))) => {
-                    self.versions.open();
-                    palette::remember(ui.ctx(), &palette::Target::Command(id));
-                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2842,17 +2842,19 @@ impl NodeCraftApp {
             }
         }
         // All document-changing frame effects precede the last-check stamp test and paint.
-        self.show_notices(ui, viewport, t);
+        self.show_notices(ui, t);
         #[cfg(not(target_arch = "wasm32"))]
-        self.show_update_banner(ui, viewport, t);
+        self.show_update_banner(ui, t);
         self.navigation.finish_frame(ui.ctx());
         self.tag_focused = self.tag_filter.open && ui.ctx().memory(|m| m.focused()).is_some_and(|id| self.tag_focus_ids.contains(&id));
         self.search_focused = ui.ctx().memory(|m| m.focused()) == Some(self.search_input_id());
         self.bulk.finish_frame(ui.ctx());
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
+        self.arrange_dock(ui.ctx());
         self.publish_floating_bounds(ui.ctx());
         self.shared_panels(ui.ctx(), t);
+        self.dock_drawn(ui.ctx());
         self.comfy_mapping_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
@@ -2872,7 +2874,7 @@ impl NodeCraftApp {
         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
     }
 
-    /// Every panel the top bar opens, on a canvas and on a sheet alike. Only the windows that
+    /// Every panel the bars and the project menu open, on a canvas and on a sheet alike. Only the windows that
     /// edit a card of the open canvas are drawn elsewhere.
     fn shared_panels(&mut self, ctx: &egui::Context, t: &Tokens) {
         self.keys_panel(ctx, t);
@@ -2910,7 +2912,7 @@ impl NodeCraftApp {
             layer == canvas
                 // Canvas-owned navigation is not a floating Window, so quick-add over a visible
                 // minimap stays available; a *held* minimap gesture is refused by the busy gate.
-                || layer == egui::LayerId::new(egui::Order::Foreground, ui.id().with("navigation_overlay"))
+                || shell::zoom_pill::ids(ui.id()).iter().any(|id| layer == egui::LayerId::new(egui::Order::Foreground, *id))
                 || (layer.order == canvas.order && self.painted.keys().any(|id| layer == card::layer(canvas, *id)))
         };
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order >= canvas.order && !canvas_family(layer)) {
@@ -3211,7 +3213,7 @@ impl NodeCraftApp {
         if !canvas::valid_rect(usable) {
             return None;
         }
-        let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay;
+        let overlay = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay;
         let screen = ui.input(|i| i.pointer.hover_pos()).filter(|p| self.viewport.contains(*p) && !overlay.contains(*p)).unwrap_or_else(|| usable.center());
         let world = self.view.to_world(self.viewport.min, screen);
         world.is_finite().then_some(world)
@@ -3546,6 +3548,10 @@ impl NodeCraftApp {
             }
             let params = self.palette_command_params(spec.id);
             if !palette::takes(spec, &params) {
+                continue;
+            }
+            if spec.id == nodecraft_engine::shell_view_cmds::View::App.id() && self.selected_technique().is_none() {
+                entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, shell::entries::SELECT_TECHNIQUE))));
                 continue;
             }
             match self.session.enabled(spec.id, &params) {

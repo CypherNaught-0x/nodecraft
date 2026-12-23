@@ -354,3 +354,82 @@ fn a_notice_leaves_an_open_panel_clear() {
         }
     }
 }
+
+/// Nor on anything else of the window: the bars, the rail, the zoom pill, the map, Comments or Tag
+/// filter. With nothing in the way it stands in the middle of the bottom.
+#[test]
+fn a_notice_lies_on_nothing_of_the_window() {
+    const LONG: &str = "The provider refused the request because the picture is larger than it takes. Choose a smaller size and run the card again; nothing was charged for this one.";
+    for size in [Vec2::new(1440.0, 900.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0), Vec2::new(500.0, 640.0), Vec2::new(320.0, 200.0)] {
+        for panel in [None, Some("Comments"), Some("Tag filter")] {
+            for texts in [&[SUCCESS][..], &[LONG, ERROR, SUCCESS][..]] {
+                let app = NodeCraftApp::headless().unwrap();
+                let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+                h.state_mut().navigation.visible = true;
+                h.run();
+                if let Some(panel) = panel {
+                    super::topbar_tests::open_entry(&mut h, panel);
+                    h.run_steps(6);
+                }
+                for text in texts {
+                    h.state_mut().notify(NoticeKind::Error, *text);
+                }
+                h.run_steps(12);
+                let what = format!("{size:?}, {panel:?}, {}", texts.len());
+                let newest = h.get_by_label(texts.last().unwrap()).rect();
+                let close = h.query_all_by_role_and_label(Role::Button, DISMISS).map(|node| node.rect()).fold(Rect::NOTHING, Rect::union);
+                let app = h.state();
+                // A few lines of a stack that scrolls are in sight.
+                let strip = app.notices.strip();
+                let seen = if strip > 0.0 { app.viewport.with_min_y(app.viewport.bottom() - strip + 8.0) } else { app.viewport };
+                let notice = newest.union(close).intersect(seen);
+                assert!(notice.is_positive() && app.viewport.contains_rect(newest), "{what}: {newest:?}");
+                let frame = app.shell_frame();
+                for (name, rect) in frame.pieces() {
+                    assert!(!rect.intersect(notice).is_positive(), "{what}: {notice:?} on {name} {rect:?}");
+                }
+                if app.tag_filter.open {
+                    assert!(!app.tag_rect().intersect(notice).is_positive(), "{what}: {notice:?} on the tag filter {:?}", app.tag_rect());
+                }
+                if !app.navigation.covered && !app.navigation.away {
+                    let corner = crate::navigation::layout(app.beside_dock(), true, app.theme.tokens());
+                    assert!(
+                        ![corner.toolbar, corner.map].iter().any(|rect| rect.intersect(notice).is_positive()),
+                        "{what}: {notice:?} on {:?}",
+                        corner.overlay
+                    );
+                }
+                if size.x > 900.0 && panel.is_none() {
+                    assert!((notice.center().x - app.viewport.center().x).abs() < 14.0, "{what}: {notice:?} is off the middle");
+                }
+            }
+        }
+    }
+}
+
+/// What goes on for a while stands above the notices, one above the other.
+#[test]
+fn work_that_goes_on_stands_above_the_notices() {
+    let mut h = egui_kittest::Harness::builder().with_size(Vec2::new(1000.0, 700.0)).build_ui_state(
+        |ui, app: &mut NodeCraftApp| {
+            app.show(ui);
+            let t = app.theme.tokens();
+            for (id, words) in [("one", "Reading pictures"), ("two", "Splitting a page")] {
+                super::notices::working(ui.ctx(), t, id, words.into(), Some(0.5), "Stop");
+            }
+        },
+        NodeCraftApp::headless().unwrap(),
+    );
+    h.run_steps(6);
+    let places = |h: &egui_kittest::Harness<'static, NodeCraftApp>| ["one", "two"].map(|id| egui::AreaState::load(&h.ctx, egui::Id::new(id)).unwrap().rect());
+    let [one, two] = places(&h);
+    assert!(two.bottom() < one.top() && (one.bottom() - (h.state().viewport.bottom() - 12.0)).abs() < 1.5, "{one:?} {two:?}");
+    h.state_mut().notify(NoticeKind::Error, ERROR);
+    h.run_steps(8);
+    let notice = h.get_by_label(ERROR).rect();
+    let [above, two] = places(&h);
+    assert!(above.bottom() < notice.top() && two.bottom() < above.top(), "{notice:?} {above:?} {two:?}");
+    assert!((above.center().x - one.center().x).abs() < 1.0);
+    h.run_steps(4);
+    assert_eq!(places(&h), [above, two], "it has come to rest");
+}

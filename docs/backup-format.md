@@ -97,7 +97,7 @@ restore, connections need their keys entered again.
 
 ## What the app puts in one
 
-**File > Back up…** (`backup.create`) writes the open project as it is now, unsaved changes included,
+**File > Copies and backups > Back up…** (`backup.create`) writes the open project as it is now, unsaved changes included,
 and the person's libraries. Either can be left out. The manifest's label is the project's name.
 
 | Entry | What |
@@ -113,7 +113,7 @@ Settings, accounts, API keys, plugins, recovery copies, earlier saves and logs a
 that can't be read is left out and named in the result (`skipped`), and media that is gone from the disk
 is counted (`missing_media`); neither stops the rest.
 
-**File > Restore a backup…** (`backup.restore`) reads and checks the whole file into a hidden folder,
+**File > Copies and backups > Restore a backup…** (`backup.restore`) reads and checks the whole file into a hidden folder,
 `.nodecraft-restore-*`, inside the folder chosen for the project, and only then adds anything. It
 replaces nothing:
 

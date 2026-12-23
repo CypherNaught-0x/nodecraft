@@ -37,15 +37,37 @@ fn set_size(h: &mut Harness<'static, NodeCraftApp>, percent: u16) {
     assert!((screen.width() - WINDOW.x / zoom).abs() < 1.0 && (screen.height() - WINDOW.y / zoom).abs() < 1.0, "{percent} %: {screen:?}");
 }
 
+/// What a person looks at stays in the middle of the free canvas, with or without a panel beside it.
+#[test]
+fn a_new_size_keeps_the_middle_of_the_canvas() {
+    for docked in [false, true] {
+        let mut h = harness_with(app());
+        h.state_mut().shortcuts_open = docked;
+        h.run();
+        let middle = |h: &Harness<'static, NodeCraftApp>| {
+            let app = h.state();
+            app.view.to_world(app.viewport.min, app.usable_canvas(app.theme.tokens()).center())
+        };
+        h.state_mut().view.pan += Vec2::new(-130.0, 45.0);
+        h.run();
+        let before = middle(&h);
+        for percent in [125, 200, 80, 100] {
+            set_size(&mut h, percent);
+            assert!((middle(&h) - before).length() < 12.0, "{percent} %, {docked}: {before:?} became {:?}", middle(&h));
+        }
+    }
+}
+
 #[test]
 fn at_150_and_200_percent_the_palette_file_menu_and_a_question_fit_the_window() {
     for percent in [150, 200] {
         let mut h = harness_with(app());
         set_size(&mut h, percent);
         let screen = h.ctx.content_rect();
-        let bar = h.state().topbar_rect();
-        assert!(screen.expand(1.0).contains_rect(bar), "{percent} %: the top bar {bar:?} leaves {screen:?}");
-        assert!(h.query_by_role_and_label(Role::Button, "File").is_some(), "{percent} %: File stays in the row");
+        for (name, piece) in h.state().shell_frame().pieces() {
+            assert!(screen.expand(1.0).contains_rect(piece), "{percent} %: {name} {piece:?} leaves {screen:?}");
+        }
+        assert!(h.query_by_role_and_label(Role::Button, "File").is_some(), "{percent} %: File is there");
 
         // The quick-add palette, opened at the bottom right of the canvas, stays on the screen.
         let corner = h.state().viewport.max - Vec2::splat(4.0);
@@ -58,11 +80,11 @@ fn at_150_and_200_percent_the_palette_file_menu_and_a_question_fit_the_window() 
         h.run();
         assert!(h.state().palette.is_none());
 
-        // The File menu (#1123), opening below the top bar's File entry, and its Open recent
+        // The File menu (#1123), opening below the project bar, and its Open recent
         // submenu, both on the screen.
         crate::app::topbar_tests::open_entry(&mut h, "File");
         h.run_steps(4);
-        check_menu(&h, topbar::file_popup_id(), &format!("File menu at {percent} %"));
+        check_menu(&h, shell::project_menu::file_popup_id(), &format!("File menu at {percent} %"));
         h.get_by_label("Open recent").click();
         h.run_steps(4);
         let clear = h.get_by_label("Clear recent projects").rect();

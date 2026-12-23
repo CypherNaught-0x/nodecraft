@@ -27,7 +27,7 @@ fn with_actions() -> NodeCraftApp {
 
 #[test]
 fn action_cards_show_their_generated_controls() {
-    // Tall enough that Fit all, which keeps clear of the application row, leaves controls readable.
+    // Tall enough that Fit all, which keeps clear of the bars, leaves controls readable.
     let mut h = Harness::builder().with_size(egui::Vec2::new(1400.0, 1000.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), with_actions());
     let ctx = h.ctx.clone();
     h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();

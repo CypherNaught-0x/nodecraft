@@ -348,7 +348,7 @@ mod tests {
         let fast = CanvasSettings { zoom_speed: 2.0, ..CanvasSettings::default() };
         let (f, _) = scroll_to_view_change(Vec2::ZERO, 1.5, &fast);
         assert!((f - 2.25).abs() < 1e-5, "{f}");
-        let zoom = CanvasSettings { scroll: ScrollAction::Zoom, zoom_speed: f32::NAN };
+        let zoom = CanvasSettings { scroll: ScrollAction::Zoom, zoom_speed: f32::NAN, ..CanvasSettings::default() };
         for (scroll, pinch) in [(Vec2::new(0.0, f32::NAN), 1.0), (Vec2::ZERO, f32::NAN), (Vec2::ZERO, -1.0), (Vec2::ZERO, 0.0)] {
             let (f, _) = scroll_to_view_change(scroll, pinch, &zoom);
             assert_eq!(f, 1.0, "{scroll:?} {pinch}");

@@ -133,3 +133,47 @@ fn a_failure_opened_from_its_card_is_listed_whatever_was_filtered() {
     h.run();
     assert_eq!(h.query_all_by_label("mock · mock-image").count(), 5);
 }
+
+/// At every width the dock can have, each row keeps its price, its status and its buttons inside the
+/// panel, and says once that nobody knows what it cost.
+#[test]
+fn the_queue_fits_every_width_of_the_dock() {
+    let mut h = finished(Some(usd(30_000)));
+    mixed(&mut h);
+    let twice = Some(JobCharge { settled: Some(usd(30_000)), reported: true, unresolved: Some(usd(40_000)), ..JobCharge::default() });
+    more(&mut h, &[&|job| job.charge = twice]);
+    h.set_size(Vec2::new(1440.0, 1000.0));
+    h.run_steps(8);
+    open_queue(&mut h);
+    for by in [0.0, 200.0, -400.0] {
+        let place = h.state().shell_frame().dock.unwrap();
+        let edge = Pos2::new(place.left() + 2.0, place.center().y);
+        h.drag_at(edge);
+        h.run_steps(2);
+        h.hover_at(edge + Vec2::new(by, 0.0));
+        h.run_steps(2);
+        h.drop_at(edge + Vec2::new(by, 0.0));
+        h.run_steps(8);
+        let place = h.state().shell_frame().dock.unwrap();
+        let width = place.width().round();
+        assert!([360.0_f32, 320.0, 480.0].iter().any(|wide| (wide - width).abs() < 3.0), "{width}");
+        shoot(&mut h, &format!("queue_{width}.png"));
+        super::panel_check::check_open_panels(&h, &format!("the queue {width} wide"));
+        // The margin a panel keeps round what it holds, less half a point.
+        let inside = place.x_range().shrink(h.state().theme.tokens().space_s - 0.5);
+        let mut texts = 0;
+        for shape in &h.output().shapes {
+            let egui::Shape::Text(text) = &shape.shape else { continue };
+            let rect = text.visual_bounding_rect();
+            if !place.contains(rect.center()) || !shape.clip_rect.contains(rect.center()) {
+                continue;
+            }
+            texts += 1;
+            assert!(inside.contains(rect.left()) && inside.contains(rect.right()), "{width}: {:?} {rect:?} in {place:?}", text.galley.text());
+            assert!(!text.galley.elided, "{width}: {:?} is cut short", text.galley.text());
+            assert!(text.galley.text().matches("unresolved").count() <= 1 || text.galley.text().contains("USD unresolved"), "{:?}", text.galley.text());
+        }
+        assert!(texts > 20, "{width}: only {texts} texts");
+        assert_eq!(h.query_all_by_label_contains("(cost unresolved)").count(), 2, "{width}: once for each of the two");
+    }
+}

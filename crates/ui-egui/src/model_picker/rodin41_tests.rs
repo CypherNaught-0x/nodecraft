@@ -36,10 +36,10 @@ fn scene(builder: egui_kittest::HarnessBuilder<View>, theme: crate::theme::Theme
 fn rodin41_picker_selects_all_four_models_with_appropriate_image_counts_and_exact_call_rates() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         for (id, label, rate, images) in [
-            ("fal.rodin25", "Rodin 2.5 text (fal)", "0.4 USD, per call", 0),
-            ("fal.rodin25-images", "Rodin 2.5 images (fal)", "0.4 USD, per call", 5),
-            ("fal.rodin25-fast", "Rodin 2.5 fast text (fal)", "0.1 USD, per call", 0),
-            ("fal.rodin25-fast-images", "Rodin 2.5 fast images (fal)", "0.1 USD, per call", 5),
+            ("fal.rodin25", "Rodin 2.5 text (fal)", "0.40 USD, per call", 0),
+            ("fal.rodin25-images", "Rodin 2.5 images (fal)", "0.40 USD, per call", 5),
+            ("fal.rodin25-fast", "Rodin 2.5 fast text (fal)", "0.10 USD, per call", 0),
+            ("fal.rodin25-fast-images", "Rodin 2.5 fast images (fal)", "0.10 USD, per call", 5),
         ] {
             let mut wiring = Wiring::new(Modality::Mesh).with_inline_prompt();
             if images > 0 {

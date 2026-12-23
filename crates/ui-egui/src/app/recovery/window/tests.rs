@@ -73,9 +73,7 @@ fn wait(h: &mut Window, until: impl Fn(&NodeCraftApp) -> bool) {
     panic!("it did not settle: {:?}", h.state().notice);
 }
 fn from_the_menu(h: &mut Window) {
-    h.get_by_role_and_label(Role::Button, "File").click();
-    h.run();
-    h.get_by_role_and_label(Role::Button, "Recovery copies…").click();
+    crate::app::topbar_tests::open_entry(h, "Recovery copies…");
     h.step();
     read(h);
 }
@@ -117,6 +115,11 @@ fn every_copy_is_listed_with_what_it_holds_and_opens_as_a_copy() {
     let mut h = window(app);
     let before = cards(&h);
     from_the_menu(&mut h);
+    for size in [(1000.0, 700.0), (640.0, 400.0), (1000.0, 900.0)] {
+        h.set_size(size.into());
+        h.run_steps(8);
+        crate::app::panel_check::check_question(&h, egui::Id::new("nodecraft.recovery.copies"), &format!("Recovery copies at {size:?}"));
+    }
     assert!(shown(&h));
     h.get_by_label("work-2.ncraft");
     h.get_by_label_contains("3 unsaved changes");
@@ -197,7 +200,7 @@ fn the_startup_question_leads_to_the_other_copies_and_back() {
     wait(&mut h, |app| app.session.file_status().operation.is_none() && !app.files.owns_input() && !app.recovery_deciding());
     assert_eq!(cards(&h), before + 1, "{:?}", h.state().notice);
     assert!(!asked(&h) && !shown(&h));
-    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("stays under File > Recovery copies")), "{:?}", h.state().notice);
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("stays under File > Copies and backups")), "{:?}", h.state().notice);
     assert!(slot(dir, 1).exists() && slot(dir, 2).exists());
 }
 
@@ -224,7 +227,7 @@ fn the_copy_the_question_is_about_opens_from_the_list_too() {
         let said = h.state().notice.clone().unwrap_or_default();
         assert!(!asked(&h) && !shown(&h), "{said}");
         if gone {
-            assert!(said.contains("couldn't be opened") && said.contains("File > Recovery copies"), "{said}");
+            assert!(said.contains("couldn't be opened") && said.contains("File > Copies and backups"), "{said}");
             assert_eq!(cards(&h), before);
             std::fs::rename(&aside, slot(dir, 2)).unwrap();
         } else {

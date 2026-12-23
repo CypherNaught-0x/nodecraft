@@ -115,20 +115,30 @@ impl NodeCraftApp {
         (stored(theme).unwrap_or_default(), stored(motion).unwrap_or_else(system_motion))
     }
 
-    /// **Appearance** in the File menu: the theme and motion, with the ones in use marked. Returns
-    /// the command of the one chosen.
+    /// **Appearance** in the File menu: the theme and motion, with the ones in use marked, and the
+    /// interface size. Returns the command of the one chosen.
     pub(super) fn appearance_menu(&self, ui: &mut egui::Ui) -> Option<(&'static str, serde_json::Value)> {
         let now = (self.look.theme(), self.look.motion());
         let used = [now.0 == Theme::Dark, now.0 == Theme::Light, now.1 == Motion::Full, now.1 == Motion::Less];
         let mut chosen = None;
         let t = self.theme.tokens();
-        ui.submenu(crate::icons::Icon::Sun, "Appearance", t.choice_menu_width, |ui| {
+        ui.submenu(crate::icons::Icon::Sun, "Appearance", t.project_menu_width, |ui| {
             for (at, ((label, id, name, value), used)) in CHOICES.into_iter().zip(used).enumerate() {
                 if at == 2 {
                     ui.separator();
                 }
                 if (crate::controls::MenuRow { name: label, chosen: Some(used), ..Default::default() }).show(ui, t).clicked() {
                     chosen = Some((id, json!({name: value})));
+                }
+            }
+            ui.separator();
+            for id in ui_scale::COMMANDS {
+                let Ok(spec) = self.session.registry().get(id) else { continue };
+                let off = self.session.enabled(id, &json!({})).err().map(|error| error.message);
+                let keys = spec.shortcut.map(|keys| crate::shortcut::format_shortcut(ui.ctx(), keys));
+                let row = crate::controls::MenuRow { name: spec.label, keys: keys.as_deref(), why_not: off.as_deref(), ..Default::default() };
+                if row.show(ui, t).clicked() {
+                    chosen = Some((id, json!({})));
                 }
             }
         });

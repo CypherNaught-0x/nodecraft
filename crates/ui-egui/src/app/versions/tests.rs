@@ -276,7 +276,7 @@ fn choosing_it_in_the_palette_opens_the_panel() {
     let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
     h.state_mut().palette = Some(crate::palette::Palette::new(egui::Pos2::ZERO, egui::Pos2::new(300.0, 300.0)));
     h.run();
-    h.event(egui::Event::Text("project versions".into()));
+    h.event(egui::Event::Text("versions".into()));
     h.run();
     h.key_press(egui::Key::Enter);
     h.run();
