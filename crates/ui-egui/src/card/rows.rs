@@ -194,6 +194,10 @@ fn slider(
         return None;
     }
     editor.sliders.remove(name);
+    // Escape ends a drag without setting anything.
+    if dragging && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return None;
+    }
     // Only a finished drag or a change by key sets a value.
     let by_user = (r.drag_stopped() && dragging) || r.changed();
     let moved = (number - original).abs() > (max - min).abs() * 1e-9;

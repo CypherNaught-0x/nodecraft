@@ -456,7 +456,8 @@ pub(crate) fn control_with_mode(
                 editor.sliders.remove(name);
                 // Only a finished drag or focused keyboard change sets a value: snapping a
                 // stored value to the step by a rounding error must not edit the document.
-                let by_user = (r.drag_stopped() && dragging) || (r.changed() && (r.has_focus() || r.lost_focus()));
+                let by_user =
+                    !ui.input(|i| i.key_pressed(egui::Key::Escape)) && (r.drag_stopped() && dragging || r.changed() && (r.has_focus() || r.lost_focus()));
                 let moved = (number - original).abs() > (max.get() - min.get()).abs() * 1e-9;
                 if by_user
                     && moved
