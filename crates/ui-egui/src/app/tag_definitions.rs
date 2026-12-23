@@ -1,7 +1,8 @@
 //! Deliberate tag definition edits through the existing persistent commands.
 use super::*;
-use crate::controls::{self, Look};
+use crate::controls::{self, Look, MenuRow};
 use nodecraft_graph::Tag;
+use nodecraft_types::TagId;
 
 pub(super) struct Editor {
     canvas: CanvasId,
@@ -19,32 +20,35 @@ impl Editor {
     }
 }
 
-/// The exact ID stays visible above the title, independent of sorting and rename.
-pub(super) fn row_text(ui: &egui::Ui, tag: &Tag, state: &str, t: &theme::Tokens) -> egui::WidgetText {
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &format!("{}\n", tag.id),
-        0.0,
-        egui::TextFormat { font_id: egui::FontId::monospace(t.tag_identity_size), color: t.text_muted, ..Default::default() },
-    );
-    job.append(
-        &format!("{}{state}", crate::tags::label(&tag.title)),
-        0.0,
-        egui::TextFormat { font_id: egui::TextStyle::Body.resolve(ui.style()), color: t.tag_color(tag.color.as_deref()), ..Default::default() },
-    );
-    // Lay out explicitly: the list's single-line truncation must not hide the identity.
-    job.wrap = egui::text::TextWrapping {
-        max_width: (ui.available_width() - ui.spacing().icon_width - ui.spacing().icon_spacing - ui.spacing().button_padding.x * 2.0).max(1.0),
-        max_rows: 2,
-        ..Default::default()
-    };
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    galley.into()
+/// What the row of a tag says: its title, and its whole identity to a screen reader.
+pub(super) struct Words {
+    title: String,
+    say: String,
+    detail: String,
 }
 
-/// `show_rows` virtualizes using this exact height; natural text height is smaller.
-pub(super) fn row(ui: &mut egui::Ui, enabled: bool, widget: impl egui::Widget, t: &theme::Tokens) -> egui::Response {
-    ui.add_enabled_ui(enabled, |ui| ui.add_sized([ui.available_width(), t.tag_definition_row_height], widget)).inner
+impl Words {
+    /// `order` lists the tags by title, so one that reads the same as `order[at]` stands beside it: only
+    /// then does the row show the end of its id too. `state` is what else there is to know.
+    pub(super) fn of(canvas: &Canvas, order: &[TagId], at: usize, tag: &Tag, state: &str) -> Self {
+        let beside = [at.checked_sub(1), at.checked_add(1)];
+        let title = crate::tags::label(&tag.title);
+        let twin = beside.into_iter().flatten().filter_map(|at| canvas.tags().get(order.get(at)?)).any(|other| crate::tags::label(&other.title) == title);
+        let id = tag.id.to_string();
+        let end: String = if twin { id.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect() } else { String::new() };
+        let detail = [state, end.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        Self { say: format!("{id}\n{title}"), title, detail }
+    }
+
+    pub(super) fn row(&self, t: &theme::Tokens, tag: &Tag) -> MenuRow<'_> {
+        MenuRow {
+            dot: Some(t.tag_color(tag.color.as_deref())),
+            name: &self.title,
+            say: Some(&self.say),
+            detail: (!self.detail.is_empty()).then_some(self.detail.as_str()),
+            ..Default::default()
+        }
+    }
 }
 
 pub(super) fn match_cue(ui: &mut egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, rect: Rect, id: NodeId, t: &theme::Tokens) {
@@ -155,7 +159,6 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
-    use nodecraft_types::TagId;
 
     const TAG: TagId = TagId::from_bytes([17; 16]);
 
@@ -385,5 +388,26 @@ mod tests {
         controls(&mut h, "Blue", "Delete tag…");
         h.render().unwrap().save(folder.join("delete.png")).unwrap();
         assert_eq!(h.state().session.document(), &before, "opening definition controls never edits the document");
+    }
+
+    /// Tags that read the same show the end of their id: so do two without a title, whatever stands
+    /// where the title should be.
+    #[test]
+    fn tags_that_read_the_same_are_told_apart() {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let on = app.canvas;
+        let ids: Vec<TagId> = (1..=5).map(|n| TagId::from_bytes([n; 16])).collect();
+        for (id, title) in ids.iter().zip(["", " ", "Alike", "Alike", "Other"]) {
+            let tag = Tag { id: *id, title: title.into(), color: None };
+            app.session.dispatch("tag.put", &serde_json::json!({"canvas": on, "tag": tag})).unwrap();
+        }
+        let canvas = app.session.document().canvases().get(&on).unwrap();
+        for (at, twin) in [(0, true), (1, true), (2, true), (3, true), (4, false)] {
+            let tag = canvas.tags().get(&ids[at]).unwrap();
+            let words = Words::of(canvas, &ids, at, tag, "");
+            let id = ids[at].to_string();
+            let end = &id[id.len() - 6..];
+            assert_eq!(words.detail, if twin { end } else { "" }, "{:?}", tag.title);
+        }
     }
 }

@@ -979,11 +979,17 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
     open_queue(&mut h);
     h.get_by_label("1 result isn't on its card");
     h.run();
-    h.get_by_label(reason);
-    for button in ["Put on canvas", "Discard"] {
+    h.get_by_label(&crate::palette::sentence(reason));
+    h.get_by_label("Paid for, not on its card yet");
+    // "Retry", on the failed job below, runs the card again and pays again: keeping what was made is
+    // called something else.
+    for button in ["Keep result", "Put on canvas", "Discard"] {
         assert!(h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, button).rect()), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
+    // Its job knew that it cost something. With that gone, nothing says so, and it may have been free.
+    press(&mut h, Role::Button, "Clear finished");
+    h.get_by_label("Made, not on its card yet");
 }
 
 #[test]

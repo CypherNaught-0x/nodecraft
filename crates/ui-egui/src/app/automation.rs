@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
+use crate::controls::{self, Look, Size};
+use crate::icons::Icon;
 use serde_json::Value as Json;
 
 pub use nodecraft_engine::mcp_server_cmds::SERVICE;
@@ -170,52 +172,56 @@ impl NodeCraftApp {
         let mut open = true;
         let mut toggle = None;
         let mut rotate = false;
-        crate::floating::panel(ctx, "Automation", egui::Id::new("nodecraft.automation"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "Automation", egui::Id::new("nodecraft.automation"), crate::floating::Home::RightTop, t);
+        panel.open(&mut open).default_width(width).show(ctx, |ui| {
             let mut on = enabled;
-            if ui.check(&mut on, "Enable MCP server").on_hover_text("Let AI agents on this computer work on this window through MCP").changed() {
+            let tick = controls::checkbox(ui, t, "Enable MCP server", &mut on);
+            if tick.on_hover_text("Let AI agents on this computer work on this window through MCP").changed() {
                 toggle = Some(on);
             }
-            ui.label(
-                egui::RichText::new("Only programs on this computer can connect, and only with the token. Agents get the commands `nodecraft-cli mcp --bridge` offers: people-only commands stay yours, and paid runs keep their quotes and budget caps.")
-                    .color(t.text_muted),
-            );
-            ui.add_space(t.control_gap);
-            let (text, color) = match &state {
-                McpState::Off => ("Off".to_owned(), t.text_muted),
-                McpState::Starting => ("Starting…".to_owned(), t.text_muted),
-                McpState::Running { url } => (format!("Running at {url}"), t.text),
-                McpState::Failed(why) => (format!("Not running: {why}"), t.danger),
+            controls::note(ui, t, "Only programs on this computer can connect, and only with the token. Agents get the commands nodecraft-cli mcp --bridge offers: people-only commands stay yours, and paid runs keep their quotes and budget caps.");
+            ui.add_space(t.space_xs);
+            match &state {
+                McpState::Off => controls::note(ui, t, "Off"),
+                McpState::Starting => controls::standing(ui, t, Icon::Clock, t.text_muted, "Starting…"),
+                McpState::Running { url } => controls::standing(ui, t, Icon::Success, t.done, &format!("Running at {url}")),
+                McpState::Failed(why) => crate::feedback::inline_error(ui, t, &format!("Not running: {why}")),
             };
-            ui.label(egui::RichText::new(text).color(color));
             if let McpState::Running { url } = &state {
-                ui.horizontal(|ui| {
-                    if ui.button("Copy address").clicked() {
-                        ui.ctx().copy_text(url.clone());
-                    }
-                    if let Some(token) = &token {
-                        ui.label(egui::RichText::new(format!("Token {}", masked(token))).color(t.text).monospace());
-                        if ui.button("Copy token").on_hover_text("Clients send it as `Authorization: Bearer <token>`").clicked() {
+                controls::section_head(ui, t, "Connect an agent", "");
+                if let Some(token) = &token {
+                    let entry = controls::Entry { name: &format!("Token {}", masked(token)), ..Default::default() };
+                    entry.show(ui, t, |ui| {
+                        let copy = controls::button("Copy token").size(Size::Card).show(ui, t);
+                        if copy.on_hover_text("Clients send it as `Authorization: Bearer <token>`").clicked() {
                             ui.ctx().copy_text(token.clone());
                         }
-                        if ui.button("New token").on_hover_text("Clients using the old token must be given the new one").clicked() {
-                            rotate = true;
-                        }
-                    }
-                });
-                if let Some(token) = &token {
-                    ui.add_space(t.control_gap);
-                    ui.label(egui::RichText::new("Connect Claude Code:").color(t.text_muted));
-                    ui.label(egui::RichText::new(client_command(url, &masked(token))).color(t.text).monospace());
-                    if ui.button("Copy command").on_hover_text("The command, with the full token").clicked() {
+                        let new = controls::button("New token").look(Look::Quiet).size(Size::Card).show(ui, t);
+                        rotate = new.on_hover_text("Clients using the old token must be given the new one").clicked();
+                    });
+                    controls::note(ui, t, "Connect Claude Code:");
+                    crate::floating::facts(ui, t, |ui| {
+                        let command = egui::RichText::new(client_command(url, &masked(token))).monospace().size(t.label_size).color(t.text);
+                        ui.add(egui::Label::new(command).wrap());
+                    });
+                }
+                crate::floating::answers(ui, t, |ui| {
+                    if let Some(token) = &token
+                        && controls::button("Copy command").look(Look::Primary).show(ui, t).on_hover_text("The command, with the full token").clicked()
+                    {
                         ui.ctx().copy_text(client_command(url, token));
                     }
-                }
+                    if controls::button("Copy address").show(ui, t).clicked() {
+                        ui.ctx().copy_text(url.clone());
+                    }
+                });
             }
             if let Some(note) = &note {
-                ui.label(egui::RichText::new(note).color(t.text_muted));
+                controls::note(ui, t, note);
             }
             if let Some(status) = &self.automation.status {
-                ui.label(egui::RichText::new(status).color(t.danger));
+                crate::feedback::inline_error(ui, t, status);
             }
         });
         self.automation.open = open;
@@ -285,8 +291,7 @@ pub(super) mod tests {
         let fake = Rc::new(RefCell::new(Fake::default()));
         let mut h = harness(&fake);
         h.run();
-        crate::app::topbar_tests::reveal(&mut h, "Automation");
-        h.get_by_label("Automation").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Automation");
         h.run();
         assert!(h.state().automation.open);
         assert!(h.query_by_label_contains("Running at").is_none(), "off by default");

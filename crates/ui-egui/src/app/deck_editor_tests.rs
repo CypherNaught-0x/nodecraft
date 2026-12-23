@@ -236,6 +236,7 @@ fn slides_export_as_a_pdf_or_pngs_from_the_editor() {
     let pdf = std::fs::read(dir.path().join("talk.pdf")).unwrap_or_else(|_| panic!("{:?}", h.state().notice));
     assert_eq!(nodecraft_media::probe_document(&pdf, &Default::default()).unwrap().pages, 2, "one page per slide");
     assert_eq!(h.state().notice.as_deref(), Some("Exported talk.pdf."));
+    assert!(h.query_all_by_label("Success").count() > 0 && h.query_by_label("Error").is_none(), "good news isn't shown as an error");
 
     // PNGs go into a folder, numbered past files already there.
     std::fs::write(dir.path().join("Talk-1.png"), b"mine").unwrap();
@@ -426,4 +427,22 @@ fn deck694_visual() {
         h.run_steps(3);
         h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
     }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_slide_export() {
+    let Some(shots) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let _serial = super::export_tests::EXPORT_TESTS.lock().unwrap();
+    let mut h = with_deck();
+    open(&mut h);
+    let runner = std::sync::Arc::new(super::export_tests::Held::default());
+    h.state_mut().exports.runner = Some(runner.clone());
+    let dir = tempfile::tempdir().unwrap();
+    begin_export(&mut h, "Slides as PDF…", dir.path().join("talk.pdf"));
+    super::appearance::look_tests::save_both(&mut h, &shots, "slides-exporting");
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    super::export_tests::finish(&mut h);
+    super::appearance::look_tests::save_both(&mut h, &shots, "slides-exported");
 }

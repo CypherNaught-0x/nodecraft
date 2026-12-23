@@ -20,6 +20,22 @@ pub(super) fn forced(ui: &Ui) -> Option<State> {
     ui.data(|data| data.get_temp(state_id()))
 }
 
+/// Every test that draws a surface checks this: a bar, panel, menu or question has at most one main
+/// action. What is drawn straight onto the window is a page of samples.
+pub(super) fn only_primary(ui: &Ui, response: &Response) {
+    let layer = response.layer_id;
+    if layer == egui::LayerId::background() {
+        return;
+    }
+    let now = ui.ctx().cumulative_pass_nr();
+    let seen = ui.ctx().data_mut(|data| {
+        let last = data.get_temp_mut_or_default::<Option<(u64, egui::Id)>>(egui::Id::new(("only_primary", layer)));
+        last.replace((now, response.id))
+    });
+    let another = seen.filter(|(at, id)| *at == now && *id != response.id);
+    assert!(another.is_none(), "{layer:?} has two main actions: one is {:?}", response.rect);
+}
+
 pub(super) fn forced_focus(ui: &Ui) -> bool {
     ui.data(|data| data.get_temp(focus_id())).unwrap_or(false)
 }
@@ -399,17 +415,108 @@ fn rows_are_one_button_each_and_as_tall_as_they_should_be() {
         let detail = Some("up to 0.08 USD");
         MenuRow { icon: Some(Icon::Run), name: "Generate", detail, keys: Some("⌘↵"), ..Default::default() }.show(ui, t);
         MenuRow { name: "Rename", why_not: Some("Select one card"), ..Default::default() }.show(ui, t);
-        ChoiceRow { tile: Tile::Kind(Icon::Image, t.wire_image), name: "Generate image", hint: "Restyle it", key: Some("G"), lit: true }.show(ui, t);
-        ObjectRow { picture: Tile::Letter("flux"), name: "FLUX.2 max", hint: "In use", right: ["0.04 USD", "about 30 s"], chosen: true }.show(ui, t);
+        ChoiceRow { tile: Tile::Kind(Icon::Image, t.wire_image), name: "Generate image", hint: "Restyle it", key: Some("G"), lit: true, ..Default::default() }
+            .show(ui, t);
+        ChoiceRow { name: "Undo", say: Some("Undo (⌘Z)"), hint: "Takes it back", why_not: Some("Nothing to undo"), ..Default::default() }.show(ui, t);
+        let right = ["0.04 USD", "about 30 s"];
+        ObjectRow { picture: Tile::Letter("flux"), name: "FLUX.2 max", hint: "Best detail", right, chosen: Some("In use"), ..Default::default() }.show(ui, t);
+        ObjectRow { name: "FLUX.2 flash", hint: "Quick", low: true, why_not: Some("It takes no pictures"), ..Default::default() }.show(ui, t);
     });
     assert_eq!([height(&h, "Generate"), height(&h, "Generate image"), height(&h, "FLUX.2 max")], [32.0, 44.0, 56.0]);
-    for name in ["Generate", "Rename", "Generate image", "FLUX.2 max"] {
+    assert_eq!([height(&h, "Undo (⌘Z)"), height(&h, "FLUX.2 flash")], [44.0, 52.0]);
+    for name in ["Generate", "Rename", "Generate image", "Undo (⌘Z)", "FLUX.2 max", "FLUX.2 flash"] {
         let node = h.get_by_label(name);
         assert_eq!((node.accesskit_node().role(), node.rect().width()), (Kind::Button, INNER), "{name}");
     }
-    assert!(h.get_by_label("Rename").accesskit_node().is_disabled());
-    assert_eq!(h.get_by_label("FLUX.2 max").accesskit_node().value().as_deref(), Some("In use, 0.04 USD, about 30 s"));
+    for (name, off) in [("Rename", true), ("Undo (⌘Z)", true), ("FLUX.2 flash", true), ("Generate image", false), ("FLUX.2 max", false)] {
+        assert_eq!(h.get_by_label(name).accesskit_node().is_disabled(), off, "{name}");
+    }
+    assert_eq!(h.get_by_label("Undo (⌘Z)").accesskit_node().description().as_deref(), Some("Nothing to undo"));
+    assert_eq!(h.get_by_label("FLUX.2 flash").accesskit_node().value().as_deref(), Some("It takes no pictures"));
+    assert_eq!(h.get_by_label("FLUX.2 max").accesskit_node().value().as_deref(), Some("In use, Best detail, 0.04 USD, about 30 s"));
     assert_eq!(toggled(&h.get_by_label("FLUX.2 max")), Some(Toggled::True));
+}
+
+/// Where it is one of several, a row is taken as it was: a press does what it says, and a row that is
+/// off does nothing and says why on hover.
+#[test]
+fn a_row_that_is_off_says_why_and_does_nothing() {
+    let mut h = small((0, 0), |ui, t, (on, off): &mut (i32, i32)| {
+        *on += i32::from(ObjectRow { name: "Fits", hint: "Quick", ..Default::default() }.show(ui, t).clicked());
+        *off += i32::from(ObjectRow { name: "Not here", why_not: Some("It takes no pictures"), ..Default::default() }.show(ui, t).clicked());
+    });
+    for name in ["Fits", "Not here"] {
+        h.get_by_label(name).click();
+        h.run();
+    }
+    assert_eq!(*h.state(), (1, 0));
+    h.get_by_label("Not here").hover();
+    h.run_steps(8);
+    h.get_by_label("It takes no pictures");
+}
+
+/// "In use" is never lost: beside the price where there is room, else first in the line below.
+#[test]
+fn the_word_for_the_one_in_use_is_always_painted() {
+    for (width, wanted) in [(400.0, "In use"), (240.0, "In use. Best detail")] {
+        let h = panel(ThemeKind::Dark, vec2(width, 120.0), (), |ui, t, ()| {
+            ObjectRow { name: "FLUX.2 max", hint: "Best detail", right: ["0.04 USD", ""], chosen: Some("In use"), low: true, ..Default::default() }.show(ui, t);
+        });
+        let painted = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == wanted);
+        assert!(h.output().shapes.iter().any(|clipped| painted(&clipped.shape)), "{width}: {wanted}");
+    }
+}
+
+/// A row that has no room for its second line says it all on hover, and only then.
+#[test]
+fn what_a_row_cuts_short_is_said_on_hover() {
+    const LONG: &str = "Follows long instructions, and failures of its moderation may be billed as well as pictures";
+    for (hint, times) in [(LONG, 1), ("Quick drafts", 0)] {
+        let mut h = small((), |ui, t, ()| {
+            ObjectRow { name: "GPT Image 2", hint, right: ["0.05 USD", ""], low: true, ..Default::default() }.show(ui, t);
+        });
+        h.get_by_label("GPT Image 2").hover();
+        h.run_steps(60);
+        assert_eq!(h.query_all_by_label(hint).count(), times, "{hint}");
+    }
+}
+
+#[test]
+fn a_section_head_is_a_label_in_its_own_words() {
+    let h = small((), |ui, t, ()| {
+        section_head(ui, t, "Black Forest Labs", "3 more");
+    });
+    let head = h.get_by_label("Black Forest Labs");
+    assert_eq!((head.accesskit_node().role(), head.rect().height()), (Kind::Label, 30.0));
+    assert_eq!(head.accesskit_node().description().as_deref(), Some("3 more"));
+    assert!(h.output().shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "BLACK FOREST LABS")));
+}
+
+#[test]
+fn a_list_says_that_it_loads_is_empty_or_cant_be_read() {
+    let mut h = small((0, 0), |ui, t, (added, tried): &mut (i32, i32)| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        loading(ui, t, "Loading models…", 3, 52.0);
+        *added += i32::from(empty(ui, t, Icon::Comments, "No comments yet", "Click a card to start one.", Some("Add a comment")));
+        *tried += i32::from(cant_load(ui, t, "The list couldn't be read", "The server didn't answer.", true));
+    });
+    assert_eq!(height(&h, "Loading models…"), 3.0 * 52.0, "as tall as the rows to come");
+    for words in ["No comments yet", "Click a card to start one.", "The list couldn't be read", "The server didn't answer."] {
+        let words = h.get_by_label(words).rect();
+        assert!((words.center().x - 200.0).abs() < 1.0, "centred: {words:?}");
+    }
+    for name in ["Add a comment", "Try again"] {
+        h.get_by_role_and_label(Kind::Button, name).click();
+        h.run();
+    }
+    h.get_by_role_and_label(Kind::Button, "Copy details").click();
+    let copies = |command: &egui::OutputCommand| matches!(command, egui::OutputCommand::CopyText(text) if text == "The list couldn't be read\nThe server didn't answer.");
+    let copied = (0..4).any(|_| {
+        h.step();
+        h.output().platform_output.commands.iter().any(copies)
+    });
+    assert!(copied);
+    assert_eq!(*h.state(), (1, 1));
 }
 
 /// Nothing keeps drawing once the pointer rests.
@@ -569,19 +676,18 @@ fn gallery(ui: &mut Ui, t: &Tokens, (fields, amounts): &mut ([String; 3], [f64; 
             .into_iter()
             .enumerate()
             {
-                ChoiceRow { tile: Tile::Kind(icon, color), name, hint, key: Some(key), lit: n == 0 }.show(ui, t);
+                ChoiceRow { tile: Tile::Kind(icon, color), name, hint, key: Some(key), lit: n == 0, ..Default::default() }.show(ui, t);
             }
+            let why_not = Some("Select a card first");
+            ChoiceRow { tile: Tile::Kind(Icon::Bypass, t.text_muted), name: "Bypass", sort: Some("Command"), why_not, ..Default::default() }.show(ui, t);
             caps(ui, t, "Objects");
             ui.add_space(t.space_xs);
-            ObjectRow { picture: Tile::Letter("B"), name: "FLUX.2 max", hint: "In use. Best detail", right: ["0.04 USD", "about 30 s"], chosen: true }
-                .show(ui, t);
-            posed(ui, State::Hovered, false, |ui| {
-                ObjectRow { picture: Tile::Letter("B"), name: "FLUX.2 flash", hint: "Quick drafts", right: ["0.01 USD", "about 6 s"], chosen: false }
-                    .show(ui, t)
-            });
-            let row =
-                ObjectRow { picture: Tile::Kind(Icon::Text, t.wire_text), name: "Narration", hint: "Waits for Slow push-in", right: ["", ""], chosen: false };
-            row.show(ui, t);
+            let flux =
+                ObjectRow { picture: Tile::Letter("B"), name: "FLUX.2 max", hint: "Best detail", right: ["0.04 USD", "about 30 s"], ..Default::default() };
+            ObjectRow { chosen: Some("In use"), low: true, ..flux }.show(ui, t);
+            posed(ui, State::Hovered, false, |ui| ObjectRow { name: "FLUX.2 flash", hint: "Quick drafts", low: true, ..flux }.show(ui, t));
+            ObjectRow { name: "FLUX.1 fill", low: true, why_not: Some("It needs a mask"), ..flux }.show(ui, t);
+            ObjectRow { picture: Tile::Kind(Icon::Text, t.wire_text), name: "Narration", hint: "Waits for Slow push-in", ..Default::default() }.show(ui, t);
             caps(ui, t, "Icons");
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(t.space_m);
@@ -602,5 +708,122 @@ fn pictures_of_the_controls() {
         let mut h = panel(kind, vec2(1310.0, 980.0), state, gallery);
         h.run_steps(4);
         h.render().unwrap().save(std::path::Path::new(&dir).join(format!("controls-{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_lists_with_nothing_in_them() {
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    for (kind, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = panel(kind, vec2(1200.0, 300.0), (), |ui, t, ()| {
+            ui.columns(3, |columns| {
+                let [first, second, third] = columns else { return };
+                first.spacing_mut().item_spacing.y = 0.0;
+                section_head(first, t, "Models", "");
+                loading(first, t, "Loading models…", 4, t.object_row_low);
+                empty(second, t, Icon::Comments, "No comments yet", "Click a card to start one. Everyone in the project can read it.", Some("Add a comment"));
+                cant_load(third, t, "The server's models couldn't be listed", "The server at 127.0.0.1:8188 didn't answer in 10 seconds.", true);
+            });
+        });
+        h.run_steps(4);
+        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("blank-{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+#[should_panic(expected = "two main actions")]
+fn a_surface_with_two_main_actions_fails_its_tests() {
+    let mut h = Harness::builder().build_ui(|ui| {
+        egui::Area::new(egui::Id::new("surface")).show(ui.ctx(), |ui| {
+            button("Save").look(Look::Primary).show(ui, &crate::theme::DARK);
+            button("Share").look(Look::Primary).show(ui, &crate::theme::DARK);
+        });
+    });
+    h.run();
+}
+
+/// A field in a row with small buttons is still as tall as a field.
+#[test]
+fn a_field_is_as_tall_inside_a_row_with_small_buttons() {
+    let h = small(String::new(), |ui, t, text: &mut String| {
+        crate::controls::entry(ui, t, Tile::Letter("s"), 0.0, |ui| {
+            ui.spacing_mut().interact_size.y = t.card_row_height;
+            Field { label: "Address", ..Default::default() }.text(ui, t, text);
+        });
+    });
+    assert_eq!(h.get_by_role_and_label(Kind::TextInput, "Address").rect().height(), 32.0);
+}
+
+/// Where the place already says a part of it, a row draws fewer words, whole sentences as long as they
+/// fit; a screen reader and the hover have all of them.
+#[test]
+fn a_row_draws_short_words_and_says_the_long_ones() {
+    let long = "FLUX.2 pro makes pictures from a prompt. Priced by output megapixels; requires an account of your own.";
+    let brief = "Makes pictures from a prompt. Priced by output megapixels; requires an account of your own.";
+    let mut h = small((), move |ui, t, ()| {
+        let short = Some(["FLUX.2 pro", brief]);
+        ObjectRow { name: "FLUX.2 pro (BFL)", hint: long, short, right: ["0.05 USD", ""], low: true, ..Default::default() }.show(ui, t);
+    });
+    let painted = |h: &Harness<'_, ()>, wanted: &str| {
+        let is = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == wanted);
+        h.output().shapes.iter().any(|clipped| is(&clipped.shape))
+    };
+    assert!(painted(&h, "FLUX.2 pro") && painted(&h, "Makes pictures from a prompt"));
+    let row = h.get_by_label("FLUX.2 pro (BFL)");
+    assert_eq!(row.accesskit_node().value(), Some(format!("{long}, 0.05 USD")));
+    row.hover();
+    h.run_steps(60);
+    h.get_by_label(long);
+}
+
+/// Of a long list only what is in sight is drawn, and all of it has its room.
+#[test]
+fn a_long_list_draws_only_what_is_in_sight() {
+    let mut h = small(0usize, |ui, t, drawn: &mut usize| {
+        *drawn = 0;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            rows_in_view(
+                ui,
+                30.0,
+                1000,
+                |at| at,
+                |ui, at| {
+                    *drawn += 1;
+                    button(format!("Row {at}")).size(Size::Card).show(ui, t);
+                },
+            );
+            ui.label("The end");
+        });
+    });
+    assert!((10..30).contains(h.state()), "{}", h.state());
+    let (first, second) = (h.get_by_label("Row 0").rect(), h.get_by_label("Row 1").rect());
+    assert!(first.bottom() <= second.top());
+    h.get_by_label("The end").scroll_to_me();
+    h.run();
+    h.get_by_label("Row 999");
+    assert!(h.query_by_label("Row 0").is_none() && (10..30).contains(h.state()), "{}", h.state());
+}
+
+/// What a row has no room for goes at the end of a phrase, never in the middle of one while there is a
+/// better place.
+#[test]
+fn a_hint_ends_where_a_phrase_does() {
+    let h = panel(ThemeKind::Dark, vec2(240.0, 400.0), (), |ui, t, ()| {
+        for (name, hint) in [
+            ("a", "Compact pictures from a prompt that says all of what is wanted"),
+            ("b", "Edits one image (PNG, JPEG or WebP, up to 10 MiB) as a prompt describes"),
+            ("c", "Quick drafts. Priced by the megapixel of what comes out."),
+            ("d", "Uninterruptedly long-winded description without anywhere to stop"),
+        ] {
+            ObjectRow { name, hint, low: true, ..Default::default() }.show(ui, t);
+        }
+    });
+    let painted = |wanted: &str| {
+        let is = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == wanted);
+        h.output().shapes.iter().any(|clipped| is(&clipped.shape))
+    };
+    for wanted in ["Compact pictures", "Edits one image", "Quick drafts", "Uninterruptedly long-winded description without anywhere to stop"] {
+        assert!(painted(wanted), "{wanted}");
     }
 }

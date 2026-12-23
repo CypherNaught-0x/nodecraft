@@ -1,7 +1,9 @@
 //! A technique node's card actions (#94): view the version it runs, edit the technique it came
 //! from, upgrade it to the latest version, or detach it into the nodes it runs.
 use super::NodeCraftApp;
+use crate::icons::Icon;
 use crate::ids;
+use crate::stock::StockUi as _;
 use nodecraft_graph::{Node, Project};
 use nodecraft_nodes::technique;
 use nodecraft_types::{CanvasId, NodeId};
@@ -52,29 +54,29 @@ pub(super) fn menu(ui: &mut egui::Ui, project: &Project, node: &Node) -> Option<
     }
     let offer = offer(project, node)?;
     let mut action = None;
-    ui.separator();
-    ui.label(format!("Technique · v{}", offer.version));
-    if ui.button("Open as app").on_hover_text("Fill its inputs, set it up and run it from a simple form").clicked() {
+    ui.menu_head(&format!("Technique · v{}", offer.version));
+    if ui.menu_row(Icon::Apps, "Open as app", None).on_hover_text("Fill its inputs, set it up and run it from a simple form").clicked() {
         action = Some(TechniqueAction::App(node.id));
     }
-    let view = ui.add_enabled(offer.view.is_some(), egui::Button::new("View workflow"));
+    let view = ui.menu_row(Icon::Technique, "View workflow", offer.view.is_none().then_some("This version was removed from the project"));
     if let Some(canvas) = offer.view
         && view.on_hover_text("Open the version this node runs; it is read-only").clicked()
     {
         action = Some(TechniqueAction::View(canvas));
     }
-    let edit = ui.add_enabled(offer.source.is_some(), egui::Button::new("Edit technique"));
+    let edit = ui.menu_row(Icon::Sliders, "Edit technique", offer.source.is_none().then_some("The canvas it was published from is gone"));
     if let Some(canvas) = offer.source
         && edit.on_hover_text("Open the canvas it was published from, to change and publish it again").clicked()
     {
         action = Some(TechniqueAction::Edit(canvas));
     }
-    if let Some((canvas, version)) = offer.upgrade
-        && ui.button(format!("Upgrade to v{version}")).on_hover_text("Run the newest version; settings and wires that no longer fit come off").clicked()
-    {
-        action = Some(TechniqueAction::Upgrade(node.id, canvas));
+    if let Some((canvas, version)) = offer.upgrade {
+        let row = ui.menu_row(Icon::Run, &format!("Upgrade to v{version}"), None);
+        if row.on_hover_text("Run the newest version; settings and wires that no longer fit come off").clicked() {
+            action = Some(TechniqueAction::Upgrade(node.id, canvas));
+        }
     }
-    if ui.button("Detach").on_hover_text("Replace this node with the nodes it runs").clicked() {
+    if ui.menu_row(Icon::Expand, "Detach", None).on_hover_text("Replace this node with the nodes it runs").clicked() {
         action = Some(TechniqueAction::Detach(node.id));
     }
     if action.is_some() {

@@ -35,7 +35,7 @@ impl NodeCraftApp {
         // card position to the top can cover the card's context click (for example Place from
         // the Elements library). Reserve a conservative measured envelope for the one control.
         let label_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap("Save result".into(), egui::FontId::proportional(t.body_size), t.text).size().x);
-        let size = Vec2::new(label_width + 2.0 * (t.space_s + t.control_gap) + t.body_size, t.toolbar_height + 2.0 * t.control_gap);
+        let size = Vec2::new(label_width + t.icon_size + 2.0 * (t.space_m + t.control_gap) + t.body_size, t.toolbar_height + 2.0 * t.control_gap);
         let insets = card::outer_insets(t, self.view.zoom, true);
         let x = screen.left().clamp(viewport.left(), (viewport.right() - size.x).max(viewport.left()));
         let y = screen.top().clamp(viewport.top(), (viewport.bottom() - size.y).max(viewport.top()));
@@ -58,7 +58,9 @@ impl NodeCraftApp {
             crate::stock::live_ui(ui, interactive, |ui| {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap).show(ui, |ui| {
                     crate::stock::compact(ui, t);
-                    let menu = ui.menu("Save result", |ui| {
+                    let button = crate::controls::button("Save result").look(crate::controls::Look::Quiet).size(crate::controls::Size::Card);
+                    let button = button.icon(crate::icons::Icon::Download).show(ui, t);
+                    let menu = crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
                         let frame = ui.ctx().cumulative_frame_nr();
                         let cached = ui.ctx().data_mut(|data| data.get_temp::<MenuTargets>(targets_key));
                         if cached
@@ -77,7 +79,7 @@ impl NodeCraftApp {
                         ui.ctx().data_mut(|data| data.insert_temp(targets_key, cached));
                         intent = crate::result_save::menu(ui, &targets, self.recipes.include, t);
                     });
-                    if menu.inner.is_none() {
+                    if menu.is_none() {
                         ui.ctx().data_mut(|data| data.remove::<MenuTargets>(targets_key));
                     }
                 });

@@ -12,6 +12,15 @@ fn search_label() -> &'static str {
     "Search (Ctrl+F)"
 }
 
+/// Opens the panel, menu or question of one entry of the bars, by its name, the way a person
+/// does. Tests about what an entry opens use this and never say where the entry sits, so an entry
+/// can move without them. The caller runs the frames it needs.
+pub(super) fn open_entry(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    reveal(h, label);
+    h.get_by_role_and_label(Role::Button, label).click();
+}
+
+/// Brings an entry into view, through More when the row is collapsed, without clicking it.
 pub(super) fn reveal(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     if (matches!(
         label,

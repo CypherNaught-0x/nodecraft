@@ -507,23 +507,9 @@ fn fetch(address: &str, cancel: &AtomicBool) -> Result<Fetched, nodecraft_types:
     runtime.block_on(nodecraft_engine::url_import::fetch(&http, address, cancel))
 }
 
-/// The import's progress panel at the bottom left, with Cancel; whether Cancel was pressed.
+/// The import's progress, with Cancel; whether Cancel was pressed.
 fn progress(ctx: &egui::Context, t: &Tokens, text: &str, ratio: Option<f32>) -> bool {
-    egui::Area::new(egui::Id::new("library_import_reading"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding * 6.0))
-        .show(ctx, |ui| {
-            crate::theme::panel_frame(t)
-                .show(ui, |ui| {
-                    ui.label(text);
-                    if let Some(ratio) = ratio {
-                        ui.add(egui::ProgressBar::new(ratio).fill(t.text).desired_width(t.card_width));
-                    }
-                    ui.button("Cancel import").clicked()
-                })
-                .inner
-        })
-        .inner
+    super::notices::working(ctx, t, "library_import_reading", text.to_owned(), ratio, "Cancel import")
 }
 
 #[cfg(test)]

@@ -6,8 +6,11 @@
 //! removing one drops only that server's adapter and what was read from it (the node list too
 //! when it was the default), then checks it again.
 use super::NodeCraftApp;
+use crate::controls::{self, Field, Look, MenuRow, Size, Tile};
+use crate::icons::Icon;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use nodecraft_engine::secrets::Account;
 use nodecraft_engine::settings::{ComfyServer, MAX_COMFY_SERVERS, MAX_SERVER_JOBS, ProviderSettings, check_server_name, server_name_for};
 use nodecraft_engine::{comfy_server_cmds, comfy_workflow_cmds};
@@ -87,107 +90,39 @@ impl NodeCraftApp {
         let nodes = comfy_workflow_cmds::last(&self.session).1;
         let mut open = true;
         let mut asked = None;
-        crate::floating::panel(ctx, "ComfyUI servers", egui::Id::new("nodecraft.comfy_server"), crate::floating::Home::RightTop, t).open(&mut open).show(
-            ctx,
-            |ui| {
-                ui.set_max_width(t.search_width);
-                ui.label(
-                    egui::RichText::new(
-                        "ComfyUI models run on the default server unless a card picks another. Workflows are imported against the default's nodes.",
-                    )
-                    .color(t.text_muted),
-                );
-                if saved.is_empty() {
-                    ui.label(egui::RichText::new("No server yet. Add one, such as a local ComfyUI, then check it.").color(t.text_muted));
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "ComfyUI servers", egui::Id::new("nodecraft.comfy_server"), crate::floating::Home::RightTop, t);
+        panel.open(&mut open).default_width(width).show(ctx, |ui| {
+            let about = "ComfyUI models run on the default server unless a card picks another. Workflows are imported against the default's nodes.";
+            controls::note(ui, t, about);
+            if saved.is_empty() {
+                controls::note(ui, t, "No server yet. Add one, such as a local ComfyUI, then check it.");
+            }
+            for (row, kept) in self.comfy_server.rows.iter_mut().zip(&saved) {
+                let is_default = default.as_deref() == Some(row.name.as_str());
+                let report = comfy_server_cmds::report(&self.session, &row.name);
+                let shown = Shown { report, nodes: is_default.then_some(nodes).flatten(), is_default, waiting };
+                ui.add_space(t.space_s);
+                ui.push_id(&kept.name, |ui| asked = server_row(ui, row, kept, &shown, t).or(asked.take()));
+            }
+            if saved.len() >= MAX_COMFY_SERVERS {
+                return;
+            }
+            controls::section_head(ui, t, "Add a server", "");
+            Field { label: "New server", empty: Some(HINT), ..Default::default() }.text(ui, t, &mut self.comfy_server.new_url);
+            let name = server_name_for(&self.comfy_server.new_url);
+            Field { label: "Name", empty: Some(&name), ..Default::default() }.text(ui, t, &mut self.comfy_server.new_name);
+            crate::floating::answers(ui, t, |ui| {
+                let why_not = self.comfy_server.new_url.trim().is_empty().then_some("Type its address first");
+                if controls::button("Add and check").look(Look::Primary).enabled(why_not).show(ui, t).clicked() {
+                    asked = Some(Asked::Add);
                 }
-                let session = &self.session;
-                for (row, kept) in self.comfy_server.rows.iter_mut().zip(&saved) {
-                    let is_default = default.as_deref() == Some(row.name.as_str());
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(crate::type_roles::Role::Name.text(&row.name, t.text));
-                        if is_default {
-                            ui.label(egui::RichText::new("default").color(t.text_muted));
-                        } else if ui.low_button("Make default").clicked() {
-                            asked = Some(Asked::Default(row.name.clone()));
-                        }
-                        if ui.low_button("Remove").on_hover_text(format!("Remove {}", row.name)).clicked() {
-                            asked = Some(Asked::Remove(row.name.clone()));
-                        }
-                    });
-                    if row.cloud {
-                        ui.label(egui::RichText::new("Comfy Cloud · hosted GPU").color(t.text_muted));
-                        ui.label(&row.url);
-                        ui.label(egui::RichText::new("GPU usage is billed. The amount is unknown before a run; finite budgets block it.").color(t.text_muted));
-                    } else {
-                        ui.horizontal(|ui| {
-                            let label = ui.label("Address");
-                            let address =
-                                ui.add_field(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
-                            // What was allowed for one address isn't for another.
-                            if address.changed() {
-                                row.allowed = Allowed::default();
-                            }
-                        });
-                        super::server_token::insecure_token(ui, t, row.url.trim(), &mut row.allowed.insecure);
-                        partner_nodes(ui, t, row.url.trim(), &mut row.allowed.comfy_key);
-                    }
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Jobs at once");
-                        ui.add_field(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
-                            .labelled_by(label.id)
-                            .on_hover_text("How many jobs this server takes at once, over all your runs; one for a single GPU");
-                        let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim() || row.allowed != kept.allowed;
-                        let label = if edited {
-                            "Save and check"
-                        } else if waiting {
-                            "Checking…"
-                        } else {
-                            "Check"
-                        };
-                        if ui
-                            .add_enabled(edited || !waiting, egui::Button::new(label))
-                            .on_hover_text(format!("Check {}", row.name))
-                            .on_disabled_hover_text("Checking; wait for the server to answer")
-                            .clicked()
-                        {
-                            asked = Some(if edited { Asked::Save(row.clone()) } else { Asked::Check(row.name.clone()) });
-                        }
-                    });
-                    let report = comfy_server_cmds::report(session, &row.name);
-                    status(ui, t, report, is_default.then_some(nodes).flatten());
-                    if kept.cloud {
-                        ui.label(egui::RichText::new("Add your Comfy API key in API keys, comfy-cloud.").color(t.text_muted));
-                    } else if let Ok(account) = Account::server("comfyui", kept.url.trim()) {
-                        ui.label(egui::RichText::new(format!("A token, if it asks for one: API keys, {}.", account.as_str())).color(t.text_muted));
-                    }
+                let cloud = controls::button("Add Comfy Cloud").show(ui, t);
+                if cloud.on_hover_text("Hosted workflows with the comfy-cloud key; GPU usage has an unknown price before running").clicked() {
+                    asked = Some(Asked::AddCloud);
                 }
-                ui.separator();
-                if saved.len() < MAX_COMFY_SERVERS {
-                    ui.horizontal(|ui| {
-                        let label = ui.label("New server");
-                        ui.add_field(egui::TextEdit::singleline(&mut self.comfy_server.new_url).hint_text(HINT).desired_width(f32::INFINITY))
-                            .labelled_by(label.id);
-                    });
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Name");
-                        let hint = server_name_for(&self.comfy_server.new_url);
-                        ui.add_field(egui::TextEdit::singleline(&mut self.comfy_server.new_name).hint_text(hint).desired_width(t.comfy_name_width))
-                            .labelled_by(label.id);
-                        if ui.add_enabled(!self.comfy_server.new_url.trim().is_empty(), egui::Button::new("Add and check")).clicked() {
-                            asked = Some(Asked::Add);
-                        }
-                    });
-                    if ui
-                        .button("Add Comfy Cloud")
-                        .on_hover_text("Hosted workflows with the comfy-cloud key; GPU usage has an unknown price before running")
-                        .clicked()
-                    {
-                        asked = Some(Asked::AddCloud);
-                    }
-                }
-            },
-        );
+            });
+        });
         self.comfy_server.open &= open;
         let done = match asked {
             Some(Asked::Save(row)) => self.save_comfy_server(&row.name, &row.url, &row.jobs, row.allowed),
@@ -368,6 +303,74 @@ impl NodeCraftApp {
     }
 }
 
+/// What is known about a server beside its fields.
+struct Shown<'a> {
+    report: Option<&'a comfy_workflow_cmds::Report>,
+    /// How many node types it has, for the default server.
+    nodes: Option<usize>,
+    is_default: bool,
+    /// A check is on its way.
+    waiting: bool,
+}
+
+/// One server: how it is, its fields, and what can be done with it.
+fn server_row(ui: &mut egui::Ui, row: &mut Row, kept: &Row, shown: &Shown<'_>, t: &Tokens) -> Option<Asked> {
+    let mut asked = None;
+    controls::entry(ui, t, Tile::Kind(if row.cloud { Icon::Cloud } else { Icon::Server }, t.text_muted), 0.0, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(Role::Name.text(&row.name, t.text));
+            if shown.is_default {
+                ui.label(Role::Hint.text("default", t.text_muted));
+            }
+        });
+        status(ui, t, shown.report, shown.nodes);
+        ui.add_space(t.space_s);
+        ui.spacing_mut().item_spacing.y = t.space_s;
+        if row.cloud {
+            controls::note(ui, t, "Comfy Cloud · hosted GPU");
+            controls::note(ui, t, &row.url);
+            controls::note(ui, t, "GPU usage is billed. The amount is unknown before a run; finite budgets block it.");
+        } else {
+            let address = Field { label: "Address", empty: Some(HINT), ..Default::default() }.text(ui, t, &mut row.url);
+            // What was allowed for one address isn't for another.
+            if address.changed() {
+                row.allowed = Allowed::default();
+            }
+            super::server_token::insecure_token(ui, t, row.url.trim(), &mut row.allowed.insecure);
+            partner_nodes(ui, t, row.url.trim(), &mut row.allowed.comfy_key);
+        }
+        let jobs = Field { label: "Jobs at once", hint: Some("Over all your runs; one for a single GPU."), empty: Some("4"), ..Default::default() };
+        jobs.text(ui, t, &mut row.jobs);
+        if kept.cloud {
+            controls::note(ui, t, "Add your Comfy API key in API keys, comfy-cloud.");
+        } else if let Ok(account) = Account::server("comfyui", kept.url.trim()) {
+            controls::note(ui, t, &format!("A token, if it asks for one: API keys, {}.", account.as_str()));
+        }
+        controls::entry_buttons(ui, t, |ui| {
+            let button = |text| controls::button(text).size(Size::Card);
+            let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim() || row.allowed != kept.allowed;
+            let label = if edited {
+                "Save and check"
+            } else if shown.waiting {
+                "Checking…"
+            } else {
+                "Check"
+            };
+            let why_not = (!edited && shown.waiting).then_some("Checking; wait for the server to answer");
+            if button(label).enabled(why_not).show(ui, t).on_hover_text(format!("Check {}", row.name)).clicked() {
+                asked = Some(if edited { Asked::Save(row.clone()) } else { Asked::Check(row.name.clone()) });
+            }
+            if !shown.is_default && button("Make default").show(ui, t).clicked() {
+                asked = Some(Asked::Default(row.name.clone()));
+            }
+            if button("Remove").look(Look::Danger).show(ui, t).on_hover_text(format!("Remove {}", row.name)).clicked() {
+                asked = Some(Asked::Remove(row.name.clone()));
+            }
+        });
+    });
+    asked
+}
+
 /// The ComfyUI servers a card menu offers: every server's name, and the default's.
 pub(super) struct ServerChoices {
     names: Vec<String>,
@@ -390,6 +393,7 @@ pub(super) fn card_menu(
     node: &nodecraft_graph::Node,
     catalog: Option<&nodecraft_engine::generation_catalog::GenerationCatalog>,
     choices: &ServerChoices,
+    t: &Tokens,
 ) -> Option<Option<String>> {
     if choices.names.is_empty() || !catalog.is_some_and(|catalog| comfy_server_cmds::runs_on_comfy(catalog, node)) {
         return None;
@@ -399,17 +403,19 @@ pub(super) fn card_menu(
         _ => None,
     };
     let mut chosen = None;
-    ui.menu("ComfyUI server", |ui| {
+    ui.submenu(Icon::Server, "ComfyUI server", t.file_menu_width, |ui| {
         let default = choices.default.as_deref().map_or_else(|| "Default server".to_owned(), |name| format!("Default ({name})"));
-        if ui.field(|ui| ui.radio(picked.is_none(), default)).on_hover_text("Run on whichever server is the default").clicked() {
+        let row = |name, chosen| MenuRow { name, chosen: Some(chosen), ..Default::default() };
+        if row(&default, picked.is_none()).show(ui, t).on_hover_text("Run on whichever server is the default").clicked() {
             chosen = Some(None);
-            ui.close();
         }
         for name in &choices.names {
-            if ui.field(|ui| ui.radio(picked == Some(name.as_str()), name)).clicked() {
+            if row(name, picked == Some(name.as_str())).show(ui, t).clicked() {
                 chosen = Some(Some(name.clone()));
-                ui.close();
             }
+        }
+        if chosen.is_some() {
+            ui.close();
         }
     });
     chosen
@@ -444,7 +450,7 @@ fn partner_nodes(ui: &mut egui::Ui, t: &Tokens, url: &str, allow: &mut bool) {
     if !comfy_workflow_cmds::may_have_comfy_key(url) {
         return;
     }
-    ui.check(allow, "Send my Comfy key for partner nodes").on_hover_text(
+    controls::checkbox(ui, t, "Send my Comfy key for partner nodes", allow).on_hover_text(
         "Partner nodes run on paid services and need a Comfy account key. It's sent only with workflows that hold one, and whoever runs the server can read it",
     );
     if *allow {
@@ -461,18 +467,18 @@ fn partner_nodes(ui: &mut egui::Ui, t: &Tokens, url: &str, allow: &mut bool) {
 /// What the last check of a server found; `nodes` is the default's node list.
 fn status(ui: &mut egui::Ui, t: &Tokens, report: Option<&comfy_workflow_cmds::Report>, nodes: Option<usize>) {
     let Some(report) = report else {
-        ui.label(egui::RichText::new("Not checked yet.").color(t.text_muted));
+        controls::note(ui, t, "Not checked yet.");
         return;
     };
     if let Some(error) = &report.error {
-        ui.label(egui::RichText::new(format!("Check failed: {error}")).color(t.danger));
+        controls::standing(ui, t, Icon::Error, t.danger, &format!("Check failed: {error}"));
     } else if let Some(health) = &report.server {
-        ui.label(health.summary());
+        controls::standing(ui, t, Icon::Success, t.done, &health.summary());
     } else {
-        ui.label(egui::RichText::new("Reached; it didn't report its version or devices.").color(t.text_muted));
+        controls::standing(ui, t, Icon::Success, t.done, "Reached; it didn't report its version or devices.");
     }
     if let Some(nodes) = nodes {
-        ui.label(egui::RichText::new(format!("{nodes} node type{} read; workflows can be imported.", if nodes == 1 { "" } else { "s" })).color(t.text_muted));
+        controls::note(ui, t, &format!("{nodes} node type{} read; workflows can be imported.", if nodes == 1 { "" } else { "s" }));
     }
 }
 

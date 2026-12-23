@@ -469,6 +469,14 @@ fn a_waiting_removal_names_its_cards_before_it_is_approved() {
     h.run_steps(3);
     h.get_by_label("Removes 1 card: “Harbour at dawn”");
     h.get_by_label_contains("2 steps wait for your approval");
+    // The answers to the step are on one row, the main one far right. Cancel ends more than the step: it
+    // stands by the message, as it does while the agent thinks.
+    let place = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect();
+    let answers = ["Approve next", "Approve all 2", "Decline"].map(place);
+    for pair in answers.windows(2) {
+        assert!(pair[1].right() < pair[0].left() && pair[1].center().y == pair[0].center().y, "{answers:?}");
+    }
+    assert!(place("Cancel").top() > answers[0].bottom() && place("Cancel").right() < place("Send").left());
     if let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") {
         h.render().unwrap().save(std::path::Path::new(&dir).join("agent-approval-removal.png")).unwrap();
     }
@@ -682,5 +690,58 @@ fn the_sidebar_leaves_a_small_window_half_its_canvas_and_keeps_its_bounds() {
         let (default, range) = sidebar_width(width, tokens);
         assert!(range.min <= range.max && range.min == tokens.agent_min_width, "{width}");
         assert!(range.contains(default), "{width}: {default} outside {range:?}");
+    }
+}
+
+/// The sidebar with nothing said, with steps that wait for a yes, and with its settings open.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_agent() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use nodecraft_ui_egui::theme::ThemeKind;
+    let dir = std::path::PathBuf::from(std::env::var_os("NODECRAFT_SHOTS").unwrap());
+    let sizes = [("", egui::vec2(1000.0, 700.0)), ("-small", egui::vec2(640.0, 400.0))];
+    let themes = [("dark", ThemeKind::Dark), ("light", ThemeKind::Light)];
+    for (at, size) in sizes {
+        for (theme, kind) in themes {
+            let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+            let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).wgpu();
+            let mut h = builder.build_ui_state(frame, shell(panel));
+            h.state_mut().app.theme = kind;
+            h.run_steps(8);
+            let save = |h: &mut Harness<'_, crate::shell::Shell>, name: &str| {
+                h.run_steps(20);
+                h.render().unwrap().save(dir.join(format!("{name}{at}-{theme}.png"))).unwrap();
+            };
+            save(&mut h, "agent-empty");
+            h.get_by_label("Settings").click();
+            save(&mut h, "agent-settings");
+            h.get_by_label("Settings").click();
+            h.run_steps(4);
+            let (node, canvas) = (first_node(&h.state().app), h.state().app.canvas);
+            h.state_mut().app.session.dispatch("node.title", &json!({"canvas": canvas, "id": node, "title": "Harbour at dawn"})).unwrap();
+            h.state_mut().agent.input = "Tidy up, then add a card that writes a caption for the harbour".into();
+            let ctx = h.ctx.clone();
+            let shell = h.state_mut();
+            shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
+            let run = |id: &str, command: &str, params: serde_json::Value| Part::ToolUse {
+                id: id.into(),
+                name: "command_run".into(),
+                input: json!({"id": command, "params": params}),
+            };
+            let create = json!({"canvas": canvas, "id": NodeId::from_bytes([0x77; 16]), "kind": "generation.text", "pos": {"x": 0.0, "y": 0.0}});
+            script.release.send(reply(vec![run("a", "node.remove", json!({"canvas": canvas, "id": node})), run("b", "node.create", create)])).unwrap();
+            let start = Instant::now();
+            while h.state().agent.agent().status() != Status::Waiting {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                h.run_steps(1);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let shell = h.state_mut();
+            shell.agent.apply(vec![Intent::Mention(node)], &mut shell.app, &ctx);
+            save(&mut h, "agent-waiting");
+            h.get_all_by_label("Details").next().unwrap().click();
+            save(&mut h, "agent-details");
+        }
     }
 }

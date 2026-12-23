@@ -683,7 +683,7 @@ fn an_answer_that_goes_away_under_the_pointer_never_becomes_discarding() {
     watch_closely(&mut h);
     until_said(&mut h, "a.ncraft: not there now");
     let discard = h.get_by_label("Discard these changes").rect();
-    assert!(discard.right() < start.left(), "{discard:?} and {start:?}");
+    assert!(start.right() < discard.left(), "{discard:?} and {start:?}");
     h.event(button(false));
     h.run();
     assert!(asked(&h), "nothing was answered");
@@ -712,7 +712,7 @@ fn start_from_last_save_stands_clear_of_recover_and_of_discarding() {
     std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
     h.get_by_label("Start from last save").click();
     settle(&mut h);
-    clear(&h, &["Discard these changes", "Start from last save", "Recover"]);
+    clear(&h, &["Start from last save", "Discard these changes", "Recover"]);
     assert_eq!(place(&h, "Start from last save").x_range(), start.x_range(), "it stays where it was");
 }
 
@@ -758,8 +758,8 @@ fn press_at(h: &mut Harness<'static, NodeCraftApp>, at: egui::Pos2) {
     }
 }
 
-/// The last save doesn't open, so the question is asked again with Discard these changes where Start
-/// from last save was: the second click of a double-click lands on it and must lose nothing.
+/// The last save doesn't open, so the question is asked again: the second click of a double-click lands
+/// on an answer that loses the work and must lose nothing.
 #[test]
 fn a_double_click_on_start_from_last_save_never_discards_the_work() {
     // Frames between the clicks: as a quick and a slower hand do it, and at once.
@@ -777,7 +777,8 @@ fn a_double_click_on_start_from_last_save_never_discards_the_work() {
         press_at(&mut h, at);
         h.run_steps(pause);
         press_at(&mut h, at);
-        assert!(h.get_by_label("Discard these changes").rect().contains(at), "the second click was on it");
+        let on = |answer: &str| h.get_by_label(answer).rect().contains(at);
+        assert!(on("Discard these changes") || on("Start from last save"), "the second click was on one of them");
         assert!(asked(&h), "nothing was answered, {pause} frames apart");
         assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the unsaved work is still there");
         assert!(waits(&h, "Discard these changes") && waits(&h, "Start from last save"));

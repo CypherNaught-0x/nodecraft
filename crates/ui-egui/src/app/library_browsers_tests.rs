@@ -19,8 +19,7 @@ fn canvas<'a>(h: &'a Harness<'static, NodeCraftApp>) -> &'a nodecraft_graph::Can
 
 /// Opens the Library on `tab`.
 fn open(h: &mut Harness<'static, NodeCraftApp>, tab: &str) {
-    crate::app::topbar_tests::reveal(h, "Techniques");
-    h.get_by_label("Techniques").click();
+    crate::app::topbar_tests::open_entry(h, "Techniques");
     h.run();
     h.get_by_label(tab).click();
     h.run();
@@ -40,7 +39,7 @@ fn wait_for(h: &mut Harness<'static, NodeCraftApp>, label: &str) -> bool {
 }
 
 /// An image card titled "Holiday photo", far from the view's middle, holding a small PNG.
-fn with_photo(h: &mut Harness<'static, NodeCraftApp>) -> AssetRef {
+pub(super) fn with_photo(h: &mut Harness<'static, NodeCraftApp>) -> AssetRef {
     let png = nodecraft_media::encode_png(6, 4, &[120; 6 * 4 * 4], &Default::default()).unwrap();
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
@@ -136,7 +135,7 @@ fn the_history_tab_restores_an_older_result_and_places_one_as_a_card() {
 }
 
 /// A Train style card holding a trained style of `family` kept by `provider`.
-fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, title: &str, provider: &str, family: &str, trigger: &str) {
+pub(super) fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, title: &str, provider: &str, family: &str, trigger: &str) {
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
     session.dispatch("node.create", &json!({"canvas": on, "id": id, "kind": nodecraft_nodes::generation::STYLE_KIND, "pos": {"x": 900, "y": 900}})).unwrap();
@@ -205,7 +204,7 @@ fn the_styles_tab_marks_soul_ids_and_the_provider_and_uses_a_style_on_the_select
 const PAINTER: NodeId = NodeId::from_bytes([90; 16]);
 
 /// An image card titled "Painter", far from the view's middle, with two image results.
-fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
     let mut node = session.kinds().get("generation.image").unwrap().descriptor().instantiate(PAINTER, &BTreeMap::new()).unwrap();
@@ -219,6 +218,14 @@ fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
         let results = json!([{"node": PAINTER, "generation": {"id": g(10 + i), "outputs": [Value::Media(asset)]}}]);
         session.dispatch("run.record", &json!({"canvas": on, "results": results})).unwrap();
     }
+    h.run();
+}
+
+const MORE: &str = "More for the ticked";
+
+/// Opens or closes the menu with the rest of what can be done with the ticked entries.
+fn more(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_label(MORE).click();
     h.run();
 }
 
@@ -258,7 +265,9 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert!(wait_for(&mut h, "Thumbnail of Holiday photo"));
     h.get_by_label("Holiday photo").click();
     h.run();
+    more(&mut h);
     assert!(h.get_by_label("Export…").accesskit_node().is_disabled(), "a card's own asset is not a result to export");
+    more(&mut h);
     let painted: Vec<_> = h.query_all_by_label("Painter").collect();
     assert_eq!(painted.len(), 2);
     click_nth_shown(&mut h, "Painter", 0);
@@ -271,10 +280,12 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
     click_nth_shown(&mut h, "Painter", 0);
     let no_folder = super::folder_saving_unavailable().is_some();
+    more(&mut h);
     assert_eq!(h.get_by_label("Export…").accesskit_node().is_disabled(), no_folder, "only where folders can't be saved to");
+    more(&mut h);
     h.get_by_label("Clear ticks").click();
     h.run();
-    assert!(h.query_by_label("Export…").is_none());
+    assert!(h.query_by_label(MORE).is_none());
 }
 
 #[test]
@@ -290,6 +301,7 @@ fn ticked_results_export_through_the_workflow_result_save_after_a_folder_is_chos
     h.run();
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
+    more(&mut h);
     h.get_by_label("Export…").click();
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some(), "{:?}", h.state().notice);
@@ -335,10 +347,11 @@ fn a_ticked_asset_is_saved_to_my_library_placed_from_it_and_removed() {
     open(&mut h, "Assets");
     h.get_by_label("Holiday photo").click();
     h.run();
+    more(&mut h);
     h.get_by_label("Save to My library").click();
     h.run();
     assert_eq!(h.state().notice.as_deref(), Some("1 saved to My library"));
-    assert!(h.query_by_label("Save to My library").is_none(), "the ticks were cleared");
+    assert!(h.query_by_label(MORE).is_none(), "the ticks were cleared");
 
     h.get_by_label("My library").click();
     h.run();

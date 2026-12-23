@@ -35,8 +35,7 @@ fn on_top(h: &Harness<'static, NodeCraftApp>, pos: Pos2) -> Option<egui::LayerId
 
 /// Clicks a top-bar entry the way a person does, through More when the row is collapsed.
 fn open(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
-    super::topbar_tests::reveal(h, label);
-    h.get_by_role_and_label(Role::Button, label).click();
+    super::topbar_tests::open_entry(h, label);
     h.run();
 }
 
@@ -108,15 +107,16 @@ fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
     h.key_press(egui::Key::Escape);
     h.run();
 
-    // Dragging the header moves the panel; dragging its body does not.
-    let before = rect(&h, keys());
-    let from = header(&h, keys());
+    // Dragging the header moves the panel (the one in front: both are as wide, so it covers the
+    // other's header); dragging its body does not.
+    let before = rect(&h, budgets());
+    let from = header(&h, budgets());
     drag(&mut h, from, Vec2::new(-4.0, 120.0));
-    let moved = rect(&h, keys());
+    let moved = rect(&h, budgets());
     assert!((moved.min - (before.min + Vec2::new(-4.0, 120.0))).length() < 2.0, "{before:?} moved by its header to {moved:?}");
     let body = moved.center();
     drag(&mut h, body, Vec2::new(0.0, -80.0));
-    assert_eq!(rect(&h, keys()).min, moved.min, "dragging inside the body does not move the panel");
+    assert_eq!(rect(&h, budgets()).min, moved.min, "dragging inside the body does not move the panel");
 
     // None of it is a document change.
     assert_eq!(h.state().session.document(), &document);

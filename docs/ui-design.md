@@ -123,8 +123,8 @@ and card fill in both themes.
 
 A disabled control keeps its explanation (#1113): egui hides `on_hover_text` once a widget is
 disabled, so every `add_enabled(..)` that sets hover text also sets `on_disabled_hover_text`, written
-as what to do ("Select at least one row to run"), and `ui_ext::command_button` shows a command's own
-`enabled` reason. A test in `ui_ext.rs` fails on a new call site that drops it.
+as what to do ("Select at least one row to run"); a shared control takes it as `enabled(why_not)` or
+`why_not`. A test in `ui_ext.rs` fails on a new call site that drops it.
 
 Labels and names (#1118): menus and buttons use sentence case ("Add note"). An ellipsis marks an
 item that opens a dialog or asks for more before acting ("Export…", "Save project as…"), never a
@@ -146,8 +146,6 @@ properties panels are 250 wide; a dragged layer snaps within 6 points of a guide
 handle sits 24 points above it. App mode's form is 640 wide, and its media and result
 thumbnails 120 across. The Timeline editor shares the Layer Editor's panel width; its clip track
 is 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
-The ComfyUI servers panel's jobs-at-once text field is `comfy_jobs_width` (48) wide,
-and its new-server name field is `comfy_name_width` (160) wide.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
 columns.
@@ -178,15 +176,25 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 |---|---|---|
 | `button(text)` with a `Look` and a `Size` | actions. `.icon`, `.detail` (a quieter word after the text, such as a price), `.enabled(Some(why_not))` | 28 on cards, 32 in panels and dialogs, 36 in toolbars |
 | `icon_button` | an action that is only an icon; its name and keys are the tooltip | 24, 28, 36 |
-| `segmented` | one of two to four short choices; one stop for Tab, then the arrow keys | 32 |
+| `segmented` | one of two to four short choices; each is a stop for Tab, and the arrow keys move between them | 32 |
 | `switch` / `checkbox` | a setting that acts at once / a choice that is sent or saved later | 32 × 20 / 18 |
 | `stepper` | a small count between two buttons | 24 |
 | `key_cap` | keys, in Geist Mono | 18 |
+| `search_field` | what a list is searched by: the icon, the words, and a hint until something is typed | 32 |
 | `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
 | `setting_row` | a setting on one line: its label left, its value right | 28 |
 | `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
-| `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / one of a list of choices, with a tick / something made or found, with a picture | 32 / 44 / 56 |
+| `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / something to choose, with what it does, what sort of thing it is and its key / something made or found, with a picture and two facts at the right, and an outline and a word when it is the one in use | 32 / 44 / 56, or 52 (`low`) in a long list |
+| `Entry` / `entry_row` | a line about something that is kept or set up here, with buttons of its own: a key, a plugin, a server, a template | its content |
+| `pick` | a checkbox whose words are the name of the thing beside it, in a list several things are taken from | 24 |
+| `section_head` | the head of a part of a list, with a word about it at the right | 30 |
+| `loading` / `empty` / `cant_load` | a list that is being read / has nothing in it / couldn't be read | the rows to come / any |
 | `tile` | the icon square that says what kind of thing a row is | any |
+| `chip` | one of a strip of small buttons on a card, such as its results | as high as its row |
+| `name_link` | the name of a thing in a row, which goes to it | 24 |
+| `progress` / `meter` | how far something is / how full it is, as a thin line below words that say the same | 2 |
+| `note` / `standing` | a quiet sentence about what is above or below it / how something stands now, with its icon | wraps |
+| `fold` | what few people need, closed until asked for | 28 |
 
 | `Look` | Rest | Use |
 |---|---|---|
@@ -195,6 +203,36 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `Quiet` | no fill, `text_muted` | Cancel, and an action beside a stronger one |
 | `Danger` | no fill, `danger` | takes something away, but asks first or can be undone |
 | `DangerFinal` | `danger_fill` with `danger_ink` | the last step of something that can't be undone |
+
+Every test that draws a bar, panel, menu or question also checks that it has at most one `Primary`
+button: painting a second one on the same surface fails the test.
+
+**Rows.** The whole row is the button: nothing else in it can be pressed, and it has one name for a
+screen reader, with its other words as its value. `lit` is the row the keyboard is on. A row that
+can't be chosen now stays in its place with `why_not` where its second line was. Words that don't fit
+end in an ellipsis and are said in full on hover; a row that shows them all has no tooltip.
+
+A thing that needs buttons of its own is an `Entry` instead, and the row itself can't be pressed
+([decision](decisions/2026-12-22-side-panels-and-rows-with-buttons.md)): its icon square, its name, what
+it is below the name, and at most two buttons at the right, or a line of small ones below (`entry_buttons`)
+when there are more. What it says never hides behind a tooltip. A question about one row (**Remove**,
+then **Confirm remove**) is answered where the button was; one that needs a sentence takes the row's
+place as a `floating::facts` box.
+
+A `MenuRow` can stand for a colour (`dot`), be one of several (`chosen`, a check in the icon's place) or
+be a checkbox (`ticked`). A menu's groups have a head (`StockUi::menu_head`) and a line between them, and
+a row that is off says why on hover. A card's menu lists, in this order: save its result, what only this
+kind of card can do, what every card can do, select, and lay the selection out.
+
+**A list with nothing to show** says which of three it is. `loading` draws grey bars as high as the
+rows that will come, so that nothing jumps, and does not move. `empty` names what isn't there, says
+what to do, and offers at most one button for it. `cant_load` says what couldn't be read and why,
+with **Try again** where that can help and **Copy details** for the cause.
+
+**egui's own buttons only get fewer.** `controls/bare_widgets.txt` holds how many bare buttons,
+selectable labels and radio buttons each file of the shell still has, and a test fails when a file has
+more, or has fewer than the list says ([decision](decisions/2026-12-22-rows-and-the-bare-widget-count.md)).
+Whoever replaces some writes the smaller number down in the same change.
 
 `pictures_of_the_controls` (an ignored test) draws all of them in every state in both themes:
 `NODECRAFT_SHOTS=/tmp/pics cargo test -p nodecraft-ui-egui pictures_of -- --ignored`.
@@ -244,7 +282,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Click a noodle / Shift-click | select it / add or remove it; box select also takes noodles it crosses. Every noodle is also an AccessKit node named **Image from A to B · reference** (its media, cards and the input it lands on) and marked when selected, so screen readers can list connections (#1109) |
 | Delete or Backspace outside text fields | delete the selected nodes, noodles and field in one undo step (`canvas.delete`; a deleted field's cards stay) |
 | `T` / `I` / `V` / `A` / `R` (no modifier, outside text fields) | quick-add a Text / Image / Video / Audio / Router node centred under the pointer and select it (`node.create`, one undo step; a quick-added router carries text, since `node.create` sets no config). Keys come from each kind's `quick_add`, so new kinds bring their own |
-| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under `text_muted` headings. Typing ranks every entry together, best first, naming its section on the right. Each row has its modality's `wire_*` dot (`tag_identity_size`), its label, its shortcut right-aligned in monospace `text_muted`, and a one-line summary in `text_muted` from the kind's or command's `summary()`. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it in the middle instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
+| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under section heads. Typing ranks every entry together, best first, naming its section on the right. Each entry is a `ChoiceRow`: a tile with its sign in its modality's `wire_*` colour, its label, its shortcut at the right, and below the label a one-line summary from the kind's or command's `summary()`. It is `palette_width` wide. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it centred, a fifth down the canvas, instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
 | ⌘/Ctrl+C, X, V outside text fields | copy / cut / paste the selected nodes and the noodles between them through the OS clipboard (versioned JSON, so another project or window can paste them); paste lands centred on the pointer with fresh ids and selects the result, one undo step (`canvas.paste`). Generation results are not copied. Plain text pastes as a Text node; recognized ComfyUI workflow JSON pastes as a workflow card after the server's nodes have been read, with the same validation as a file drop; a copied image pastes as an Image node at the pointer, with one undo step. Desktop pixels are read off the UI thread and encoded as PNG; browser PNG reads require clipboard permission. Copied native file references use the bounded file importer. Text editors keep ordinary paste; on the canvas typed native file references take precedence over their plain-text names (#319, #633) |
 | ⌘/Ctrl+D outside text fields | duplicate the selection, offset 40 points |
 | `F` (no modifier, outside text fields) | make a field: around the selected cards, which become its members, or an empty 320×240 zone at the pointer (`field.create`, one undo step). The zone takes in every selected card, including one added this frame. The new field is selected |
@@ -259,7 +297,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
+| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
@@ -294,24 +332,35 @@ keep the editable text control and Refresh guidance. Reset is disabled without a
 A generation card with no model yet says **No model chosen** and offers **Choose model…**; only a
 saved model the catalog no longer has is called unavailable.
 
-The model picker (**Choose model…**, or **Change model…** once there is one) groups catalog models
-by provider, each group shaded (`canvas_bg`, which differs from the panel in both themes) with a
-`control_gap` after it. It opens `model_picker_height` tall the first time, then at the size it
-was left, and its list takes the window's height. **Selectable only**, on each time the picker
-opens, hides what can't be chosen for the card: catalog models, server entries and imported
-workflows alike. A line above the list says how many choices it hides; turning it off shows them
-disabled, with the reason. The toggle sits beside the search and the explanatory lines scroll with
-the list, so a small window keeps room for all three. The highlighted row, which Enter chooses, is
-scrolled into view when the picker opens and after an arrow key, a search or the toggle.
+The model picker (**Choose model…**, or **Change model…** once there is one) lists catalog models
+under the names of their providers. It opens `model_picker_width` × `model_picker_height`, above the
+map where the window has room for that, then at the size it was left, and its list takes the window's
+height. A model is one `ObjectRow`: its name and what it is for, its rate and usual time at the right,
+an outline and **In use** on the card's own. A click anywhere on the row chooses it. A rate that is
+only the start of a price says "From", one that is a limit "Up to", and the unit is below the figure;
+the words the provider's rate has in full are in the details. Under its provider's head a row doesn't
+say the provider again, and its second line leaves out the model's name and ends where a phrase does; a
+screen reader and the hover have all of it.
+
+The **Model details** button in the header opens a pane under the list about the highlighted row: the
+provider and the model's ID, the whole rate and the day it was checked, the description, limits and
+what it takes. The highlight follows the pointer when it moves, and the keyboard.
+
+**Fits | All** beside the search is on **Fits** each time the picker opens, which hides what can't be
+chosen for the card: catalog models, server entries and imported workflows alike. A line below the
+list says how many that are, and **Show why** there, or **All**, lists them switched off with the
+reason in their second line. The other line says that rates are not a quote. In a window too low for
+a footer both are the end of the list. The highlighted row, which Enter chooses, is scrolled into view
+when the picker opens and after an arrow key, a search or a change of the filter.
 
 After the catalog's ComfyUI cards it shows a section headed **From ComfyUI server "name"**
 (#970). That section lists what the default server's last read reports, by type: checkpoints,
 LoRAs, VAEs, text encoders, diffusion models and upscalers. Only Generate image cards show it.
-The heading says the list comes from the server, not the catalog, and **Refresh server models**
-reads the server again. The open picker rebuilds the section, keeping the search text,
-**Selectable only** and the highlighted choice, when a read lands or the default server
-changes; a list that can't be read says why in the heading row, in the `danger` colour. With
-**Selectable only** off, entries the app can't run are listed, disabled, with the reason on the
+The heading says the list comes from the server, not the catalog, and **Refresh** beside it
+reads the server again. The open picker rebuilds the section, keeping the search text, the filter,
+the details and the highlighted choice, when a read lands or the default server
+changes; a list that can't be read says why under the heading, after an error sign. With
+**All**, entries the app can't run are listed, switched off, with the reason on the
 row. A runnable entry whose fit is a guess shows its warning instead of the workflow it runs
 through. The arrow keys and Enter reach server rows as well as catalog models. A checkpoint on
 the card that the server doesn't list shows as **Missing on the server**, in the `stale` token
@@ -595,7 +644,7 @@ capability before widgets render; keyboard, scroll, other buttons and popup owne
 
 ### Colour tags
 
-Colour tags use `Tokens::tag_colors` (eight named palette entries), `tag_marker_width`, `tag_panel_width`, `tag_panel_height`, `tag_row_height`, `tag_definition_row_height` and `tag_identity_size`. Dark and light colors are deliberately distinct; unknown/missing palette identifiers use `text_muted`. A marker identifies the tag independently of the selected border. Filter matches use the existing accent token plus dashed inset corners, while nonmatches use the quiet panel stroke without fading text. Selected-card borders remain intact. Tag lists use themed two-line entries, with the exact stable ID above the bounded title; definition controls are on the row’s context menu. Behavior, command inventory and persistence compatibility are specified in [color-tags.md](color-tags.md).
+Colour tags use `Tokens::tag_colors` (eight named palette entries), `tag_marker_width`, `tag_panel_width`, `tag_panel_height` and `tag_row_height`. Dark and light colors are deliberately distinct; unknown/missing palette identifiers use `text_muted`. A marker identifies the tag independently of the selected border. Filter matches use the existing accent token plus dashed inset corners, while nonmatches use the quiet panel stroke without fading text. Selected-card borders remain intact. A row of a tag list is a checkbox, the tag's colour and its title; the end of its ID is shown only where another tag has the same title, and its accessible name always has the whole ID. Definition controls are on the row’s context menu. Behavior, command inventory and persistence compatibility are specified in [color-tags.md](color-tags.md).
 
 ### Presence
 
@@ -675,12 +724,17 @@ page shows on a light window; the current thumbnail is outlined in the accent co
 The agent sidebar (#114, Cmd+/) is a right panel that opens `agent_width` (360 screen points) wide;
 the canvas takes the rest of the window. Its left edge drags it between `agent_min_width` (280
 points) and `agent_max_fraction` (half) of the window, so a small window keeps half its width for
-the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist/Auto) and Clear, then a muted line
-with the model and what auto mode has accepted of its budget; notices use `danger`. Steps waiting
+the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist or
+Auto, `segmented`) and icons for Settings and Clear, then says what that mode does, the model, and
+what auto mode has accepted of its budget; notices are inline errors. What the person asked stands in
+a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
+bottom; in a window too short for a panel's footer only the message does, and the rest scrolls down to
+the question. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
-files, what a run runs and its price. Lines that remove or replace something come first, in
-`danger`; all parameters are under Details. Several steps are approved together or one at a time
-(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or Cancel stops the agent while it works.
+files, what a run runs and its price. Lines that remove or replace something come first, after a red
+sign; all parameters are under Details. Several steps are approved together or one at a time
+(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or
+Cancel, beside Send, stops the agent while it works or waits.
 
 ## Local text action previews
 
@@ -766,12 +820,13 @@ closing its window, ask in a centred question whether to keep a copy. See the
 
 ## Starter templates in the Techniques panel
 
-The Starter templates section (#953, #954) heads its list with two buttons: **Update templates**
-(`templates.update`) and **Clear downloaded** (`templates.clear_cache`, disabled until something is
-downloaded). Below them one small `text_muted` status line says what the last update did ("Using
+The Starter templates section (#953, #954) says in a note what a template is, then offers
+**Update templates** (`templates.update`) and, quieter, **Clear downloaded** (`templates.clear_cache`,
+disabled until something is downloaded, and asked about first). Below them one status line
+(`controls::standing`) says what the last update did ("Using
 the bundled templates…", "2 templates were downloaded and verified.", how many were rejected or
-left for the next update), or shows a spinner with "Updating templates…" while one runs; Update is
-disabled meanwhile. A damaged cache shows one `danger` line beginning "Template cache:" with the
+left for the next update), or "Updating templates…" after a clock while one runs; Update is
+disabled meanwhile. A damaged cache shows one inline error beginning "Template cache:" with the
 first problem and a count of the rest. Windows that can't download (the CLI has no panel; a host
 without the fetch service) disable Update and say "Bundled templates only". Nothing in the panel
 touches the network until Update is pressed.
@@ -779,15 +834,18 @@ touches the network until Update is pressed.
 ## Library browsers
 
 The Techniques panel (#96) has four tabs: **Library** (published techniques, the shared
-technique and shader libraries, starter templates), **Assets**, **History** and **Styles**. Each
-browser shows a page of 20 entries with Previous and Next, read with a read-only command when
+technique and shader libraries, starter templates), **Assets**, **History** and **Styles**, in a
+`segmented` row that stays in view while the list below it scrolls. What the Library tab holds are
+`controls::Entry` rows under section heads: a name with its version, its description below, **Place**
+and one icon (**Add to library**, **Remove**) at the right end. Remove asks in the row's place, with
+the focus on **Keep**. Each browser shows a page of 20 entries with Previous and Next, read with a read-only command when
 the tab opens and again whenever the document or a filter changes, so a large project never
 draws more than a page.
 
 - **Assets** (`library.assets`) lists every distinct image, video, sound, 3D model and PDF the
   project's cards hold or made, once each, with how often it is used. Images and PDFs show a
-  `library_thumbnail` (56-point) thumbnail through the shared preview cache; other kinds show
-  their kind's name in the same square. Kind chips (All, Images, Videos, Sounds, 3D, PDFs) and a
+  thumbnail of `object_picture` through the shared preview cache; other kinds show the sign of
+  their kind in its colour. Kind chips (All, Images, Videos, Sounds, 3D, PDFs) and a
   search field filter it. **Insert** adds a source card holding the asset in the middle of the
   view, selected, as one `node.add` undo step.
 - **History** (`library.history`) lists the open canvas's past results, card by card and newest
@@ -796,7 +854,7 @@ draws more than a page.
   canvas as a source card in the middle of the view (`history.extract`). **Selected card only**
   narrows it to one card.
 - **Styles** (`library.styles`) lists every Train style card on every canvas: its family and
-  trigger, a **Soul ID** mark (`accent`) for a trained identity, and "Kept by provider": the
+  trigger, a **Soul ID** mark (`accent_text`) for a trained identity, and "Kept by provider": the
   weights or the identity stay with that provider and only that account can use the handle. A
   Soul ID instead says it is bound to the Higgsfield account that trained it and is not exported,
   and, against the account whose Soul IDs were last fetched, "Unavailable on this account"
@@ -812,12 +870,13 @@ draws more than a page.
 
 **Ticking entries.** In Assets and History, each entry's title is a tick box; up to 32 entries
 per tab can be ticked across pages (the ticks are forgotten when the project or canvas changes,
-and an entry the document no longer holds is unticked). A bar
-above the list then says how many are ticked and offers **Place on canvas** (`library.attach`:
+and an entry the document no longer holds is unticked). The panel's
+footer then says in one row how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
-titled after where it came from), **Export…** (the workflow-result save with the ticked results
-as targets, after a folder is picked; disabled for an asset that is a card's own file rather
-than a result on this canvas) and **Clear ticks**. A disabled button says why on hover.
+titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: **Export…** (the
+workflow-result save with the ticked results as targets, after a folder is picked; disabled for an
+asset that is a card's own file rather than a result on this canvas) and **Save to My library**, or
+in My library **Remove from My library**. What is disabled says why.
 
 **Import files…** (Assets, desktop only; the browser build says to drop files on the canvas)
 opens the system's file picker. The files are read on their own thread while a foreground
@@ -926,7 +985,10 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
    Turn into, mention lists, egui menus and combo boxes, and question dialogs.
 5. **Notices** (`Foreground`, bottom-left): the notice and staleness check, update banner,
    pending drop, folder import, library import and background export progress. They are above panels and
-   chrome. The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
+   chrome, but not on a panel's controls: the stack stays left of an open panel, or, where that leaves it
+   too narrow, takes a few lines at the bottom, which panels leave free while it is there
+   (`Notices::make_room`). Comments and the tag filter don't take part in that yet: in a small window a
+   notice can lie over their lower left corner. The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
    staleness decision), so a menu the keyboard owns is never under a notice.
 6. **Tooltips** (`Tooltip`): egui's own, above everything.
 
@@ -941,8 +1003,14 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   where the content does. It stays while the body scrolls, except in a small panel area, where it
   ends the body so that the body has room.
 - **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar stands in that margin, so
-  words never run under it and the content is as wide with it as without.
+  words never run under it and the content is as wide with it as without. Without a footer it scrolls to
+  the panel's bottom edge, with the margin after its last line. A body has one scroll bar: a long list
+  in it draws the rows in sight with `controls::rows_in_view` instead of scrolling by itself.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
+- **Width**: a panel at the right is 360 wide (`side_panel_width`), whatever it holds; the pinned
+  Comments panel (`floating::fixed`, with the same header and footer) is too. Viewers and choosers in the middle are as wide as what they show.
+- **Tabs** (Techniques, Workflow fields) are a `segmented` that stays while the body scrolls. What can be
+  done with ticked rows stands in the footer with their number, and only while something is ticked.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
   panel area. Every panel is pivoted at its top-left corner, so the header and the top-left stay
   where they are while resizing; the left and top edges are not handles. The pointer says so; there is
@@ -982,13 +1050,15 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   Close without a copy, Cancel export and quit. Three cases differ. Changed on disk has a second one,
   Save anyway, which replaces the other version: it stands beyond Cancel, never beside the main
   answer. Recover unsaved work has up to two, Discard these changes and Start from last save, which
-  come and go as the file does: they are on a line of their own below Recover, each in its own place
-  even while the other is away (one below the other in a narrow window). No answer there that loses the
+  come and go as the file does: they are on a line of their own below Recover, under "Or lose the
+  unsaved work:", Start from last save first, each in its own place even while the other is away (one
+  below the other in a narrow window). No answer there that loses the
   work can be pressed until the question has stood unchanged for a second, whether it has just opened,
   is asked again after an answer failed or was cancelled, or changed with the file; Recover never
   waits. And where the question only confirms the one thing that was
   asked for (Discard and open, Replace files, Delete tag), that thing is the main answer, in red
-  (`DangerFinal`). A way back to
+  (`DangerFinal`). The same goes for a question inside a panel: its answers stand at the right of its
+  box, the red one last and Keep before it. A way back to
   the step before (Back to models) is `apart` as well. Answers are verbs ("Discard and open"), and one
   that can't be given says why on hover. A question taller than the window scrolls, answers included.
 - What a run costs is a list in the box: each card and its model at the left, its price at the right,
@@ -1057,6 +1127,7 @@ and no crossing controls inside their `Dialog` node.
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | Copy diagnostics | File menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
+| Update banner | an update check that finds a newer release | notice | `updates::tests` (below the top bar, Release notes, Dismiss) |
 | File menu | top bar, File (first entry) | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | top bar, Tag filter | pinned chrome | `small_windows1115_tests` (opens below the row, closes, the count badge) |
 | Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
@@ -1082,7 +1153,7 @@ its shape, so the panel fits (`floating::body_room`).
 
 **Not yet reviewed or covered:** Provider servers (browser only), every modal (app mode, deck editor and presenter, tag
 definition, export, results save, file progress, unsaved-changes confirmation),
-the update banner, card and field context menus, the inspector and bulk panels, notices, and the
+card and field context menus, the inspector and bulk panels, notices, and the
 Tag filter (#958). The issue's per-surface checklist (focus order, Enter, empty and disabled
 states, tokens), before-and-after screenshots, and Escape closing a floating panel are open too.
 The dialogs migrated in #1116 consume their Escape (each test checks the canvas selection
@@ -1092,9 +1163,11 @@ handlers read Escape without consuming it.
 ### Notices
 
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
-cue: each kind has its own icon and a coloured edge `notice_edge` wide.
+cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
+`notice_width` wide; several stand in one frame with a line between them. An editor that fills the
+window says the latest one on a line below its title, with the same icon.
 
-| Kind | Icon | Edge | Stays | Screen reader (AccessKit live region) |
+| Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
 | Information | `Info` | `text_muted` | 6 s while visible | polite |
 | Success | `Success` | `done` | 6 s while visible | polite |
@@ -1136,7 +1209,8 @@ choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `
 
 **Keyboard shortcuts** in the palette (`view.shortcuts`) lists every key: the commands' own
 `shortcut` metadata, each node kind's `quick_add` key, and the few keys the canvas handles itself
-(`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). ⌘/Ctrl+K opens the palette from
+(`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). What a key does stands left, its
+`key_cap`s right, with "or" between two that do the same. ⌘/Ctrl+K opens the palette from
 the keyboard. Tab stays focus navigation and never opens it.
 
 ## Custom shader drafts

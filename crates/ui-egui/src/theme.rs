@@ -113,9 +113,6 @@ pub struct Tokens {
     pub tag_panel_width: f32,
     pub tag_panel_height: f32,
     pub tag_row_height: f32,
-    /// Two-line tag definition rows and their exact identity text.
-    pub tag_definition_row_height: f32,
-    pub tag_identity_size: f32,
 
     /// Fields (#66): header band, padding round members, smallest resize, and fill alpha.
     pub field_header_height: f32,
@@ -123,9 +120,6 @@ pub struct Tokens {
     pub field_min_width: f32,
     pub field_min_height: f32,
     pub field_fill_opacity: f32,
-    /// ComfyUI servers panel's job-count and new-name text field widths (#874).
-    pub comfy_jobs_width: f32,
-    pub comfy_name_width: f32,
     /// The batch items review window's width (#92).
     pub batch_review_width: f32,
     /// The width of one result in the batch items review's Cross grid, and its height when the
@@ -138,7 +132,6 @@ pub struct Tokens {
     pub file_menu_width: f32,
     /// The narrowest menu of a few short choices, such as Appearance.
     pub choice_menu_width: f32,
-    pub comments_width: f32,
     pub comments_height: f32,
     /// The shader editor window (#90): its width, its source area's height, a parameter name field's width.
     pub shader_editor_width: f32,
@@ -209,6 +202,8 @@ pub struct Tokens {
     pub key_cap_size: f32,
     /// A row for something made or found (a job, a model), and the picture that leads it.
     pub object_row_height: f32,
+    /// The same in a long list to choose from, such as the models.
+    pub object_row_low: f32,
     pub object_picture: f32,
     /// How wide a panel of rows opens, such as the queue.
     pub side_panel_width: f32,
@@ -266,7 +261,10 @@ pub struct Tokens {
     pub card_preview_height: f32,
     /// Width of a modal question such as the startup recovery prompt (#408).
     pub dialog_width: f32,
-    /// Starting height of the model picker; its list fills the rest and the window can be resized.
+    /// How wide the quick-add palette opens.
+    pub palette_width: f32,
+    /// Starting size of the model picker; its list fills the rest and the window can be resized.
+    pub model_picker_width: f32,
     pub model_picker_height: f32,
     pub control_row_height: f32,
     pub control_gap: f32,
@@ -350,8 +348,6 @@ pub struct Tokens {
     pub control_fill_pressed: Color32,
     /// A noodle under the pointer is drawn this wide, a little brighter, so it reads as clickable.
     pub wire_width_hover: f32,
-    /// The Library's Assets, History and Styles browsers (#96): the side of a listed thumbnail.
-    pub library_thumbnail: f32,
     /// The Timeline editor (#109): the height of its clip track and time ruler, and how near
     /// (screen points) a clip's edge the pointer must be to trim it.
     pub timeline_track_height: f32,
@@ -376,9 +372,8 @@ pub struct Tokens {
     pub dim: f32,
     /// A number inside a round badge, as a fraction of the badge's radius (input order badges).
     pub badge_text_ratio: f32,
-    /// Width of the coloured edge on a notice (#1110): `danger` for errors, `stale` for warnings,
-    /// `done` for successes and `text_muted` for information, beside the kind's icon.
-    pub notice_edge: f32,
+    /// The widest a notice (#1110) gets, without its frame.
+    pub notice_width: f32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -474,15 +469,11 @@ pub const DARK: Tokens = Tokens {
     tag_panel_width: 280.0,
     tag_panel_height: 320.0,
     tag_row_height: 24.0,
-    tag_definition_row_height: 48.0,
-    tag_identity_size: 7.875,
     field_header_height: 32.0,
     field_padding: 32.0,
     field_min_width: 160.0,
     field_min_height: 96.0,
     field_fill_opacity: 0.10,
-    comfy_jobs_width: 48.0,
-    comfy_name_width: 160.0,
     batch_review_width: 520.0,
     batch_review_cell: 96.0,
     search_width: 420.0,
@@ -490,7 +481,6 @@ pub const DARK: Tokens = Tokens {
     search_button_width: 130.0,
     file_menu_width: 260.0,
     choice_menu_width: 180.0,
-    comments_width: 340.0,
     comments_height: 500.0,
     shader_editor_width: 560.0,
     shader_editor_height: 240.0,
@@ -541,6 +531,7 @@ pub const DARK: Tokens = Tokens {
     key_cap_height: 18.0,
     key_cap_size: 11.0,
     object_row_height: 56.0,
+    object_row_low: 52.0,
     object_picture: 40.0,
     side_panel_width: 360.0,
     tooltip_width: 320.0,
@@ -574,6 +565,8 @@ pub const DARK: Tokens = Tokens {
     card_max_height: 720.0,
     card_preview_height: 180.0,
     dialog_width: 440.0,
+    palette_width: 552.0,
+    model_picker_width: 456.0,
     model_picker_height: 640.0,
     control_row_height: 64.0,
     control_gap: 6.0,
@@ -626,7 +619,6 @@ pub const DARK: Tokens = Tokens {
     layer_rotate_offset: 24.0,
     app_form_width: 640.0,
     app_thumbnail: 120.0,
-    library_thumbnail: 56.0,
     timeline_track_height: 84.0,
     timeline_ruler_height: 22.0,
     timeline_trim_grip: 6.0,
@@ -638,7 +630,7 @@ pub const DARK: Tokens = Tokens {
     inset: 2.0,
     dim: 0.6,
     badge_text_ratio: 1.2,
-    notice_edge: 3.0,
+    notice_width: 420.0,
 };
 
 pub const LIGHT: Tokens = Tokens {

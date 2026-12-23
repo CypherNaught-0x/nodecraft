@@ -387,8 +387,7 @@ fn the_share_chip_opens_the_panel() {
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app(&opened));
     h.run();
     use egui_kittest::kittest::Queryable;
-    crate::app::topbar_tests::reveal(&mut h, "Share");
-    h.get_by_label("Share").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Share");
     h.run();
     assert!(h.state().sharing.as_ref().unwrap().panel.open);
     h.get_by_label("Join a shared project in a new window");
@@ -504,7 +503,6 @@ fn what_isnt_a_token_is_said_and_stays_to_be_put_right() {
 #[test]
 #[ignore = "manual public-safe capture; SHARE_RENDER_DIR"]
 fn share_token_visual() {
-    use egui_kittest::kittest::Queryable;
     let dir = std::path::PathBuf::from(std::env::var_os("SHARE_RENDER_DIR").unwrap());
     let opened = Rc::new(RefCell::new(Vec::new()));
     for (theme, name) in [(crate::theme::ThemeKind::Dark, "share-token-dark.png"), (crate::theme::ThemeKind::Light, "share-token-light.png")] {
@@ -518,8 +516,7 @@ fn share_token_visual() {
             .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
         crate::theme::apply(&h.ctx, theme);
         h.run();
-        crate::app::topbar_tests::reveal(&mut h, "Share");
-        h.get_by_label("Share").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Share");
         for _ in 0..4 {
             h.run();
         }
@@ -556,8 +553,7 @@ fn the_share_panel_says_a_projects_soul_ids_work_only_on_the_account_that_traine
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app(&opened));
     h.run();
     use egui_kittest::kittest::Queryable;
-    crate::app::topbar_tests::reveal(&mut h, "Share");
-    h.get_by_label("Share").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Share");
     h.run();
     let note = "This project uses Higgsfield Soul IDs";
     assert!(h.query_by_label_contains(note).is_none(), "no Soul IDs, no note");
@@ -580,9 +576,7 @@ fn soul180_share_visual() {
         .with_max_steps(60)
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
     h.run();
-    use egui_kittest::kittest::Queryable;
-    crate::app::topbar_tests::reveal(&mut h, "Share");
-    h.get_by_label("Share").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Share");
     for _ in 0..4 {
         h.run();
     }
@@ -699,6 +693,30 @@ fn presence120_visual() {
         shot.render().unwrap().save(dir.join(name)).unwrap();
         owner = shot.into_state();
     }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_sharing() {
+    use crate::app::appearance::look_tests::save_both;
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let window = |app: NodeCraftApp, size: Vec2| {
+        let builder = egui_kittest::Harness::builder().wgpu().with_size(size).with_pixels_per_point(2.0).with_max_steps(60);
+        let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.state_mut().sharing.as_mut().unwrap().panel.open = true;
+        h.run_steps(8);
+        h
+    };
+    let mut idle = app(&opened);
+    idle.sharing.as_mut().unwrap().panel.relay = "ws://relay.example:7070".into();
+    save_both(&mut window(idle, Vec2::new(1000.0, 700.0)), &dir, "share-idle");
+    save_both(&mut window(app(&opened), Vec2::new(640.0, 400.0)), &dir, "share-idle-small");
+    let owner = seen_by_owner(&opened, NodeId::from_bytes([0x6c; 16]), [0.0, 0.0]);
+    let mut h = window(owner, Vec2::new(1000.0, 700.0));
+    save_both(&mut h, &dir, "share-live");
+    live(h.state_mut()).state = State::Reconnecting { why: "the relay went away".into(), at: Instant::now() + Duration::from_secs(9) };
+    save_both(&mut h, &dir, "share-reconnecting");
 }
 
 /// Cards in the large project.

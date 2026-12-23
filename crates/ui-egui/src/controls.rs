@@ -7,6 +7,8 @@
 //!
 //! Which look: one [`Look::Primary`] at most on a surface, at the far right of its buttons (see
 //! [`crate::floating::answers`]), with a [`Look::Quiet`] way out to its left.
+mod blank;
+mod entry;
 mod field;
 mod price;
 mod rows;
@@ -20,9 +22,11 @@ use crate::icons::Icon;
 use crate::theme::{State, Tokens};
 use crate::type_roles::{Role, StyledRole};
 
-pub use field::{Field, Setting, setting_row};
+pub use blank::{cant_load, empty, loading};
+pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
+pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +89,8 @@ pub struct Button<'a> {
     look: Look,
     size: Size,
     icon: Option<Icon>,
+    /// The icon stands after the words.
+    onward: bool,
     detail: Option<&'a str>,
     name: Option<&'a str>,
     why_not: Option<&'a str>,
@@ -94,7 +100,7 @@ pub struct Button<'a> {
 /// A button that says `text`: a verb and its object ("Clear finished"). [`Look::Secondary`] and
 /// [`Size::Panel`] unless told.
 pub fn button<'a>(text: impl Into<String>) -> Button<'a> {
-    Button { text: text.into(), look: Look::Secondary, size: Size::Panel, icon: None, detail: None, name: None, why_not: None, at_least: 0.0 }
+    Button { text: text.into(), look: Look::Secondary, size: Size::Panel, icon: None, onward: false, detail: None, name: None, why_not: None, at_least: 0.0 }
 }
 
 impl<'a> Button<'a> {
@@ -112,6 +118,12 @@ impl<'a> Button<'a> {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// An icon after the words, for a way on ("Next").
+    pub fn icon_after(mut self, icon: Icon) -> Self {
+        self.onward = true;
+        self.icon(icon)
     }
 
     /// Muted text after the words, such as a price. A screen reader hears it as the button's value.
@@ -172,8 +184,9 @@ impl<'a> Button<'a> {
             let mut at = rect.center() - vec2((icon + text.x) / 2.0, 0.0);
             if let Some(shown) = self.icon {
                 let side = Vec2::splat(t.icon_size);
-                shown.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + vec2(side.x / 2.0, 0.0), side), ink, t);
-                at.x += icon;
+                let before = if self.onward { text.x + ICON_GAP } else { 0.0 };
+                shown.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + vec2(before + side.x / 2.0, 0.0), side), ink, t);
+                at.x += if self.onward { 0.0 } else { icon };
             }
             let width = words.size().x;
             ui.painter().galley(at - vec2(0.0, text.y / 2.0), words, ink);
@@ -198,6 +211,10 @@ const ICON_GAP: f32 = 6.0;
 impl Look {
     /// Paints the ground of a button in `rect` and says what colour is written on it.
     fn paint(self, ui: &Ui, response: &Response, rect: Rect, off: bool, t: &Tokens) -> Color32 {
+        #[cfg(test)]
+        if self == Self::Primary {
+            controls_tests::only_primary(ui, response);
+        }
         let framed = !matches!(self, Self::Quiet | Self::Danger);
         if off {
             if framed {
@@ -270,10 +287,66 @@ fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, 
     response
 }
 
+/// What a [`chip`] shows.
+#[derive(Clone, Copy)]
+pub enum Chip<'a> {
+    Icon(Icon),
+    Words(&'a str),
+}
+
+impl Chip<'_> {
+    /// How wide it is.
+    pub fn width(self, ui: &Ui, t: &Tokens) -> f32 {
+        match self {
+            Self::Icon(_) => t.min_target,
+            Self::Words(words) => (width_of(ui, words, Role::Label.weight(500.0)) + t.space_xs * 2.0).max(t.min_target),
+        }
+    }
+}
+
+/// A small button in a row as tall as `interact_size`, for a strip of them on a card. It has no edge;
+/// `on` marks the one of them in use, `off` one that can't be used now.
+pub fn chip(ui: &mut Ui, t: &Tokens, face: Chip<'_>, name: &str, on: bool, off: bool) -> Response {
+    let size = vec2(face.width(ui, t), ui.spacing().interact_size.y);
+    switched(ui, off.then_some(""), |ui| {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), name, None));
+        if ui.is_rect_visible(rect) {
+            let ink = if off {
+                t.text_off
+            } else {
+                let rest = if on { t.control_fill_pressed } else { Color32::TRANSPARENT };
+                let over = if on { t.control_fill_pressed } else { t.control_fill_hover };
+                ui.painter().rect_filled(rect, t.key_radius, fill(ui, &response, rest, over, t.control_fill_pressed));
+                if on || state(ui, &response) != State::Rest { t.text } else { t.text_muted }
+            };
+            match face {
+                Chip::Icon(icon) => icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_small_size)), ink, t),
+                Chip::Words(words) => {
+                    let words = line(ui, words, Role::Label.weight(500.0));
+                    ui.painter().galley(rect.center() - words.size() / 2.0, words, ink);
+                }
+            }
+            ring(ui, &response, rect, f32::from(t.key_radius), t);
+        }
+        response
+    })
+}
+
 /// One of a few, side by side in a trough. `name` says what is being chosen; every part keeps its own
 /// name and stays a button that is pressed or not, as a selectable label is. The response has changed
 /// when `value` has.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    parts(ui, t, name, value, items, WidgetType::SelectableLabel)
+}
+
+/// [`segmented`] for the answer to a question: a screen reader hears radio buttons, one of which is
+/// chosen.
+pub fn radios<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    parts(ui, t, name, value, items, WidgetType::RadioButton)
+}
+
+fn parts<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)], kind: WidgetType) -> Response {
     let words: Vec<_> = items.iter().map(|(_, text)| line(ui, text, Role::Label.weight(500.0))).collect();
     let [_, padding, _] = t.button_padding_x;
     let wanted: f32 = words.iter().map(|words| words.size().x + padding * 2.0).sum();
@@ -291,7 +364,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value
         left += width;
         let response = ui.interact(part, all.id.with(n), Sense::click());
         let chosen = *value == *item;
-        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), chosen, *text));
+        response.widget_info(|| WidgetInfo::selected(kind, ui.is_enabled(), chosen, *text));
         let rest = if chosen { t.control_fill_pressed } else { Color32::TRANSPARENT };
         let over = if chosen { t.control_fill_pressed } else { t.control_fill_hover };
         ui.painter().rect_filled(part, t.tile_radius, fill(ui, &response, rest, over, t.control_fill_pressed));
@@ -308,6 +381,12 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value
         }
     }
     all
+}
+
+/// How wide a [`segmented`] is that has the room it wants.
+pub fn segmented_width<T>(ui: &Ui, t: &Tokens, items: &[(T, &str)]) -> f32 {
+    let [_, padding, _] = t.button_padding_x;
+    items.iter().map(|(_, text)| width_of(ui, text, Role::Label.weight(500.0)) + padding * 2.0).sum::<f32>() + t.inset * 2.0
 }
 
 /// On or off, at once. `name` is what it switches; the words beside it are the caller's.
@@ -348,8 +427,26 @@ fn paint_switch(ui: &Ui, response: &Response, rect: Rect, on: bool, off: bool, t
 
 /// A checkbox and what it means. The words are part of it: a press on them counts.
 pub fn checkbox(ui: &mut Ui, t: &Tokens, label: &str, on: &mut bool) -> Response {
+    let room = check_room(ui, t);
+    let words = wrapped(ui, label, Role::Body.weight(400.0), room);
+    check(ui, t, label, words, on)
+}
+
+/// A [`checkbox`] that picks a thing out of a list by its name, on one line: a name cut short is said
+/// in full on hover. A reason in `why_not` switches it off, and is said instead.
+pub fn pick(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool, why_not: Option<&str>) -> Response {
+    let words = cut(ui, name, Role::Name.weight(500.0), check_room(ui, t));
+    let elided = words.elided;
+    let response = switched(ui, why_not, |ui| check(ui, t, name, words, on));
+    if elided { response.on_hover_text(name) } else { response }
+}
+
+fn check_room(ui: &Ui, t: &Tokens) -> f32 {
+    (ui.available_width() - t.check_size - t.space_s).max(t.control_height)
+}
+
+fn check(ui: &mut Ui, t: &Tokens, label: &str, words: Arc<Galley>, on: &mut bool) -> Response {
     let lead = t.check_size + t.space_s;
-    let words = wrapped(ui, label, Role::Body.weight(400.0), (ui.available_width() - lead).max(t.control_height));
     let (rect, mut response) = ui.allocate_exact_size(vec2(lead + words.size().x, words.size().y.max(t.min_target)), Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -359,18 +456,25 @@ pub fn checkbox(ui: &mut Ui, t: &Tokens, label: &str, on: &mut bool) -> Response
     if ui.is_rect_visible(rect) {
         // Beside the first line of what may be several.
         let first = rect.top() + (rect.height() - words.size().y) / 2.0 + Role::Body.line_height() / 2.0;
-        let tick = Rect::from_center_size(pos2(rect.left() + t.check_size / 2.0, first), Vec2::splat(t.check_size));
-        if *on {
-            ui.painter().rect_filled(tick, t.check_radius, fill(ui, &response, t.accent, t.accent_hover, t.accent_pressed));
-            Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(tick.center(), Vec2::splat(t.icon_small_size)), t.accent_ink, t);
-        } else {
-            ui.painter().rect_filled(tick, t.check_radius, fill(ui, &response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
-            ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
-        }
-        ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, t.text);
+        let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), *on, t);
+        let ink = if ui.is_enabled() { t.text } else { t.text_off };
+        ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, ink);
         ring(ui, &response, tick, f32::from(t.check_radius), t);
     }
     response
+}
+
+/// The box of a checkbox round `middle`; where it stands.
+fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: bool, t: &Tokens) -> Rect {
+    let tick = Rect::from_center_size(middle, Vec2::splat(t.check_size));
+    if on {
+        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.accent, t.accent_hover, t.accent_pressed));
+        Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(middle, Vec2::splat(t.icon_small_size)), t.accent_ink, t);
+    } else {
+        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
+        ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
+    }
+    tick
 }
 
 /// How many: a number between a minus and a plus, named by `names` ("Fewer variations", "More
@@ -397,6 +501,37 @@ pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclus
     });
     ui.spacing_mut().item_spacing.x = gap;
     step
+}
+
+/// Something is under way, for as long as nobody knows: a small ring that turns, and what it is.
+pub fn busy(ui: &mut Ui, t: &Tokens, words: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_s;
+        ui.spacing_mut().interact_size.y = t.min_target;
+        ui.add(egui::Spinner::new().size(t.icon_size).color(t.text_muted));
+        ui.add(egui::Label::new(Role::Body.text(words, t.text)).wrap());
+    });
+}
+
+/// How far something is, as a thin line. The words beside it say the same.
+pub fn progress(ui: &mut Ui, t: &Tokens, fraction: f32) {
+    meter(ui, t, fraction, t.accent);
+}
+
+/// How full something is, as a thin line in `color`. The words beside it say the same.
+pub fn meter(ui: &mut Ui, t: &Tokens, fraction: f32, color: Color32) -> Response {
+    let done = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), t.focus_ring_width), Sense::hover());
+    response.widget_info(|| WidgetInfo { value: Some(f64::from(done * 100.0).floor()), ..WidgetInfo::new(WidgetType::ProgressIndicator) });
+    ui.painter().rect_filled(rect, rect.height() / 2.0, t.control_fill_pressed);
+    let made = Rect::from_min_size(rect.min, vec2(rect.width() * done, rect.height()));
+    ui.painter().rect_filled(made, rect.height() / 2.0, color);
+    response
+}
+
+/// How wide a [`key_cap`] is.
+pub fn key_cap_width(ui: &Ui, t: &Tokens, text: &str) -> f32 {
+    (keys(ui, t, text).size().x + t.space_xs * 2.0).max(t.key_cap_height)
 }
 
 /// A key to press, as it is written on it.
@@ -455,7 +590,7 @@ fn outline(ui: &Ui, rect: Rect, color: Color32, t: &Tokens) {
 }
 
 /// The focus ring round `rect`, when the keyboard brought the focus here.
-fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
+pub(crate) fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
     crate::focus::ring_if_focused(ui, ui.painter(), response, rect, radius, 1.0, t);
     #[cfg(test)]
     if controls_tests::forced_focus(ui) {
@@ -493,3 +628,7 @@ fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
 #[cfg(test)]
 #[path = "controls/controls_tests.rs"]
 mod controls_tests;
+
+#[cfg(test)]
+#[path = "controls/bare_tests.rs"]
+mod bare_tests;

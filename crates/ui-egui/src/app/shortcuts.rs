@@ -2,6 +2,9 @@
 //! is read from the commands' and node kinds' own metadata, so it can't fall behind them; only the
 //! keys the canvas handles itself are written out here.
 use super::*;
+use crate::controls;
+use crate::theme::Tokens;
+use crate::type_roles::Role;
 use nodecraft_engine::shell_view_cmds::{PALETTE, View};
 
 pub(super) const PANEL_ID: &str = "nodecraft.shortcuts";
@@ -89,21 +92,43 @@ impl NodeCraftApp {
             .open(&mut open)
             .default_width(t.dialog_width)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for section in &sections {
-                    ui.label(crate::type_roles::Role::Name.text(section.title, t.text));
-                    egui::Grid::new(section.title).num_columns(2).striped(true).spacing([t.card_padding * 2.0, t.control_gap]).show(ui, |ui| {
-                        for (what, keys) in &section.rows {
-                            let mut shown: Vec<String> = keys.iter().map(|key| crate::shortcut::format_shortcut(ctx, key)).collect();
-                            // Two spellings can read the same on one platform (Command+F, Ctrl+F).
-                            shown.dedup();
-                            ui.label(shown.join(" or "));
-                            ui.label(egui::RichText::new(what).color(t.text_muted));
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(t.card_padding);
+                    controls::section_head(ui, t, section.title, "");
+                    for (what, keys) in &section.rows {
+                        let mut shown: Vec<String> = keys.iter().map(|key| crate::shortcut::format_shortcut(ctx, key)).collect();
+                        // Two spellings can read the same on one platform (Command+F, Ctrl+F).
+                        shown.dedup();
+                        line(ui, what, &shown, t);
+                    }
                 }
             });
         self.shortcuts_open = open;
     }
+}
+
+/// What is done, and at the right the keys that do it.
+fn line(ui: &mut egui::Ui, what: &str, keys: &[String], t: &Tokens) {
+    let size = Vec2::new(ui.available_width(), t.card_row_height);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size);
+        ui.spacing_mut().item_spacing.x = t.space_s;
+        const OR: &str = "or";
+        let between = ui.spacing().item_spacing.x * 2.0 + controls::width_of(ui, OR, Role::Hint.weight(400.0));
+        let caps: f32 = keys.iter().map(|key| controls::key_cap_width(ui, t, key)).sum::<f32>() + between * keys.len().saturating_sub(1) as f32;
+        let room = (ui.available_width() - caps - t.space_m).max(0.0);
+        ui.allocate_ui_with_layout(Vec2::new(room, size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(room);
+            ui.add(egui::Label::new(Role::Body.text(what, t.text)).truncate());
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // From the right, so the first of them is the last added.
+            for (n, key) in keys.iter().rev().enumerate() {
+                if n > 0 {
+                    ui.label(Role::Hint.text(OR, t.text_muted));
+                }
+                controls::key_cap(ui, t, key);
+            }
+        });
+    });
 }

@@ -411,31 +411,32 @@ const DISCARD: &str = "Discard these changes";
 ///
 /// They change while the question is open, when the file comes or goes, and deleting the work must
 /// never appear under a pointer that was about to press another answer. So each has a place of its
-/// own: discarding at the left, going back to the last save to the right of that place even while it is
-/// empty, and Recover further right than both. A window too narrow for that has them on two lines,
+/// own: going back to the last save at the left, under what the row is for, discarding to the right of
+/// that place even while it is empty, and Recover further right than both, on the line above. A window too narrow for that has them on two lines,
 /// where one can take the other's place; there only `wait` ([`too_soon`]) keeps them apart.
 fn lose_the_work(ui: &mut egui::Ui, last_save: bool, discard: bool, wait: Option<&'static str>, t: &Tokens) -> Option<Choice> {
     let answer = |text: &'static str| controls::button(text).look(Look::Danger).enabled(wait);
     let (go_back, delete) = (answer("Start from last save"), answer(DISCARD));
-    let place = delete.width(ui, t);
-    let beside = place + t.space_s + go_back.width(ui, t) <= ui.available_width();
+    let place = go_back.width(ui, t);
+    let beside = place + t.space_s + delete.width(ui, t) <= ui.available_width();
+    if !(last_save || discard) {
+        return None;
+    }
     let mut choice = None;
     let add = |ui: &mut egui::Ui| {
-        if discard {
-            if delete.show(ui, t).clicked() {
-                choice = Some(Choice::Discard);
+        if last_save {
+            if go_back.show(ui, t).clicked() {
+                choice = Some(Choice::StartFromLastSave);
             }
         } else if beside {
-            let words = crate::type_roles::Role::Hint.text("Or lose the unsaved work:", t.text_muted);
-            ui.allocate_ui_with_layout(egui::vec2(place, t.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_width(place);
-                ui.add(egui::Label::new(words).truncate());
-            });
+            ui.allocate_space(egui::vec2(place, t.control_height));
         }
-        if last_save && go_back.show(ui, t).clicked() {
-            choice = Some(Choice::StartFromLastSave);
+        if discard && delete.show(ui, t).clicked() {
+            choice = Some(Choice::Discard);
         }
     };
+    ui.add_space(t.space_s);
+    ui.label(crate::type_roles::Role::Hint.text("Or lose the unsaved work:", t.text_muted));
     if beside {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = t.space_s;

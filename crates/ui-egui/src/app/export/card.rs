@@ -8,6 +8,7 @@
 use super::{NodeCraftApp, Target};
 use crate::app::{notices::NoticeKind, recipe::Tally};
 use crate::controls::{self, Look};
+use crate::type_roles::Role;
 use nodecraft_engine::{
     export_job::ExportResult,
     local_export::{ExportHost, dispatch_with_host},
@@ -179,15 +180,18 @@ impl NodeCraftApp {
         crate::floating::ask(ctx, egui::Id::new("card_export746"), &format!("Exporting to {folder}…"), &t, |ui| {
             match status.progress {
                 Some(progress) => {
-                    ui.label(format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed));
+                    ui.label(Role::Name.text(
+                        format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed),
+                        t.text,
+                    ));
                     let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
-                    ui.add(egui::ProgressBar::new(ratio).fill(t.text));
+                    controls::progress(ui, &t, ratio);
                 }
                 None => {
-                    ui.label("Waiting for the background worker…");
+                    ui.label(Role::Name.text("Waiting for the background worker…", t.text));
                 }
             }
-            ui.label("Cancel stops before the next file; files already written are kept.");
+            ui.add(egui::Label::new(Role::Hint.text("Cancel stops before the next file; files already written are kept.", t.text_muted)).wrap());
             let current = self.session.export_watch().is_some_and(|current| current.same_job(&watch));
             let why_not = (!(status.cancellable && current)).then_some("The export is finishing");
             crate::floating::answers(ui, &t, |ui| {

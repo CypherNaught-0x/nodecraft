@@ -289,18 +289,8 @@ impl NodeCraftApp {
             Err(mpsc::TryRecvError::Empty) => {}
         }
         let read = reading.read.load(Ordering::Relaxed);
-        let cancel = egui::Area::new(egui::Id::new("folder_import_reading"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding * 6.0))
-            .show(ctx, |ui| {
-                crate::theme::panel_frame(t)
-                    .show(ui, |ui| {
-                        ui.label(format!("Reading folder {}… {read} files", reading.name));
-                        ui.button("Cancel folder import").clicked()
-                    })
-                    .inner
-            })
-            .inner;
+        let words = format!("Reading folder {}… {read} files", reading.name);
+        let cancel = super::notices::working(ctx, t, "folder_import_reading", words, None, "Cancel folder import");
         if cancel {
             self.notice = Some("Folder import cancelled; nothing was added.".into());
         } else {

@@ -2,6 +2,7 @@
 use super::*;
 use crate::controls::{self, Look};
 use crate::model_picker::{Carried, ModelPicker, Outcome, ServerEntry, ServerGroup, ServerSection, ServerWorkflow};
+use crate::type_roles::Role;
 use nodecraft_engine::{
     comfy_models,
     generation_catalog::{GenerationCatalog, GenerationCatalogStamp, GenerationWiring},
@@ -25,8 +26,10 @@ pub(super) struct ModelChoice {
     error: Option<String>,
     /// The ComfyUI server entry under review, applied with `comfy.models.use` (#970).
     server_model: Option<(String, String)>,
-    /// The picker's "Selectable only", kept through a review and a rebuild.
+    /// Whether the picker lists only what fits, and whether it shows details, kept through a review
+    /// and a rebuild.
     selectable_only: bool,
+    details: bool,
     /// Which read of the default ComfyUI server the picker's server section shows.
     server_read: ServerRead,
 }
@@ -128,7 +131,12 @@ impl NodeCraftApp {
         }
         let kind = kind.ok_or_else(|| invalid("selected model node is unavailable"))?;
         let today = self.session.today();
+        let made = self.session.kinds().get(kind)?.descriptor().outputs.first().map(|port| port.port_type.modality);
         let mut picker = ModelPicker::for_targets(snapshot.run_catalog().catalog(), |model| {
+            // Said first: what one that makes something else takes doesn't matter.
+            if let Some(wanted) = made.filter(|made| model.modes.iter().all(|mode| mode.output != *made)) {
+                return Err(nodecraft_catalog::Mismatch::Output { wanted }.message());
+            }
             if model.retired(today) {
                 return Err(snapshot.run_catalog().catalog().retirement_notice(model, today).unwrap_or_default());
             }
@@ -141,6 +149,11 @@ impl NodeCraftApp {
             picker = picker.with_server(server_section(listed, can_refresh, kind, &snapshot, &captures), snapshot.run_catalog().catalog());
         }
         drop(captures);
+        let used = |id: &NodeId| match live.nodes().get(id)?.params.get(nodecraft_nodes::generation::MODEL)? {
+            Value::Text(model) => Some(model.clone()),
+            _ => None,
+        };
+        picker = picker.with_current(exact_ids.iter().filter_map(used).collect(), exact_ids.len());
         self.selection.replace(exact_ids.iter().copied().collect());
         self.model_choice = Some(ModelChoice {
             stamp: snapshot.stamp(),
@@ -153,6 +166,7 @@ impl NodeCraftApp {
             error: None,
             server_model: None,
             selectable_only: picker.selectable_only(),
+            details: picker.details(),
             step: Step::Picking(Box::new(picker)),
             server_read: self.server_read(),
         });
@@ -240,6 +254,7 @@ impl NodeCraftApp {
         let mut refresh = matches!(choice.step, Step::Picking(_)) && !choice.stale && choice.server_read != self.server_read();
         if let Step::Picking(picker) = &choice.step {
             choice.selectable_only = picker.selectable_only();
+            choice.details = picker.details();
         }
         let mut back = false;
         let mut apply = false;
@@ -315,11 +330,17 @@ impl NodeCraftApp {
                         ui.set_max_height(height);
                         ui.spacing_mut().item_spacing.y = t.space_s;
                         ui.title("Review model change");
-                        ui.label(format!("Change {} node(s) to {}", preview.targets.len(), preview.model));
+                        let cards = if preview.targets.len() == 1 { "1 card".to_owned() } else { format!("{} cards", preview.targets.len()) };
+                        let catalog = choice.snapshot.run_catalog();
+                        let catalog = catalog.catalog();
+                        // Its name; the id it is known by in files and commands on hover.
+                        let named = |id: &str| catalog.get(id).map_or_else(|| id.to_owned(), |model| model.label.clone());
+                        let to = named(&preview.model);
+                        ui.label(format!("Change {cards} to {to}")).on_hover_text(preview.model.as_str());
                         if let Some((_, name)) = &choice.server_model {
                             ui.label(format!("Checkpoint from the ComfyUI server: {name}"));
                         }
-                        ui.label("This changes model settings only. Starting a paid run still requires its own quote and consent.");
+                        controls::note(ui, &t, "This changes model settings only. Starting a paid run still requires its own quote and consent.");
                         if dirty {
                             ui.label(
                                 "Unsaved parameter edits are preserved. Cancel this picker, then finish or cancel those edits before applying a model change.",
@@ -344,24 +365,23 @@ impl NodeCraftApp {
                                         || target.id.to_string(),
                                         |node| card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
                                     );
-                                    ui.label(format!(
-                                        "{card}: {} to {}",
-                                        target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
-                                            "Unavailable saved model"
-                                        } else {
-                                            card::NO_MODEL
-                                        }),
-                                        preview.model
-                                    ));
-                                    for dropped in &target.dropped {
-                                        ui.label(format!("Drop {}: {}", dropped.param, reason_label(&dropped.reason)));
+                                    let before = target.previous_model.as_deref().map(named);
+                                    let before =
+                                        before.as_deref().unwrap_or(if self.model_chosen(target.id) { "Unavailable saved model" } else { card::NO_MODEL });
+                                    ui.label(Role::Name.text(card, t.text));
+                                    let ids = format!("{} to {}", target.previous_model.as_deref().unwrap_or(before), preview.model);
+                                    controls::note(ui, &t, &format!("{before} to {to}")).on_hover_text(ids);
+                                    let mut say = |text: String| ui.add(egui::Label::new(Role::Hint.text(text, t.text)).wrap());
+                                    for (why, names) in by_reason(&target.dropped) {
+                                        say(format!("Not carried over: {names}. {why}"));
                                     }
-                                    for name in &target.reset {
-                                        ui.label(format!("Reset {name}: hidden or disabled under the destination's rules"));
+                                    if !target.reset.is_empty() {
+                                        say(format!("Reset: {}. {to} hides or switches these off.", listed(target.reset.iter())));
                                     }
-                                    for name in &target.defaults {
-                                        ui.label(format!("Use destination default: {name}"));
+                                    if !target.defaults.is_empty() {
+                                        say(format!("Set as {to} suggests: {}.", listed(target.defaults.iter())));
                                     }
+                                    ui.add_space(t.space_xs);
                                 }
                             })
                         });
@@ -416,7 +436,7 @@ impl NodeCraftApp {
             // Back from a review the search starts afresh; the toggle stays.
             let carried = match &choice.step {
                 Step::Picking(picker) => picker.carried(),
-                Step::Review(_) => Carried { query: String::new(), selectable_only: choice.selectable_only, highlighted: None },
+                Step::Review(_) => Carried { query: String::new(), selectable_only: choice.selectable_only, details: choice.details, highlighted: None },
             };
             match self.open_model_picker(choice.canvas, choice.nodes.clone(), self.session.revision()) {
                 Ok(()) => {
@@ -480,7 +500,8 @@ fn server_section(
                 (None, Some(model)) => format!("Runs through the built-in {} workflow", model.label),
                 (None, None) => String::new(),
             };
-            entries.push(ServerEntry { group: group.id.clone(), name: entry.name, detail, unavailable });
+            let current = group.id == comfy_models::CHECKPOINTS && listed.current.iter().any(|card| card.checkpoint == entry.name);
+            entries.push(ServerEntry { group: group.id.clone(), name: entry.name, detail, unavailable, current });
         }
         groups.push(ServerGroup { label: group.label, entries, more: group.more });
     }
@@ -496,17 +517,43 @@ fn server_section(
     ServerSection { server: listed.server, read: listed.read, can_refresh, error: None, missing, groups, workflows }
 }
 
-fn reason_label(code: &str) -> &str {
+/// A parameter's name as people read it.
+fn spoken(param: &str) -> String {
+    param.replace('_', " ")
+}
+
+/// Several parameters in one go.
+fn listed<'a>(params: impl Iterator<Item = &'a String>) -> String {
+    params.map(|param| spoken(param)).collect::<Vec<_>>().join(", ")
+}
+
+/// What a change of model leaves behind, each reason once with all it holds for.
+fn by_reason(dropped: &[nodecraft_engine::model_swap::Dropped]) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    for one in dropped {
+        let why = reason_label(&one.reason);
+        match out.iter_mut().find(|(known, _)| *known == why) {
+            Some((_, names)) => {
+                names.push_str(", ");
+                names.push_str(&spoken(&one.param));
+            }
+            None => out.push((why, spoken(&one.param))),
+        }
+    }
+    out
+}
+
+fn reason_label(code: &str) -> &'static str {
     match code {
-        "not_in_source" => "not declared by the saved source contract",
-        "not_in_target" => "not supported by the destination",
-        "control_changed" => "control type changed",
-        "unit_changed" => "units differ",
-        "meaning_changed" => "parameter meaning differs",
-        "unverified_meaning" => "shared meaning is not verified between models",
-        "invalid_in_target" => "outside destination types, options or range",
-        "source_unavailable" => "saved source model is unavailable; no value compatibility can be inferred",
-        _ => "not compatible",
+        "not_in_source" => "The model used until now doesn't describe this.",
+        "not_in_target" => "The new model doesn't have this.",
+        "control_changed" => "The new model sets this in another way.",
+        "unit_changed" => "The new model counts this in other units.",
+        "meaning_changed" => "This means something else to the new model.",
+        "unverified_meaning" => "Nothing says it means the same to both models.",
+        "invalid_in_target" => "The value is outside what the new model takes.",
+        "source_unavailable" => "The model used until now isn't known here, so its values can't be compared.",
+        _ => "The two models don't match here.",
     }
 }
 

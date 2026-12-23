@@ -34,6 +34,16 @@ fn initial(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
+/// What someone in the room may do, after their name.
+fn may(role: Role) -> &'static str {
+    match role {
+        Role::Owner => "shares this project",
+        Role::Edit => "can edit",
+        Role::Comment => "can comment",
+        Role::View => "can look",
+    }
+}
+
 impl NodeCraftApp {
     /// Where this person is: the open canvas, the pointer if it is over it, and the selection.
     fn presence_here(&self, ctx: &egui::Context) -> Presence {
@@ -81,7 +91,11 @@ impl NodeCraftApp {
         let Some(live) = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_))) else {
             return;
         };
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("people"))).with_clip_rect(viewport);
+        // Above the cards, which are layers of the canvas too, and below every panel.
+        let layer = egui::LayerId::new(ui.layer_id().order, ui.id().with("people"));
+        ui.ctx().set_sublayer(ui.layer_id(), layer);
+        ui.ctx().move_to_top(layer);
+        let painter = ui.ctx().layer_painter(layer).with_clip_rect(viewport);
         let here = live.status.people.iter().filter(|person| person.presence.canvas == Some(self.canvas));
         for person in here {
             let color = color(t, person);
@@ -121,17 +135,16 @@ impl NodeCraftApp {
             let color = color(t, person);
             ui.painter().circle_filled(rect.center(), side * 0.5, color);
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial(&person.name), egui::FontId::proportional(t.label_size), t.presence_ink);
-            let role = match person.role {
-                Role::Owner => "shares this project",
-                Role::Edit => "can edit",
-                Role::Comment => "can comment",
-                Role::View => "can look",
-            };
+            let role = may(person.role);
             let hint = if person.presence.canvas.is_some() { "click to go to them" } else { "not on a canvas" };
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, short(&person.name)));
             if response.on_hover_text(format!("{} · {role} · {hint}", short(&person.name))).clicked() {
                 go = Some(person.presence.clone());
             }
+        }
+        // One alone has the room to be called by name.
+        if let [person] = people.as_slice() {
+            ui.add(egui::Label::new(Type::Hint.text(format!("{} {}", short(&person.name), may(person.role)), t.text_muted)).truncate());
         }
         if people.len() > MAX_AVATARS {
             ui.label(egui::RichText::new(format!("+{}", people.len() - MAX_AVATARS)).color(t.text_muted));

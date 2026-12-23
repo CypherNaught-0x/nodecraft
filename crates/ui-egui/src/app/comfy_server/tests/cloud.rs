@@ -41,8 +41,7 @@ fn pointer_adds_hosted_profile_checks_with_key_and_preserves_fixed_address_on_ed
     let requests = hosted(&mut h, dir.path(), true);
     h.state_mut().comfy_server.open = true;
     h.run();
-    h.get_by_label("Add Comfy Cloud").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Add Comfy Cloud");
     answered(&mut h);
     assert_eq!(default_name(&h).as_deref(), Some("Comfy Cloud"));
     assert!(h.state().provider_settings().default_comfy().unwrap().is_cloud());
@@ -54,12 +53,10 @@ fn pointer_adds_hosted_profile_checks_with_key_and_preserves_fixed_address_on_ed
     let request = requests.lock().unwrap()[0].clone();
     assert!(request.secret_headers.contains(&"x-api-key".to_owned()));
     assert!(request.headers.iter().any(|(name, value)| name == "X-API-Key" && value == "public-cloud-fixture"));
-    h.get_by_role_and_label(Role::TextInput, "Jobs at once").click();
-    h.run();
+    click_shown(&mut h, Role::TextInput, "Jobs at once");
     h.event(egui::Event::Text("2".into()));
     h.run();
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     let saved = h.state().provider_settings();
     assert!(saved.default_comfy().unwrap().is_cloud());
@@ -97,8 +94,7 @@ fn capture_comfy16_hosted_panel() {
     let requests = hosted(&mut h, dir.path(), true);
     h.state_mut().comfy_server.open = true;
     h.run();
-    h.get_by_label("Add Comfy Cloud").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Add Comfy Cloud");
     answered(&mut h);
     assert_eq!(requests.lock().unwrap().len(), 1);
     h.render().unwrap().save(std::env::var("NODECRAFT_COMFY16_SCREENSHOT").unwrap()).unwrap();

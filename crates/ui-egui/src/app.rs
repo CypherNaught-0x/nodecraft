@@ -346,6 +346,7 @@ mod browser_providers;
 mod budget_caps;
 #[cfg(test)]
 mod card_controls1114_tests;
+mod card_menu;
 mod comfy_mapping;
 #[cfg(not(target_arch = "wasm32"))]
 mod comfy_nodes;
@@ -1945,47 +1946,19 @@ impl NodeCraftApp {
         let mut intents = Vec::new();
         // Fields sit on the canvas layer, under the noodles and the card layers.
         let mut pan = self.fields_show(ui, viewport, canvas_blocks);
-        let mut query = None;
-        let mut split_request = None;
+        let mut menu_action = None;
         let mut mask_request = None;
         // The failed card whose "Show details" was clicked.
         let mut explain = None;
-        let mut layers_request = None;
-        let mut present_request = None;
-        let mut reader_request = None;
-        let mut comfy_mapping_request = None;
-        let mut timeline_request = None;
-        let mut review_request = None;
         // Element card menus offer saving to, or updating from, the library: know what it holds.
         self.element_library_listed();
-        let mut element_request = false;
-        let mut image_tool_request = None;
-        let mut element_library_request = None;
-        let mut technique_request = None;
-        let mut style_request = None;
         let mut wire_command = None;
-        let mut layout_mode = None;
         // The owning context menu may invoke layout; unrelated popups have no such route.
         let layout_context_ready = self.layout_base_available(ui.ctx());
-        let mut comment_target = None;
-        let mut split_after = None;
         let mut mask_after = None;
         let mut explain_after = None;
-        let mut layers_after = None;
-        let mut present_after = None;
-        let mut reader_after = None;
-        let mut timeline_after = None;
-        let mut element_after = false;
-        let mut image_tool_after = None;
-        let mut element_library_after = None;
-        let mut technique_after = None;
-        let mut style_after = None;
-        let mut tag_action = None;
-        let mut field_action = None;
         #[cfg(not(target_arch = "wasm32"))]
         let comfy_choices = comfy_server::ServerChoices::of(&self.provider_settings());
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut comfy_server_request = None;
         let mut refresh = None;
         let mut stop = None;
         self.refresh_stale_badges();
@@ -2403,178 +2376,31 @@ impl NodeCraftApp {
                                     || (matches!(result.save_hit, Some(crate::result_save::Hit::Audio)) && sound_so_far.is_some()),
                                 &self.session.view_identity(),
                             );
-                            ui.add_enabled_ui(owned && !file_owns_input && !file_menu_owns_input, |ui| {
-                                if let Some(intent) = crate::result_save::menu(ui, &targets, self.recipes.include, t) {
-                                    intents.push((node.id, Intent::History(intent)));
-                                }
-                            });
-                            ui.separator();
-                            ui.menu_note(egui::RichText::new("Format selection").color(t.text_muted));
-                            ui.add_enabled_ui(layout_context_ready && owned, |ui| {
-                                if ui.button("Grid").clicked() {
-                                    layout_mode = Some(("grid", owner));
-                                    ui.close();
-                                }
-                                if ui.button("Dependency order").clicked() {
-                                    layout_mode = Some(("layered", owner));
-                                    ui.close();
-                                }
-                            });
-                            ui.separator();
-                            if ui
-                                .add_enabled(owned && !self.text_focused && !canvas::text_input_focused(ui.ctx()), egui::Button::new("Comment on this node"))
-                                .clicked()
-                            {
-                                comment_target = Some((node.id, owner));
-                                ui.close();
-                            }
-                            ui.add_enabled_ui(tag_menu_allowed, |ui| {
-                                if let Some(action) = tags::tag_menu(ui, canvas, &self.selection, t, &self.tag_filter.presentation) {
-                                    tag_action = Some(action);
-                                }
-                                if let Some(action) = fields::card_menu(ui, canvas, &self.selection, t) {
-                                    field_action = Some(action);
-                                }
-                            });
-                            if ui.button("Select upstream").clicked() {
-                                query = Some(SelectQuery::Upstream);
-                            }
-                            if ui.button("Select downstream").clicked() {
-                                query = Some(SelectQuery::Downstream);
-                            }
-                            let label = descriptor.map_or(node.kind.as_str(), |d| d.label.as_str());
-                            if ui.button(format!("Select all {label} nodes")).clicked() {
-                                query = Some(SelectQuery::Kind(node.kind.clone()));
-                            }
-                            if node.kind != nodecraft_nodes::mask::ID
-                                && let Some(from) = image_tools::output(node)
-                                && let Ok(entries) = nodecraft_engine::image_tool_cmds::menu(canvas, self.session.generation_catalog().ok(), &from)
-                            {
-                                let has_image = nodecraft_engine::split::image_of(node).is_some();
-                                ui.menu("Image tools", |ui| {
-                                    for entry in &entries {
-                                        if entry.tool != nodecraft_engine::image_tool_cmds::Tool::SplitGrid {
-                                            if let Some(request) = image_tools::button(ui, entry, node, &from, has_image) {
-                                                image_tool_request = Some(request);
-                                            }
-                                            continue;
-                                        }
-                                        if !has_image || entry.reason.is_some() {
-                                            ui.add_enabled(false, egui::Button::new(entry.tool.label()))
-                                                .on_disabled_hover_text(entry.reason.as_deref().unwrap_or("Run or load the image first"));
-                                            continue;
-                                        }
-                                        ui.menu(entry.tool.label(), |ui| {
-                                            let (rows, columns) = &mut self.split_size;
-                                            let side = 1..=nodecraft_engine::split::MAX_SIDE;
-                                            ui.add_field(egui::DragValue::new(rows).range(side.clone()).prefix("Rows: "));
-                                            ui.add_field(egui::DragValue::new(columns).range(side).prefix("Columns: "));
-                                            // The card draws these lines over its image while the menu is open.
-                                            self.split_seen = Some((node.id, *rows, *columns));
-                                            if self.split_shown != self.split_seen {
-                                                ui.ctx().request_repaint();
-                                            }
-                                            let tiles = rows.saturating_mul(*columns);
-                                            let fits = tiles <= nodecraft_engine::split::MAX_TILES;
-                                            let button = ui.add_enabled(fits, egui::Button::new(format!("Split into {tiles} images")));
-                                            let button = if fits {
-                                                button
-                                            } else {
-                                                button.on_disabled_hover_text(format!("At most {} tiles", nodecraft_engine::split::MAX_TILES))
-                                            };
-                                            if button.clicked() {
-                                                split_request = Some((node.id, *rows, *columns));
-                                                ui.close();
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if let Some(server) = comfy_server::card_menu(ui, node, self.session.generation_catalog().ok(), &comfy_choices) {
-                                comfy_server_request = Some((node.id, server));
-                            }
-                            if node.kind == nodecraft_nodes::comfy_workflow::ID && ui.button("Edit workflow fields…").clicked() {
-                                comfy_mapping_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::document::SOURCE && ui.button("Read PDF…").clicked() {
-                                reader_request = Some(node.id);
-                                ui.close();
-                            }
-                            if reader::reads_pages(node)
-                                && ui
-                                    .add_enabled(reader::source_of(canvas, node.id).is_some(), egui::Button::new("Choose pages…"))
-                                    .on_disabled_hover_text("Connect a PDF first")
-                                    .clicked()
-                            {
-                                reader_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::layers::ID && ui.button("Edit layers…").clicked() {
-                                layers_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::shader::ID
-                                && ui.button("Edit shader…").on_hover_text("Edit its WGSL and sliders, or ask a model to write it").clicked()
-                            {
-                                layers_request = Some(node.id);
-                                ui.close();
-                            }
-                            if nodecraft_engine::shader_assist_cmds::written_for(node).is_some()
-                                && ui
-                                    .add_enabled(node.active.is_some(), egui::Button::new("Use as shader"))
-                                    .on_hover_text("Store this answer as the shader of the card it was written for; one undo step")
-                                    .on_disabled_hover_text("Run the card first")
-                                    .clicked()
-                            {
-                                layers_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::deck::ID {
-                                if ui.button("Edit slides…").clicked() {
-                                    layers_request = Some(node.id);
-                                    ui.close();
-                                }
-                                if ui.button("Present").on_hover_text("Show the slides full-window; Esc leaves").clicked() {
-                                    present_request = Some(Some(node.id));
-                                    ui.close();
-                                }
-                            } else if ui.button("Present selection").on_hover_text("Make a deck with a slide per selected card, and show it").clicked() {
-                                present_request = Some(None);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::timeline::ID && ui.button("Edit timeline…").clicked() {
-                                timeline_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::mask::ID && ui.button("Paint mask…").clicked() {
-                                mask_request = Some(node.id);
-                                ui.close();
-                            }
-                            if !elements::sources(canvas, self.selection.nodes()).is_empty() {
-                                let r = ui.button("Make Element from selection").on_hover_text("A reusable subject prompts can mention by #name");
-                                if r.clicked() {
-                                    element_request = true;
-                                    ui.close();
-                                }
-                            }
-                            if node.kind == nodecraft_nodes::element::ID
-                                && let Some(action) = element_library_view::menu(ui, &self.element_library, node)
-                            {
-                                element_library_request = Some(action);
-                            }
-                            if let Some(action) = styles::menu(ui, canvas, self.session.generation_catalog().ok(), self.session.assets(), node) {
-                                style_request = Some(action);
-                            }
-                            if let Some(action) = technique_menu::menu(ui, self.session.document(), node) {
-                                technique_request = Some(action);
-                            }
-                            if batch_review::reviewable(node)
-                                && ui.button("Review items…").on_hover_text("Step through each batch item's result, or see every combination").clicked()
-                            {
-                                review_request = Some(node.id);
-                                ui.close();
+                            let menu = card_menu::CardMenu {
+                                session: &self.session,
+                                canvas,
+                                node,
+                                label: descriptor.map_or(node.kind.as_str(), |d| d.label.as_str()),
+                                selection: &self.selection,
+                                targets: &targets,
+                                include_recipe: self.recipes.include,
+                                tags: &self.tag_filter.presentation,
+                                library: &self.element_library,
+                                #[cfg(not(target_arch = "wasm32"))]
+                                servers: &comfy_choices,
+                                split: card_menu::Split { size: &mut self.split_size, seen: &mut self.split_seen, shown: self.split_shown },
+                                owner,
+                                allowed: card_menu::Allowed {
+                                    save: owned && !file_owns_input && !file_menu_owns_input,
+                                    layout: layout_context_ready && owned,
+                                    comment: owned && !self.text_focused && !canvas::text_input_focused(ui.ctx()),
+                                    tag: tag_menu_allowed,
+                                },
+                            };
+                            match menu.show(ui, t) {
+                                Some(card_menu::Action::Save(id, intent)) => intents.push((id, Intent::History(intent))),
+                                Some(action) => menu_action = Some(action),
+                                None => {}
                             }
                         });
                     }
@@ -2772,27 +2598,8 @@ impl NodeCraftApp {
                     self.notice = self.notices.warning(notice);
                 }
             }
-            match query {
-                Some(SelectQuery::Upstream) => self.selection.replace(selection::upstream(canvas, self.selection.nodes())),
-                Some(SelectQuery::Downstream) => self.selection.replace(selection::downstream(canvas, self.selection.nodes())),
-                Some(SelectQuery::Kind(kind)) => self.selection.replace(selection::of_kind(canvas, &kind)),
-                None => {}
-            }
-            split_after = split_request;
             mask_after = mask_request;
             explain_after = explain;
-            layers_after = layers_request;
-            present_after = present_request;
-            reader_after = reader_request;
-            timeline_after = timeline_request;
-            if let Some(node) = review_request {
-                self.batch_review = Some(batch_review::BatchReview::new(node));
-            }
-            element_after = element_request;
-            image_tool_after = image_tool_request;
-            element_library_after = element_library_request;
-            technique_after = technique_request;
-            style_after = style_request;
             if let Some(marquee) = &mut self.marquee
                 && !marquee.cancelled
                 && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
@@ -2831,56 +2638,15 @@ impl NodeCraftApp {
         intents.extend(self.result_save_toolbar(ui, viewport, toolbar_live));
         self.image_viewer(ui.ctx());
         self.pdf_reader(ui.ctx());
-        if let Some(action) = tag_action {
-            if let Err(error) = self.apply_tag_action(action) {
-                self.notice = self.notices.error(error.message);
-            }
-            ui.ctx().request_repaint();
-        }
-        if let Some(action) = field_action {
-            self.field_card_action(action);
-            ui.ctx().request_repaint();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((id, server)) = comfy_server_request
-            && let Err(error) = self.use_comfy_server(id, server)
-        {
-            self.notice = self.notices.error(error.message);
+        if let Some(action) = menu_action {
+            self.card_menu_action(ui.ctx(), action);
         }
         // Cards were painted before this frame's selection changes; show them without waiting for input.
-        if let Some(node) = comfy_mapping_request {
-            self.open_comfy_mapping(node);
-        }
         if self.selection != selected_before {
             ui.ctx().request_repaint();
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.wiring = None;
-        }
-        if let Some((node, rows, columns)) = split_after {
-            self.split_grid(node, rows, columns, t);
-        }
-        if let Some(node) = reader_after {
-            self.open_reader(node);
-        }
-        if let Some(node) = layers_after {
-            let found = self.session.document().canvases().get(&self.canvas).and_then(|c| c.nodes().get(&node));
-            let kind = found.map(|n| n.kind.clone());
-            let shader_for = found.and_then(nodecraft_engine::shader_assist_cmds::written_for);
-            match (kind.as_deref(), shader_for) {
-                (Some(nodecraft_nodes::deck::ID), _) => self.open_deck_editor(node),
-                (Some(nodecraft_nodes::shader::ID), _) => self.open_shader_editor(node),
-                (_, Some(target)) => self.use_shader_answer(node, target),
-                _ => self.open_layer_editor(node),
-            }
-        }
-        match present_after {
-            Some(Some(node)) => self.open_presenter(node),
-            Some(None) => self.present_selection(),
-            None => {}
-        }
-        if let Some(node) = timeline_after {
-            self.open_timeline_editor(node);
         }
         if let Some(node) = explain_after {
             self.show_failure(ui.ctx(), node);
@@ -2888,32 +2654,11 @@ impl NodeCraftApp {
         if let Some(node) = mask_after {
             self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
         }
-        if element_after {
-            self.make_element();
-        }
-        if let Some(request) = image_tool_after {
-            self.image_tool(request);
-        }
-        if let Some(action) = element_library_after {
-            self.element_library_action(action);
-        }
-        if let Some(action) = technique_after {
-            self.technique_action(action);
-        }
-        if let Some(action) = style_after {
-            self.style_action(action);
-        }
         if let Some((command, params)) = wire_command {
             match self.session.dispatch(command, &params) {
                 Ok(_) => self.notice = None,
                 Err(error) => self.notice = self.notices.error(error.message),
             }
-        }
-        if let Some((mode, owner)) = layout_mode {
-            self.apply_layout_menu(ui.ctx(), mode, owner);
-        }
-        if let Some((node, owner)) = comment_target {
-            self.compose_on_node(ui.ctx(), node, Some(owner));
         }
         if let Some(id) = intents.iter().find_map(|(id, intent)| matches!(intent, Intent::Model).then_some(*id))
             && let Err(error) = self.open_model_picker(self.canvas, vec![id], self.session.revision())

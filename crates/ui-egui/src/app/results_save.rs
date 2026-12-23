@@ -1,6 +1,8 @@
 //! Human folder choice and preview for the shared workflow-result commands (#966).
 use super::{NodeCraftApp, Target};
 use crate::controls::{self, Look};
+use crate::feedback::inline_error;
+use crate::theme::Tokens;
 use crate::type_roles::Role;
 use nodecraft_engine::{
     export_job::{ExportResult, ExportWatch},
@@ -14,6 +16,11 @@ pub(super) enum State {
     Working(ExportWatch),
     Done(ExportResult),
 }
+/// Something to know, beside what is chosen.
+fn quiet(ui: &mut egui::Ui, words: impl Into<String>, t: &Tokens) {
+    ui.add(egui::Label::new(Role::Hint.text(words, t.text_muted)).wrap());
+}
+
 impl NodeCraftApp {
     /// Reusable result selector seam: None saves selected nodes/all nodes, explicit targets
     /// identify historical generations and output items without changing history selection.
@@ -86,13 +93,13 @@ impl NodeCraftApp {
         };
         crate::floating::ask(ctx, egui::Id::new("results_save966"), title, &t, |ui| match &mut state {
             State::Preview { session, revision, host, params, pattern, active, preview } => {
-                ui.label("Original media and recorded run settings. Existing files are kept.");
+                quiet(ui, "Original media and recorded run settings. Existing files are kept.", &t);
                 let explicit = params.get("targets").is_some();
                 let mut changed = false;
                 if !explicit {
                     changed |= controls::segmented(ui, &t, "Which results", active, &[(false, "All history"), (true, "Active results only")]).changed();
                 } else {
-                    ui.label("Only the chosen historical result items.");
+                    quiet(ui, "Only the chosen historical result items.", &t);
                 }
                 let field = controls::Field {
                     label: "Filename pattern (original extension is added)",
@@ -129,19 +136,20 @@ impl NodeCraftApp {
                             ui.label(Role::Name.text(format!("{} media files; {} ready", preview["total"], preview["ready"]), t.text));
                             if include {
                                 let count = preview["recipes"].as_u64().unwrap_or(0);
-                                ui.label(if count == 1 { "1 image has a recipe".to_owned() } else { format!("{count} images have a recipe") });
+                                quiet(ui, if count == 1 { "1 image has a recipe".to_owned() } else { format!("{count} images have a recipe") }, &t);
                             }
-                            ui.label(Role::Hint.text("First filenames:", t.text_muted));
+                            quiet(ui, "First filenames:", &t);
                             if let Some(examples) = preview["examples"].as_array() {
                                 for example in examples {
-                                    ui.label(example["file"].as_str().or_else(|| example["error"].as_str()).unwrap_or("Unavailable filename"));
+                                    let name = example["file"].as_str().or_else(|| example["error"].as_str()).unwrap_or("Unavailable filename");
+                                    ui.add(egui::Label::new(Role::Body.text(name, t.text)).truncate());
                                 }
                             }
                         });
-                        ui.label("workflow-results.json records actual names, hashes and historical settings. Name clashes receive a numbered suffix.");
+                        quiet(ui, "workflow-results.json records actual names, hashes and historical settings. Name clashes receive a numbered suffix.", &t);
                     }
                     Err(reason) => {
-                        ui.colored_label(t.danger, reason.as_str());
+                        inline_error(ui, &t, reason);
                     }
                 }
                 let why_not = preview.is_err().then_some("These files can't be saved as they are");
@@ -153,13 +161,14 @@ impl NodeCraftApp {
             State::Working(watch) => {
                 let status = watch.status();
                 if let Some(progress) = status.progress {
-                    ui.label(format!("{} of {} checked • {} saved • {} failed", progress.completed, progress.total, progress.written, progress.failed));
+                    let words = format!("{} of {} checked • {} saved • {} failed", progress.completed, progress.total, progress.written, progress.failed);
+                    ui.label(Role::Name.text(words, t.text));
                     let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
-                    ui.add(egui::ProgressBar::new(ratio).fill(t.text));
+                    controls::progress(ui, &t, ratio);
                 } else {
-                    ui.label("Waiting for the background worker…");
+                    ui.label(Role::Name.text("Waiting for the background worker…", t.text));
                 }
-                ui.label("Completed files are kept when cancelled.");
+                quiet(ui, "Completed files are kept when cancelled.", &t);
                 let current = self.session.export_watch().is_some_and(|current| current.same_job(watch));
                 let why_not = (!(status.cancellable && current)).then_some("The save is finishing");
                 crate::floating::answers(ui, &t, |ui| {
@@ -172,39 +181,40 @@ impl NodeCraftApp {
             State::Done(result) => {
                 match result {
                     ExportResult::Results { report } => {
-                        ui.label(format!("{} saved • {} failed{}", report.written(), report.failed(), if report.cancelled { " • cancelled" } else { "" }));
+                        let words = format!("{} saved • {} failed{}", report.written(), report.failed(), if report.cancelled { " • cancelled" } else { "" });
+                        ui.label(Role::Name.text(words, t.text));
                         let mut recipes = crate::app::recipe::Tally::default();
                         report.entries.iter().filter_map(|entry| entry.recipe.as_ref()).for_each(|recipe| recipes.add(recipe));
                         report.entries.iter().filter_map(|entry| entry.old_recipe).for_each(|old| recipes.add_old(old));
                         let sentence = recipes.sentence(false);
                         if !sentence.is_empty() {
-                            ui.add(egui::Label::new(sentence.trim()).wrap());
+                            quiet(ui, sentence.trim(), &t);
                         }
                         if let Some(name) = &report.manifest {
-                            ui.label(format!("Manifest: {name}"));
+                            quiet(ui, format!("Manifest: {name}"), &t);
                         }
                         if let Some(error) = &report.manifest_error {
-                            ui.colored_label(t.danger, format!("Manifest: {error}"));
+                            inline_error(ui, &t, &format!("Manifest: {error}"));
                         }
-                        egui::ScrollArea::vertical().max_height(t.card_width).show(ui, |ui| {
-                            for entry in &report.entries {
-                                ui.label(format!(
-                                    "{}: {}{}",
-                                    entry.file.as_deref().or(entry.suggested_name.as_deref()).unwrap_or("Result"),
-                                    entry.state,
-                                    entry.reason.as_ref().map(|e| format!(" — {e}")).unwrap_or_default()
-                                ));
-                            }
+                        crate::floating::facts(ui, &t, |ui| {
+                            egui::ScrollArea::vertical().max_height(t.card_width).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for entry in &report.entries {
+                                    let name = entry.file.as_deref().or(entry.suggested_name.as_deref()).unwrap_or("Result");
+                                    let reason = entry.reason.as_ref().map(|e| format!(" — {e}")).unwrap_or_default();
+                                    ui.add(egui::Label::new(Role::Body.text(format!("{name}: {}{reason}", entry.state), t.text)).wrap());
+                                }
+                            });
                         });
                     }
                     ExportResult::Failed { error, .. } => {
-                        ui.colored_label(t.danger, &error.message);
+                        inline_error(ui, &t, &error.message);
                     }
                     ExportResult::Cancelled => {
-                        ui.label("Save cancelled.");
+                        ui.label(Role::Body.text("Save cancelled.", t.text));
                     }
                     ExportResult::Exported { .. } | ExportResult::Batch { .. } => {
-                        ui.label("Saved.");
+                        ui.label(Role::Body.text("Saved.", t.text));
                     }
                 }
                 crate::floating::answers(ui, &t, |ui| {

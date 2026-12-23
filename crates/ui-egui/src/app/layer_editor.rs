@@ -662,7 +662,7 @@ impl NodeCraftApp {
 
         let mut commands: Commands = Vec::new();
         let mut close = false;
-        let notice = self.notice.clone();
+        let notice = self.notices.line(self.notice.as_ref());
         let content = ctx.content_rect();
         let gap = t.control_gap * 2.0;
         let shell = egui::Frame::NONE.fill(t.panel_fill).inner_margin(gap);
@@ -684,8 +684,8 @@ impl NodeCraftApp {
                 });
             });
             // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = &notice {
-                ui.label(egui::RichText::new(notice).color(t.danger));
+            if let Some(notice) = notice {
+                notice.show(ui, &t);
             }
             let body = ui.available_rect_before_wrap();
             let side = t.layers_panel_width.min(body.width() / 4.0);

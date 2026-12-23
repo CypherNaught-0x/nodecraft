@@ -362,3 +362,42 @@ fn billing298_visual() {
     drop(shot);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_charges() {
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let sharp = |h: Harness<'static, NodeCraftApp>, size| {
+        let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).with_max_steps(120);
+        let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+        h.run_steps(8);
+        h
+    };
+    let save = |h: &mut Harness<'static, NodeCraftApp>, name: &str| super::super::appearance::look_tests::save_both(h, &dir, name);
+    let (wide, small) = (Vec2::new(1000.0, 850.0), Vec2::new(480.0, 420.0));
+    let path = journal();
+    let mut h = scene(&path);
+    h.state_mut().dispatch_palette_command("usage.ownership");
+    h.run();
+    let mut h = sharp(h, wide);
+    save(&mut h, "charges-groups");
+    press(&mut h, Role::Button, "Review");
+    press(&mut h, Role::Button, "Preview");
+    save(&mut h, "charges-group");
+    drop(h);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    let path = journal_holding(left_open());
+    let mut h = scene(&path);
+    h.state_mut().dispatch_palette_command("usage.unresolved");
+    h.run();
+    let mut h = sharp(h, wide);
+    save(&mut h, "charges-open");
+    press(&mut h, Role::Button, "Resolve");
+    save(&mut h, "charges-resolve");
+    press(&mut h, Role::Button, "Preview");
+    save(&mut h, "charges-preview");
+    let mut h = sharp(h, small);
+    save(&mut h, "charges-preview-small");
+    drop(h);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

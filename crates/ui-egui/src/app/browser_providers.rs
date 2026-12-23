@@ -1,6 +1,6 @@
 //! Browser server settings, saved by engine commands. No provider token enters these fields.
 use super::NodeCraftApp;
-use crate::stock::StockUi as _;
+use crate::controls::{self, Field, Look};
 use crate::theme::Tokens;
 use nodecraft_engine::browser_providers::OriginProviders;
 use nodecraft_engine::settings::ProviderSettings;
@@ -65,48 +65,58 @@ impl BrowserProviders {
             return;
         }
         let mut open = self.open;
-        crate::floating::panel(ctx, "Provider servers", egui::Id::new("nodecraft.browser_providers"), crate::floating::Home::RightTop, t).open(&mut open).default_width(t.dialog_width).show(ctx, |ui| {
-            ui.label("Server addresses are kept in this browser for this site. Put tokens and virtual keys in API keys.");
-            ui.label("Calls go directly from this page to the server. Allow this page's origin in ComfyUI and LiteLLM's CORS settings. HTTPS pages may block HTTP servers.");
-            let label = ui.label("ComfyUI server");
-            let address = ui.add_field(egui::TextEdit::singleline(&mut self.comfyui).id(egui::Id::new("browser_comfyui_url")).char_limit(2048).hint_text("http://127.0.0.1:8188")).labelled_by(label.id);
-            self.comfyui_insecure &= !address.changed();
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "Provider servers", egui::Id::new("nodecraft.browser_providers"), crate::floating::Home::RightTop, t);
+        let saved = self.notice.clone();
+        let mut save = false;
+        let body = |ui: &mut egui::Ui| {
+            let address = |label, id, empty| Field { label, id: Some(id), empty: Some(empty), limit: Some(2048), ..Default::default() };
+            controls::note(ui, t, "Server addresses are kept in this browser for this site. Put tokens and virtual keys in API keys.");
+            controls::note(
+                ui,
+                t,
+                "Calls go directly from this page to the server. Allow this page's origin in ComfyUI and LiteLLM's CORS settings. HTTPS pages may block HTTP servers.",
+            );
+            ui.add_space(t.space_xs);
+            let comfyui = address("ComfyUI server", egui::Id::new("browser_comfyui_url"), "http://127.0.0.1:8188").text(ui, t, &mut self.comfyui);
+            self.comfyui_insecure &= !comfyui.changed();
             super::server_token::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
-            let label = ui.label("LiteLLM server");
-            ui.add_field(egui::TextEdit::singleline(&mut self.litellm).id(egui::Id::new("browser_litellm_url")).char_limit(2048).hint_text("http://127.0.0.1:4000")).labelled_by(label.id);
-            ui.label("Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
-            ui.label("LiteLLM models are not available yet. You can save this address for future use.");
-            ui.separator();
-            ui.label("Custom endpoints");
-            ui.label(
+            address("LiteLLM server", egui::Id::new("browser_litellm_url"), "http://127.0.0.1:4000").text(ui, t, &mut self.litellm);
+            controls::note(ui, t, "Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
+            controls::note(ui, t, "LiteLLM models are not available yet. You can save this address for future use.");
+            controls::section_head(ui, t, "Custom endpoints", "");
+            controls::note(
+                ui,
+                t,
                 "Send a provider's requests and key to another server that speaks its API, such as a LiteLLM proxy or vLLM. \
                  Leave blank to use the provider's own API. Runs keep the catalog price; a step that would be free needs your consent to an unknown price.",
             );
             // Only the providers the browser can use a base URL for (OpenAI chat).
             for entry in nodecraft_engine::custom_endpoints::available() {
-                let label = ui.label(entry.label);
-                let text = self.base_urls.entry(entry.provider).or_default();
-                ui.add_field(egui::TextEdit::singleline(text).id(egui::Id::new(("browser_base_url", entry.provider))).char_limit(2048).hint_text(entry.default))
-                    .labelled_by(label.id);
+                let url = self.base_urls.entry(entry.provider).or_default();
+                address(entry.label, egui::Id::new(("browser_base_url", entry.provider)), entry.default).text(ui, t, url);
             }
-            if ui.button("Save servers").clicked() {
-                let base_urls: serde_json::Map<String, serde_json::Value> =
-                    self.base_urls.iter().map(|(provider, url)| ((*provider).to_owned(), serde_json::Value::from(url.as_str()))).collect();
-                let servers = serde_json::json!({
-                    "comfyui_url": self.comfyui,
-                    "comfyui_allow_insecure_token": self.comfyui_insecure,
-                    "litellm_url": self.litellm,
-                    "base_urls": base_urls,
-                });
-                match session.dispatch("providers.settings_set", &servers) {
-                    Ok(_) => self.notice = Some("Provider servers saved for this site.".into()),
-                    Err(error) => self.notice = Some(error.message),
-                }
-            }
-            if let Some(notice) = &self.notice {
-                ui.label(notice);
+        };
+        panel.open(&mut open).default_width(width).show_with_footer(ctx, body, |ui| {
+            save = controls::button("Save servers").look(Look::Primary).show(ui, t).clicked();
+            if let Some(notice) = &saved {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| controls::note(ui, t, notice));
             }
         });
+        if save {
+            let base_urls: serde_json::Map<String, serde_json::Value> =
+                self.base_urls.iter().map(|(provider, url)| ((*provider).to_owned(), serde_json::Value::from(url.as_str()))).collect();
+            let servers = serde_json::json!({
+                "comfyui_url": self.comfyui,
+                "comfyui_allow_insecure_token": self.comfyui_insecure,
+                "litellm_url": self.litellm,
+                "base_urls": base_urls,
+            });
+            match session.dispatch("providers.settings_set", &servers) {
+                Ok(_) => self.notice = Some("Provider servers saved for this site.".into()),
+                Err(error) => self.notice = Some(error.message),
+            }
+        }
         self.open = open;
     }
 }

@@ -1,5 +1,8 @@
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use nodecraft_catalog::Pricing;
 use nodecraft_types::Currency;
 use std::cell::Cell;
@@ -185,6 +188,11 @@ fn catalog_of_text() -> ModelDescriptor {
     Catalog::from_toml(&model("w.plain", "w", "Plain", "text")).unwrap().get("w.plain").unwrap().clone()
 }
 
+/// All that the row called `name` says after its name.
+pub(super) fn facts<S>(h: &Harness<'_, S>, name: &str) -> String {
+    h.get_by_label(name).accesskit_node().value().unwrap_or_default()
+}
+
 struct View {
     catalog: Catalog,
     picker: ModelPicker,
@@ -343,7 +351,7 @@ fn openai_audio39_render_picker_evidence() {
 fn actual_pointer_and_keyboard_choose_a_model_but_never_a_disabled_row() {
     let mut h = harness();
     h.run();
-    h.get_by_label("Selectable only").click();
+    h.get_by_label("All").click();
     h.run();
     let blocked = h.get_by_label("Reference model").rect().center();
     for pressed in [true, false] {
@@ -463,10 +471,17 @@ fn a_models_details_say_when_its_price_was_checked() {
     );
     h.run();
     assert!(h.query_by_label("Price checked on 22 December 2026").is_none(), "only in the details");
-    let row = h.get_by_label("OpenAI Realtime speech").rect().center();
+    h.get_by_label("Model details").click();
+    h.run();
+    // The pointer brings the details of the row it moves to; so do the arrow keys.
+    let row = h.get_by_role_and_label(egui::accesskit::Role::Button, "OpenAI Realtime speech").rect().center();
     h.hover_at(row);
-    h.run_steps(30);
-    assert!(h.query_by_label("Price checked on 22 December 2026").is_some());
+    h.run();
+    h.hover_at(row + egui::vec2(3.0, 0.0));
+    h.run();
+    h.get_by_label("Price checked on 22 December 2026");
+    h.get_by_label("OpenAI · openai-audio.realtime-mini");
+    h.get_by_label("Up to 0.094 USD for a short text, 0.67 USD for a long one");
     if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
         h.render().unwrap().save(std::path::Path::new(&folder).join("price-checked.png")).unwrap();
     }
@@ -488,4 +503,63 @@ fn a_price_that_is_a_bound_says_up_to() {
     ] {
         assert_eq!(price_label(catalog.get(id).unwrap()), label, "{id}");
     }
+}
+
+/// The two parts a row shows never promise more than the whole rate does.
+#[test]
+fn a_rows_price_says_when_it_depends_or_is_a_bound() {
+    let catalog = Catalog::builtin().unwrap();
+    for (id, amount, unit) in [
+        ("fal.flux-schnell", "Up to 0.003 USD", "per megapixel"),
+        ("fal.kokoro", "Up to 0.02 USD", "per 1,000 characters"),
+        ("fal.esrgan", "Usage based", ""),
+        ("google-veo.veo-3.1", "From 0.4 USD", "per second"),
+        ("higgsfield.genjutsu-object-swap", "From 0.318 USD", "per source second"),
+        ("openai-audio.realtime-mini", "Up to 0.67 USD", "by text length"),
+        (nodecraft_nodes::comfy_workflow::MODEL_ID, "Not known", "partner nodes may cost"),
+    ] {
+        assert_eq!(price::price_parts(catalog.get(id).unwrap()), [amount, unit], "{id}");
+    }
+    let depends = |label: &str| ["From", "Up to", "short", "extra"].iter().any(|word| label.contains(word));
+    for model in catalog.models() {
+        let [amount, _] = price::price_parts(model);
+        assert_eq!(amount == "Free", price_label(model) == "Free", "{}", model.id);
+        assert!(
+            !depends(&price_label(model)) || amount.starts_with("From") || amount.starts_with("Up to"),
+            "{}: {amount} for {}",
+            model.id,
+            price_label(model)
+        );
+    }
+    assert_eq!([30, 90, 120, 121].map(price::usual_time), ["about 30 s", "about 90 s", "about 2 min", "about 3 min"]);
+}
+
+/// The model in use has a word and a check, not only an outline, and one row is one button.
+#[test]
+fn the_model_in_use_is_marked_and_the_whole_row_chooses() {
+    let catalog = catalog();
+    let picker = picker(&catalog).with_current(vec!["b.good".into()], 1);
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 800.0)).build_ui_state(
+        |ui, state: &mut View| {
+            if state.outcome == Outcome::Open {
+                state.outcome = state.picker.show(ui.ctx(), &state.catalog, &crate::theme::DARK);
+            }
+        },
+        View { catalog, picker, outcome: Outcome::Open },
+    );
+    h.run();
+    assert_eq!(facts(&h, "Beta"), "In use, Public-safe catalog fixture, 0.04 USD, per call, about 4 s");
+    assert!(!facts(&h, "Alpha").contains("In use"));
+    let row = h.get_by_label("Beta").rect();
+    let t = &crate::theme::DARK;
+    assert_eq!(row.height(), t.object_row_low);
+    assert_eq!(row.width(), t.model_picker_width - (t.card_padding - t.space_s + t.stroke_hairline) * 2.0);
+    // Far from its name: beside the price.
+    let at = row.right_center() - egui::vec2(6.0, 0.0);
+    h.hover_at(at);
+    h.run();
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run();
+    assert_eq!(h.state().outcome, Outcome::Chosen("b.good".into()));
 }

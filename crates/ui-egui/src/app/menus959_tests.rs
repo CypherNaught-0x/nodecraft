@@ -3,10 +3,9 @@
 //! a narrow and a wide window, in both themes. Search and Discussions are pinned chrome rather
 //! than floating panels, and are checked as open and closed.
 use super::panel_check::overlaps;
-use super::topbar_tests::reveal;
+use super::topbar_tests::open_entry;
 use super::*;
-use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::Harness;
 
 /// The window sizes checked: the narrowest the overflow menu is built for, and a wide one.
 const SIZES: [Vec2; 2] = [Vec2::new(1000.0, 700.0), Vec2::new(1600.0, 900.0)];
@@ -37,8 +36,7 @@ fn harness(size: Vec2, kind: crate::theme::ThemeKind) -> Harness<'static, NodeCr
 
 /// Chooses the top-bar entry `label`, through the overflow menu when it is folded away.
 fn choose(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
-    reveal(h, label);
-    h.get_by_role_and_label(Role::Button, label).click();
+    open_entry(h, label);
     // Some panels lay a grid out over two frames and ask for more: step rather than settle.
     h.run_steps(12);
 }

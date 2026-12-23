@@ -414,12 +414,9 @@ impl NodeCraftApp {
         };
         crate::floating::ask(ctx, egui::Id::new("keep_aside1053"), heading, &t, |ui| {
             ui.label(why);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(said);
-            });
+            controls::busy(ui, &t, &said);
             if let Some(fraction) = fraction {
-                ui.add(egui::ProgressBar::new(fraction).fill(t.text));
+                crate::controls::progress(ui, &t, fraction);
             }
             crate::floating::answers(ui, &t, |ui| {
                 let why_not = cancelling.then_some("Cancelling; it stops in a moment");

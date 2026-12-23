@@ -1,7 +1,10 @@
-//! The list itself: it fills the window, shades each provider, says what it hides, follows the
+//! The list itself: it fills the window, heads each provider, says what it hides, follows the
 //! keyboard, and lays out only the rows in view.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 const T: Tokens = crate::theme::DARK;
 
@@ -46,6 +49,7 @@ fn loras(count: usize, unavailable: Option<&str>) -> ServerSection {
         name: format!("lora-{n:04}.safetensors"),
         detail: "Runs through a built-in workflow".into(),
         unavailable: unavailable.map(str::to_owned),
+        current: false,
     };
     ServerSection {
         server: Some("studio".into()),
@@ -91,27 +95,17 @@ fn drawn(h: &Harness<'static, View>, text: &str) -> usize {
 #[track_caller]
 fn assert_highlight_in_view(h: &Harness<'static, View>, label: &str) {
     let row = h.get_by_label(label).rect();
-    let list = window(h).with_min_y(h.get_by_label("Selectable only").rect().bottom());
+    let list = window(h).with_min_y(h.get_by_label("All").rect().bottom());
     assert!(list.contains_rect(row), "{label} at {row:?} isn't in the list {list:?}");
 }
-/// Every filled rectangle painted in the groups' colour.
-fn groups(h: &Harness<'static, View>) -> Vec<egui::Rect> {
-    let filled = |shape: &egui::Shape| match shape {
-        egui::Shape::Rect(rect) if rect.fill == T.canvas_bg => Some(rect.rect),
-        _ => None,
-    };
-    let mut rects: Vec<_> = h.output().shapes.iter().filter_map(|clipped| filled(&clipped.shape)).collect();
-    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
-    rects
-}
-
 #[test]
 fn the_list_takes_the_windows_height_and_follows_a_resize() {
     let mut h = harness(picker(40));
     let before = window(&h);
     assert!(before.height() >= T.model_picker_height, "opens at its default height: {before:?}");
-    let last = |h: &Harness<'static, View>| h.query_all_by_label_contains("Selection tier 3/5").map(|n| n.rect().bottom()).fold(0.0, f32::max);
-    assert!(last(&h) > before.bottom() - T.card_padding - T.control_row_height, "rows reach the bottom of the window");
+    let last = |h: &Harness<'static, View>| h.query_all_by_label_contains(" model 0").map(|n| n.rect().bottom()).fold(0.0, f32::max);
+    let footer = |h: &Harness<'static, View>| h.get_by_label("12 models don't fit this card.").rect().top();
+    assert!(last(&h) > footer(&h) - T.object_row_low, "rows reach the notes at the bottom of the window");
     let rows = drawn(&h, "a model");
 
     // Drag the bottom edge down with the pointer.
@@ -126,40 +120,55 @@ fn the_list_takes_the_windows_height_and_follows_a_resize() {
     let after = window(&h);
     assert!(after.height() > before.height() + 100.0, "{before:?} to {after:?}");
     assert!(drawn(&h, "a model") > rows, "a taller window shows more models");
-    assert!(last(&h) > after.bottom() - T.card_padding - T.control_row_height);
+    assert!(last(&h) > footer(&h) - T.object_row_low);
 }
 
+/// A provider's name heads its rows, and lines up with the words at the top of the panel. Several
+/// adapters of one service share one head.
 #[test]
-fn each_provider_and_the_server_section_is_a_shaded_group_with_a_gap_after_it() {
+fn each_provider_and_the_server_section_has_a_head_above_its_rows() {
     let (catalog, mut picker) = picker(1);
     picker = picker.with_server(loras(1, None), &catalog);
     let h = harness((catalog, picker));
-    let groups = groups(&h);
-    let headings = ["a", "b", "comfyui", "From ComfyUI server \"studio\""];
-    assert_eq!(groups.len(), headings.len(), "{groups:?}");
-    for (group, heading) in groups.iter().zip(headings) {
-        assert!(group.contains_rect(h.get_by_label(heading).rect()), "{heading} is in its group");
+    let order = ["a", "a model 000", "b", "b model 000", "comfyui", "comfyui model 000", "From ComfyUI server \"studio\"", "LoRAs", "lora-0000.safetensors"];
+    let shown = order.map(|label| if label == "comfyui" { "ComfyUI" } else { label }).map(|label| h.get_by_label(label).rect());
+    for (pair, labels) in shown.windows(2).zip(order.windows(2)) {
+        assert!(pair[0].bottom() <= pair[1].top() + 1.0, "{labels:?}: {pair:?}");
     }
-    assert!(groups[0].contains_rect(h.get_by_label("a model 000").rect()));
-    assert!(groups[3].contains_rect(h.get_by_label("lora-0000.safetensors").rect()));
-    for pair in groups.windows(2) {
-        assert!(pair[1].top() - pair[0].bottom() >= T.control_gap, "{pair:?}");
-    }
+    let search = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert_eq!(shown[0].left(), search.left());
+    assert_eq!(shown[1].left(), search.left() - T.space_s, "a row is wider by its own inset");
+
+    let toml: String = ["openai", "openai-audio", "openai-images"].iter().map(|p| model(p, 0)).collect();
+    let catalog = Catalog::from_toml(&toml).unwrap();
+    let mut picker = ModelPicker::for_targets(&catalog, |_| Ok(())).unwrap();
+    assert_eq!(picker.rows.iter().filter(|row| matches!(row, Row::Provider(_))).count(), 1);
+    picker.set_query("OpenAI").unwrap();
+    picker.refilter(&catalog);
+    assert_eq!(picker.filtered.len(), 3, "found by the name people know");
 }
 
 #[test]
-fn the_toggle_says_how_many_it_hides_and_reveals_them() {
+fn the_footer_says_how_many_dont_fit_and_shows_why() {
     let mut h = harness(picker(10));
-    let note = "3 choices are hidden because they can't be used here. Turn off \"Selectable only\" to see them with the reason.";
+    let note = "3 models don't fit this card.";
     h.get_by_label(note);
     h.event(egui::Event::Text("model 009".into()));
     h.run();
     h.get_by_label("No matching models");
     h.get_by_label(note);
-    h.get_by_label("Selectable only").click();
+    h.get_by_label("Model rates only. Run quotes and budgets are checked separately.");
+    h.get_by_label("Show why").click();
     h.run();
-    assert!(h.query_by_label("No matching models").is_none() && h.query_by_label_contains("hidden because").is_none());
+    assert!(!h.state().picker.selectable_only());
+    assert!(h.query_by_label("No matching models").is_none() && h.query_by_label_contains("don't fit").is_none());
     assert_eq!(drawn(&h, "model 009"), 3);
+    let row = h.get_by_label("a model 009");
+    assert!(row.accesskit_node().is_disabled());
+    assert!(
+        row.accesskit_node().value().is_some_and(|facts| facts.starts_with("It takes no prompt from this card.")),
+        "the reason, before anything is hovered"
+    );
     // Typing goes on in the search after the click.
     for _ in "model 009".chars() {
         h.key_press(egui::Key::Backspace);
@@ -169,7 +178,7 @@ fn the_toggle_says_how_many_it_hides_and_reveals_them() {
     assert_eq!(h.state().picker.query(), "a model");
     assert_highlight_in_view(&h, "a model 000");
     h.state_mut().picker.set_query("model 009").unwrap();
-    h.get_by_label("Selectable only").click();
+    h.get_by_label("Fits").click();
     h.run();
     assert_eq!(drawn(&h, "model 009"), 0);
     // Nothing hidden and nothing found.
@@ -177,8 +186,43 @@ fn the_toggle_says_how_many_it_hides_and_reveals_them() {
     picker.set_query("nothing like this").unwrap();
     let h = harness((catalog, picker));
     h.get_by_label("No matching models");
-    assert!(h.query_by_label_contains("hidden because").is_none());
-    assert_eq!(hidden_note(1).unwrap(), "1 choice is hidden because it can't be used here. Turn off \"Selectable only\" to see it with the reason.");
+    assert!(h.query_by_label_contains("fit this card").is_none());
+    assert_eq!(hidden_note(1, 2).unwrap(), "1 model doesn't fit these cards.");
+}
+
+/// The details of a choice that is off can be read while the pointer is on it; what Enter takes
+/// stays where it was.
+#[test]
+fn the_details_follow_the_pointer_and_the_arrow_keys() {
+    let mut h = harness(picker(10));
+    h.get_by_label("All").click();
+    h.get_by_label("Model details").click();
+    h.run();
+    h.get_by_label("a · a.m000");
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    h.get_by_label("a · a.m001");
+    let point = |h: &mut Harness<'static, View>, label: &str| {
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect().center();
+        for x in [0.0, 3.0] {
+            h.hover_at(at + egui::vec2(x, 0.0));
+            h.run();
+        }
+    };
+    point(&mut h, "a model 003");
+    h.get_by_label("a · a.m003");
+    h.state_mut().picker.set_query("a model 00").unwrap();
+    h.run();
+    h.get_by_label("a · a.m000");
+    let last = h.state().picker.rows.len() - 1;
+    h.state_mut().picker.reveal = Some(last);
+    h.run();
+    point(&mut h, "a model 009");
+    h.get_by_label("a · a.m009");
+    h.get_by_label("Unavailable: It takes no prompt from this card.");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().outcome, Outcome::Chosen("a.m000".into()));
 }
 
 #[test]
@@ -234,7 +278,7 @@ fn the_row_enter_would_take_is_in_view_after_the_list_changes() {
     let picker = ModelPicker::for_targets(&catalog, only_b).unwrap();
     let mut h = harness((catalog, picker));
     assert_highlight_in_view(&h, "b model 000");
-    h.get_by_label("Selectable only").click();
+    h.get_by_label("All").click();
     h.run();
     assert_highlight_in_view(&h, "b model 000");
     h.event(egui::Event::Text("model 02".into()));
@@ -267,8 +311,8 @@ fn a_server_list_of_thousands_lays_out_only_the_rows_in_view() {
     let (catalog, picker) = self::picker(1);
     let picker = picker.with_server(loras(5_000, Some("A LoRA can't run on its own.")), &catalog);
     let mut h = harness((catalog, picker));
-    h.get_by_label_contains("5000 choices are hidden");
-    h.get_by_label("Selectable only").click();
+    h.get_by_label("5000 models don't fit this card.");
+    h.get_by_label("All").click();
     h.run();
     assert_eq!(h.state().picker.rows.iter().filter(|row| matches!(row, Row::ServerModel(..))).count(), 5_000);
     assert!((1..few).contains(&drawn(&h, ".safetensors")));
@@ -300,4 +344,42 @@ fn the_list_still_scrolls_in_the_smallest_window() {
     }
     // Eighteen of the first twenty can be chosen (009 and 019 can't).
     assert_highlight_in_view(&h, "a model 013");
+}
+
+/// Where a list has no room for one row of the usual height, a lower one still marks the one in use and
+/// says what its price is for.
+#[test]
+fn a_low_row_keeps_the_unit_and_the_one_in_use() {
+    let toml = model("a", 1).replace("type = \"free\"", "type = \"per_call\"\nprice = \"0.04 USD\"");
+    let (catalog, picker) = {
+        let catalog = Catalog::from_toml(&toml).unwrap();
+        let picker = ModelPicker::for_targets(&catalog, |_| Ok(())).unwrap();
+        (catalog, ModelPicker { current: ["a.m001".to_owned()].into_iter().collect(), ..picker })
+    };
+    let h = Harness::builder().with_size(egui::vec2(300.0, 60.0)).build_ui(move |ui| {
+        picker.model_row(ui, catalog.get("a.m001").unwrap(), None, false, true, &T);
+    });
+    let row = h.get_by_label("a model 001");
+    assert_eq!(row.rect().height(), T.control_height);
+    assert_eq!(row.accesskit_node().value().as_deref(), Some("In use, 0.04 USD per call"));
+}
+
+/// Under its provider a model's name and description don't say again who makes it.
+#[test]
+fn a_row_says_only_what_its_head_doesnt() {
+    for (label, provider, wanted) in [
+        ("FLUX.2 max (BFL)", "bfl", "FLUX.2 max"),
+        ("LTX 2.3 Pro (fal)", "fal", "LTX 2.3 Pro"),
+        ("GPT OSS 120B (Groq)", "huggingface", "GPT OSS 120B (Groq)"),
+        ("SDXL (local)", "comfyui", "SDXL (local)"),
+        ("Veo 3.1", "google-veo", "Veo 3.1"),
+        ("(BFL)", "bfl", "(BFL)"),
+    ] {
+        assert_eq!(list::own_name(label, provider), wanted, "{label}");
+    }
+    assert_eq!(list::without_name("FLUX.2 max image generation from a prompt.", "FLUX.2 max"), "Image generation from a prompt.");
+    assert_eq!(list::without_name("FLUX.2 max, BFL's best.", "FLUX.2 max"), "BFL's best.");
+    for whole in ["FLUX.2 max.", "FLUX.2 maximal pictures.", "Pictures from a prompt.", "é"] {
+        assert_eq!(list::without_name(whole, "FLUX.2 max"), whole);
+    }
 }

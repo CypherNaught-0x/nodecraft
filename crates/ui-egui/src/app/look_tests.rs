@@ -8,7 +8,7 @@ use super::*;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 
-type Shell = Harness<'static, NodeCraftApp>;
+pub(in crate::app) type Shell = Harness<'static, NodeCraftApp>;
 
 fn shell(app: NodeCraftApp, size: Vec2, kind: ThemeKind) -> Shell {
     let mut app = app;
@@ -73,6 +73,13 @@ fn for_both(name: &str, size: Vec2, app: impl Fn() -> NodeCraftApp, shows: (Role
     }
 }
 
+/// [`for_both`] at the sizes a panel is judged at: beside the canvas, whole, and in the smallest window.
+pub(in crate::app) fn at_every_size(name: &str, app: impl Fn() -> NodeCraftApp, shows: (Role, &str), scene: impl Fn(&mut Shell)) {
+    for (size, at) in [(WINDOW, ""), (Vec2::new(1000.0, 1200.0), "-all"), (SMALL, "-small")] {
+        for_both(&format!("{name}{at}"), size, &app, shows, &scene);
+    }
+}
+
 const WINDOW: Vec2 = Vec2::new(1000.0, 700.0);
 const SMALL: Vec2 = Vec2::new(640.0, 400.0);
 
@@ -116,6 +123,24 @@ fn pictures_of_the_canvas() {
         h.state_mut().open_palette_in_middle(viewport);
         h.run_steps(20);
     });
+    for (name, query) in [("palette-ranked", "undo"), ("palette-actions", "image"), ("palette-none", "no such thing")] {
+        for_both(name, WINDOW, plain, (Role::TextInput, ""), |h| {
+            let viewport = h.state().viewport;
+            h.state_mut().open_palette_in_middle(viewport);
+            h.run_steps(8);
+            h.event(egui::Event::Text(query.into()));
+            h.run_steps(20);
+        });
+    }
+    for_both("turn-into", WINDOW, plain, (Role::Button, "Turn into"), |h| {
+        let app = h.state();
+        let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap().id;
+        let port = nodecraft_types::PortType { modality: nodecraft_types::Modality::Image, many: false };
+        let from = Endpoint { node, port: "out".into() };
+        let menu = TurnInto::new(app.session.kinds(), from, port, Pos2::ZERO, Pos2::new(520.0, 120.0));
+        h.state_mut().turn_into = Some(menu);
+        h.run_steps(20);
+    });
 }
 
 #[test]
@@ -138,7 +163,35 @@ fn pictures_of_the_questions_and_the_picker() {
         h.key_press(egui::Key::Enter);
         h.run_steps(20);
     };
-    for_both("model-picker", WINDOW, ui_scale_tests::app, (Role::CheckBox, ""), open_picker);
+    for_both("model-picker", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), open_picker);
+    for (name, size) in [("model-picker-tall", Vec2::new(1440.0, 900.0)), ("model-picker-small", SMALL)] {
+        for_both(name, size, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+            let app = h.state();
+            let id = *app.painted.keys().next().unwrap();
+            let (canvas, revision) = (app.canvas, app.session.revision());
+            h.state_mut().open_model_picker(canvas, vec![id], revision).unwrap();
+            h.run_steps(20);
+        });
+    }
+    for_both("model-picker-details", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+        open_picker(h);
+        h.event(egui::Event::Text("black forest".into()));
+        h.run_steps(8);
+        h.get_by_label("Model details").click();
+        h.run_steps(20);
+    });
+    for_both("model-picker-all", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+        open_picker(h);
+        h.event(egui::Event::Text("openai".into()));
+        h.run_steps(8);
+        h.get_by_label("Show why").click();
+        h.run_steps(20);
+    });
+    for_both("model-picker-none", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+        open_picker(h);
+        h.event(egui::Event::Text("no such model".into()));
+        h.run_steps(8);
+    });
     for_both("question", WINDOW, ui_scale_tests::app, (Role::Dialog, ""), review);
     for (percent, at) in [(130, "130"), (200, "200")] {
         let size = |h: &mut Shell| {
@@ -175,3 +228,204 @@ fn pictures_of_the_questions_and_the_picker() {
         },
     );
 }
+
+/// Four cards, two of them tagged, one tag used twice and one name shared by two tags.
+fn tagged() -> NodeCraftApp {
+    with_tags(bulk71_app())
+}
+
+fn with_tags(mut app: NodeCraftApp) -> NodeCraftApp {
+    let canvas = app.canvas;
+    let nodes: Vec<_> = app.session.document().canvases().get(&canvas).unwrap().nodes().keys().copied().collect();
+    let tag = |n: u8, title: &str, color: &str| serde_json::json!({"id": nodecraft_types::TagId::from_bytes([n; 16]), "title": title, "color": color});
+    for (n, title, color) in [(17, "Hero shots", "blue"), (18, "To review", "yellow"), (19, "To review", "pink"), (20, "Rejected", "red")] {
+        app.session.dispatch("tag.put", &serde_json::json!({"canvas": canvas, "tag": tag(n, title, color)})).unwrap();
+    }
+    for (node, n) in nodes.iter().zip([17u8, 18]) {
+        let tag = nodecraft_types::TagId::from_bytes([n; 16]);
+        app.session.dispatch("node.tag_set", &serde_json::json!({"canvas": canvas, "nodes": [node], "tag": tag})).unwrap();
+    }
+    app
+}
+
+fn card_menu(h: &mut Shell) {
+    let app = h.state();
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap().id;
+    let at = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&node]).min + Vec2::splat(8.0);
+    secondary(h, at);
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_card_menu_and_the_tags() {
+    let open = |row: &'static str| {
+        move |h: &mut Shell| {
+            card_menu(h);
+            h.get_by_label(row).click();
+            h.run_steps(20);
+        }
+    };
+    for_both("card-menu-model", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Comment on this node"), card_menu);
+    for_both("card-menu-tags", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Hero shots"), open("Tag selected nodes"));
+    for_both("card-menu-tools", Vec2::new(1200.0, 900.0), ui_scale_tests::app, (Role::Button, "Inpaint…"), open("Image tools"));
+    for_both("card-menu-small", SMALL, || with_tags(plain()), (Role::Button, "Hero shots"), open("Tag selected nodes"));
+    let filter = |h: &mut Shell| {
+        let ctx = h.ctx.clone();
+        h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_open", &serde_json::json!({})).unwrap();
+        h.run_steps(8);
+    };
+    for_both(
+        "tags",
+        WINDOW,
+        || with_tags(plain()),
+        (Role::CheckBox, "Hero shots"),
+        |h| {
+            filter(h);
+            h.get_by_label(&format!("{}\nHero shots", nodecraft_types::TagId::from_bytes([17; 16]))).click();
+            h.run_steps(20);
+        },
+    );
+    for_both("tags-none", WINDOW, plain, (Role::Button, "Close tags"), filter);
+    for_both("tags-small", SMALL, || with_tags(plain()), (Role::CheckBox, "Hero shots"), filter);
+}
+
+/// Three discussions, one with an answer and one resolved.
+fn discussed() -> NodeCraftApp {
+    let mut app = plain();
+    let canvas = app.canvas;
+    let node = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
+    let id = |n: u8| nodecraft_types::CommentId::from_bytes([n; 16]);
+    let texts = [
+        "The mist is lovely here. Can the second version keep it, with a little more light on the path?",
+        "Which of these goes on the poster?",
+        "Colours are settled: teal and warm grey.",
+    ];
+    for (n, text) in (1u8..).zip(texts) {
+        let mut comment = serde_json::json!({"canvas": canvas, "id": id(n), "text": text, "pos": {"x": 40.0 * f32::from(n), "y": 260}});
+        if n == 1 {
+            comment["node"] = serde_json::json!(node);
+        }
+        app.session.dispatch("comment.create", &comment).unwrap();
+    }
+    let reply = serde_json::json!({"canvas": canvas, "id": id(1), "reply": id(9), "text": "Yes. I'll ask for morning light and keep the seed."});
+    app.session.dispatch("comment.reply", &reply).unwrap();
+    app.session.dispatch("comment.resolve", &serde_json::json!({"canvas": canvas, "id": id(3), "resolved": true})).unwrap();
+    app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_comments() {
+    let open = |h: &mut Shell| {
+        h.state_mut().comments.open = true;
+        h.state_mut().comments.active = Some(nodecraft_types::CommentId::from_bytes([1; 16]));
+        h.run_steps(20);
+    };
+    for (size, name) in [(Vec2::new(1200.0, 900.0), "comments-open"), (SMALL, "comments-open-small")] {
+        for_both(name, size, discussed, (Role::Button, "Edit reply 1"), open);
+    }
+    for_both("comments-reply", Vec2::new(1200.0, 900.0), discussed, (Role::Button, "Save message"), |h| {
+        open(h);
+        h.get_by_label("Reply").click();
+        h.run_steps(8);
+        h.event(egui::Event::Text("Morning light it is.".into()));
+        h.run_steps(20);
+    });
+    for_both("comments", WINDOW, plain, (Role::Button, "Close comments"), |h| press(h, "Comments"));
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_notices() {
+    use super::super::notices::NoticeKind;
+    let some = |h: &mut Shell| {
+        h.state_mut().notify(NoticeKind::Success, "Exported 2 files.");
+        h.state_mut()
+            .notify(NoticeKind::Error, "The provider was busy: 503. Nothing was charged. Wait a minute, then run the card again, or choose another model.");
+        let app = h.state_mut();
+        app.notice = app.notices.with_action(NoticeKind::Warning, "This server's nodes haven't been read yet.", "Read nodes", "comfy.nodes.refresh");
+        h.run_steps(8);
+    };
+    for_both("notices", WINDOW, plain, (Role::Button, "Dismiss notice"), some);
+    for_both("notices-small", Vec2::new(320.0, 400.0), plain, (Role::Button, "Dismiss notice"), some);
+    // Beside an open panel, and below one where that is too narrow.
+    for (name, size) in [("notices-beside", Vec2::new(800.0, 520.0)), ("notices-below", SMALL)] {
+        for_both(name, size, plain, (Role::Window, "Budgets"), |h| {
+            press(h, "Budgets");
+            some(h);
+            h.run_steps(20);
+        });
+    }
+    for_both("notice-one", WINDOW, plain, (Role::Button, "Dismiss notice"), |h| {
+        h.state_mut().notify(NoticeKind::Success, "Exported 2 files.");
+        h.run_steps(8);
+    });
+}
+
+/// The first card of [`plain`] with a few results.
+fn with_results() -> NodeCraftApp {
+    let mut app = plain();
+    let canvas = app.canvas;
+    let node = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
+    for n in 1u8..=5 {
+        let id = nodecraft_types::GenerationId::from_bytes([n; 16]);
+        let text = format!("Take {n}: a quiet forest at dawn, soft light through the trees.");
+        let results = serde_json::json!([{"node": node, "generation": {"id": id, "outputs": [{"type": "text", "value": text}]}}]);
+        app.session.dispatch("run.record", &serde_json::json!({"canvas": canvas, "results": results})).unwrap();
+    }
+    app.session
+        .dispatch("history.select", &serde_json::json!({"canvas": canvas, "id": node, "generation": nodecraft_types::GenerationId::from_bytes([3; 16])}))
+        .unwrap();
+    app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_results() {
+    for_both("results", WINDOW, with_results, (Role::Button, "Previous result"), |h| h.run_steps(8));
+    for_both("results-menu", WINDOW, with_results, (Role::Button, "Delete result"), |h| {
+        let at = h.get_by_label("Result 2 of 5").rect().center();
+        secondary(h, at);
+    });
+}
+
+/// Two generation cards that differ, chosen together.
+fn two_makers() -> NodeCraftApp {
+    let mut app = NodeCraftApp::headless().unwrap();
+    let canvas = app.canvas;
+    let ids = [-460.0, -80.0].map(|x| {
+        let id = nodecraft_types::NodeId::from_bytes([if x < -100.0 { 71 } else { 72 }; 16]);
+        let model = nodecraft_types::Value::Text("openai-images.flare".into());
+        let mut node =
+            app.session.kinds().get("generation.image").unwrap().instantiate_instance(id, Default::default(), &[("model".into(), model)].into()).unwrap();
+        node.pos = nodecraft_graph::Position { x, y: -120.0 };
+        app.session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": node})).unwrap();
+        id
+    });
+    let quality = serde_json::json!({"canvas": canvas, "id": ids[0], "name": "quality", "value": {"type": "text", "value": "high"}});
+    app.session.dispatch("node.param_set", &quality).unwrap();
+    app.selection.replace(ids.into_iter().collect());
+    app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_selection() {
+    let size = Vec2::new(1200.0, 850.0);
+    for_both("bulk", size, two_makers, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
+    for_both("bulk-small", SMALL, two_makers, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
+    for_both("format-selection", size, two_makers, (Role::Button, "Dependency order"), |h| press(h, "Format selection"));
+    let one = || {
+        let mut app = two_makers();
+        let first = *app.selection.nodes().first().unwrap();
+        app.selection.only(first);
+        app
+    };
+    for_both("generation-toolbar", size, one, (Role::Button, "Improve prompt"), |h| h.run_steps(8));
+}
+
+#[path = "setup_look_tests.rs"]
+mod setup;
+
+#[path = "library_look_tests.rs"]
+mod library;

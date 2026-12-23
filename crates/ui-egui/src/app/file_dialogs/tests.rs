@@ -323,7 +323,7 @@ fn missing_recent_is_retained_until_explicit_menu_removal() {
     app.files.projects.remember(missing.to_str().unwrap());
     let mut h = harness(app);
     settle(&mut h);
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     h.get_by_label("Open recent").click();
     settle(&mut h);
@@ -332,7 +332,7 @@ fn missing_recent_is_retained_until_explicit_menu_removal() {
     assert!(h.state().notice.is_some());
     assert!(!h.state().files.menu_open, "choosing a recent project closes the menu");
     assert_eq!(h.state().files.projects.recent().len(), 1);
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     h.get_by_label("Open recent").click();
     settle(&mut h);
@@ -446,7 +446,7 @@ fn file_panel_owns_canvas_keys_and_derived_zoom() {
     add(&mut app, 57);
     let mut h = harness(app);
     settle(&mut h);
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     assert!(h.state().files.menu_open);
     let expected = h.state().session.document().clone();
@@ -516,7 +516,7 @@ fn render_file407_workflow_evidence() {
     h.render().unwrap().save(output.join("dirty-confirmation.png")).unwrap();
     h.get_by_label("Discard").click();
     settle(&mut h);
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     h.get_by_label("Public-forest.ncraft");
     h.render().unwrap().save(output.join("recent-projects.png")).unwrap();
@@ -538,7 +538,7 @@ fn file_chrome_is_separate_from_comments_at_narrow_and_regular_widths() {
         if let Some(comments) = h.query_by_role_and_label(egui::accesskit::Role::Button, "Comments") {
             assert!(!file.intersects(comments.rect()));
         }
-        h.get_by_label("File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         settle(&mut h);
         assert!(!file.intersects(h.get_by_label("Open… (Ctrl+O)").rect()));
         assert!(h.get_by_label("Open… (Ctrl+O)").rect().top() >= file.bottom(), "the menu opens below File");
@@ -603,7 +603,7 @@ fn correction407_file_panel_blocks_authoritative_navigation() {
     settle(&mut h);
     let ctx = h.ctx.clone();
     assert!(h.state_mut().navigation_enabled(&ctx, "canvas.minimap_toggle", &json!({})).is_ok());
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     assert!(h.state_mut().navigation_enabled(&ctx, "canvas.minimap_toggle", &json!({})).is_err());
     assert!(h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).is_err());
@@ -617,7 +617,7 @@ fn correction407_file_panel_blocks_actual_navigation_pointer() {
     let visible = h.state().navigation.visible;
     // #1123: a click outside the File menu closes it and never reaches the canvas.
     for label in ["Fit all", "100%", "Hide map"] {
-        h.get_by_label("File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         settle(&mut h);
         assert!(h.state().files.menu_open);
         h.get_by_label(label).click();
@@ -626,7 +626,7 @@ fn correction407_file_panel_blocks_actual_navigation_pointer() {
         assert_eq!(h.state().navigation.visible, visible);
         assert_eq!(h.state().view, view);
     }
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     let point = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map.center();
     for pressed in [true, false] {
@@ -734,7 +734,7 @@ fn file_ownership_preserves_every_cards_canvas_origin_and_actual_hit_rect() {
         }
     };
     check(&h);
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     assert!(h.state().files.menu_open);
     check(&h);
@@ -923,7 +923,7 @@ fn model_and_file_pickers_cannot_acquire_a_second_owner() {
     });
     let mut h = harness(app);
     settle(&mut h);
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     let revision = h.state().session.revision();
     let canvas = h.state().canvas;
@@ -999,7 +999,7 @@ fn bulk_file_menu_and_parked_picker_disable_actual_bulk_reset_controls() {
     let mut h = harness(app);
     settle(&mut h);
     let before = h.state().session.document().clone();
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     settle(&mut h);
     let reset = h.get_by_role_and_label(egui::accesskit::Role::Window, "Shared parameters").get_by_label("Reset all to default");
     assert!(reset.accesskit_node().is_disabled(), "the File menu owns bulk controls");
@@ -1392,7 +1392,7 @@ fn file1123_menu_entries_run_the_file_flows() {
     let mut h = harness(app);
     settle(&mut h);
     for (n, label) in [(1, "Open… (Ctrl+O)"), (2, "Save as… (Ctrl+Shift+S)")] {
-        h.get_by_label("File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         settle(&mut h);
         assert!(h.state().files.menu_open);
         assert!(!h.get_by_label(label).accesskit_node().is_disabled());

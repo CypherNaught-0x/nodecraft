@@ -8,11 +8,13 @@
 //!
 //! Errors are sticky until dismissed; information, successes and warnings time out after
 //! [`TIMEOUT_SECS`] while visible, paused while the pointer is over them or they hold focus.
-//! Each entry has its kind's icon and coloured edge (colour is never the only cue), a close
+//! Each entry has its kind's icon in its colour (colour is never the only cue), a close
 //! button (Escape dismisses the focused one) and an optional command button. Only the newest
 //! [`VISIBLE`] show, newest on top. All of it is view state: nothing here touches the document.
 use super::*;
+use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
+use crate::type_roles::Role as Type;
 use std::time::Duration;
 
 /// How many notices show at once, newest on top.
@@ -34,7 +36,7 @@ pub(crate) enum NoticeKind {
 }
 
 impl NoticeKind {
-    /// The edge and icon colour, from the theme.
+    /// The icon's colour, from the theme.
     pub(crate) fn color(self, t: &Tokens) -> egui::Color32 {
         match self {
             Self::Info => t.text_muted,
@@ -121,6 +123,39 @@ impl Notice {
     }
 }
 
+/// A notice where the stack doesn't show.
+pub(crate) struct Line {
+    kind: NoticeKind,
+    text: String,
+}
+
+impl Line {
+    pub(crate) fn show(self, ui: &mut egui::Ui, t: &Tokens) {
+        crate::feedback::sign(ui, t, self.kind.icon(), self.kind.color(t), self.text);
+    }
+}
+
+/// Work going on, above the corner of the notices, and the button that stops it. `ratio` is how far it
+/// is, where that is known. Returns whether to stop.
+pub(super) fn working(ctx: &egui::Context, t: &Tokens, id: &str, words: String, ratio: Option<f32>, stop: &str) -> bool {
+    let shown = egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding * 6.0))
+        .show(ctx, |ui| {
+            let frame = crate::theme::bar_frame(t).inner_margin(Vec2::splat(t.space_m));
+            frame.show(ui, |ui| {
+                ui.set_max_width(t.notice_width.min((ctx.content_rect().width() - 4.0 * t.card_padding).max(t.control_height)));
+                ui.spacing_mut().item_spacing.y = t.space_s;
+                ui.add(egui::Label::new(Type::Name.text(words, t.text)).wrap());
+                if let Some(ratio) = ratio {
+                    controls::progress(ui, t, ratio);
+                }
+                controls::button(stop).size(Size::Card).show(ui, t).clicked()
+            })
+        });
+    shown.inner.inner
+}
+
 /// What one frame of the stack asked for.
 #[derive(Default)]
 pub(crate) struct Shown {
@@ -142,9 +177,61 @@ pub(crate) struct Notices {
     focused: Option<u64>,
     /// The notices that were hovered or focused last frame: their timers wait.
     paused: Vec<u64>,
+    /// Set while the stack stands below the open panels: how much of the window it takes there.
+    strip: Option<f32>,
+    /// How tall it was when it last stood where it likes.
+    tall: f32,
+}
+
+/// How wide the stack may be, and how tall where it stands below an open panel.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub width: f32,
+    pub height: Option<f32>,
 }
 
 impl Notices {
+    /// The stack never lies on an open panel's controls: it stays left of one, or, in a window too narrow
+    /// for that, keeps to a few lines at the bottom, which panels then leave free ([`Self::strip`]).
+    /// `size` is what it took last.
+    pub(crate) fn make_room(&mut self, ctx: &egui::Context, viewport: Rect, size: Option<Vec2>, t: &Tokens) -> Place {
+        /// Narrower than this its words would take a line each.
+        const NARROWEST: f32 = 240.0;
+        let around = 2.0 * (t.card_padding + t.space_m);
+        let full = t.notice_width.min((viewport.width() - 4.0 * t.card_padding).max(0.0));
+        let gap = t.navigation_gap + t.card_padding;
+        match (size, self.strip) {
+            (Some(size), None) => self.tall = size.y,
+            (None, None) => self.tall = t.card_row_height,
+            _ => {}
+        }
+        // Panels end above the strip while there is one; they would reach lower without it.
+        let reach = viewport.bottom() - self.tall - gap - self.strip.unwrap_or(0.0);
+        let low = crate::floating::open_panels(ctx).into_iter().filter(|panel| panel.bottom() > reach);
+        let left = low.map(|panel| panel.left()).fold(f32::INFINITY, f32::min);
+        let free = left - viewport.left() - around;
+        let (place, strip) = if free >= full {
+            (Place { width: full, height: None }, None)
+        } else if free >= NARROWEST {
+            (Place { width: free, height: None }, None)
+        } else {
+            // Two lines of words and a button below them.
+            let height = t.icon_button_height + Type::Body.line_height() + t.card_row_height;
+            let taken = size.map_or(height + 2.0 * t.space_s, |size| size.y);
+            (Place { width: (viewport.width() - around).max(0.0), height: Some(height) }, Some(taken + 2.0 * t.card_padding))
+        };
+        if self.strip != strip {
+            self.strip = strip;
+            ctx.request_repaint();
+        }
+        place
+    }
+
+    /// How much of the window's bottom panels leave to the stack.
+    pub(crate) fn strip(&self) -> f32 {
+        self.strip.unwrap_or(0.0)
+    }
+
     /// Queue `text` as `kind` and return it for the legacy slot:
     /// `self.notice = self.notices.notify(kind, text)`.
     pub(crate) fn notify(&mut self, kind: NoticeKind, text: impl Into<String>) -> Option<String> {
@@ -249,6 +336,14 @@ impl Notices {
         }
     }
 
+    /// What the slot says, as a line in an editor that covers the stack.
+    pub(crate) fn line(&self, slot: Option<&String>) -> Option<Line> {
+        let text = slot?;
+        // Two messages can be joined in the slot: the worse one counts.
+        let kinds = self.entries.iter().filter(|entry| !entry.text.is_empty() && text.contains(&entry.text)).map(|entry| entry.kind);
+        Some(Line { kind: kinds.max().unwrap_or(NoticeKind::Info), text: text.clone() })
+    }
+
     /// Remove one notice; the slot is cleared too when it still holds that message.
     pub(crate) fn dismiss(&mut self, id: u64, slot: &mut Option<String>) {
         if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
@@ -274,6 +369,7 @@ impl Notices {
         self.last_time = None;
         self.focused = None;
         self.paused.clear();
+        self.strip = None;
     }
 
     /// Escape dismisses the notice that held focus, and is consumed so nothing else that frame
@@ -313,37 +409,50 @@ impl Notices {
         let mut shown = Shown::default();
         let mut focused = None;
         let mut paused = Vec::new();
-        for (index, notice) in self.entries.iter().rev().take(VISIBLE).enumerate() {
+        ui.spacing_mut().item_spacing = Vec2::new(t.space_s, 0.0);
+        // As wide as the longest of them needs, up to where its words wrap.
+        let chrome = t.icon_size + t.icon_button_height + t.space_s * 3.0;
+        let button = |label| controls::button(label).look(Look::Secondary).size(Size::Card);
+        let visible = || self.entries.iter().rev().take(VISIBLE);
+        let beside = |ui: &egui::Ui, notice: &Notice| notice.action.as_ref().map_or(0.0, |action| button(action.label).width(ui, t) + t.space_s);
+        let widest = visible().map(|notice| controls::width_of(ui, &notice.text, Type::Body.weight(400.0)) + beside(ui, notice)).fold(0.0, f32::max);
+        let width = (widest + chrome).ceil().min(ui.available_width());
+        let mut lines = Vec::new();
+        for (index, notice) in visible().enumerate() {
             if index > 0 {
-                ui.add_space(t.control_gap);
+                ui.add_space(t.space_xs);
+                lines.push(ui.cursor().top());
+                ui.add_space(t.space_xs);
             }
-            let color = notice.kind.color(t);
             let row = ui.push_id(("notice", notice.id), |ui| {
+                // The button stands beside words that fit on a line with it, and below others.
+                let aside = beside(ui, notice);
+                let fits = controls::width_of(ui, &notice.text, Type::Body.weight(400.0)) + chrome + aside <= width;
+                let room = (width - chrome - if fits { aside } else { 0.0 }).max(t.icon_size);
+                // The sign, the button and the first line of the words share a middle.
+                let over = |height: f32| ((t.icon_button_height - height) / 2.0).max(0.0);
+                let act = |ui: &mut egui::Ui| notice.action.as_ref().map(|action| (&action.target, button(action.label).show(ui, t)));
                 ui.horizontal_top(|ui| {
-                    ui.add_space(t.notice_edge + t.control_gap);
-                    ui.add(notice.kind.icon().image(ui.ctx(), t.icon_size, t).tint(color));
-                    let close_width = t.icon_size + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
-                    let text_width = (ui.available_width() - close_width).max(t.icon_size);
-                    let (label, action) = ui
-                        .scope(|ui| {
-                            ui.set_max_width(text_width);
-                            ui.vertical(|ui| {
-                                let label = ui.add(egui::Label::new(notice.text.as_str()).wrap());
-                                let action = notice.action.as_ref().map(|action| (&action.target, ui.low_button(action.label)));
-                                (label, action)
-                            })
-                            .inner
+                    ui.vertical(|ui| {
+                        ui.add_space(over(t.icon_size));
+                        ui.add(notice.kind.icon().image(ui.ctx(), t.icon_size, t).tint(notice.kind.color(t)));
+                    });
+                    let (label, below) = ui
+                        .vertical(|ui| {
+                            ui.set_width(room);
+                            ui.add_space(over(Type::Body.line_height()));
+                            let label = ui.add(egui::Label::new(Type::Body.text(notice.text.as_str(), t.text)).wrap());
+                            ui.add_space(over(Type::Body.line_height()));
+                            (label, if fits { None } else { act(ui) })
                         })
                         .inner;
-                    let close = ui.add(egui::Button::image(Icon::Close.image(ui.ctx(), t.icon_size, t)));
-                    close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), DISMISS));
-                    let close = close.on_hover_text(DISMISS);
+                    let action = below.or_else(|| if fits { act(ui) } else { None });
+                    let close = controls::icon_button(ui, t, Icon::Close, DISMISS, None, Size::Card, false);
                     (label, action, close)
                 })
             });
             let (label, action, close) = row.inner.inner;
             let rect = row.response.rect;
-            ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(t.notice_edge, rect.height())), 0.0, color);
             ui.ctx().accesskit_node_builder(label.id, |node| {
                 node.set_live(notice.kind.live());
                 node.set_live_atomic();
@@ -363,6 +472,12 @@ impl Notices {
             {
                 shown.action = Some((notice.id, target.clone()));
             }
+        }
+        // From sign to sign: as far from the edge at the right, where the button keeps room round its own.
+        let across = ui.min_rect().x_range();
+        let across = across.min..=(across.max - (t.card_row_height - t.icon_size) / 2.0).max(across.min);
+        for y in lines {
+            ui.painter().hline(across.clone(), y, egui::Stroke::new(t.stroke_hairline, t.hairline));
         }
         self.focused = focused;
         self.paused = paused;

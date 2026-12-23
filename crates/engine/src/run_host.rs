@@ -74,7 +74,7 @@ pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use held::{HeldAction, HeldOutputs, HeldView};
 
 /// Added to the reason a paid result couldn't be kept, once it is held (#369).
-const HELD_NOTE: &str = "the paid result is held: retry it, put it on the canvas or discard it in the queue panel";
+const HELD_NOTE: &str = "the paid result is held: keep it, put it on the canvas or discard it in the queue panel";
 /// The same for a headless host: its caller takes the held results and keeps them.
 const HEADLESS_HELD_NOTE: &str = "the paid result is kept apart from the card, under `held`";
 
@@ -837,7 +837,7 @@ impl RunHost {
                 if headless {
                     return Err(format!("it wasn't sent: {MAX_HELD} paid results of this run already couldn't go on their cards"));
                 }
-                return Err(format!("it wasn't sent: {MAX_HELD} paid results are waiting in the queue panel; retry, place or discard them first"));
+                return Err(format!("it wasn't sent: {MAX_HELD} paid results are waiting in the queue panel; keep, place or discard them first"));
             }
             let shared = lock(&shared);
             if shared.closing {

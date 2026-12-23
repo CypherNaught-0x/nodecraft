@@ -65,7 +65,7 @@ fn a_held_result_from_the_last_session_is_listed_and_can_be_discarded() {
     let mut h = scene(&path);
     h.get_by_label("1 result isn't on its card");
     h.get_by_label("It is kept across restarts until you decide. Nothing here is sent or charged again.");
-    h.get_by_label("its card was deleted");
+    h.get_by_label("Its card was deleted");
     crate::app::panel_check::check_open_panels(&h, "Queue with a held result");
     assert!(h.query_by_label("until quit").is_none(), "a saved result isn't marked");
     if let Ok(shot) = std::env::var("NODECRAFT_HELD_TEST_SHOT") {

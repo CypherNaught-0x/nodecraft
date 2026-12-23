@@ -442,6 +442,7 @@ fn saving_results_has_the_choice_and_its_preview() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     h.get_by_label("1 image has its recipe.");
+    evidence(&mut h, "9-results-saved");
     let saved = std::fs::read_dir(&folder).unwrap().filter_map(Result::ok).find(|entry| entry.file_name().to_string_lossy().ends_with(".png")).unwrap();
     assert!(recipe_in(&std::fs::read(saved.path()).unwrap()).is_some());
 }

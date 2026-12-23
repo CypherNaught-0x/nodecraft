@@ -19,6 +19,12 @@ pub fn remark(ui: &mut egui::Ui, t: &Tokens, tone: Tone, text: impl Into<String>
         Tone::Warning => (Icon::Warning, t.stale),
         Tone::Error => (Icon::Error, t.danger),
     };
+    sign(ui, t, icon, color, text)
+}
+
+/// Words after an icon in `color` that says what kind they are, wrapping beside it. Returns the words'
+/// label.
+pub fn sign(ui: &mut egui::Ui, t: &Tokens, icon: Icon, color: egui::Color32, text: impl Into<String>) -> egui::Response {
     // Not `horizontal_top`, which would be as tall as a button.
     let layout = egui::Layout::left_to_right(egui::Align::Min);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), layout, |ui| {
