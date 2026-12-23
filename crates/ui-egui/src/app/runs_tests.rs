@@ -329,7 +329,7 @@ fn a_by_usage_card_is_priced_by_its_providers_quote_before_it_runs() {
     h.run();
     h.get_by_label_contains("priced by their provider's quote");
     let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
-    assert!(label.ends_with("for 0.3 USD"), "the quoted price is the whole price: {label}");
+    assert!(label.ends_with("for 0.30 USD"), "the quoted price is the whole price: {label}");
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
     assert_eq!(mock.requests().len(), 1);
@@ -349,7 +349,7 @@ fn a_budget_refusing_an_unknown_price_is_checked_again_with_the_providers_quote(
     h.run();
     h.run();
     let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
-    assert!(label.ends_with("for 0.3 USD"), "the quoted price is within the cap: {label}");
+    assert!(label.ends_with("for 0.30 USD"), "the quoted price is within the cap: {label}");
 }
 
 /// A stand-in for Higgsfield's Soul ID trainer, by its catalog id, and a model that picks from

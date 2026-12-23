@@ -606,7 +606,7 @@ use {
     details::model_details,
     nodecraft_catalog::pricing::Unit,
     nodecraft_types::{Modality, Money},
-    price::{amount, price_label},
+    price::price_label,
 };
 
 #[cfg(test)]

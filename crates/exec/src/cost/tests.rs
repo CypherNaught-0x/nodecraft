@@ -215,7 +215,7 @@ fn budgets_block_overruns_unknown_prices_and_other_currencies() {
     let spent = |micros| Spent { this_project: Default::default(), session: [(Currency::USD, usd(micros))].into_iter().collect(), project: BTreeMap::new() };
     let blocks = check(&priced, &session, &spent(450_000)).unwrap().blocks;
     assert_eq!(blocks, vec![Block::Over { scope: Scope::Session, node: None, limit: usd(500_000), would_be: usd(570_000) }]);
-    assert_eq!(blocks.first().unwrap().message(), "This would exceed the session budget: 0.57 USD of 0.5 USD.");
+    assert_eq!(blocks.first().unwrap().message(), "This would exceed the session budget: 0.57 USD of 0.50 USD.");
     assert!(check(&priced, &session, &spent(300_000)).unwrap().blocks.is_empty());
     // Exactly at the cap is allowed.
     assert!(check(&priced, &session, &spent(380_000)).unwrap().blocks.is_empty());
@@ -275,8 +275,18 @@ fn the_usage_log_counts_each_charge_once_and_exports_safe_csv() {
 }
 
 #[test]
+fn an_exported_amount_has_no_zeros_at_its_end() {
+    for (micros, text) in [(0, "0"), (2_000_000, "2"), (100_000_000, "100"), (100_000, "0.1"), (2_500, "0.0025"), (120_000, "0.12")] {
+        assert_eq!(plain_amount(usd(micros)), text);
+    }
+}
+
+#[test]
 fn money_formats_without_float_noise() {
-    assert_eq!(format_money(usd(0)), "0 USD");
+    assert_eq!(format_money(usd(0)), "0.00 USD");
+    assert_eq!(format_money(usd(1_000_000)), "1.00 USD");
+    assert_eq!(format_money(usd(100_000)), "0.10 USD");
+    assert_eq!(format_money(usd(2_500)), "0.0025 USD");
     assert_eq!(format_money(usd(120_000)), "0.12 USD");
     assert_eq!(format_money(usd(1)), "0.000001 USD");
     assert_eq!(format_money(usd(u64::MAX)), "18446744073709.551615 USD");
