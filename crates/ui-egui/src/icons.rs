@@ -12,6 +12,7 @@ pub enum Icon {
     Comments,
     Key,
     Wallet,
+    Chart,
     Open,
     Save,
     Table,
@@ -127,6 +128,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("nodecraft-document", include_bytes!("../../../assets/icons/nodecraft/document.svg")),
     ("nodecraft-style", include_bytes!("../../../assets/icons/nodecraft/style.svg")),
     ("nodecraft-agent", include_bytes!("../../../assets/icons/nodecraft/agent.svg")),
+    ("nodecraft-chart", include_bytes!("../../../assets/icons/nodecraft/chart.svg")),
 ];
 
 fn catalog() -> &'static SvgIconSet {
@@ -143,11 +145,12 @@ fn catalog() -> &'static SvgIconSet {
 }
 
 impl Icon {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Search,
         Self::Comments,
         Self::Key,
         Self::Wallet,
+        Self::Chart,
         Self::Open,
         Self::Save,
         Self::Table,
@@ -210,6 +213,7 @@ impl Icon {
             Self::Comments => "message-circle",
             Self::Key => "key",
             Self::Wallet => "wallet",
+            Self::Chart => "nodecraft-chart",
             Self::Open => "folder-open",
             Self::Save => "device-floppy",
             Self::Table => "table",
@@ -273,6 +277,7 @@ impl Icon {
             Self::Comments => "Comments",
             Self::Key => "API keys",
             Self::Wallet => "Budgets",
+            Self::Chart => "Spending",
             Self::Open => "Open",
             Self::Save => "Save",
             Self::Table => "Sheets",

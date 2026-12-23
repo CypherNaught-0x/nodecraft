@@ -27,6 +27,7 @@ fn last_session() -> std::path::PathBuf {
         recipe: None,
         part: None,
         sent: Vec::new(),
+        free: false,
     }])
 }
 
@@ -99,6 +100,7 @@ fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {
         recipe: None,
         part: Some(nodecraft_engine::held_store::HeldPart { run: "run".into(), step: NodeId::from_bytes([65; 16]), job }),
         sent: vec![format!("nodecraft:run:{job}")],
+        free: false,
     };
     let path = saved(&[item(2, "an owl"), item(1, "a fox")]);
     let mut h = scene(&path);

@@ -76,8 +76,11 @@ pub(super) fn created(body: &[u8], key: &Secret) -> Result<String, ProviderError
 }
 pub(super) enum Status {
     Progress(JobProgress),
-    /// Finished: the link to download.
-    Done(String),
+    /// Finished: the link to download, and what Tripo says it cost.
+    Done {
+        url: String,
+        usage: Usage,
+    },
 }
 pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, ProviderError> {
     let data = data(body)?;
@@ -104,7 +107,12 @@ pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, Prov
             if url.contains(key.expose()) {
                 return Err(malformed("Tripo result link refused"));
             }
-            Ok(Status::Done(crate::model_file::public_link(url, "Tripo")?))
+            // What the task cost: `credits_consumed` in the current API's task object, which this
+            // version calls `consumed_credit`
+            // (https://developers.tripo3d.ai/en/docs/migration-v2-to-v3), final once it succeeded, at
+            // $0.01 a credit (https://developers.tripo3d.ai/en/docs/billing, read 2026-12-23).
+            let cost = crate::billed::cents(data.get("consumed_credit"));
+            Ok(Status::Done { url: crate::model_file::public_link(url, "Tripo")?, usage: Usage { cost, ..Usage::default() } })
         }
         "banned" => failed(ErrorKind::BlockedContent, "Tripo refused the input under its content policy"),
         "cancelled" => failed(ErrorKind::Cancelled, "the Tripo task was cancelled"),

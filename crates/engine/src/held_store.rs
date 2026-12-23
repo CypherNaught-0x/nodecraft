@@ -45,6 +45,9 @@ pub struct HeldRecord {
     /// The keys the provider got for the jobs it came from, so one that is also followed after a
     /// restart isn't held twice. Empty in records saved before NodeCraft kept them.
     pub sent: Vec<String>,
+    /// Its jobs cost nothing. Not known for records saved before NodeCraft noted it, which count
+    /// as paid for.
+    pub free: bool,
 }
 
 /// The step a saved result is one job's part of.
@@ -80,6 +83,9 @@ struct Header {
     part: Option<HeldPart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sent: Vec<String>,
+    /// Written only for a free one, so records of paid results stay readable by older NodeCraft.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    free: bool,
     #[serde(default)]
     usage: StoredUsage,
     outputs: Vec<StoredOutput>,
@@ -148,6 +154,7 @@ impl HeldRecord {
             recipe: self.recipe.clone(),
             part: self.part.clone(),
             sent: self.sent.clone(),
+            free: self.free,
             usage: StoredUsage {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
@@ -231,6 +238,7 @@ impl HeldRecord {
             recipe: header.recipe,
             part: header.part,
             sent: header.sent,
+            free: header.free,
         })
     }
 }
@@ -452,13 +460,18 @@ mod tests {
             recipe: None,
             part: Some(HeldPart { run: "ab".repeat(16), step: NodeId::from_bytes([3; 16]), job: 4 }),
             sent: vec!["nodecraft:run:4".into()],
+            free: false,
         }
     }
 
     #[test]
     fn a_record_round_trips() {
         let record = record();
-        assert_eq!(HeldRecord::from_bytes(&record.to_bytes().unwrap()).unwrap(), record);
+        let bytes = record.to_bytes().unwrap();
+        assert_eq!(HeldRecord::from_bytes(&bytes).unwrap(), record);
+        assert!(!String::from_utf8_lossy(&bytes).contains("\"free\""), "one paid for is saved as before, for older NodeCraft");
+        let free = HeldRecord { free: true, ..record };
+        assert_eq!(HeldRecord::from_bytes(&free.to_bytes().unwrap()).unwrap(), free);
     }
 
     #[test]

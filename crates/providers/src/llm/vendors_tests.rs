@@ -221,6 +221,33 @@ fn mistral_content_shapes() {
     assert_eq!(body["messages"][1]["content"][1], json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,UE5H"}}));
 }
 
+/// xAI says what it charged for each request, in ten-billionths of a dollar
+/// (https://docs.x.ai/developers/cost-tracking). Only its own address is believed.
+#[test]
+fn xai_reports_what_a_request_cost() {
+    let whole = |usage: &str| format!(r#"{{"choices":[{{"message":{{"content":"pong"}},"finish_reason":"stop"}}],"usage":{usage}}}"#);
+    let counted = |ticks: &str| format!(r#"{{"prompt_tokens":26,"completion_tokens":168,"total_tokens":194{ticks}}}"#);
+    let micros = |client: LlmClient| block_on(client.chat(&ask("grok-4.3"))).unwrap().usage.cost.map(|money| money.micros);
+    let xai = |ticks: &str| micros(LlmClient::new(Endpoint::xai(ApiKey::new("k")), Canned::new(200, &whole(&counted(ticks)))));
+    assert_eq!(xai(r#","cost_in_usd_ticks":37756000"#), Some(3_776), "$0.0037756, rounded up to a micro-dollar");
+    for nothing in
+        ["", r#","cost_in_usd_ticks":0"#, r#","cost_in_usd_ticks":-5"#, r#","cost_in_usd_ticks":"1""#, r#","cost_in_usd_ticks":18446744073709551615"#]
+    {
+        assert_eq!(xai(nothing), None, "{nothing}");
+    }
+    let usage = counted(r#","cost_in_usd_ticks":37756000"#);
+    let body = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"pong\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{usage}}}\n\ndata: [DONE]\n\n"
+    );
+    let http = Arc::new(Sse { body: body.into_bytes(), seen: Mutex::default() });
+    let streamed = block_on(LlmClient::new(Endpoint::xai(ApiKey::new("k")), http).chat_stream(&ask("grok-4.3"), &mut |_| {})).unwrap();
+    assert_eq!(streamed.usage.cost.map(|money| money.micros), Some(3_776), "streamed too");
+    // Another server, or another provider, can write anything there.
+    let base = crate::base_url::BaseUrl::parse("https://proxy.example.com/v1").unwrap();
+    assert_eq!(micros(LlmClient::with_base_url(Endpoint::xai(ApiKey::new("k")), &base, Canned::new(200, &whole(&usage)))), None);
+    assert_eq!(micros(LlmClient::new(Endpoint::groq(ApiKey::new("k")), Canned::new(200, &whole(&usage)))), None);
+}
+
 /// xAI counts reasoning apart from `completion_tokens`, and bills it: the settled reply tokens
 /// include it (its own example: prompt 26, completion 168, reasoning 304, total 498 →
 /// 472, https://docs.x.ai/developers/advanced-api-usage/deferred-chat-completions.md).

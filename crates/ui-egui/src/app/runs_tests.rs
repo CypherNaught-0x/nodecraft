@@ -1027,9 +1027,17 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
         assert!(h.ctx.content_rect().contains_rect(*rect), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
-    // Its job knew that it cost something. With that gone, nothing says so, and it may have been free.
-    press(&mut h, Role::Button, "Clear finished");
+    // A free one isn't said to be paid for.
+    let paid = |h: &mut Harness<'static, NodeCraftApp>, paid| {
+        h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = paid));
+        h.run();
+    };
+    paid(&mut h, false);
     h.get_by_label("Made, not on its card yet");
+    paid(&mut h, true);
+    // The result still knows that it cost something once its job has left the list.
+    press(&mut h, Role::Button, "Clear finished");
+    h.get_by_label("Paid for, not on its card yet");
 }
 
 #[test]
@@ -2177,6 +2185,8 @@ fn budgets201_visual() {
 mod card_says;
 mod known_media795;
 mod pictures;
+mod put_back;
+mod queue_costs;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,

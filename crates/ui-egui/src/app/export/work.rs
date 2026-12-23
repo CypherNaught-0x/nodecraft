@@ -36,6 +36,8 @@ pub(super) struct Work {
     recipes: crate::app::recipe::Tally,
     single_name: String,
     cancel_requested: bool,
+    /// It is a backup (`backup.create`): what is said of it beyond its name.
+    backup: Option<String>,
     /// It is a copy of the project, as of this revision (`file.save_copy`).
     copy_of: Option<u64>,
     /// Sources drawn as empty boxes, text layers drawn with another font, and those with
@@ -49,6 +51,10 @@ pub(super) fn short_name(path: &std::path::Path) -> String {
 }
 impl Work {
     pub(super) fn file(app: &NodeCraftApp, command: &'static str, params: Json, path: PathBuf) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let backup = (command == "backup.create").then(|| if params["project"] == json!(true) { app.copy_lacks() } else { String::new() });
+        #[cfg(target_arch = "wasm32")]
+        let backup = None;
         Self {
             session: app.session.view_identity(),
             project: app.session.document().id(),
@@ -63,6 +69,7 @@ impl Work {
             recipes: Default::default(),
             single_name: short_name(&path),
             cancel_requested: false,
+            backup,
             copy_of: (command == "file.save_copy").then(|| app.session.revision()),
             boxes: 0,
             fonts: 0,
@@ -84,6 +91,7 @@ impl Work {
             recipes: Default::default(),
             single_name: String::new(),
             cancel_requested: false,
+            backup: None,
             copy_of: None,
             boxes: 0,
             fonts: 0,
@@ -136,6 +144,10 @@ impl Work {
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
             Some(ExportResult::Exported { details, .. }) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(backup) = &mut self.backup {
+                    backup.push_str(&crate::app::backup::left_out(&details));
+                }
                 self.recipes.add_entry(&details);
                 self.recipes.add_entries(details.get("files"));
                 let files = details.get("files").and_then(Json::as_array).map_or(1, Vec::len);
@@ -166,11 +178,14 @@ impl Work {
             // A single file can still be written after `failed` says the project changed.
             Some(_) if self.written == 0 => NoticeKind::Error,
             Some(_) => NoticeKind::Warning,
-            None if self.recipes.failed() => NoticeKind::Warning,
+            None if self.recipes.failed() || self.backup.as_ref().is_some_and(|left_out| !left_out.is_empty()) => NoticeKind::Warning,
             None => NoticeKind::Success,
         }
     }
     fn notice(&self) -> String {
+        if self.cancel_requested && self.backup.is_some() {
+            return "Backing up was cancelled; no file was written.".into();
+        }
         if self.cancel_requested {
             return if self.folder.is_none() || (self.together && self.written == 0) {
                 "Export cancelled; no file was written.".into()
@@ -182,6 +197,7 @@ impl Work {
         let text = match &self.failed {
             Some(why) if self.folder.is_none() || (self.together && self.written == 0) => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
+            None if let Some(left_out) = &self.backup => format!("Backed up as {}.{left_out}", self.single_name),
             None if self.copy_of.is_some() => format!("Saved a copy as {}.", self.single_name),
             None if self.folder.is_none() => format!("Exported {}.", self.single_name),
             None => format!("Exported {} files.", self.written),
@@ -314,14 +330,16 @@ impl NodeCraftApp {
                 ui.set_width(t.card_width.min((ctx.content_rect().width() - t.navigation_margin * 4.0).max(t.control_height)));
                 ui.spacing_mut().item_spacing.y = t.space_xs;
                 let quiet = |ui: &mut egui::Ui, words: String| ui.add(egui::Label::new(Role::Hint.text(words, t.text_muted)).wrap());
+                let what = if work.backup.is_some() { "backup" } else { "export" };
                 let phase = match status.phase {
                     _ if !same_job && status.result.is_none() => "Cancelling previous export…",
-                    phase if !status.cancellable && phase != ExportPhase::Finishing && phase != ExportPhase::Completed => "Cancelling export…",
-                    ExportPhase::Queued => "Preparing export…",
+                    phase if !status.cancellable && phase != ExportPhase::Finishing && phase != ExportPhase::Completed => &format!("Cancelling {what}…"),
+                    ExportPhase::Queued => &format!("Preparing {what}…"),
+                    ExportPhase::Checking if work.backup.is_some() => "Reading your project and libraries…",
                     ExportPhase::Checking => "Checking result bytes…",
                     ExportPhase::Drawing => "Drawing slides…",
-                    ExportPhase::Writing => "Writing export…",
-                    ExportPhase::Finishing => "Finishing export…",
+                    ExportPhase::Writing => &format!("Writing {what}…"),
+                    ExportPhase::Finishing => &format!("Finishing {what}…"),
                     ExportPhase::Completed => "Export finished",
                 };
                 ui.label(Role::Name.text(phase, t.text));
@@ -342,8 +360,12 @@ impl NodeCraftApp {
                     quiet(
                         ui,
                         format!(
-                            "Media: {} of {} · {} of {} bytes copied",
-                            progress.completed_media, progress.total_media, progress.copied_bytes, progress.total_bytes
+                            "{}: {} of {} · {} of {} bytes copied",
+                            if work.backup.is_some() { "Files" } else { "Media" },
+                            progress.completed_media,
+                            progress.total_media,
+                            progress.copied_bytes,
+                            progress.total_bytes
                         ),
                     );
                 }
@@ -353,7 +375,7 @@ impl NodeCraftApp {
                     (false, true) => Some("The export is finishing or has completed; it can no longer be cancelled."),
                     (true, true) => other_owner.then_some("Finish the current text edit, menu or canvas gesture before cancelling."),
                 };
-                let button = crate::controls::button("Cancel export").size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
+                let button = crate::controls::button(format!("Cancel {what}")).size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
                 cancel = button.clicked()
                     && ui.input(|i| {
                         i.events.iter().all(|event| {
@@ -374,10 +396,11 @@ impl NodeCraftApp {
         if cancel {
             match self.session.dispatch("export.cancel", &json!({"id":id})) {
                 Ok(_) => {
+                    let backup = self.exports.work.as_ref().is_some_and(|work| work.backup.is_some());
                     if let Some(work) = &mut self.exports.work {
                         work.cancel();
                     }
-                    self.notice = Some("Cancelling export…".into());
+                    self.notice = Some(if backup { "Cancelling backup…" } else { "Cancelling export…" }.into());
                 }
                 Err(error) => self.notice = self.notices.error(error.message),
             }
@@ -410,6 +433,7 @@ mod tests {
             recipes: Default::default(),
             single_name: String::new(),
             cancel_requested: false,
+            backup: None,
             copy_of: None,
             boxes: 0,
             fonts: 0,

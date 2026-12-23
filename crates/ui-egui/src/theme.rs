@@ -212,6 +212,9 @@ pub struct Tokens {
     pub object_picture: f32,
     /// How wide a panel of rows opens, such as the queue.
     pub side_panel_width: f32,
+    /// A chart in a panel, its scale and its days included, and its widest bar.
+    pub chart_height: f32,
+    pub chart_bar_width: f32,
     /// The widest a tooltip gets before it wraps.
     pub tooltip_width: f32,
     /// Heights: an icon button on a card, a card's rows, controls in panels and dialogs, the rail
@@ -548,6 +551,9 @@ pub const DARK: Tokens = Tokens {
     object_row_low: 52.0,
     object_picture: 40.0,
     side_panel_width: 360.0,
+
+    chart_height: 148.0,
+    chart_bar_width: 24.0,
     tooltip_width: 320.0,
     icon_button_height: 24.0,
     card_row_height: 28.0,

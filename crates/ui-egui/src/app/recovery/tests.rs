@@ -503,6 +503,78 @@ fn incomplete_header_payload_and_checksum_damage_share_truthful_warning_and_pref
     }
 }
 
+/// Adds a whole, checksummed change that this version can't read to the end of a journal, and
+/// another after it.
+fn add_unreadable_change(journal: &Path) {
+    use std::io::Write;
+    let json = br#"{"from":"a newer version"}"#;
+    let mut payload = (json.len() as u64).to_le_bytes().to_vec();
+    payload.extend_from_slice(json);
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    let mut file = std::fs::OpenOptions::new().append(true).open(journal).unwrap();
+    for _ in 0..2 {
+        file.write_all(&(payload.len() as u64).to_le_bytes()).unwrap();
+        file.write_all(blake3::hash(&payload).as_bytes()).unwrap();
+        file.write_all(&payload).unwrap();
+    }
+}
+
+fn save(h: &mut Harness<'static, NodeCraftApp>) {
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    h.run();
+    assert!(!h.state().session.file_status().dirty);
+}
+
+#[test]
+fn the_part_before_an_unreadable_change_is_offered_and_its_copy_outlives_the_save() {
+    let dir = Scratch::new("partial");
+    crash(&dir, true);
+    add_unreadable_change(&dir.journal());
+    let mut h = launch(&dir, None);
+    assert!(asked(&h));
+    assert!(h.query_by_label(PARTIAL).is_some(), "it says that this is only a part");
+    assert!(h.query_by_label_contains("1 unsaved change to a.ncraft can be recovered").is_some());
+    let kept = h.state().recovery.as_ref().unwrap().kept.clone();
+    let bytes = std::fs::read(&kept).unwrap();
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h), "what stands before that change is back");
+    assert!(h.state().notice.as_ref().is_some_and(|notice| notice.contains("Recovered a part of a.ncraft")));
+    save(&mut h);
+    assert_eq!(std::fs::read(&kept).unwrap(), bytes, "the rest is still there after saving");
+    drop(h);
+    let h = launch(&dir, None);
+    assert!(!asked(&h), "but it isn't asked about again");
+    assert_eq!(dir.kept_files(), 1);
+}
+
+#[test]
+fn a_partial_copy_outlives_a_save_made_after_another_crash() {
+    let dir = Scratch::new("partial-twice");
+    crash(&dir, true);
+    add_unreadable_change(&dir.journal());
+    let mut h = launch(&dir, None);
+    let partial = h.state().recovery.as_ref().unwrap().kept.clone();
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    let canvas = h.state().canvas;
+    h.state_mut()
+        .session
+        .dispatch("node.create", &json!({"canvas":canvas,"id":nodecraft_types::NodeId::from_bytes([81; 16]),"kind":"source.text","pos":{"x":0.0,"y":400.0}}))
+        .unwrap();
+    h.run();
+    drop(h);
+    let mut h = launch(&dir, None);
+    assert_eq!(dir.kept_files(), 2);
+    assert!(h.query_by_label(PARTIAL).is_none(), "this session's own journal is whole");
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    save(&mut h);
+    assert_eq!(storage::kept_journals(&dir.journal()), [partial], "only the copy with nothing left to read went");
+    drop(h);
+    assert!(!asked(&launch(&dir, None)));
+}
+
 #[test]
 #[ignore = "manual public-safe #450 evidence; requires NODECRAFT_REVIEW_EVIDENCE and NODECRAFT_450_EXPECT_RETAINED"]
 fn render_recovery_safety450_evidence() {
@@ -1557,6 +1629,109 @@ fn saving_work_recovered_twice_leaves_no_older_copy_to_offer() {
 
 /// documents-2: when the project's file moved on, the question says so with both dates, and
 /// recovering can't put the older work over the newer file.
+/// Recover, open another project and answer `answer`. With `changed`, the save finds that something
+/// else wrote the file, and is cancelled. With `inline`, the open runs at once and not in the background.
+fn recover_then_open_another(name: &str, answer: &str, changed: bool, inline: bool) -> (Scratch, Harness<'static, NodeCraftApp>) {
+    let dir = Scratch::new(name);
+    crash(&dir, true);
+    let other = dir.0.join("other.ncraft");
+    std::fs::copy(dir.project(), &other).unwrap();
+    let mut h = launch(&dir, None);
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h) && dir.kept_files() == 1);
+    if inline {
+        h.state_mut().session.set_save_runner(Arc::new(Refuses));
+    }
+    if changed {
+        std::fs::write(dir.project(), b"another program's").unwrap();
+    }
+    h.state_mut().open_restored(other.clone());
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before opening?");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, answer).click();
+    if changed {
+        until_said(&mut h, "Another program, a synced folder or another computer changed this file");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    }
+    settle(&mut h);
+    let opened = h.state().session.file_status().location == Some(StorageLocation::Path(other));
+    assert_eq!(opened, !changed, "{:?}", h.state().notice);
+    (dir, h)
+}
+
+/// Saved is saved, whatever opens next: the work isn't offered again.
+#[test]
+fn recovered_work_saved_on_the_way_to_another_project_leaves_no_copy() {
+    for inline in [false, true] {
+        let (dir, mut h) = recover_then_open_another(if inline { "save-then-open-inline" } else { "save-then-open" }, "Save", false, inline);
+        assert_eq!(dir.kept_files(), 0, "inline: {inline}, {:?}", h.state().notice);
+        assert!(!has_added(&h));
+        h.state_mut().close_storage();
+        drop(h);
+        let h = launch(&dir, None);
+        assert!(!asked(&h));
+        let saved = nodecraft_format::decode(&std::fs::read(dir.project()).unwrap()).unwrap().project;
+        assert!(saved.canvases().values().any(|canvas| canvas.nodes().contains_key(&ADDED)));
+    }
+}
+
+#[test]
+fn recovered_work_not_saved_on_the_way_to_another_project_keeps_its_copy() {
+    for (name, answer, changed) in [("discard-then-open", "Discard", false), ("cancelled-save-then-open", "Save", true)] {
+        let (dir, mut h) = recover_then_open_another(name, answer, changed, false);
+        assert_eq!(dir.kept_files(), 1, "{name}: {:?}", h.state().notice);
+        assert_eq!(has_added(&h), changed, "{name}");
+        // Discarded or not, what was recovered is offered once more.
+        h.state_mut().close_storage();
+        drop(h);
+        assert!(asked(&launch(&dir, None)), "{name}");
+    }
+}
+
+/// Saved on the way to opening the older of its two copies: only that one is still wanted, and once
+/// it doesn't open after all, nothing is.
+#[test]
+fn saving_recovered_work_keeps_only_the_copy_that_opens_next() {
+    for opens in [true, false] {
+        let dir = Scratch::new(&format!("open-ancestor-{opens}"));
+        crash(&dir, true);
+        let mut h = launch(&dir, None);
+        let older = h.state().recovery.as_ref().unwrap().kept.clone();
+        h.get_by_label("Recover").click();
+        settle(&mut h);
+        let more = nodecraft_types::NodeId::from_bytes([81; 16]);
+        let canvas = h.state().canvas;
+        let at = json!({"canvas": canvas, "id": more, "kind": "source.text", "pos": {"x": 0.0, "y": 400.0}});
+        h.state_mut().session.dispatch("node.create", &at).unwrap();
+        h.run();
+        drop(h);
+        let mut h = launch(&dir, None);
+        let newer = h.state().recovery.as_ref().unwrap().kept.clone();
+        assert!(newer != older && dir.kept_files() == 2);
+        h.get_by_label("Recover").click();
+        settle(&mut h);
+        let id = nodecraft_format::kept_copies::describe(&older).unwrap().id;
+        let kept = crate::app::versions::Kept { command: "recovery.open_copy", params: json!({"id": id}), name: "The older copy".into() };
+        let ctx = h.ctx.clone();
+        h.state_mut().open_kept(kept, &ctx);
+        h.run();
+        if opens {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").click();
+        } else {
+            h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+            h.run();
+            assert_eq!(storage::kept_journals(&dir.journal()), std::slice::from_ref(&older), "the question may still open it");
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+        }
+        settle(&mut h);
+        let kept = storage::kept_journals(&dir.journal());
+        assert_eq!(kept, if opens { vec![older] } else { vec![] }, "{:?}", h.state().notice);
+        assert!(has_added(&h));
+        assert_eq!(h.state().session.document().canvases()[&h.state().canvas].nodes().contains_key(&more), !opens);
+    }
+}
+
 #[test]
 fn work_made_from_an_older_version_of_its_file_is_recovered_untitled() {
     let dir = Scratch::new("newer-file");

@@ -1187,6 +1187,7 @@ impl AuthorizedRun {
                     ceiling: Some(self.ceiling.clone()),
                     rates: self.rates.get(node).cloned(),
                     project: Some(self.project),
+                    up_to: step.up_to,
                 })
             }
         };

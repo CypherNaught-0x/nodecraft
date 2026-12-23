@@ -36,6 +36,7 @@ pub(super) fn reveal(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
             | "Share"
             | "Queue"
             | "Budgets"
+            | "Spending"
             | "Sheets"
             | "Comments"
             | "Open as app"
@@ -65,6 +66,7 @@ fn expected() -> Vec<(topbar::Entry, &'static str)> {
         (Queue, "Queue"),
         (Share, "Share"),
         (Budgets, "Budgets"),
+        (Spending, "Spending"),
         (Keys, "API keys"),
         (Comfy, "ComfyUI"),
         (Plugins, "Plugins"),

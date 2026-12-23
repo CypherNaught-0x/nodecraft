@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 mod changes;
 pub(crate) use changes::Namer;
+mod since;
+pub(crate) use since::Since;
 
 /// The most lines [`Effects`] lists; what is left out is counted.
 pub const MAX_LINES: usize = 12;
@@ -128,6 +130,8 @@ fn plain(c: char) -> char {
 fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).map(plain).collect();
     if text.chars().nth(max).is_some() {
+        // Cut between words, no space stands before the dots.
+        out.truncate(out.trim_end().len());
         out.push('…');
     }
     out
@@ -164,7 +168,10 @@ impl Impact {
     /// a run is about, are the session's to say ([`crate::Session::impact`]).
     pub(crate) fn of(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Result<Self, Error> {
         Ok(match effect {
-            Effect::None { .. } | Effect::Elements { request: ElementRequest::List } | Effect::Assets { request: AssetRequest::List { .. } } => Self::Read,
+            Effect::None { .. }
+            | Effect::Elements { request: ElementRequest::List }
+            | Effect::Assets { request: AssetRequest::List { .. } }
+            | Effect::KeptCopy { request: crate::recovery_cmds::Request::List } => Self::Read,
             Effect::TemplateAdd { template } => {
                 let mut said = Gather::default();
                 said.mark(&template.entry.blake3);
@@ -178,7 +185,13 @@ impl Impact {
                 about(&mut said, params, names);
                 Self::Edit(said.done())
             }
-            Effect::Edit { .. } | Effect::Undo | Effect::Redo | Effect::Place { .. } => Self::Edit(Effects::default()),
+            Effect::Version { request: crate::version_cmds::Request::Compare { .. } }
+            | Effect::EarlierSave { request: crate::earlier_save_cmds::Request::List { .. } } => Self::Read,
+            Effect::Version { request: crate::version_cmds::Request::Keep(_) | crate::version_cmds::Request::Restore { .. } }
+            | Effect::Edit { .. }
+            | Effect::Undo
+            | Effect::Redo
+            | Effect::Place { .. } => Self::Edit(Effects::default()),
             Effect::PreparedRun { prepared } => {
                 let mut said = Gather::default();
                 let steps: Vec<_> = prepared.quote().steps.iter().filter(|step| !step.runs_nothing()).map(|step| step.node).collect();
@@ -198,6 +211,10 @@ impl Impact {
             }
             // A batch export is the same kind of host effect as `history.export`.
             Effect::Open { .. }
+            | Effect::Version { .. }
+            | Effect::EarlierSave { .. }
+            | Effect::KeptCopy { .. }
+            | Effect::Backup { .. }
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Save { .. }
@@ -235,10 +252,57 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
                 said.line("Throws away changes that aren't saved".into(), true);
             }
         }
+        Effect::Version { request: crate::version_cmds::Request::Open { version, discard_dirty, .. } } => {
+            said.line(format!("Opens a copy of the version {} in place of this project", quoted(&version.name)), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::EarlierSave { request: crate::earlier_save_cmds::Request::Open { discard_dirty, .. } } => {
+            said.line("Opens a copy of an earlier save in place of this project".into(), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::KeptCopy { request: crate::recovery_cmds::Request::Open { discard_dirty, .. } } => {
+            said.line("Opens unsaved work from an earlier session in place of this project".into(), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::KeptCopy { request: crate::recovery_cmds::Request::Delete { .. } } => {
+            said.line("Deletes unsaved work from an earlier session for good".into(), true);
+        }
+        Effect::Backup { request: crate::backup::Request::Inspect { path: at, .. } } => said.line(format!("Reads what the backup {} holds", path(at)), false),
+        Effect::Backup { request: crate::backup::Request::Restore { restore, .. } } => {
+            if let Some(folder) = &restore.folder {
+                said.line(format!("Puts the projects of the backup {} into {}", path(&restore.path), path(folder)), false);
+            }
+            if restore.libraries.is_some() {
+                said.line(format!("Adds the libraries of the backup {} to yours", path(&restore.path)), false);
+            }
+        }
+        Effect::EarlierSave { request: crate::earlier_save_cmds::Request::Forget { location } } => {
+            said.line(format!("Deletes the earlier saves of {} for good", place(location)), true);
+        }
         Effect::Save { location: Some(location), .. } => said.line(format!("Saves the project to {}", place(location)), false),
         Effect::Save { location: None, .. } => said.line("Saves the project to its file".into(), false),
         Effect::Export { what: Exported::Project(_), path: at, overwrite, .. } => {
             said.line(format!("Saves a copy of the project to {}", path(at)), false);
+            if *overwrite {
+                said.line("Replaces a file already there".into(), true);
+            }
+        }
+        Effect::Export { what: Exported::Backup(what), path: at, overwrite, .. } => {
+            let of = match (&what.project, &what.libraries) {
+                (Some(_), Some(_)) => "the project and your libraries",
+                (Some(_), None) => "the project",
+                _ => "your libraries",
+            };
+            said.line(format!("Writes a backup of {of} to {}", path(at)), false);
+            if what.passphrase.is_none() {
+                said.line("Leaves it readable to anyone who has the file".into(), false);
+            }
             if *overwrite {
                 said.line("Replaces a file already there".into(), true);
             }

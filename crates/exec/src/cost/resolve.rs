@@ -176,7 +176,9 @@ impl UsageLog {
         let record = self.plan_charge_resolution(decision, at_ms)?;
         self.ownership.resolutions.try_reserve(1).map_err(|_| Error::new(ErrorKind::Busy, "cannot allocate the resolution record"))?;
         match record.resolution {
-            Resolution::Settled { cost } => self.settle_identity(&record.provider, None, &record.idempotency_key, cost, Charge::Actual)?,
+            Resolution::Settled { cost } => {
+                self.settle_identity(&record.provider, None, &record.idempotency_key, cost, Charge::Actual, Some(Basis::Confirmed))?
+            }
             Resolution::Released => self.release_confirmed(&record.provider, &record.idempotency_key)?,
         }
         self.ownership.resolutions.push(record.clone());

@@ -372,8 +372,32 @@ impl UsageLog {
         Ok(())
     }
 
-    /// No allocation, including on failure. Successful money lives in the admitted shell.
+    /// The job of a live reservation, as [`UsageLog::note_unpriced`] keeps it.
+    pub(super) fn held_job(&self, permit: &MetadataPermit, outcome: UnpricedOutcome) -> Option<UnpricedJob> {
+        self.validate_metadata(permit).ok()?;
+        let index = self.metadata.shells.binary_search_by_key(&permit.serial, |s| s.serial).ok()?;
+        let Payload::Held(m) = &self.metadata.shells.get(index)?.payload else { return None };
+        Some(UnpricedJob {
+            at_ms: m.at_ms,
+            session: copy_text(&m.session).ok()?,
+            node: m.node,
+            provider: copy_text(&m.provider).ok()?,
+            instance: m.instance,
+            project: m.project,
+            model: copy_text(&m.model).ok()?,
+            idempotency_key: copy_text(&m.key).ok()?,
+            outcome,
+        })
+    }
+
+    /// Records a job of unknown price at `cost`. No allocation, including on failure. Successful
+    /// money lives in the admitted shell.
     pub fn finalize_metadata(&mut self, permit: &mut MetadataPermit, cost: Money) -> Result<(), MetadataFinalizeError> {
+        self.finalize_metadata_as(permit, cost, None)
+    }
+
+    /// [`Self::finalize_metadata`], noting where `cost` comes from.
+    pub fn finalize_metadata_as(&mut self, permit: &mut MetadataPermit, cost: Money, basis: Option<Basis>) -> Result<(), MetadataFinalizeError> {
         use MetadataFinalizeError as F;
         if permit.live != self.metadata.live {
             return Err(F::LedgerReplaced);
@@ -404,6 +428,7 @@ impl UsageLog {
             shell.payload = previous;
             return Err(F::CapacityInvariant);
         };
+        self.notes.priced(&m.provider, m.instance, &m.key);
         shell.payload = Payload::Actual(UsageEntry {
             at_ms: m.at_ms,
             session: m.session,
@@ -415,6 +440,8 @@ impl UsageLog {
             idempotency_key: m.key,
             cost,
             status: Charge::Actual,
+            basis,
+            quoted: None,
         });
         permit.state.store(1, Ordering::Release);
         Ok(())

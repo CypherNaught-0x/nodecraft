@@ -54,6 +54,8 @@ mod comfy_workflow9;
 mod commands;
 #[path = "comments.rs"]
 mod comments;
+#[path = "compaction.rs"]
+mod compaction;
 #[path = "context_window1074.rs"]
 mod context_window1074;
 #[path = "custom_endpoints960.rs"]
@@ -152,6 +154,8 @@ mod provider_mock;
 mod provider_quotes663;
 #[path = "pump_during_save367.rs"]
 mod pump_during_save367;
+#[path = "recovery_copies.rs"]
+mod recovery_copies;
 #[path = "replicate.rs"]
 mod replicate;
 #[path = "request_size307.rs"]
@@ -269,6 +273,8 @@ mod stl569;
 
 #[path = "model_retirement.rs"]
 mod model_retirement;
+#[path = "named_versions.rs"]
+mod named_versions;
 
 #[path = "price_ahead.rs"]
 mod price_ahead;

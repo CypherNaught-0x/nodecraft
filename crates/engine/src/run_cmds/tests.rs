@@ -361,6 +361,8 @@ fn usage_exports_in_pages() {
             cost: usd(1),
             idempotency_key: format!("k{n}"),
             status: nodecraft_exec::cost::Charge::Actual,
+            basis: None,
+            quoted: None,
         };
         log.record(entry).unwrap();
     }
@@ -445,6 +447,8 @@ fn run_quote_checks_the_open_projects_own_spending() {
                 cost: usd(*micros),
                 idempotency_key: format!("k{n}"),
                 status: nodecraft_exec::cost::Charge::Actual,
+                basis: None,
+                quoted: None,
             })
             .unwrap();
         }
@@ -477,6 +481,8 @@ fn hostile_usage_session() -> (Session, String) {
             cost: usd(1),
             idempotency_key: format!("{n:04}{}", text),
             status: nodecraft_exec::cost::Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -542,6 +548,8 @@ fn csv_small_injected_ceiling_admits_exact_rows_and_never_stalls() {
             cost: usd(1),
             idempotency_key: format!("k{n}"),
             status: nodecraft_exec::cost::Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -851,6 +859,8 @@ fn byte_bounded_command_pages_merge_actual_overlays_without_exposing_held_shells
             cost: usd(1),
             idempotency_key: format!("{n:03}{heavy}"),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     };
@@ -1224,6 +1234,8 @@ fn scoped_csv_paging_preserves_identity_beyond_first_page() {
             cost: usd(0),
             idempotency_key: format!("k{n}"),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }

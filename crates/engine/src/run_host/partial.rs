@@ -73,6 +73,8 @@ mod tests {
             made: None,
             detail: None,
             timing: Default::default(),
+            charge: None,
+            charged_as: None,
         }
     }
 

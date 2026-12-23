@@ -54,6 +54,14 @@ pub fn diff(from: &Project, to: &Project) -> Result<Vec<Changeset>, Error> {
             phases.last.push(Change::PutSkill { skill: new.clone() });
         }
     }
+    for id in from.versions.keys().filter(|id| !to.versions.contains_key(id)) {
+        phases.removals.push(Change::RemoveVersion { id: *id });
+    }
+    for (id, new) in &to.versions {
+        if from.versions.get(id) != Some(new) {
+            phases.last.push(Change::PutVersion { version: new.clone() });
+        }
+    }
     phases.chunked()
 }
 

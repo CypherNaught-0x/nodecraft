@@ -294,7 +294,7 @@ fn graph_v3_typed_vocabulary_is_checked_in_classic_and_streaming_families() {
         }
     }
     let future = rewrite_manifest(&original, |m| {
-        m["version"] = 5.into();
+        m["version"] = 6.into();
         m["project"] = serde_json::json!({"future":"not graph-v3"});
     });
     assert_eq!(nodecraft_format::decode(&future).unwrap_err().kind, ErrorKind::Unsupported);

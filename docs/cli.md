@@ -86,9 +86,9 @@ A `run` report, and each batch row that started, also has:
   charge for it). A batch that finished in part is both `recorded` and `failed` or `cancelled`.
 - `results`: each file written (`node`, `port`, `item`, `path`, `bytes`), each one that wasn't
   (`"status": "failed"` and its `reason`), and texts.
-- `held`: paid results that couldn't go on their cards, for example because the model returned
+- `held`: results that couldn't go on their cards, for example because the model returned
   something the card can't take, or because a later step of their technique failed. Each has its
-  `node`, `provider`, `model`, `reason` and `outputs`. An output has the `path` of its file,
+  `node`, `provider`, `model`, `reason`, `paid` (false when its jobs were free) and `outputs`. An output has the `path` of its file,
   `<card>-held-<n>.<ext>` in the output folder; texts and links are also in the report. Without
   `--out` there is nowhere to put a file: it is marked `"status": "not_kept"`. **Pass `--out`
   whenever a run costs money.**
