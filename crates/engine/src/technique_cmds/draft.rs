@@ -202,9 +202,7 @@ fn example(value: Option<&Value>) -> Option<String> {
 /// [`example`], with a choice as its setting calls it; none for one the setting doesn't list.
 pub(super) fn shown(control: &ParamControl, value: Option<&Value>) -> Option<String> {
     match (control, value) {
-        (ParamControl::Choice { options }, Some(Value::Text(value))) => {
-            options.iter().find(|option| &option.value == value).map(|option| option.label.clone())
-        }
+        (ParamControl::Choice { options }, Some(Value::Text(value))) => options.iter().find(|option| &option.value == value).map(|option| option.label.clone()),
         (_, value) => example(value),
     }
 }

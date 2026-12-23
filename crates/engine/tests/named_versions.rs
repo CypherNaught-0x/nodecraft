@@ -345,14 +345,14 @@ fn published_techniques_go_and_come_back_with_the_version_that_holds_them() {
     use nodecraft_types::{CanvasId, ProjectId, TechniqueId};
     let mut project = Project::new(ProjectId::from_bytes([0; 16]), "Cards").unwrap();
     Change::AddCanvas { canvas: Canvas::new(canvas(), "Canvas") }.apply(&mut project).unwrap();
-    let mut session =
-        Session::with_storage(Snapshot { project, assets: AssetStore::default(), epoch: 0 }, Box::new(MemoryStorage::default())).unwrap();
+    let mut session = Session::with_storage(Snapshot { project, assets: AssetStore::default(), epoch: 0 }, Box::new(MemoryStorage::default())).unwrap();
     nodecraft_engine::library::install(&mut session, Box::new(nodecraft_engine::library::MemoryLibrary::default())).unwrap();
     for (id, kind, name, value) in [(1, "source.text", "text", "Lisbon"), (2, "text.template", "template", "Greetings from {{1}}")] {
         session.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(id),"kind":kind,"pos":{"x":f64::from(id) * 300.0,"y":0}})).unwrap();
         session.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(id),"name":name,"value":{"type":"text","value":value}})).unwrap();
     }
-    let wire = json!({"id":nodecraft_types::EdgeId::from_bytes([3; 16]),"from":{"node":node_id(1),"port":"out"},"to":{"node":node_id(2),"port":"values"},"order":0});
+    let wire =
+        json!({"id":nodecraft_types::EdgeId::from_bytes([3; 16]),"from":{"node":node_id(1),"port":"out"},"to":{"node":node_id(2),"port":"values"},"order":0});
     session.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":wire})).unwrap();
     let (card, used, by_hand) = (TechniqueId::from_bytes([0x7e; 16]), node_id(9), node_id(8));
     let (first, second, other) = (CanvasId::from_bytes([0x71; 16]), CanvasId::from_bytes([0x72; 16]), CanvasId::from_bytes([0x73; 16]));
@@ -385,7 +385,10 @@ fn published_techniques_go_and_come_back_with_the_version_that_holds_them() {
     assert_eq!((&next["version"], &next["missing"], &next["draft"]["inputs"][0]["node"]), (&json!(1), &json!([]), &json!(node_id(1))), "{next}");
     let said = session.dispatch("technique.check", &next["draft"]).unwrap();
     assert_eq!((&said["ok"], &said["version"], &said["changes"], said["uses"].as_array().unwrap().len()), (&json!(true), &json!(2), &json!([]), 1), "{said}");
-    assert_eq!(session.enabled("technique.place", &json!({"canvas":canvas(),"version":second,"id":node_id(7),"pos":{"x":0,"y":0}})).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(
+        session.enabled("technique.place", &json!({"canvas":canvas(),"version":second,"id":node_id(7),"pos":{"x":0,"y":0}})).unwrap_err().kind,
+        ErrorKind::NotFound
+    );
 
     // The number is free in this project again. The library kept the other version 2, and says so.
     assert_eq!(publish(&mut session, other, "City", json!("place")), json!(2));

@@ -182,7 +182,8 @@ fn content(canvas: &Canvas) -> Vec<String> {
     said.extend(canvas.edges().values().map(|edge| json!([card(&edge.from.node), edge.from.port, card(&edge.to.node), edge.to.port, edge.order]).to_string()));
     said.sort();
     if let Some(info) = canvas.technique_info() {
-        let port = |port: &nodecraft_graph::TechniquePort| json!([port.name, port.description, card(&port.node), port.port, port.port_type, port.key]).to_string();
+        let port =
+            |port: &nodecraft_graph::TechniquePort| json!([port.name, port.description, card(&port.node), port.port, port.port_type, port.key]).to_string();
         said.push(json!([info.name, info.description, info.category, info.tags]).to_string());
         said.extend(info.inputs.iter().chain(&info.outputs).map(port));
         said.extend(info.params.iter().map(|param| json!([param.name, param.description, card(&param.node), param.param, param.key]).to_string()));

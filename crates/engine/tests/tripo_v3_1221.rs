@@ -580,7 +580,10 @@ fn a_face_limit_its_version_cannot_make_is_not_published() {
     let Launch { mut session, .. } = now(&http, document, &MemoryJournal::default());
     let fields = chair(&[("face_limit", "Most faces")]);
     let drafted = session.dispatch("technique.draft", &json!({"canvas": C})).unwrap();
-    assert!(drafted["params"].as_array().unwrap().iter().any(|choice| choice["param"] == json!("face_limit") && choice["example"] == json!("1600000")), "{drafted}");
+    assert!(
+        drafted["params"].as_array().unwrap().iter().any(|choice| choice["param"] == json!("face_limit") && choice["example"] == json!("1600000")),
+        "{drafted}"
+    );
     let said = check(&mut session, &fields);
     assert!(said["issues"][0]["message"].as_str().is_some_and(|said| said.contains("Model version v3.1 makes at most 1,500,000 faces.")), "{said}");
     assert!(publish(&mut session, CanvasId::from_bytes([70; 16]), fields.clone()).is_err());
