@@ -314,3 +314,43 @@ fn a_message_added_beside_another_shows_each_once() {
     assert_eq!(h.state().notices.kind_of(&format!("Plain note. {ADDED}")), Some(NoticeKind::Warning));
     assert!(h.query_by_label("Plain note.").is_none(), "folded into one entry");
 }
+
+/// A notice never lies on an open panel's controls: it stays left of the panel, or in a window too
+/// narrow for that below it, a few lines tall, with the panel giving way.
+#[test]
+fn a_notice_leaves_an_open_panel_clear() {
+    const LONG: &str = "The provider refused the request because the picture is larger than it takes. Choose a smaller size and run the card again; nothing was charged for this one.";
+    for size in [Vec2::new(1000.0, 700.0), Vec2::new(720.0, 400.0), Vec2::new(640.0, 400.0), Vec2::new(420.0, 600.0)] {
+        for texts in [&[SUCCESS][..], &[LONG, ERROR, SUCCESS][..]] {
+            let app = NodeCraftApp::headless().unwrap();
+            let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+            h.run();
+            super::topbar_tests::open_entry(&mut h, "Budgets");
+            h.run_steps(6);
+            let alone = crate::floating::open_panels(&h.ctx);
+            assert_eq!(alone.len(), 1, "{size:?}");
+            for text in texts {
+                h.state_mut().notify(NoticeKind::Error, *text);
+            }
+            h.run_steps(12);
+            super::panel_check::check_open_panels(&h, "Budgets with a notice");
+            let newest = *texts.last().unwrap();
+            let settled = |h: &egui_kittest::Harness<'static, NodeCraftApp>| {
+                let close = h.query_all_by_role_and_label(Role::Button, DISMISS).map(|node| node.rect()).fold(Rect::NOTHING, Rect::union);
+                (h.get_by_label(newest).rect().union(close), crate::floating::open_panels(&h.ctx))
+            };
+            let (notice, panels) = settled(&h);
+            let screen = h.ctx.content_rect();
+            assert!(screen.contains_rect(h.get_by_label(newest).rect()), "{size:?}: {notice:?}");
+            assert!(panels.iter().all(|panel| !panel.intersect(notice.intersect(screen)).is_positive()), "{size:?}: {notice:?} on {panels:?}");
+            h.run_steps(5);
+            assert_eq!(settled(&h).1, panels, "{size:?}: it has come to rest");
+            // Gone, it gives the room back.
+            for _ in texts {
+                h.get_all_by_role_and_label(Role::Button, DISMISS).next().unwrap().click();
+                h.run_steps(6);
+            }
+            assert_eq!(crate::floating::open_panels(&h.ctx), alone, "{size:?}");
+        }
+    }
+}

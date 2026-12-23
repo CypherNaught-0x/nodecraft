@@ -177,9 +177,61 @@ pub(crate) struct Notices {
     focused: Option<u64>,
     /// The notices that were hovered or focused last frame: their timers wait.
     paused: Vec<u64>,
+    /// Set while the stack stands below the open panels: how much of the window it takes there.
+    strip: Option<f32>,
+    /// How tall it was when it last stood where it likes.
+    tall: f32,
+}
+
+/// How wide the stack may be, and how tall where it stands below an open panel.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub width: f32,
+    pub height: Option<f32>,
 }
 
 impl Notices {
+    /// The stack never lies on an open panel's controls: it stays left of one, or, in a window too narrow
+    /// for that, keeps to a few lines at the bottom, which panels then leave free ([`Self::strip`]).
+    /// `size` is what it took last.
+    pub(crate) fn make_room(&mut self, ctx: &egui::Context, viewport: Rect, size: Option<Vec2>, t: &Tokens) -> Place {
+        /// Narrower than this its words would take a line each.
+        const NARROWEST: f32 = 240.0;
+        let around = 2.0 * (t.card_padding + t.space_m);
+        let full = t.notice_width.min((viewport.width() - 4.0 * t.card_padding).max(0.0));
+        let gap = t.navigation_gap + t.card_padding;
+        match (size, self.strip) {
+            (Some(size), None) => self.tall = size.y,
+            (None, None) => self.tall = t.card_row_height,
+            _ => {}
+        }
+        // Panels end above the strip while there is one; they would reach lower without it.
+        let reach = viewport.bottom() - self.tall - gap - self.strip.unwrap_or(0.0);
+        let low = crate::floating::open_panels(ctx).into_iter().filter(|panel| panel.bottom() > reach);
+        let left = low.map(|panel| panel.left()).fold(f32::INFINITY, f32::min);
+        let free = left - viewport.left() - around;
+        let (place, strip) = if free >= full {
+            (Place { width: full, height: None }, None)
+        } else if free >= NARROWEST {
+            (Place { width: free, height: None }, None)
+        } else {
+            // Two lines of words and a button below them.
+            let height = t.icon_button_height + Type::Body.line_height() + t.card_row_height;
+            let taken = size.map_or(height + 2.0 * t.space_s, |size| size.y);
+            (Place { width: (viewport.width() - around).max(0.0), height: Some(height) }, Some(taken + 2.0 * t.card_padding))
+        };
+        if self.strip != strip {
+            self.strip = strip;
+            ctx.request_repaint();
+        }
+        place
+    }
+
+    /// How much of the window's bottom panels leave to the stack.
+    pub(crate) fn strip(&self) -> f32 {
+        self.strip.unwrap_or(0.0)
+    }
+
     /// Queue `text` as `kind` and return it for the legacy slot:
     /// `self.notice = self.notices.notify(kind, text)`.
     pub(crate) fn notify(&mut self, kind: NoticeKind, text: impl Into<String>) -> Option<String> {
@@ -317,6 +369,7 @@ impl Notices {
         self.last_time = None;
         self.focused = None;
         self.paused.clear();
+        self.strip = None;
     }
 
     /// Escape dismisses the notice that held focus, and is consumed so nothing else that frame
@@ -364,11 +417,11 @@ impl Notices {
         let beside = |ui: &egui::Ui, notice: &Notice| notice.action.as_ref().map_or(0.0, |action| button(action.label).width(ui, t) + t.space_s);
         let widest = visible().map(|notice| controls::width_of(ui, &notice.text, Type::Body.weight(400.0)) + beside(ui, notice)).fold(0.0, f32::max);
         let width = (widest + chrome).ceil().min(ui.available_width());
+        let mut lines = Vec::new();
         for (index, notice) in visible().enumerate() {
             if index > 0 {
                 ui.add_space(t.space_xs);
-                let line = ui.max_rect().left()..=ui.max_rect().left() + width;
-                ui.painter().hline(line, ui.cursor().top(), egui::Stroke::new(t.stroke_hairline, t.hairline));
+                lines.push(ui.cursor().top());
                 ui.add_space(t.space_xs);
             }
             let row = ui.push_id(("notice", notice.id), |ui| {
@@ -419,6 +472,12 @@ impl Notices {
             {
                 shown.action = Some((notice.id, target.clone()));
             }
+        }
+        // From sign to sign: as far from the edge at the right, where the button keeps room round its own.
+        let across = ui.min_rect().x_range();
+        let across = across.min..=(across.max - (t.card_row_height - t.icon_size) / 2.0).max(across.min);
+        for y in lines {
+            ui.painter().hline(across.clone(), y, egui::Stroke::new(t.stroke_hairline, t.hairline));
         }
         self.focused = focused;
         self.paused = paused;
