@@ -325,8 +325,9 @@ impl Registry {
     pub fn builtins() -> Result<Self, Error> {
         let mut registry = Self::default();
         // A flat list rather than a chain of iterators: one `Chain` per module nests the
-        // iterator type deeper than the compiler's recursion limit.
-        let groups: [fn() -> Vec<CommandSpec>; 89] = [
+        // iterator type deeper than the compiler's recursion limit. A slice, so that two branches
+        // that each add a module still merge.
+        let groups: &[fn() -> Vec<CommandSpec>] = &[
             crate::graph_cmds::specs,
             crate::node_cmds::specs,
             crate::assist_cmds::specs,
@@ -417,7 +418,7 @@ impl Registry {
             crate::shell_view_cmds::specs,
             crate::diagnostics_cmds::specs,
         ];
-        for spec in groups.into_iter().flat_map(|specs| specs()) {
+        for spec in groups.iter().flat_map(|specs| specs()) {
             registry.register(spec)?;
         }
         Ok(registry)
