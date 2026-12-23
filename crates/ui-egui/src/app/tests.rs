@@ -520,11 +520,13 @@ fn typing_slider_value_commits_once_after_enter() {
         Value::Number(Number::new(0.5).unwrap()),
     )]);
     let before = h.state().session.document().clone();
-    // Exact entry uses its own full-width row below the full-width slider track.
-    let rect = h.get_by_role_and_label(Role::TextInput, "strength").rect();
-    click(&mut h, Pos2::new(rect.center().x as f32, rect.center().y as f32));
+    // A double-click on the slider's row turns its number into a field, all of it marked.
+    let rect = h.get_by_role_and_label(Role::Slider, "strength").rect();
+    click(&mut h, rect.center());
+    click(&mut h, rect.center());
     h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    let entry = h.get_by_role_and_label(Role::TextInput, "strength").rect();
+    assert!(rect.contains_rect(entry), "in the same row: {entry:?} {rect:?}");
     for character in ["0", ".", "7", "5"] {
         h.event(egui::Event::Text(character.into()));
         h.run();

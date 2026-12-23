@@ -1909,7 +1909,8 @@ fn three_variations(as_cards: bool) -> Harness<'static, NodeCraftApp> {
     press(&mut h, Role::Button, "More variations");
     press(&mut h, Role::Button, "More variations");
     if as_cards {
-        press(&mut h, Role::Button, "Variations as cards");
+        press(&mut h, Role::Button, "Run settings");
+        press(&mut h, Role::CheckBox, "Variations as cards");
         assert!(h.state().session.document().canvases().get(&C).unwrap().variation_cards());
     }
     press(&mut h, Role::Button, "Generate");
@@ -1967,9 +1968,9 @@ default = { type = "unsigned", value = "7" }
 #[test]
 fn variations_with_a_pinned_seed_are_flagged_on_the_card_and_in_the_quote() {
     let mut h = scene_in(SEEDED, "mock-seeded", making(image(MockModel::new(MockOutput::Image))), |_, _| {});
-    assert!(h.query_by_label("same seed").is_none(), "one result can't come out alike");
+    assert!(h.query_by_label(crate::card::composer::SAME_SEED).is_none(), "one result can't come out alike");
     press(&mut h, Role::Button, "More variations");
-    assert!(h.query_by_label("same seed").is_some(), "the card warns as soon as there are two");
+    assert!(h.query_by_label(crate::card::composer::SAME_SEED).is_some(), "the card warns as soon as there are two");
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.run_confirm.is_some());
     assert!(h.query_by_label(super::generate::ALIKE).is_some(), "the quote warns before anything is spent");

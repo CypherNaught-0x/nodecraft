@@ -1,11 +1,30 @@
-//! The generation card's composer (#83): the prompt with a submit arrow and the variation
-//! counter. The arrow, Command+Enter in the prompt and Enter on the focused card ask the app to
-//! generate; the app quotes the run and asks before anything is spent.
+//! The generation card's prompt block (#83): the prompt, what a run of it does (its shape, how many
+//! variations, the run settings) and the run button with its price. The button, Command+Enter in the
+//! prompt and Enter on the focused card ask the app to generate; the app quotes the run and asks before
+//! anything is spent.
 use super::generate::{Variations, WIRED, count_of, step_count};
-use super::settings::control;
+use super::rows::{ground, pick};
+use super::settings::{Place, entry};
 use super::*;
+use crate::controls::{self, KeyState, Price, Setting};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_exec::variations::MAX_VARIATIONS;
 use nodecraft_nodes::generation::PROMPT;
+use nodecraft_types::ParamSpec;
+
+/// What opens the settings of a run that have no room of their own on the card.
+pub(crate) const RUN_SETTINGS: &str = "Run settings";
+/// Said on a card that reuses an identical earlier result.
+pub(crate) const REUSES: &str = "Reuses identical results";
+/// Said on a card whose variations all start from one seed.
+pub(crate) const SAME_SEED: &str = "Same seed for every variation";
+const SAME_SEED_ABOUT: &str = "This card's seed is fixed, so a model that follows its seed returns the same result for each variation, and each is charged. Set the seed to random for different results.";
+const VARIATIONS_ABOUT: &str = "Each is a request of its own, priced as such, and a result of its own";
+/// Between the parts of the footer, which stand close already.
+const FOOTER_GAP: f32 = 2.0;
+/// The footer keeps room for a price this long, so that one arriving moves nothing.
+const USUAL_PRICE: Price<'static> = Price::UpTo("0.00 USD");
 
 pub(super) struct Composer<'a> {
     pub node: &'a Node,
@@ -23,97 +42,241 @@ pub(super) struct Composer<'a> {
     /// Why the prompt's mentions block the run, when they do.
     pub blocked: Option<&'a str>,
     pub variations: Variations,
+    /// What a run costs, as far as it is known.
+    pub price: Price<'a>,
+    pub selected: bool,
 }
 
-/// Draws the composer at the top of `area` and returns the space left under it. The prompt and
-/// the count drawn here are left out of the card's parameter list.
-pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) -> Rect {
-    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations: shown_variations } = composer;
+/// Something about a run that is said above the footer.
+pub(super) struct Note {
+    pub words: String,
+    pub tone: Tone,
+    pub about: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Tone {
+    /// The run is blocked, or a part of the prompt goes nowhere.
+    Problem,
+    Warning,
+    Plain,
+}
+
+impl Note {
+    pub fn new(tone: Tone, words: impl Into<String>, about: Option<&'static str>) -> Self {
+        Self { words: words.into(), tone, about }
+    }
+}
+
+/// The aspect ratio's parameter, where the footer has room for it: beside the variations, the run
+/// settings and a price of the usual length.
+pub(super) fn aspect<'a>(
+    ui: &egui::Ui,
+    node: &Node,
+    descriptor: &'a NodeDescriptor,
+    roles: Option<&Roles>,
+    visible: Option<&BTreeSet<String>>,
+    t: &Tokens,
+) -> Option<&'a ParamSpec> {
+    let name = roles.and_then(|roles| roles.aspect.as_deref())?;
+    let spec = descriptor.params.params.iter().find(|spec| spec.name == name && visible.is_some_and(|names| names.contains(name)))?;
+    let width = controls::small_choice_width(ui, t, shape(spec, node)?);
+    (width + stepper_width(t) + t.min_target + FOOTER_GAP * 3.0 + controls::price_key_width(ui, t, USUAL_PRICE) <= footer_room(t)).then_some(spec)
+}
+
+/// The option of an aspect ratio in use, if it is one short enough for the footer.
+fn shape<'a>(spec: &'a ParamSpec, node: &Node) -> Option<&'a str> {
+    let ParamControl::Choice { options } = &spec.control else { return None };
+    let Some(Value::Text(current)) = node.params.get(&spec.name).or(spec.default.as_ref()) else { return None };
+    options.iter().find(|option| option.value == *current).map(|option| option.label.as_str())
+}
+
+fn stepper_width(t: &Tokens) -> f32 {
+    t.min_target * 3.0
+}
+
+fn footer_room(t: &Tokens) -> f32 {
+    t.card_width - (super::layout::MARGIN + t.space_s) * 2.0
+}
+
+/// Draws the block in `area`. What it holds is left out of the card's rows.
+pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
+    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations, price, selected } = composer;
     let shown = |name: &str| visible.is_some_and(|names| names.contains(name));
     let editable = |name: &str| enabled.is_none_or(|names| names.contains(name));
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("composer").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
-    child.set_clip_rect(area.intersect(ui.clip_rect()));
-    egui::Frame::new().fill(t.prompt_fill).corner_radius(t.card_radius / 2).inner_margin(t.control_gap).show(&mut child, |ui| {
-        ui.set_width(ui.available_width());
-        if let Some(spec) = descriptor.params.params.iter().find(|spec| spec.name == PROMPT).filter(|spec| shown(&spec.name)) {
-            ui.push_id(PROMPT, |ui| {
-                // The note shares the label's row, so a wired card is no taller than any other.
-                let label = if wired {
-                    ui.label(egui::RichText::new(format!("{} · {WIRED}", spec.label)).color(t.text_muted)).on_hover_text(
-                        "A wire feeds this prompt: its text, when not empty, is used instead of what you typed. Your prompt is kept for when you disconnect.",
-                    )
-                } else {
-                    ui.label(egui::RichText::new(&spec.label).color(t.text_muted))
-                };
-                let value = node.params.get(PROMPT).or(spec.default.as_ref());
-                // Last frame's focus: a submit in this frame is the field's own key press.
-                let focused = editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused);
-                let run = focused && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-                let open = editable(PROMPT) && !wired;
-                // The text field's id, as `control` makes it: `TextEdit::id_salt` wraps its salt.
-                let field = ui.make_persistent_id(egui::IdSalt::new("value"));
-                if open {
-                    super::mention::keys(ui, field, editor.text.get_mut(PROMPT), mentions, node.id);
-                }
-                let changed = if open {
-                    let changed = control(ui, &spec.control, value, PROMPT, editor, label.id, t);
-                    let below = ui.min_rect().bottom();
-                    let picked = super::mention::list(ui, field, focused, editor.text.get_mut(PROMPT), mentions, node.id, below, t);
-                    // The click on a row ended the field's focus, which commits the search; the
-                    // field has its focus back and commits the mention when it is done.
-                    changed.filter(|_| !picked)
-                } else {
-                    ui.add_enabled_ui(false, |ui| control(ui, &spec.control, value, PROMPT, editor, label.id, t)).inner
-                };
-                if open && let Some(value) = changed {
-                    intents.push(Intent::Parameter { name: PROMPT.into(), value });
-                }
-                // A wired prompt replaces the text, so its mentions feed nothing.
-                if let (false, Some(Value::Text(prompt))) = (wired, value) {
-                    mention_hint(ui, prompt, elements, t);
-                    super::mention::hint(ui, prompt, mentions, node.id, blocked, t);
-                }
-                if run {
-                    intents.push(Intent::Generate);
-                }
-            });
+    let param = |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| shown(&spec.name));
+    ground(ui.painter(), area, t);
+    let mut block = ui.new_child(egui::UiBuilder::new().id_salt("composer").max_rect(area));
+    block.set_clip_rect(area.intersect(ui.clip_rect()));
+    let ui = &mut block;
+    let inner = area.shrink(t.space_s);
+    let footer = Rect::from_min_max(Pos2::new(inner.left(), (inner.bottom() - controls::price_key_height(t)).max(inner.top())), inner.max);
+
+    let prompt = param(PROMPT);
+    // A screen reader hears that a wire feeds it, too.
+    let name = prompt.map(|spec| if wired { format!("{} · {WIRED}", spec.label) } else { spec.label.clone() }).unwrap_or_default();
+    let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
+    let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
+    let mut notes = Vec::new();
+    // A wired prompt replaces the text, so its mentions feed nothing.
+    if let (false, Some(Value::Text(prompt))) = (wired, value) {
+        mention_notes(prompt, elements, &mut notes);
+        super::mention::notes(prompt, mentions, node.id, blocked, &mut notes);
+    }
+    run_notes(node, counted, variations, &mut notes);
+
+    let mut top = inner.top();
+    if wired && prompt.is_some() {
+        let row = Rect::from_min_size(inner.min, Vec2::new(inner.width(), Role::Hint.line_height()));
+        line_in(ui, row, Role::Hint.text(&name, t.text_muted)).on_hover_text(
+            "A wire feeds this prompt: its text, when not empty, is used instead of what you typed. Your prompt is kept for when you disconnect.",
+        );
+        top = row.bottom() + t.space_xs;
+    }
+    let bottom = say(ui, Rect::from_min_max(Pos2::new(inner.left(), top + Role::Body.line_height()), Pos2::new(inner.right(), footer.top())), notes, t);
+    let text = Rect::from_min_max(Pos2::new(inner.left(), top), Pos2::new(inner.right(), bottom.max(top)));
+    if let Some(spec) = prompt {
+        let mut place = ui.new_child(egui::UiBuilder::new().id_salt("prompt").max_rect(text));
+        words(&mut place, node, (spec, &name), value, (editable(PROMPT) && !wired, wired), mentions, editor, intents, t);
+        if editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused) {
+            ui.painter().rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
         }
-        ui.horizontal(|ui| {
-            if let Some(spec) = roles
-                .and_then(|roles| roles.count.as_deref())
-                .and_then(|name| descriptor.params.params.iter().find(|spec| spec.name == name))
-                .filter(|spec| shown(&spec.name))
-            {
-                counter(ui, node, spec, editable(&spec.name), intents, t);
-            }
-            variations(ui, node, shown_variations, intents, t);
-            reuse(ui, shown_variations.cache, intents, t);
-            // Only as tall as the button, so the row never stretches to the card's height.
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), t.submit_size), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // With nothing set up to generate, the tooltip names the missing setup (#1119).
-                let ready = ui.ctx().data(|data| data.get_temp::<bool>(crate::app::empty_canvas::providers_ready_id())).unwrap_or(true);
-                let hover = if ready {
-                    format!(
-                        "Generate (Enter on the card, or {} in the prompt). Shows the price first.",
-                        crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter")
-                    )
-                } else {
-                    format!("{}. Open API keys or ComfyUI in the top bar.", crate::app::empty_canvas::NO_PROVIDER)
-                };
-                if submit(ui, t).on_hover_text(hover).clicked() {
-                    intents.push(Intent::Generate);
-                }
-            });
-        });
-    });
-    let used = child.min_rect().bottom() + t.control_gap;
-    Rect::from_min_max(Pos2::new(area.left(), used.min(area.bottom())), area.max)
+    }
+    let aspect = aspect(ui, node, descriptor, roles, visible, t);
+    let run = Footer { node, aspect, counted, variations, price, selected };
+    run.show(ui, footer, &editable, intents, t);
 }
 
-/// The Elements `prompt` mentions, under it: plain for one Element, in the danger colour for a
-/// name more than one Element has (the run is blocked until one is renamed). Tags no Element
-/// goes by (`#ff0000`) stay plain text and aren't listed.
-fn mention_hint(ui: &mut egui::Ui, prompt: &str, elements: &std::collections::BTreeMap<String, usize>, t: &Tokens) {
+/// The prompt itself in the room `ui` has.
+#[allow(clippy::too_many_arguments)]
+fn words(
+    ui: &mut egui::Ui,
+    node: &Node,
+    (spec, name): (&ParamSpec, &str),
+    value: Option<&Value>,
+    (open, wired): (bool, bool),
+    mentions: &[super::mention::Candidate],
+    editor: &mut EditorState,
+    intents: &mut Vec<Intent>,
+    t: &Tokens,
+) {
+    ui.push_id(PROMPT, |ui| {
+        // Last frame's focus: a submit in this frame is the field's own key press.
+        let focused = editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused);
+        let run = focused && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+        let hint = match node.kind.as_str() {
+            _ if wired => "",
+            nodecraft_nodes::generation::KIND => "Describe the picture",
+            nodecraft_nodes::generation::VIDEO_KIND => "Describe the clip",
+            nodecraft_nodes::generation::TEXT_KIND => "Say what to write",
+            _ => "Write a prompt",
+        };
+        let place = Place::Block { label: name, height: ui.available_height(), hint, off: !open };
+        if open {
+            // The text field's id, as `entry` makes it: `TextEdit::id_salt` wraps its salt.
+            let field = ui.make_persistent_id(egui::IdSalt::new("value"));
+            super::mention::keys(ui, field, editor.text.get_mut(PROMPT), mentions, node.id);
+            let top = ui.max_rect().top();
+            let changed = entry(ui, &spec.control, value, PROMPT, editor, place, t);
+            // Under what is written, not under all the room there is for it.
+            let written = editor
+                .text
+                .get(PROMPT)
+                .filter(|_| focused)
+                .map_or(0.0, |draft| super::chips::layout(ui, &draft.text, ui.available_width(), Some(Role::Body.format(t.text)), t).size().y + t.space_xs);
+            let below = ui.min_rect().bottom().min(top + written);
+            let picked = super::mention::list(ui, field, focused, editor.text.get_mut(PROMPT), mentions, node.id, below, t);
+            // The click on a row ended the field's focus, which commits the search; the
+            // field has its focus back and commits the mention when it is done.
+            if let Some(value) = changed.filter(|_| !picked) {
+                intents.push(Intent::Parameter { name: PROMPT.into(), value });
+            }
+        } else {
+            // Its words are muted already: it isn't dimmed on top.
+            crate::stock::waiting(ui, true, |ui| ui.add_enabled_ui(false, |ui| entry(ui, &spec.control, value, PROMPT, editor, place, t)));
+        }
+        if run {
+            intents.push(Intent::Generate);
+        }
+    });
+}
+
+/// One line of words from the left edge of `place`, cut where it ends.
+fn line_in(ui: &mut egui::Ui, place: Rect, words: egui::RichText) -> egui::Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(place).layout(layout), |ui| ui.add(egui::Label::new(words).truncate())).inner
+}
+
+/// Writes `notes` at the bottom of `room`, the worst first, and returns where they start. Those that
+/// don't fit are said on hover of the last one.
+fn say(ui: &mut egui::Ui, room: Rect, mut notes: Vec<Note>, t: &Tokens) -> f32 {
+    let line = Role::Hint.line_height();
+    let end = room.bottom() - t.space_xs;
+    // The casts are of a small, non-negative number of lines.
+    let fits = ((end - room.top()) / line).floor().max(1.0) as usize;
+    if notes.is_empty() {
+        return end;
+    }
+    notes.sort_by_key(|note| note.tone);
+    let rest = if notes.len() > fits { notes.split_off(fits) } else { Vec::new() };
+    let top = end - line * notes.len() as f32;
+    let last = notes.len().saturating_sub(1);
+    for (n, note) in notes.into_iter().enumerate() {
+        let row = Rect::from_min_size(Pos2::new(room.left(), top + line * n as f32), Vec2::new(room.width(), line));
+        let (icon, ink) = match note.tone {
+            Tone::Problem => (Some((Icon::Error, t.danger)), t.text),
+            Tone::Warning => (Some((Icon::Warning, t.stale)), t.text),
+            Tone::Plain => (None, t.text_muted),
+        };
+        let mut left = row.left();
+        if let Some((icon, color)) = icon {
+            let mark = Rect::from_center_size(Pos2::new(left + t.icon_small_size / 2.0, row.center().y), Vec2::splat(t.icon_small_size));
+            icon.paint(ui.ctx(), ui.painter(), mark, color, t);
+            left = mark.right() + t.space_xs;
+        }
+        let more = if n == last && !rest.is_empty() { format!("{} +{}", note.words, rest.len()) } else { note.words.clone() };
+        let place = Rect::from_min_max(Pos2::new(left, row.top()), row.max);
+        let label = line_in(ui, place, Role::Hint.text(more, ink));
+        label.on_hover_ui(|ui| {
+            ui.set_max_width(t.card_width);
+            ui.label(&note.words);
+            if let Some(about) = note.about {
+                ui.label(about);
+            }
+            if n == last {
+                for note in &rest {
+                    ui.label(&note.words);
+                }
+            }
+        });
+    }
+    top - t.space_xs
+}
+
+/// What a run does beyond making one result for one press, so that nothing it costs or skips hides
+/// behind an icon.
+fn run_notes(node: &Node, counted: Option<&ParamSpec>, variations: Variations, notes: &mut Vec<Note>) {
+    if variations.alike {
+        notes.push(Note::new(Tone::Warning, SAME_SEED, Some(SAME_SEED_ABOUT)));
+    }
+    let mut said = Vec::new();
+    if let Some(spec) = counted
+        && let Some(count) = count_of(node.params.get(&spec.name).or(spec.default.as_ref())).filter(|count| *count > 1)
+    {
+        said.push(format!("{count} {} a run", spec.label.to_lowercase()));
+    }
+    if variations.cache {
+        said.push(REUSES.to_owned());
+    }
+    if !said.is_empty() {
+        notes.push(Note::new(Tone::Plain, said.join(" · "), Some("Change this in the run settings")));
+    }
+}
+
+/// The Elements `prompt` mentions: plain for one Element, a problem for a name more than one Element
+/// has (the run is blocked until one is renamed). Tags no Element goes by (`#ff0000`) stay plain text
+/// and aren't listed.
+fn mention_notes(prompt: &str, elements: &std::collections::BTreeMap<String, usize>, notes: &mut Vec<Note>) {
     if elements.is_empty() || !prompt.contains('#') {
         return;
     }
@@ -127,131 +290,171 @@ fn mention_hint(ui: &mut egui::Ui, prompt: &str, elements: &std::collections::BT
         }
     }
     if !used.is_empty() {
-        ui.label(egui::RichText::new(format!("Uses {}", used.join(", "))).small().color(t.text_muted))
-            .on_hover_text("These Elements' reference images go to the model with the prompt");
+        let about = "These Elements' reference images go to the model with the prompt";
+        notes.push(Note::new(Tone::Plain, format!("Uses {}", used.join(", ")), Some(about)));
     }
     if !shared.is_empty() {
-        ui.label(egui::RichText::new(format!("{}: more than one Element has this name", shared.join(", "))).small().color(t.danger));
+        notes.push(Note::new(Tone::Problem, format!("{}: more than one Element has this name", shared.join(", ")), None));
     }
 }
 
-fn counter(ui: &mut egui::Ui, node: &Node, spec: &nodecraft_types::ParamSpec, editable: bool, intents: &mut Vec<Intent>, t: &Tokens) {
-    let current = count_of(node.params.get(&spec.name).or(spec.default.as_ref()));
-    ui.push_id(&spec.name, |ui| {
-        for (text, up, name) in [("-", false, "Fewer"), ("+", true, "More")] {
-            let next = current.and_then(|n| step_count(&spec.control, n, up));
-            let r = ui.add_enabled(editable && next.is_some(), egui::Button::new(text).small());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, editable && next.is_some(), format!("{name} {}", spec.label.to_lowercase())));
-            if r.clicked()
-                && let Some(next) = next
-            {
-                intents.push(Intent::Parameter { name: spec.name.clone(), value: Some(next) });
-            }
-            if !up {
-                let shown = current.map_or_else(|| "?".to_owned(), |n| n.to_string());
-                ui.label(egui::RichText::new(shown).color(t.text)).on_hover_text(&spec.label);
-            }
-        }
-        ui.label(egui::RichText::new(&spec.label).color(t.text_muted));
-    });
+/// The row under the prompt: what changes a run, and the button that starts it.
+struct Footer<'a> {
+    node: &'a Node,
+    aspect: Option<&'a ParamSpec>,
+    counted: Option<&'a ParamSpec>,
+    variations: Variations,
+    price: Price<'a>,
+    selected: bool,
 }
 
-/// How many variations a run makes (#81), each its own request and its own result.
-fn variations(ui: &mut egui::Ui, node: &Node, shown: Variations, intents: &mut Vec<Intent>, t: &Tokens) {
-    let current = nodecraft_exec::variations::requested(node);
-    ui.push_id("variations", |ui| {
-        for (text, next, name) in
-            [("-", current.checked_sub(1).filter(|n| *n >= 1), "Fewer"), ("+", current.checked_add(1).filter(|n| *n <= MAX_VARIATIONS), "More")]
+impl Footer<'_> {
+    fn show(&self, ui: &mut egui::Ui, area: Rect, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
+        let mut row = ui.new_child(egui::UiBuilder::new().id_salt("footer").max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.spacing_mut().item_spacing.x = FOOTER_GAP;
+        let ui = &mut row;
+        // The price is never cut: the variations move into the run settings when it needs their room.
+        let price = controls::price_key_width(ui, t, self.price);
+        let aspect = self.aspect.and_then(|spec| Some((spec, shape(spec, self.node)?)));
+        let shape_width = aspect.map_or(0.0, |(_, shown)| controls::small_choice_width(ui, t, shown) + FOOTER_GAP);
+        let steps = shape_width + stepper_width(t) + t.min_target + FOOTER_GAP * 2.0 + price <= area.width();
+        if let Some((spec, shown)) = aspect {
+            ui.push_id(&spec.name, |ui| {
+                // Its words start where the prompt's do.
+                let can = editable(&spec.name);
+                let button = controls::small_choice(ui, t, &spec.label, shown, (!can).then_some("Another setting switches this one off"));
+                if let ParamControl::Choice { options } = &spec.control {
+                    let current = match self.node.params.get(&spec.name).or(spec.default.as_ref()) {
+                        Some(Value::Text(text)) => text.as_str(),
+                        _ => "",
+                    };
+                    if let Some(value) = pick(&button, options, current, t).filter(|_| can) {
+                        intents.push(Intent::Parameter { name: spec.name.clone(), value });
+                    }
+                }
+                button.on_hover_text(spec.description.as_deref().unwrap_or(&spec.label));
+            });
+        }
+        let current = nodecraft_exec::variations::requested(self.node);
+        if steps {
+            let shown = u32::try_from(current).unwrap_or(u32::MAX);
+            let most = u32::try_from(MAX_VARIATIONS).unwrap_or(u32::MAX);
+            let step = controls::stepper(ui, t, shown, 1..=most, ["Fewer variations", "More variations"]);
+            step_variations(current, step, intents);
+        }
+        let open = egui::Popup::is_id_open(ui.ctx(), ui.id().with("run settings"));
+        let sliders = controls::icon_button(ui, t, Icon::Sliders, RUN_SETTINGS, None, controls::Size::Card, open);
+        let popup = crate::stock::lasting_menu_popup(egui::Popup::menu(&sliders)).id(ui.id().with("run settings")).width(t.card_width);
+        // Sentences, not a menu's rows: those are set flush on both sides.
+        let popup = popup.layout(egui::Layout::top_down(egui::Align::Min)).frame(egui::Frame::popup(ui.style()).inner_margin(t.space_s));
+        popup.show(|ui| self.settings(ui, steps, editable, intents, t));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.key(ui, intents, t));
+    }
+
+    /// The run button.
+    fn key(&self, ui: &mut egui::Ui, intents: &mut Vec<Intent>, t: &Tokens) {
+        // With nothing set up to generate, the tooltip names the missing setup (#1119).
+        let ready = ui.ctx().data(|data| data.get_temp::<bool>(crate::app::empty_canvas::providers_ready_id())).unwrap_or(true);
+        let hover = if ready {
+            format!("Generate (Enter on the card, or {} in the prompt). Shows the price first.", crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter"))
+        } else {
+            format!("{}. Open API keys or ComfyUI in the top bar.", crate::app::empty_canvas::NO_PROVIDER)
+        };
+        // One lit button per selected card, not one per card.
+        let response = controls::price_key(ui, t, self.price, if self.selected { KeyState::Lit } else { KeyState::Quiet });
+        // Test-only: expose the actual egui hit/click response, not the un-clipped AccessKit bounds.
+        #[cfg(test)]
         {
-            let r = ui.add_enabled(next.is_some(), egui::Button::new(text).small());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, next.is_some(), format!("{name} variations")));
-            if r.clicked()
-                && let Some(next) = next
-            {
-                intents.push(Intent::Variations(u64::try_from(next).unwrap_or(1)));
-            }
-            if text == "-" {
-                ui.label(egui::RichText::new(format!("{current}×")).color(t.text))
-                    .on_hover_text("Variations: each is a request of its own, priced as such, and a result of its own");
-            }
+            let clicked = response.clicked();
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::new("nodecraft-test-generate-response"), response.clone());
+                if clicked {
+                    data.insert_temp(egui::Id::new("nodecraft-test-generate-clicked"), true);
+                }
+            });
+        }
+        if response.on_hover_text(hover).clicked() {
+            intents.push(Intent::Generate);
+        }
+    }
+
+    /// What the run settings hold: how much a run makes, where it goes and whether it is made at all.
+    /// `steps`: the variations are counted on the card.
+    fn settings(&self, ui: &mut egui::Ui, steps: bool, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
+        ui.spacing_mut().item_spacing = Vec2::splat(super::rows::GAP);
+        ui.set_width(ui.available_width());
+        // In line with the names in the rows.
+        let said = |ui: &mut egui::Ui, text: egui::RichText| {
+            egui::Frame::NONE.inner_margin(Vec2::new(t.space_s, 0.0)).show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
+            ui.add_space(t.space_xs);
+        };
+        said(ui, Role::Name.text(RUN_SETTINGS, t.text));
+        let hint = |ui: &mut egui::Ui, text: &str| said(ui, Role::Hint.text(text, t.text_muted));
+        if let Some(spec) = self.counted {
+            ui.push_id(&spec.name, |ui| {
+                let can = editable(&spec.name);
+                let current = count_of(self.node.params.get(&spec.name).or(spec.default.as_ref()));
+                let next = |up| current.filter(|_| can).and_then(|count| step_count(&spec.control, count, up));
+                let (fewer, more) = (next(false), next(true));
+                let shown = current.map_or_else(|| "?".to_owned(), |count| count.to_string());
+                let name = spec.label.to_lowercase();
+                let (less, plus) = (format!("Fewer {name}"), format!("More {name}"));
+                let step = controls::count_row(ui, t, &spec.label, &shown, [fewer.is_some(), more.is_some()], [&less, &plus]);
+                let value = match step {
+                    -1 => fewer,
+                    1 => more,
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    intents.push(Intent::Parameter { name: spec.name.clone(), value: Some(value) });
+                }
+            });
+            hint(ui, "How many one request makes");
+        }
+        let current = nodecraft_exec::variations::requested(self.node);
+        if !steps {
+            let can = [current > 1, current < MAX_VARIATIONS];
+            let step = controls::count_row(ui, t, "Variations", &current.to_string(), can, ["Fewer variations", "More variations"]);
+            step_variations(current, step, intents);
+            hint(ui, VARIATIONS_ABOUT);
+        }
+        if self.variations.alike {
+            crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, SAME_SEED_ABOUT);
+            ui.add_space(t.space_xs);
         }
         if current > 1 {
             // Where this canvas puts them: one switch for the whole canvas.
-            let (text, hint) = if shown.cards {
-                ("as cards", "Extra variations go on new cards beside this one. Click to keep them in this card's history instead.")
-            } else {
-                ("in history", "Variations go in this card's history. Click to put the extra ones on new cards beside it instead.")
-            };
-            let r = ui.add(egui::Button::new(egui::RichText::new(text).color(t.text_muted)).small()).on_hover_text(hint);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Variations as cards"));
-            if r.clicked() {
-                intents.push(Intent::VariationCards(!shown.cards));
+            let mut cards = self.variations.cards;
+            if controls::setting_row(ui, t, "Variations as cards", Setting::Switch(&mut cards), None).changed() {
+                intents.push(Intent::VariationCards(cards));
             }
+            let about = if cards { "Extra variations go on new cards beside this one" } else { "Variations go in this card's history" };
+            hint(ui, about);
         }
-        if shown.alike {
-            ui.label(egui::RichText::new("same seed").color(t.stale)).on_hover_text(
-                "This card's seed is fixed, so a model that follows its seed returns the same result for each variation, and each is charged. Set the seed to random for different results.",
-            );
+        // Whether the card reuses an identical earlier result (#1059): a run whose inputs and settings
+        // match a result already made, on this card or another, takes that result for free instead of
+        // paying again. Off by default for model cards, since a model asked again may answer differently.
+        let mut reuse = self.variations.cache;
+        if controls::setting_row(ui, t, "Reuse identical results", Setting::Switch(&mut reuse), None).changed() {
+            intents.push(Intent::Cache(reuse));
         }
-    });
-}
-
-/// Whether the card reuses an identical earlier result (#1059): a run whose inputs and settings
-/// match a result already made, on this card or another, takes that result for free instead of
-/// paying again. Off by default for model cards, since a model asked again may answer differently.
-fn reuse(ui: &mut egui::Ui, on: bool, intents: &mut Vec<Intent>, t: &Tokens) {
-    let (text, hint) = if on {
-        (
-            "reuses results",
-            "A run with the same inputs and settings as a result already made reuses it, free, instead of asking the model again. Click to ask the model every time.",
-        )
-    } else {
-        (
-            "runs fresh",
-            "Every run asks the model again, and a paid model charges for it. Click to reuse a result already made with the same inputs and settings, free.",
-        )
-    };
-    let color = if on { t.text } else { t.text_muted };
-    let r = ui.add(egui::Button::new(egui::RichText::new(text).color(color)).small().selected(on)).on_hover_text(hint);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, "Reuse identical results"));
-    if r.clicked() {
-        intents.push(Intent::Cache(!on));
+        let about = if reuse {
+            "A run with the same inputs and settings as a result already made reuses it, free, instead of asking the model again"
+        } else {
+            "Every run asks the model again, and a paid model charges for it"
+        };
+        hint(ui, about);
     }
 }
 
-/// The round submit button with a painted up arrow; no font glyph or icon asset.
-fn submit(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
-    let size = Vec2::splat(t.submit_size);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Generate"));
-    // Test-only: expose the actual egui hit/click response, not the un-clipped AccessKit bounds.
-    #[cfg(test)]
-    {
-        let clicked = response.clicked();
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::new("nodecraft-test-generate-response"), response.clone());
-            if clicked {
-                data.insert_temp(egui::Id::new("nodecraft-test-generate-clicked"), true);
-            }
-        });
-    }
-    let painter = ui.painter();
-    // Rest, hover and press each look different (#1112).
-    let fill = match crate::theme::State::of(&response) {
-        crate::theme::State::Rest => t.accent,
-        crate::theme::State::Hovered => t.accent_hover,
-        crate::theme::State::Pressed => t.accent_pressed,
+/// Asks for one variation more or fewer, within what a run may make.
+fn step_variations(current: usize, step: i32, intents: &mut Vec<Intent>) {
+    let next = match step {
+        -1 => current.checked_sub(1).filter(|n| *n >= 1),
+        1 => current.checked_add(1).filter(|n| *n <= MAX_VARIATIONS),
+        _ => None,
     };
-    painter.circle_filled(rect.center(), rect.width() / 2.0, fill);
-    let c = rect.center();
-    let arm = rect.width() * 0.22;
-    let stroke = Stroke::new(t.handle_stroke * 1.5, t.accent_ink);
-    painter.line_segment([c + Vec2::new(0.0, arm), c - Vec2::new(0.0, arm)], stroke);
-    painter.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(-arm * 0.8, -arm * 0.2)], stroke);
-    painter.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(arm * 0.8, -arm * 0.2)], stroke);
-    if response.has_focus() {
-        let radius = rect.width() / 2.0 + t.focus_ring_gap + t.focus_ring_width / 2.0;
-        painter.circle_stroke(rect.center(), radius, Stroke::new(t.focus_ring_width, t.accent));
+    if let Some(next) = next {
+        intents.push(Intent::Variations(u64::try_from(next).unwrap_or(1)));
     }
-    response
 }

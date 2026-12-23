@@ -1,5 +1,10 @@
 //! Where a card shows what it made or holds: pictures, clips, sounds, 3D models and text.
+use super::rows::ground;
 use super::*;
+use crate::controls;
+use crate::icons::Icon;
+use crate::type_roles::Role;
+use nodecraft_types::ParamSpec;
 
 /// What there is to show, as [`CardView`] has it.
 pub(super) struct Slot<'a> {
@@ -13,93 +18,176 @@ pub(super) struct Slot<'a> {
     pub video: Option<&'a crate::video::VideoView>,
     pub audio: Option<&'a crate::audio::AudioView>,
     pub mesh: Option<crate::mesh_view::CardMesh<'a>>,
+    /// The file a source holds none of yet.
+    pub missing: Option<&'a ParamSpec>,
 }
 
-/// Draws it at the top of `inner` and returns the space left under it. What takes the pointer itself
-/// joins `context`, so that its secondary click opens the card's menu too.
+/// How tall a sound is where the card has something else to show too.
+const SOUND: f32 = 56.0;
+/// Shown where a picture of what the card holds will be.
+const NO_PREVIEW: &str = "No preview yet";
+
+/// How much room the card should give it.
+pub(super) fn want(node: &Node, descriptor: Option<&NodeDescriptor>, metrics: &layout::Metrics, composer: bool, missing: bool) -> layout::Want {
+    use layout::Want;
+    if metrics.answer > 0.0 {
+        Want::Shown
+    } else if metrics.preview > 0.0 {
+        let sounds = node.kind == nodecraft_nodes::generation::AUDIO_KIND || crate::audio::audio_of(node).is_some();
+        if sounds { Want::Row(SOUND) } else { Want::Shown }
+    } else if missing || node.kind == nodecraft_nodes::folder::ID {
+        Want::Shown
+    } else if composer || super::states::state(node, descriptor).is_some() {
+        Want::Spare
+    } else {
+        Want::Nothing
+    }
+}
+
+/// Draws it in `area`, which is `spare` where nothing has asked for it yet. What takes the pointer itself joins `context`, so that its secondary click
+/// opens the card's menu too.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
-    mut inner: Rect,
-    metrics: &layout::Metrics,
+    area: Rect,
     slot: Slot<'_>,
+    spare: bool,
     zoom: f32,
     save_pointer: Option<Pos2>,
     save_hit: &mut Option<crate::result_save::Hit>,
     context: &mut egui::Response,
     intents: &mut Vec<Intent>,
     t: &Tokens,
-) -> Rect {
-    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh } = slot;
-    if node.kind == nodecraft_nodes::deck::ID && metrics.preview > 0.0 {
-        // The shell paints cached live slide thumbnails in this reserved preview area.
-        let (_, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-    } else if !images.0.is_empty() && metrics.preview > 0.0 {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-        let area = area.shrink2(Vec2::new(0.0, t.control_gap));
-        if save_pointer.is_some_and(|point| area.contains(point)) {
-            *save_hit = Some(crate::result_save::Hit::Image(0, 0));
-        }
-        match images.0.as_slice() {
-            [row] if row.len() == 1 && images.1 == 1 => {
-                if let Some(image) = row.first() {
-                    show_image(ui, area, image, grid, t);
-                }
-            }
-            // Picking a split shows the image it cuts, with its grid.
-            rows if grid.is_some() => {
-                if let Some(image) = rows.first().and_then(|row| row.first()) {
-                    show_image(ui, area, image, grid, t);
-                }
-            }
-            rows => *save_hit = gallery(ui, area, rows, images.1, save_pointer, t),
-        }
-    } else if let Some(video) = video {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-        show_video(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), video, intents, t);
-        if save_pointer.is_some_and(|point| area.contains(point)) {
-            *save_hit = Some(crate::result_save::Hit::Video);
-        }
-    } else if let Some(audio) = audio {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-        *context = context.union(show_audio(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), audio, intents, t));
-        if save_pointer.is_some_and(|point| area.contains(point)) {
-            *save_hit = Some(crate::result_save::Hit::Audio);
-        }
-    } else if let Some(mesh) = mesh {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-        *context = context.union(crate::mesh_view::show(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), zoom, mesh, t));
-        if save_pointer.is_some_and(|point| area.contains(point)) {
-            *save_hit = Some(crate::result_save::Hit::Mesh);
-        }
-    } else if node.kind == nodecraft_nodes::generation::AUDIO_KIND {
-        // The room `world_size` keeps for the sound to come.
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-        show_audio(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &crate::audio::AudioView::Unavailable(NO_SOUND), intents, t);
-    } else if metrics.preview > 0.0 {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-        inner = rest;
-        show_image(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &crate::preview::Preview::Unavailable("No preview yet"), None, t);
-    }
+) {
+    use crate::result_save::Hit;
+    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing } = slot;
+    let over = save_pointer.is_some_and(|point| area.contains(point));
     if crate::text_preview::eligible(descriptor) {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.answer);
-        inner = rest;
-        if let Some(row) = crate::text_preview::show(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), local_text, t) {
+        ground(ui.painter(), area, t);
+        if let Some(row) = crate::text_preview::show(ui, area, local_text, t) {
             intents.push(Intent::InspectLocalText(row));
         }
     } else if node.kind == nodecraft_nodes::generation::TEXT_KIND {
-        let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.answer);
-        inner = rest;
-        let area = connected::show(ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &connected_media.0, connected_media.1, zoom, t);
-        answer(ui, area, generate::answer_of(node), partial, intents, t);
+        ground(ui.painter(), area, t);
+        let rest = connected::show(ui, area.shrink(t.space_s), &connected_media.0, connected_media.1, zoom, t);
+        answer(ui, rest, generate::answer_of(node), partial, intents, t);
+    } else if node.kind == nodecraft_nodes::deck::ID {
+        // The shell paints cached live slide thumbnails here.
+        ground(ui.painter(), area, t);
+    } else if let Some(first) = images.0.first().and_then(|row| row.first()) {
+        if over {
+            *save_hit = Some(Hit::Image(0, 0));
+        }
+        let several = images.1 != 1 || images.0.len() != 1 || images.0.first().is_some_and(|row| row.len() != 1);
+        // Picking a split shows the image it cuts, with its grid.
+        if several && grid.is_none() {
+            *save_hit = gallery(ui, area, &images.0, images.1, save_pointer, t);
+        } else {
+            picture(ui, area, first, grid, (0, 0), t);
+        }
+    } else if let Some(video) = video {
+        show_video(ui, area, video, intents, t);
+        if over {
+            *save_hit = Some(Hit::Video);
+        }
+    } else if let Some(audio) = audio {
+        *context = context.union(show_audio(ui, area, audio, intents, t));
+        if over {
+            *save_hit = Some(Hit::Audio);
+        }
+    } else if let Some(mesh) = mesh {
+        // The view paints a ground of its own.
+        let own = Tokens { card_radius: t.control_radius, canvas_bg: t.prompt_fill, ..*t };
+        *context = context.union(crate::mesh_view::show(ui, area, zoom, mesh, &own));
+        if over {
+            *save_hit = Some(Hit::Mesh);
+        }
+    } else if node.kind == nodecraft_nodes::generation::AUDIO_KIND {
+        show_audio(ui, area, &crate::audio::AudioView::Unavailable(NO_SOUND), intents, t);
+    } else if let Some(ParamSpec { control: ParamControl::Asset { modality }, .. }) = missing {
+        let words = super::rows::held(*modality, None);
+        empty(ui, area, Icon::of(*modality), &words, t);
+        ui.interact(area, ui.id().with("missing"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.as_str()));
+    } else if node.kind == nodecraft_nodes::folder::ID {
+        let words = super::folder_summary(node);
+        empty(ui, area, Icon::Open, &words, t);
+        ui.interact(area, ui.id().with("folder"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.as_str()));
+    } else if let Some(state) = super::states::state(node, descriptor).filter(|_| spare) {
+        // The poster and the title row say it for a screen reader.
+        empty(ui, area, icon(descriptor), state, t);
+    } else {
+        picture(ui, area, &crate::preview::Preview::Unavailable(NO_PREVIEW), None, (0, 0), t);
     }
-    inner
+}
+
+/// The sign of what `descriptor`'s card makes.
+fn icon(descriptor: Option<&NodeDescriptor>) -> Icon {
+    descriptor.and_then(|d| d.outputs.first()).map_or(Icon::Image, |port| Icon::of(port.port_type.modality))
+}
+
+/// A place with nothing in it: `sign`, where there is room for it, over what is said about it.
+fn empty(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, t: &Tokens) {
+    ground(ui.painter(), area, t);
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let mut job = egui::text::LayoutJob::single_section(words.to_owned(), Role::Hint.format(t.text_muted));
+    job.wrap.max_width = (area.width() - t.space_l * 2.0).max(1.0);
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    let side = t.icon_large_size;
+    let tall = side + t.space_s + galley.size().y;
+    let mut top = area.center().y - galley.size().y / 2.0;
+    if tall + t.space_l <= area.height() {
+        top = area.center().y - tall / 2.0;
+        let place = Rect::from_center_size(Pos2::new(area.center().x, top + side / 2.0), Vec2::splat(side));
+        sign.paint(ui.ctx(), &painter, place, t.text_muted, t);
+        top += side + t.space_s;
+    }
+    // A centred galley's origin is its middle.
+    painter.galley(Pos2::new(area.center().x, top), galley, t.text_muted);
+}
+
+/// A picture in a slot: whole, with the slot's corners, on its ground where it leaves some free.
+fn picture(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, tile: (usize, usize), t: &Tokens) {
+    use crate::preview::Preview;
+    let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
+    let said = match image {
+        Preview::Ready { texture, size, source_size } => {
+            let fitted = whole(area, *size);
+            if fitted.width() + 1.0 < area.width() || fitted.height() + 1.0 < area.height() {
+                ground(ui.painter(), area, t);
+            }
+            let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+            rounded(&painter, fitted, t.control_radius.into(), *texture);
+            let [w, h] = *source_size;
+            if let Some((rows, columns, full)) = grid {
+                draw_grid(&painter, fitted, rows, columns, full.unwrap_or(*source_size), t);
+                format!("Image {w}×{h}, split preview {rows} rows by {columns} columns")
+            } else {
+                format!("Image {w}×{h}")
+            }
+        }
+        Preview::Pending | Preview::Unavailable(_) => {
+            let words = match image {
+                Preview::Unavailable(why) => *why,
+                _ => "Loading preview…",
+            };
+            empty(ui, area, Icon::Image, words, t);
+            words.to_owned()
+        }
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, said.clone()));
+}
+
+/// `size` as large as fits in `area`, in its middle.
+fn whole(area: Rect, size: [u32; 2]) -> Rect {
+    let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
+    let scale = (area.width() / w).min(area.height() / h);
+    Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale))
+}
+
+fn rounded(painter: &egui::Painter, rect: Rect, corners: egui::CornerRadius, texture: egui::TextureId) {
+    let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    painter.add(egui::epaint::RectShape::filled(rect, corners, egui::Color32::WHITE).with_texture(texture, all));
 }
 
 /// Several images in `area`, a row each (one per batch item, #519), every tile the same size;
@@ -125,7 +213,7 @@ fn gallery(
         for (c, image) in row.iter().enumerate() {
             let min = area.min + Vec2::new(c as f32 * (tile.x + gap), r as f32 * (tile.y + gap));
             let rect = Rect::from_min_size(min, tile);
-            show_image_with(ui, rect, image, None, (r, c), t);
+            picture(ui, rect, image, None, (r, c), t);
             if pointer.is_some_and(|point| rect.contains(point)) {
                 hit = Some(crate::result_save::Hit::Image(r, c));
             }
@@ -137,7 +225,7 @@ fn gallery(
         let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         let text = painter.layout_no_wrap(more.clone(), FontId::proportional(t.caps_size), t.text);
         let backdrop = egui::Align2::RIGHT_BOTTOM.anchor_size(at, text.size()).expand(gap / 2.0);
-        painter.rect_filled(backdrop, t.card_radius, t.card_fill);
+        painter.rect_filled(backdrop, t.tile_radius, t.card_fill);
         painter.galley(backdrop.min + Vec2::splat(gap / 2.0), text, t.text);
         let response = ui.interact(backdrop, ui.id().with("gallery_more"), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} more images", count - shown)));
@@ -145,22 +233,11 @@ fn gallery(
     hit
 }
 
-/// An image preview fitted in `area`, keeping its aspect; or a placeholder saying why not.
+/// An image preview fitted in `area`, keeping its aspect; or a placeholder saying why not. For the
+/// places outside a card, which have a ground of their own.
 pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, t: &Tokens) {
-    show_image_with(ui, area, image, grid, (0, 0), t);
-}
-
-/// [`show_image`] for one of several images on a card, told apart by `tile` (row, column).
-fn show_image_with(
-    ui: &mut egui::Ui,
-    area: Rect,
-    image: &crate::preview::Preview,
-    grid: Option<(u32, u32, Option<[u32; 2]>)>,
-    tile: (usize, usize),
-    t: &Tokens,
-) {
     use crate::preview::Preview;
-    let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
+    let response = ui.interact(area, ui.id().with("image").with((0, 0)), Sense::hover());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     match image {
         Preview::Ready { texture, size, source_size } => {
@@ -192,34 +269,33 @@ fn show_image_with(
 /// the time. Without a frame, why not.
 fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
     use crate::video::{VideoIntent, VideoView, clock};
-    let button = ui.spacing().interact_size.y;
-    let (picture, controls) = area.split_top_bottom_at_y(area.bottom() - button - t.control_gap);
-    let response = ui.interact(picture, ui.id().with("video"), Sense::hover());
-    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    painter.rect_filled(picture, t.card_radius, t.canvas_bg);
+    let (above, controls) = area.split_top_bottom_at_y(area.bottom() - t.control_height - t.space_xs);
     let VideoView::Frame { texture, size, position_us, duration_us, playing } = video else {
+        let response = ui.interact(area, ui.id().with("video"), Sense::hover());
         let text = match video {
             VideoView::Unavailable(why) => *why,
             _ => "Loading video…",
         };
-        let galley = painter.layout(text.to_owned(), FontId::proportional(t.body_size), t.text_muted, picture.width() - 2.0 * t.card_padding);
-        painter.galley(picture.center() - galley.size() / 2.0, galley, t.text_muted);
+        empty(ui, area, Icon::Video, text, t);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, text));
         return;
     };
-    let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
-    let scale = (picture.width() / w).min(picture.height() / h);
-    let fitted = Rect::from_center_size(picture.center(), Vec2::new(w * scale, h * scale));
-    painter.image(*texture, fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+    let response = ui.interact(above, ui.id().with("video"), Sense::hover());
+    ground(ui.painter(), area, t);
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let fitted = whole(above, *size);
+    let corner = if fitted.width() + 1.0 < above.width() { 0 } else { t.control_radius };
+    rounded(&painter, fitted, egui::CornerRadius { nw: corner, ne: corner, sw: 0, se: 0 }, *texture);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Video, {}", clock(*duration_us))));
+    let controls = controls.shrink2(Vec2::new(t.space_xs, 0.0));
     let mut row = ui.new_child(egui::UiBuilder::new().id_salt("video_controls").max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));
     row.set_clip_rect(controls.intersect(ui.clip_rect()));
-    let name = if *playing { "Pause video" } else { "Play video" };
-    if play_button(&mut row, *playing, name, button).clicked() {
+    let (icon, name) = if *playing { (Icon::Pause, "Pause video") } else { (Icon::Play, "Play video") };
+    if controls::icon_button(&mut row, t, icon, name, None, controls::Size::Card, false).clicked() {
         intents.push(Intent::Video(VideoIntent::Toggle));
     }
     let time = format!("{} / {}", clock(*position_us), clock(*duration_us));
-    let time_width = row.fonts_mut(|f| f.layout_no_wrap(time.clone(), FontId::proportional(t.body_size), t.text_muted).size().x);
+    let time_width = controls::width_of(&row, &time, Role::Hint.weight(400.0)) + t.space_xs;
     row.spacing_mut().slider_width = (row.available_width() - time_width - 2.0 * row.spacing().item_spacing.x).max(t.control_row_height);
     let mut seconds = *position_us as f64 / 1_000_000.0;
     let end = *duration_us as f64 / 1_000_000.0;
@@ -228,51 +304,62 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     if slider.changed() && seconds.is_finite() {
         intents.push(Intent::Video(VideoIntent::Seek((seconds.max(0.0) * 1_000_000.0).min(u64::MAX as f64) as u64)));
     }
-    row.label(egui::RichText::new(time).color(t.text_muted));
+    row.label(Role::Hint.text(time, t.text_muted));
 }
 
-/// A square play or pause button `size` across, named `name`.
-fn play_button(row: &mut egui::Ui, playing: bool, name: &str, size: f32) -> egui::Response {
-    let (square, toggle) = row.allocate_exact_size(Vec2::splat(size), Sense::click());
-    toggle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-    // Drawn, not a glyph: the default fonts have no pause sign.
-    let style = row.style().interact(&toggle);
-    row.painter().rect(square, style.corner_radius, style.weak_bg_fill, style.bg_stroke, StrokeKind::Inside);
-    let icon = Rect::from_center_size(square.center(), Vec2::splat(size * 0.4));
-    if playing {
-        let bar = Vec2::new(icon.width() / 3.0, icon.height());
-        row.painter().rect_filled(Rect::from_min_size(icon.left_top(), bar), 0.0, style.fg_stroke.color);
-        row.painter().rect_filled(Rect::from_min_size(icon.right_top() - Vec2::new(bar.x, 0.0), bar), 0.0, style.fg_stroke.color);
-    } else {
-        let points = vec![icon.left_top(), Pos2::new(icon.right(), icon.center().y), icon.left_bottom()];
-        row.painter().add(egui::Shape::convex_polygon(points, style.fg_stroke.color, Stroke::NONE));
-    }
-    toggle.on_hover_text(name.to_owned())
+/// A round play or pause button in `place`, named `name`.
+fn play_button(ui: &egui::Ui, place: Rect, playing: bool, name: &str, t: &Tokens) -> egui::Response {
+    let response = ui.interact(place, ui.id().with("play"), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
+    let fill = match crate::theme::State::of(&response) {
+        crate::theme::State::Rest => t.control_fill,
+        crate::theme::State::Hovered => t.control_fill_hover,
+        crate::theme::State::Pressed => t.control_fill_pressed,
+    };
+    let radius = place.width() / 2.0;
+    ui.painter().circle(place.center(), radius, fill, Stroke::new(t.stroke_hairline, t.button_stroke));
+    let icon = if playing { Icon::Pause } else { Icon::Play };
+    icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(place.center(), Vec2::splat(t.icon_small_size)), t.text, t);
+    crate::focus::ring_if_focused(ui, ui.painter(), &response, place, radius, 1.0, t);
+    response.on_hover_text(name.to_owned())
 }
 
-/// A card's sound (#106): its waveform over `area`, which a click or a drag seeks, above a row
-/// with play/pause and the time. Without the sound, why not.
+/// A card's sound (#106): play/pause, its waveform, which a click or a drag seeks, and the time.
+/// Without the sound, why not.
 pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::AudioView, intents: &mut Vec<Intent>, t: &Tokens) -> egui::Response {
     use crate::audio::{AudioIntent, AudioView, time_at};
     use crate::video::clock;
-    let button = ui.spacing().interact_size.y;
-    let (wave, controls) = area.split_top_bottom_at_y(area.bottom() - button - t.control_gap);
-    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    painter.rect_filled(wave, t.card_radius, t.canvas_bg);
     let AudioView::Sound { peaks, position_us, duration_us, playing, notice } = audio else {
         let text = match audio {
             AudioView::Unavailable(why) => *why,
             _ => "Loading sound…",
         };
-        let response = ui.interact(wave, ui.id().with("audio"), Sense::hover());
-        let galley = painter.layout(text.to_owned(), FontId::proportional(t.body_size), t.text_muted, wave.width() - 2.0 * t.card_padding);
-        painter.galley(wave.center() - galley.size() / 2.0, galley, t.text_muted);
+        let response = ui.interact(area, ui.id().with("audio"), Sense::hover());
+        empty(ui, area, Icon::Audio, text, t);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
         return response;
     };
+    ground(ui.painter(), area, t);
     let (position, duration) = (*position_us, *duration_us);
-    let bars = wave.shrink2(Vec2::new(t.card_padding, t.control_gap));
-    let response = ui.interact(wave, ui.id().with("audio"), Sense::click_and_drag());
+    let inner = area.shrink2(Vec2::new(t.space_m, t.space_s));
+    let button = Rect::from_min_size(Pos2::new(inner.left(), inner.center().y - t.submit_size / 2.0), Vec2::splat(t.submit_size));
+    // The time as it plays, always as wide as the whole of it.
+    let (words, ink) = notice.map_or_else(|| (clock(position), t.text_muted), |why| (why.to_owned(), t.danger));
+    let mut job = egui::text::LayoutJob::single_section(words, Role::Hint.format(ink));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width() / 3.0);
+    let time = ui.painter().layout_job(job);
+    let time_width = time.size().x.max(controls::width_of(ui, &clock(duration), Role::Hint.weight(400.0)));
+    let time_rect = Rect::from_min_max(
+        Pos2::new(inner.right() - time_width, inner.center().y - time.size().y / 2.0),
+        Pos2::new(inner.right(), inner.center().y + time.size().y / 2.0),
+    );
+    let tall = inner.height().min(t.composer_body_height / 2.0);
+    let bars = Rect::from_min_max(
+        Pos2::new(button.right() + t.space_m, inner.center().y - tall / 2.0),
+        Pos2::new((time_rect.left() - t.space_m).max(button.right() + t.space_m + 1.0), inner.center().y + tall / 2.0),
+    );
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let response = ui.interact(bars, ui.id().with("audio"), Sense::click_and_drag());
     let seconds = position as f64 / 1_000_000.0;
     response.widget_info(|| egui::WidgetInfo::slider(true, seconds, format!("Sound, {}", clock(duration))));
     let moved = response.clicked() || response.drag_started() || (response.dragged() && response.drag_delta().x != 0.0);
@@ -288,39 +375,34 @@ pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::Au
     let playhead = bars.left() + bars.width() * along;
     match peaks {
         Some(peaks) if !peaks.is_empty() => {
-            // A bar and a gap every three points, each the loudest of the slices under it.
-            let count = ((bars.width() / 3.0).floor() as usize).max(1);
+            // A bar and a gap every five points, each the loudest of the slices under it.
+            let count = ((bars.width() / 5.0).floor() as usize).max(1);
             let width = bars.width() / count as f32;
             for i in 0..count {
                 let from = i * peaks.len() / count;
                 let to = ((i + 1) * peaks.len() / count).max(from + 1);
                 let peak = peaks.get(from..to.min(peaks.len())).and_then(|s| s.iter().max()).copied().unwrap_or(0);
-                let height = (f32::from(peak) / 255.0 * bars.height()).max(1.0);
-                let x = bars.left() + width * i as f32;
-                let bar = Rect::from_center_size(Pos2::new(x + width / 2.0, bars.center().y), Vec2::new((width - 1.0).max(1.0), height));
-                painter.rect_filled(bar, 0.0, if bar.center().x <= playhead { t.wire_audio } else { t.waveform });
+                let thick = (width / 2.0).max(1.0);
+                let height = (f32::from(peak) / 255.0 * bars.height()).max(thick);
+                let bar = Rect::from_center_size(Pos2::new(bars.left() + width * (i as f32 + 0.5), bars.center().y), Vec2::new(thick, height));
+                painter.rect_filled(bar, thick / 2.0, if bar.center().x <= playhead { t.wire_audio } else { t.waveform });
             }
         }
         _ => {
             painter.hline(bars.x_range(), bars.center().y, Stroke::new(t.stroke_hairline, t.waveform));
         }
     }
-    painter.vline(playhead, bars.y_range(), Stroke::new(t.stroke_medium, t.text));
-    let mut row = ui.new_child(egui::UiBuilder::new().id_salt("audio_controls").max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    row.set_clip_rect(controls.intersect(ui.clip_rect()));
+    painter.vline(playhead, bars.y_range(), Stroke::new(t.stroke_hairline, t.text));
     let name = if *playing { "Pause sound" } else { "Play sound" };
-    if play_button(&mut row, *playing, name, button).clicked() {
+    if play_button(ui, button, *playing, name, t).clicked() {
         intents.push(Intent::Audio(AudioIntent::Toggle));
     }
-    let time = format!("{} / {}", clock(position), clock(duration));
-    match notice {
-        Some(why) => {
-            row.add(egui::Label::new(egui::RichText::new(*why).color(t.danger)).truncate()).on_hover_text(time);
-        }
-        None => {
-            row.label(egui::RichText::new(time).color(t.text_muted));
-        }
-    }
+    let said = notice.map_or_else(|| format!("{} / {}", clock(position), clock(duration)), str::to_owned);
+    painter.galley(time_rect.min, time, ink);
+    let label = ui.interact(time_rect, ui.id().with("audio_time"), Sense::hover());
+    label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said.as_str()));
+    let hover = if notice.is_some() { format!("{said}\n{} / {}", clock(position), clock(duration)) } else { said.clone() };
+    label.on_hover_text(hover);
     response
 }
 
@@ -353,18 +435,22 @@ fn draw_grid(painter: &egui::Painter, fitted: Rect, rows: u32, columns: u32, ful
 fn answer(ui: &mut egui::Ui, area: Rect, active: Option<&str>, partial: Option<generate::Partial<'_>>, intents: &mut Vec<Intent>, t: &Tokens) {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("answer").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(area.intersect(ui.clip_rect()));
-    egui::Frame::new().fill(t.prompt_fill).corner_radius(t.card_radius / 2).inner_margin(t.control_gap).show(&mut child, |ui| {
+    {
+        let ui = &mut child;
         let width = ui.available_width();
         if let Some(generate::Partial { stopped: Some(why), .. }) = partial {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(why).color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(generate::DISCARD).on_hover_text("Let this partial answer go").clicked() {
+                    let button = |text| controls::button(text).size(controls::Size::Card);
+                    if button(generate::DISCARD).look(controls::Look::Quiet).show(ui, t).on_hover_text("Let this partial answer go").clicked() {
                         intents.push(Intent::DiscardPartial);
                     }
-                    if ui.button(generate::KEEP).on_hover_text("Add this partial answer to the card's results").clicked() {
+                    if button(generate::KEEP).show(ui, t).on_hover_text("Add this partial answer to the card's results").clicked() {
                         intents.push(Intent::KeepPartial);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(Role::Label.text(why, t.text_muted)).truncate()).on_hover_text(why);
+                    });
                 });
             });
         }
@@ -380,10 +466,10 @@ fn answer(ui: &mut egui::Ui, area: Rect, active: Option<&str>, partial: Option<g
             ui,
             |ui| {
                 ui.set_width(width);
-                ui.add(egui::Label::new(egui::RichText::new(text).color(color)).selectable(true).wrap());
+                ui.add(egui::Label::new(Role::Body.text(text, color)).selectable(true).wrap());
             },
         );
         // A long answer scrolls first; the canvas pans by what is left (#413).
         crate::scroll_chain::take(ui, wheel.contains_pointer(), &out, [false, true]);
-    });
+    }
 }

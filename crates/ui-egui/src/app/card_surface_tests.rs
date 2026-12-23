@@ -126,7 +126,7 @@ fn the_title_row_is_a_part_of_its_card() {
 }
 
 /// A landscape of our own, for a card to show.
-fn picture() -> Vec<u8> {
+pub(in crate::app) fn picture() -> Vec<u8> {
     let (width, height) = (480_u32, 270_u32);
     let mut rgba = Vec::new();
     for y in 0..height {
@@ -223,4 +223,38 @@ fn pictures_of_the_cards() {
         h.state_mut().selection.only(ids[1]);
         h.run_steps(20);
     });
+}
+
+/// Every kind of card there is, as it is when it has just been made.
+#[test]
+#[ignore = "pictures for a look by eye: NODECRAFT_SHOTS"]
+fn pictures_of_every_kind_of_card() {
+    let kinds: Vec<String> = NodeCraftApp::headless().unwrap().session.kinds().descriptors().map(|kind| kind.id.clone()).collect();
+    for (page, kinds) in kinds.chunks(12).enumerate() {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let canvas = app.canvas;
+        let old: Vec<_> = app.session.document().canvases()[&canvas].nodes().keys().copied().collect();
+        for id in old {
+            app.session.dispatch("node.remove", &json!({"canvas": canvas, "id": id})).unwrap();
+        }
+        let mut columns = [0.0_f32; 6];
+        for (i, kind) in kinds.iter().enumerate() {
+            let column = i % 6;
+            let id = NodeId::from_bytes([i as u8 + 1; 16]);
+            let pos = json!({"x": 350.0 * column as f32, "y": columns[column]});
+            if app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": pos})).is_err() {
+                // One that can't be made from nothing, such as a workflow's.
+                continue;
+            }
+            let node = &app.session.document().canvases()[&canvas].nodes()[&id];
+            let contract = app.session.kinds().get(kind).unwrap();
+            columns[column] += card::world_size(node, Some(contract.descriptor()), crate::theme::ThemeKind::Dark.tokens()).y + 60.0;
+        }
+        pictured(&format!("kinds-{page}"), Vec2::new(2140.0, 1300.0), app, |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
+            h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(30.0, 120.0) };
+            h.run_steps(20);
+        });
+    }
 }

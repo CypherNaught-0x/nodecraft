@@ -79,6 +79,8 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     export_folder: None,
                     include_recipe: false,
                     links: None,
+                    model: None,
+                    price: crate::controls::Price::Pending,
                 };
                 show(&mut ui, &view, node, card, editor, false, t);
             }

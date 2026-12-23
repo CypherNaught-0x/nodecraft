@@ -131,13 +131,13 @@ fn text() -> Harness<'static, NodeCraftApp> {
     scene(nodecraft_nodes::generation::TEXT_KIND, "mock-writer", "A haiku about rain")
 }
 
-/// The three widgets the prompt overlay is made of, in reading order: the prompt, its variation
-/// counter and its submit arrow (#83). They are real widgets on the card, so this says what the
+/// Three of the widgets the prompt overlay is made of, in reading order: the prompt, how many images
+/// it asks for and its run button (#83). They are real widgets on the card, so this says what the
 /// card actually drew rather than what the shell's flag holds.
 fn overlay(h: &Harness<'static, NodeCraftApp>) -> [bool; 3] {
     [
         h.query_by_role_and_label(Role::TextInput, "Prompt").is_some(),
-        h.query_by_role_and_label(Role::Button, "Fewer images").is_some(),
+        h.query_by_label_contains("images a run").is_some(),
         h.query_by_role_and_label(Role::Button, "Generate").is_some(),
     ]
 }

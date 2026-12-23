@@ -19,7 +19,7 @@ mod bypass;
 #[cfg(test)]
 mod bypass_tests;
 mod chips;
-mod composer;
+pub(crate) mod composer;
 pub(crate) mod connected;
 mod frame;
 pub(crate) mod generate;
@@ -29,6 +29,7 @@ mod layout_tests;
 pub(crate) mod listed;
 pub(crate) mod mention;
 pub(crate) mod poster;
+mod rows;
 mod settings;
 mod slot;
 pub(crate) mod states;
@@ -136,6 +137,8 @@ pub struct CardResponse {
     pub(crate) context: egui::Response,
     pub(crate) save_hit: Option<crate::result_save::Hit>,
     pub intents: Vec<Intent>,
+    /// Where the card shows what it made or holds, in its own coordinates.
+    pub(crate) slot: Option<Rect>,
     /// Port handles by side and port name, for starting and rerouting noodles.
     pub ports: Vec<(Side, String, egui::Response)>,
 }
@@ -234,6 +237,10 @@ pub struct CardView<'a> {
     /// The canvas and node kinds, so each port can name what it is connected to for screen
     /// readers (#1109). Without them a port names only itself and its card.
     pub links: Option<PortLinks<'a>>,
+    /// The name of the card's model, where the catalogue knows it.
+    pub model: Option<&'a str>,
+    /// What a run of the card costs, as far as it is known (`app/price_cache.rs`).
+    pub price: crate::controls::Price<'a>,
 }
 
 /// The layer a card is drawn on, above `canvas`. It doesn't depend on which `Ui` draws the card, so a
@@ -279,6 +286,8 @@ pub fn show(
         export_folder,
         include_recipe,
         links,
+        model,
+        price,
     } = card;
     let solid = t;
     let ghost = bypassed.then(|| bypass::tokens(t));
@@ -352,6 +361,7 @@ pub fn show(
     let mut intents = Vec::new();
     let mut context = response.clone();
     let mut save_hit = None;
+    let mut slot_area = None;
     // This is geometry for an already-owned context click, not a hover affordance. A popup's
     // sizing pass can already cover the card, making rect_contains_pointer return false.
     let save_pointer = ui.ctx().pointer_interact_pos().map(|point| transform.inverse() * point);
@@ -392,65 +402,8 @@ pub fn show(
         if view.zoom < edit_min_zoom(t) && !other_drag {
             crate::stock::inert(&mut ui);
         }
-        let mut inner = rect.shrink(t.card_padding);
         let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);
-        let strip = metrics.history;
-        if strip > 0.0 {
-            // The card reserves `strip`; the strip itself sits on the card's bottom edge.
-            let (params, reserved) = inner.split_top_bottom_at_y(inner.bottom() - strip);
-            inner = params;
-            let height = history::height(t).min(reserved.height());
-            let results = Rect::from_min_max(Pos2::new(reserved.left(), reserved.bottom() - height), reserved.max);
-            let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt("history").max_rect(results));
-            strip_ui.set_clip_rect(results.intersect(ui.clip_rect()));
-            if let Some(intent) = history::strip(&mut strip_ui, node, response.has_focus(), t) {
-                intents.push(Intent::History(intent));
-            }
-        }
-        let slot = slot::Slot {
-            node,
-            descriptor,
-            images: &images,
-            grid,
-            partial,
-            connected: &connected_media,
-            local_text,
-            video: video.as_ref(),
-            audio: audio.as_ref(),
-            mesh,
-        };
-        // A bypassed card keeps its picture, faintly; words stay as readable as any.
-        let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
-        let opacity = ui.opacity();
-        if faint {
-            ui.multiply_opacity(t.bypass_picture);
-        }
-        inner = slot::show(&mut ui, inner, &metrics, slot, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
-        ui.set_opacity(opacity);
-        // The controls, below any preview: where hovering at overview zoom gives the hint.
-        let controls = inner;
-        if let Some(d) = draw_composer {
-            inner = composer::show(
-                &mut ui,
-                inner,
-                composer::Composer {
-                    node,
-                    wired: prompt_wired,
-                    descriptor: d,
-                    roles,
-                    visible,
-                    enabled,
-                    elements,
-                    mentions,
-                    blocked: mention_blocked,
-                    variations,
-                },
-                editor,
-                &mut intents,
-                t,
-            );
-        }
-        let settings = settings::Settings {
+        let mut settings = settings::Settings {
             node,
             descriptor,
             roles,
@@ -458,13 +411,78 @@ pub fn show(
             enabled,
             listed: listed_params,
             lists,
+            model,
             composer: composer.is_some(),
+            in_footer: None,
+            missing: None,
             outdated,
             export_folder: export_folder.as_deref(),
             include_recipe,
         };
-        settings::show(&mut ui, inner, metrics.parameters, settings, editor, &mut intents, t);
-        let over_controls = save_pointer.is_some_and(|point| controls.contains(point));
+        let in_footer = draw_composer.and_then(|d| composer::aspect(&ui, node, d, roles, visible, t));
+        settings.in_footer = in_footer.map(|spec| spec.name.as_str());
+        if metrics.preview <= 0.0 {
+            settings.missing = settings.missing_file();
+        }
+        let wanted = settings.height(rect.width() - layout::MARGIN * 2.0, editor.error(), &ui, t);
+        let want = slot::want(node, descriptor, &metrics, composer.is_some(), settings.missing.is_some());
+        let parts = layout::share(rect, metrics.history, want, wanted, draw_composer.is_some(), t);
+        if let Some(results) = parts.history {
+            let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt("history").max_rect(results));
+            strip_ui.set_clip_rect(results.intersect(ui.clip_rect()));
+            if let Some(intent) = history::strip(&mut strip_ui, node, response.has_focus(), t) {
+                intents.push(Intent::History(intent));
+            }
+        }
+        // The rows of what opens from here on are menu rows, not lines of text.
+        ui.spacing_mut().interact_size.y = t.icon_button_height;
+        if let Some(area) = parts.slot {
+            let slot = slot::Slot {
+                node,
+                descriptor,
+                images: &images,
+                grid,
+                partial,
+                connected: &connected_media,
+                local_text,
+                video: video.as_ref(),
+                audio: audio.as_ref(),
+                mesh,
+                missing: settings.missing,
+            };
+            // A bypassed card keeps its picture, faintly; words stay as readable as any.
+            let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
+            let opacity = ui.opacity();
+            if faint {
+                ui.multiply_opacity(t.bypass_picture);
+            }
+            slot::show(&mut ui, area, slot, want == layout::Want::Spare, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
+            ui.set_opacity(opacity);
+            slot_area = Some(area);
+        }
+        if let Some(area) = parts.settings {
+            settings::show(&mut ui, area, &settings, editor, &mut intents, t);
+        }
+        if let Some((d, area)) = draw_composer.zip(parts.prompt) {
+            let composer = composer::Composer {
+                node,
+                wired: prompt_wired,
+                descriptor: d,
+                roles,
+                visible,
+                enabled,
+                elements,
+                mentions,
+                blocked: mention_blocked,
+                variations,
+                price,
+                selected,
+            };
+            composer::show(&mut ui, area, composer, editor, &mut intents, t);
+        }
+        // Where hovering at overview zoom gives the hint.
+        let controls = [parts.settings, parts.prompt];
+        let over_controls = save_pointer.is_some_and(|point| controls.iter().flatten().any(|part| part.contains(point)));
         if !ui.is_enabled() && view.zoom < edit_min_zoom(t) && response.hovered() && over_controls {
             // The disabled controls pass the pointer to the card, so the hint is the card's.
             response.clone().on_hover_text(ZOOM_TO_EDIT);
@@ -480,7 +498,7 @@ pub fn show(
         editor.mark_hidden();
     }
     let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, solid);
-    Some(CardResponse { response, context, save_hit, intents, ports })
+    Some(CardResponse { response, context, save_hit, intents, slot: slot_area, ports })
 }
 
 impl EditorState {

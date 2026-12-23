@@ -2,6 +2,7 @@
 //! arrows choose, Enter or Tab (or a click) puts the card's token (`@[Title](id)`,
 //! `nodecraft_nodes::mention`) where `@` was typed, Escape closes the list. The preview shows a
 //! token as `@Title`, and the hint under the prompt names what each mention reads or why it can't.
+use super::composer::{Note, Tone};
 use super::*;
 use nodecraft_nodes::mention;
 use nodecraft_types::NodeId;
@@ -188,21 +189,20 @@ pub(super) fn list(
     false
 }
 
-/// What the prompt's mentions read, under it: plain for text cards, in the danger colour for a
-/// mention that blocks the run. `blocked` is the planner's reason, when the canvas's wiring
-/// blocks the mentions (a loop, too many mentions); it stands for the per-mention problems.
-pub(super) fn hint(ui: &mut egui::Ui, prompt: &str, candidates: &[Candidate], own: NodeId, blocked: Option<&str>, t: &Tokens) {
+/// What the prompt's mentions read: plain for text cards, a problem for a mention that blocks the run.
+/// `blocked` is the planner's reason, when the canvas's wiring blocks the mentions (a loop, too many
+/// mentions); it stands for the per-mention problems.
+pub(super) fn notes(prompt: &str, candidates: &[Candidate], own: NodeId, blocked: Option<&str>, notes: &mut Vec<Note>) {
     if !prompt.contains("@[") {
         return;
     }
     if let Some(reason) = blocked {
-        ui.label(egui::RichText::new(format!("Can't run: {reason}")).small().color(t.danger));
+        notes.push(Note::new(Tone::Problem, format!("Can't run: {reason}"), None));
     }
     let broken = mention::broken(prompt);
     if broken > 0 {
         let what = if broken == 1 { "An edited mention is" } else { "Edited mentions are" };
-        ui.label(egui::RichText::new(format!("{what} read as typed text")).small().color(t.text_muted))
-            .on_hover_text("Type @ and pick the card again to mention it");
+        notes.push(Note::new(Tone::Plain, format!("{what} read as typed text"), Some("Type @ and pick the card again to mention it")));
     }
     let tokens = mention::tokens(prompt);
     let mut used = Vec::new();
@@ -216,15 +216,13 @@ pub(super) fn hint(ui: &mut egui::Ui, prompt: &str, candidates: &[Candidate], ow
         };
         match problem {
             Some(_) if blocked.is_some() => {}
-            Some(problem) => {
-                ui.label(egui::RichText::new(format!("@{title} {problem}")).small().color(t.danger));
-            }
+            Some(problem) => notes.push(Note::new(Tone::Problem, format!("@{title} {problem}"), None)),
             None => used.push(format!("@{title}")),
         }
     }
     if !used.is_empty() {
-        ui.label(egui::RichText::new(format!("Reads {}", used.join(", "))).small().color(t.text_muted))
-            .on_hover_text("These cards' text goes into the prompt where they are mentioned");
+        let about = "These cards' text goes into the prompt where they are mentioned";
+        notes.push(Note::new(Tone::Plain, format!("Reads {}", used.join(", ")), Some(about)));
     }
 }
 

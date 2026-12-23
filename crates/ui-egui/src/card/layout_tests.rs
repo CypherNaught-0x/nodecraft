@@ -107,7 +107,7 @@ struct State {
     preview_inputs: Option<Vec<nodecraft_graph::Port>>,
 }
 fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness<'static, State> {
-    let mut h = Harness::builder().with_max_steps(120).with_size(Vec2::new(1200.0, 1100.0) * ppp).build_ui_state(
+    let mut h = Harness::builder().with_max_steps(120).with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 1100.0) * ppp).build_ui_state(
         move |ui, state: &mut State| {
             let t = &crate::theme::DARK;
             let view = CanvasView { zoom, pan: Vec2::new(80.0, 80.0) };
@@ -142,6 +142,8 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 export_folder: None,
                 include_recipe: false,
                 links: None,
+                model: None,
+                price: crate::controls::Price::Pending,
             };
             if let Some(r) = show(ui, &view, &state.node, card, &mut state.editor, false, t) {
                 for (side, name, response) in r.ports {
@@ -251,14 +253,11 @@ fn full_width_slider_and_entry_fit_actual_card_and_drag_commits_on_release() {
         for ppp in [1.0, 2.0] {
             let mut h = harness(zoom, ppp, slider(), true);
             let track = h.get_by_role(egui::accesskit::Role::Slider).rect();
-            let entry = h.get_by_role(egui::accesskit::Role::TextInput).rect();
-            let inner = h.state().body.shrink(crate::theme::DARK.card_padding * zoom);
-            for r in [track, entry] {
-                assert!((r.left() - inner.left()).abs() < 2.0, "{zoom}/{ppp}: {r:?} {inner:?}");
-                assert!((r.right() - inner.right()).abs() < 2.0, "{zoom}/{ppp}: {r:?} {inner:?}");
-                assert!(inner.contains_rect(r), "control outside body: {r:?} {inner:?}");
-            }
-            assert!(inner.bottom() - entry.bottom() < crate::theme::DARK.control_row_height * zoom);
+            let inner = h.state().body.shrink(layout::MARGIN * zoom);
+            assert!((track.left() - inner.left()).abs() < 2.0, "{zoom}/{ppp}: {track:?} {inner:?}");
+            assert!((track.right() - inner.right()).abs() < 2.0, "{zoom}/{ppp}: {track:?} {inner:?}");
+            assert!(inner.contains_rect(track), "control outside body: {track:?} {inner:?}");
+            assert!(inner.bottom() - track.bottom() < (crate::theme::DARK.control_row_height + layout::MARGIN) * zoom);
             let start = track.center();
             let end = Pos2::new(track.right() - 4.0 * zoom, track.center().y);
             h.drag_at(start);
@@ -286,9 +285,9 @@ fn compact_history_chips_stay_in_their_reserved_region_at_zoom_and_scale() {
         }
         h.run();
         let chip = h.get_by_label("Result 100 of 100, active").rect();
-        let inner = h.state().body.shrink(crate::theme::DARK.card_padding * zoom);
+        let inner = h.state().body.shrink(layout::MARGIN * zoom);
         assert!(inner.contains_rect(chip), "chip {chip:?} outside {inner:?}");
-        let entry = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+        let entry = h.get_by_role(egui::accesskit::Role::Slider).rect();
         assert!(entry.bottom() < chip.top(), "history overlaps parameter entry");
     }
 }
@@ -305,9 +304,16 @@ fn four_slider_and_empty_image_bodies_end_at_actual_content() {
                 p
             })
             .collect();
+        // A card that makes something, as every kind with a row of sliders does: the place for its
+        // result has the room the sliders leave.
+        h.state_mut().descriptor.category = nodecraft_nodes::Category::Action;
+        h.state_mut().descriptor.outputs = vec![nodecraft_graph::Port {
+            name: "video".into(),
+            port_type: nodecraft_types::PortType { modality: nodecraft_types::Modality::Video, many: false },
+        }];
         h.run();
-        let last = h.get_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect().bottom()).fold(0.0_f32, f32::max);
-        let bottom = h.state().body.bottom() - crate::theme::DARK.card_padding * zoom;
+        let last = h.get_all_by_role(egui::accesskit::Role::Slider).map(|n| n.rect().bottom()).fold(0.0_f32, f32::max);
+        let bottom = h.state().body.bottom() - layout::MARGIN * zoom;
         assert!((bottom - last) / zoom <= 2.0 * crate::theme::DARK.control_gap, "four sliders: blank bottom {} world points", (bottom - last) / zoom);
         assert!(last <= bottom + 1.0, "{zoom}: last slider clipped: last={last}, inner bottom={bottom}, delta={}", (last - bottom) / zoom);
 
@@ -315,7 +321,7 @@ fn four_slider_and_empty_image_bodies_end_at_actual_content() {
         h.state_mut().descriptor.params.params[0].default = None;
         h.run();
         let last = h.get_by_label("No image selected").rect().bottom();
-        let bottom = h.state().body.bottom() - crate::theme::DARK.card_padding * zoom;
+        let bottom = h.state().body.bottom() - layout::MARGIN * zoom;
         assert!((bottom - last) / zoom <= 2.0 * crate::theme::DARK.control_gap, "empty image: blank bottom {} world points", (bottom - last) / zoom);
         assert!(last <= bottom + 1.0, "image content clipped");
     }
@@ -326,22 +332,25 @@ fn exact_slider_entry_defers_typing_and_retains_invalid_drafts() {
     // Interacting, so above the zoom where controls stop taking clicks (#1114).
     for zoom in [0.9, 2.0] {
         let mut h = harness(zoom, 2.0, slider(), true);
-        let at = h.get_by_role(egui::accesskit::Role::TextInput).rect().center();
+        let at = h.get_by_role(egui::accesskit::Role::Slider).rect().center();
+        pointer_click(&mut h, at);
         pointer_click(&mut h, at);
         h.run();
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        assert!(h.state().intents.is_empty(), "a click on the row changes nothing, and two ask for a field");
         h.event(egui::Event::Text("0.75".into()));
         h.run();
         assert!(h.state().intents.is_empty());
         h.key_press(egui::Key::Enter);
         h.run();
-        assert!(matches!(h.state().intents.as_slice(), [Intent::Parameter { value: Some(Value::Number(n)), .. }] if n.get() == 0.75));
+        let set: Vec<_> = h.state().intents.iter().map(|intent| if let Intent::Parameter { value, .. } = intent { value.clone() } else { None }).collect();
+        assert_eq!(set, [Some(Value::Number(Number::new(0.75).unwrap()))], "{:?}", h.state().editor.error());
 
         let mut h = harness(zoom, 2.0, slider(), true);
-        let at = h.get_by_role(egui::accesskit::Role::TextInput).rect().center();
+        let at = h.get_by_role(egui::accesskit::Role::Slider).rect().center();
+        pointer_click(&mut h, at);
         pointer_click(&mut h, at);
         h.run();
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        assert!(h.state().intents.is_empty(), "a click on the row changes nothing, and two ask for a field");
         h.event(egui::Event::Text("not a number".into()));
         h.run();
         h.key_press(egui::Key::Enter);
@@ -370,7 +379,9 @@ fn choices_and_long_text_previews_stay_inside_compact_bodies() {
             h.run();
             let role = if matches!(control, ParamControl::Choice { .. }) { egui::accesskit::Role::ComboBox } else { egui::accesskit::Role::TextInput };
             let r = h.get_by_role(role).rect();
-            let inner = h.state().body.shrink(crate::theme::DARK.card_padding * zoom);
+            // A text's words keep a margin inside the field they are in.
+            let field = if matches!(control, ParamControl::Choice { .. }) { 0.0 } else { crate::theme::DARK.space_s };
+            let inner = h.state().body.shrink((layout::MARGIN + field) * zoom);
             assert!((r.width() - inner.width()).abs() < 2.0);
             assert!(inner.contains_rect(r), "{r:?} outside {inner:?}");
         }
@@ -401,7 +412,7 @@ fn long_generation_prompt_editor_keeps_following_controls_reachable_and_identity
         assert_eq!(h.state().body, before_body, "opening a draft cannot change logical geometry");
         let track = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Strength").rect();
         assert!((track.top() - before_track.top()).abs() < 2.0 * zoom, "long editor displaced the following controls");
-        assert!(h.state().body.shrink(crate::theme::DARK.card_padding * zoom).contains_rect(track));
+        assert!(h.state().body.shrink(layout::MARGIN * zoom).contains_rect(track));
         assert!(h.state().editor.text.contains_key(nodecraft_nodes::generation::PROMPT), "at={at:?}, body={before_body:?}, track={track:?}");
         assert_eq!(h.state().editor.text.get(nodecraft_nodes::generation::PROMPT).unwrap().text, text);
         h.key_press(egui::Key::Escape);

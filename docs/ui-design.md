@@ -162,11 +162,11 @@ read from it: a source's (or an Element's) current value, else the upstream card
 result; a batch's items, which exist only once a run plans them, aren't shown. Only the squares
 drawn ask for a preview. The row takes room from the answer, so wiring media never changes
 the card's size. While a wire feeds a
-card's prompt the prompt is shown disabled, its label says it comes from connected text (on the
-label's own row, so the card keeps its size), and its hover text explains that nonempty connected
+card's prompt the prompt is shown disabled, a line above it says that it comes from connected text
+(the card keeps its size), and its hover text explains that nonempty connected
 text is used instead; the typed prompt is kept and comes back when the wire is removed. A
 generation kind other than images is offered only when the catalog has a model for it. A media
-card's overlay — its prompt, its variation counter and its submit arrow — can be hidden for a
+card's overlay — its prompt with the row under it and the run button — can be hidden for a
 clean board with `H`; that is view state, so the document, the card's size and its other
 parameters are untouched, and a text card's prompt is never hidden because there it is the editor.
 
@@ -184,7 +184,9 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `stepper` | a small count between two buttons | 24 |
 | `key_cap` | keys, in Geist Mono | 18 |
 | `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
-| `setting_row` | a setting on one line: its label left, its value right | 28 |
+| `setting_row` | a setting on one line: its label left, its value right, or, muted, what having none means | 28 |
+| `slider_row` / `count_row` | a slider's row that leaves typing its number to the caller / a setting that is counted | 28 |
+| `small_choice` | one of several where there is no room for a label: the value and an arrow | 24 |
 | `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
 | `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / one of a list of choices, with a tick / something made or found, with a picture | 32 / 44 / 56 |
 | `tile` | the icon square that says what kind of thing a row is | any |
@@ -254,15 +256,15 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Right-click a card → **Field** | move the selected nodes into a field, or take them out (`node.field_set`) |
 | Right-click (or long-press) a card | menu: select the upstream / downstream chain of the selection, or all nodes of the card's kind; an unselected card becomes the selection first |
 | Double-click the title | rename; Enter or blur commits, Escape cancels; empty restores the automatic title |
-| A generation card's **runs fresh** / **reuses results** switch, beside its variations | turns result reuse on or off for that card (`node.cache_set`, one undo step, saved with the project, #1059): on, a run whose inputs and settings match a result already made takes that result free instead of asking the model again; model cards start off |
-| Enter on a focused generation card, ⌘/Ctrl+Enter in its prompt, or its round arrow button | quote a run of that card (`run.quote`) and show its price, anything blocking it and any unknown part (a by-usage step whose provider can quote it is asked first, `run.estimate`, and the price shown again with its answer); **Generate for …** starts priced work (`run.start` with the quote's token and totals). The confirmation counts cached reuse as **N reused, free**; with only cached results, it says results are used where needed, already-active results stay in place, and nothing generates. Its button is **Continue without generating**: `run.start` applies any needed cached results but does nothing when they are already active. Cancel or Escape starts nothing. An edit after the quote makes it stale: nothing starts until it is quoted again. If the start fails, the dialog offers only Close, since the host may have taken the run. F2 or double-click still renames a generation card |
+| **Reuse identical results** in a generation card's **Run settings** (the sliders icon under its prompt) | turns result reuse on or off for that card (`node.cache_set`, one undo step, saved with the project, #1059): on, a run whose inputs and settings match a result already made takes that result free instead of asking the model again; model cards start off. While it is on, the card says **Reuses identical results** above that row |
+| Enter on a focused generation card, ⌘/Ctrl+Enter in its prompt, or its run button with the price | quote a run of that card (`run.quote`) and show its price, anything blocking it and any unknown part (a by-usage step whose provider can quote it is asked first, `run.estimate`, and the price shown again with its answer); **Generate for …** starts priced work (`run.start` with the quote's token and totals). The confirmation counts cached reuse as **N reused, free**; with only cached results, it says results are used where needed, already-active results stay in place, and nothing generates. Its button is **Continue without generating**: `run.start` applies any needed cached results but does nothing when they are already active. Cancel or Escape starts nothing. An edit after the quote makes it stale: nothing starts until it is quoted again. If the start fails, the dialog offers only Close, since the host may have taken the run. F2 or double-click still renames a generation card |
 | ⌘/Ctrl+Enter outside text fields, or **Run changed** in the palette | quote a run of every card that changed or hasn't run (`run.changed`, mode `pending`): each generation, action and technique card whose result is stale, part-made or missing, with the upstream it needs, in dependency order (notes, decks, routers, batches and sources have nothing to run). The confirmation, titled **Run changed**, names the cards that run (**Runs N cards: …**), the total, anything blocking it and any unknown part, as a card's own run does; **Run changed for …** starts exactly the quoted cards (`run.start`, mode `pending`), and Cancel or Escape starts nothing. A card with work between two cards of the run runs too, in order. Cards after a batch the run feeds wait for its results; the dialog says so, and the next ⌘/Ctrl+Enter runs them. A card still running from an earlier run keeps the start button off until it finishes, so nothing is charged twice. When everything is up to date it says **Nothing to run** and opens no dialog. A focused field keeps its own ⌘/Ctrl+Enter (a prompt quotes its card; multiline text commits), and the key yields to drags, open menus, the palette, panels, dialogs and the recovery question. Free actions still recompute on their own when their inputs change, without a quote (#965) |
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
 | Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
-| `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
+| `−` / `+` under a generation card's prompt | one variation fewer or more. How many images one request makes (the parameter tagged `generated_image_count`) and **Variations as cards** are in **Run settings** |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
 | Edit a parameter | schema-typed value through `node.param_set`; Enter or blur commits, ⌘/Ctrl+Enter for multiline text |
 | ⌘/Ctrl+Z / ⌘/Ctrl+Shift+Z outside text fields | undo / redo document edits |
@@ -292,10 +294,11 @@ width stays fixed and long rows truncate. Use default clears the stored override
 same undoable parameter edit, including when the old value is no longer listed. Unknown lists
 keep the editable text control and Refresh guidance. Reset is disabled without a stored override.
 
-A generation card with no model yet says **No model chosen** and offers **Choose model…**; only a
-saved model the catalog no longer has is called unavailable.
+A generation card's first setting is its model. With none yet the row says **No model chosen**; only a
+saved model the catalog no longer has is called unavailable. The row opens the model picker, and is
+**Choose model…** or, once there is one, **Change model…** to a screen reader and on hover.
 
-The model picker (**Choose model…**, or **Change model…** once there is one) groups catalog models
+The model picker groups catalog models
 by provider, each group shaded (`canvas_bg`, which differs from the panel in both themes) with a
 `control_gap` after it. It opens `model_picker_height` tall the first time, then at the size it
 was left, and its list takes the window's height. **Selectable only**, on each time the picker
@@ -427,6 +430,19 @@ only the body with a thin border, and the title stands above it on the canvas. S
   the card holds.
 - **On top.** Selecting a card brings it to the front, once. It stays there when it is let go, until another
   one is selected. Clicks, wire drops and running pictures all go by that same order.
+- **What it holds**, from the top, 8 points from the edge (`card/layout.rs` shares out the height a card has;
+  what is left over goes to the picture or the prompt, and room too small for a picture is left out):
+  - **The slot:** the picture, clip, sound, answer or 3D view on `prompt_fill`, whole and never cropped; while
+    there is none, the icon of its type and a few words. What is missing is said there too, such as a file
+    that isn't found.
+  - **Settings,** a row each: the model first, then the kind's parameters from its schema. A slider's whole
+    row is the slider; double-click it, or press Enter on it, to type the number. What is typed stays in the
+    row until it is a value the setting takes, with what is wrong below the rows.
+  - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,
+    **Run settings**, and the run button. Where they don't fit side by side the aspect ratio gets a setting
+    row and the variations go into **Run settings**; the price is never cut. What a run does that isn't seen
+    there is said above the row: several images for each request, reused results, one seed for all variations,
+    Elements and mentions.
 - **Bypassed.** The only card that is see-through: a dashed outline (`bypass_dash`), no fill and no shadow, an
   outlined tile, muted words, a picture at 40 % (`bypass_picture`), and dots (`bypass_dots`) in the type's
   colour from the first input to the first output of the same type, along the margin. Ports and controls keep
@@ -722,8 +738,8 @@ labelled updating while the next live computation runs.
 The two sections together reserve twice `card_preview_height` (2 × 180 points), independent of
 result content. Each summary is limited to `preview_chars` (256 characters) and three displayed
 lines; a virtualized list scrolls longer input collections. Empty text/list placeholders differ
-from a missing output. Missing connections and action errors appear inline, with the input port
-and the theme's `danger` colour. Fixing a parameter or input removes its obsolete error.
+from a missing output. A missing connection is said inline, muted, and an action's error in the theme's
+`danger` colour, each with its input port. Fixing a parameter or input removes its obsolete error.
 
 Each available value has an Expand action. Its modal lays out at most the first 64 KiB of text,
 cut at a Unicode character boundary. A notice gives the displayed and retained byte counts;
@@ -1088,7 +1104,7 @@ and no crossing controls inside their `Dialog` node.
 | Copy diagnostics | File menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | File menu | top bar, File (first entry) | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | top bar, Tag filter | pinned chrome | `small_windows1115_tests` (opens below the row, closes, the count badge) |
-| Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
+| Choose a model | a card's model row (Choose model… or Change model…) | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
 | Shared parameters | selecting two or more cards | pinned panel | `small_windows1115_tests` (on screen at 640 × 400, goes when Escape clears the selection) |
 | Rename field | a field's menu, Rename field… | question | `fields_tests` (with the question check; at 640 × 400, Enter saves, Escape cancels) |
 | Review model change, Model preview changed | the model picker, after a choice | question | `models::tests` (with the question check; at 640 × 400, Enter applies or refreshes, Escape cancels) |

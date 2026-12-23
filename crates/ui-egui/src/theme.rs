@@ -1342,10 +1342,11 @@ mod tests {
     }
 
     #[test]
-    fn a_waveform_shows_on_the_canvas_and_what_played_stands_out() {
+    fn a_waveform_shows_on_its_ground_and_what_played_stands_out() {
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
             let t = kind.tokens();
-            assert!(contrast(t.waveform, t.canvas_bg) >= 2.0, "{kind:?} waveform: {}", contrast(t.waveform, t.canvas_bg));
+            // Its ground on a card.
+            assert!(contrast(t.waveform, t.prompt_fill) >= 2.0, "{kind:?} waveform: {}", contrast(t.waveform, t.prompt_fill));
             assert!(contrast(t.wire_audio, t.canvas_bg) >= 3.0, "{kind:?} played");
             assert_ne!(t.waveform, t.wire_audio);
         }

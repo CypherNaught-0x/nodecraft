@@ -2014,6 +2014,8 @@ impl NodeCraftApp {
         self.input_ports.prepare(&mut self.session);
         if let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
             let kinds = self.session.kinds();
+            let catalog = self.session.generation_catalog().ok().map(|catalog| catalog.run_catalog());
+            let models = catalog.as_ref().map(|catalog| catalog.catalog());
             self.editors.retain(|id, _| canvas.nodes().contains_key(id));
             self.videos.retain(|id| canvas.nodes().contains_key(&id));
             self.audios.retain(|id| canvas.nodes().contains_key(&id));
@@ -2221,6 +2223,11 @@ impl NodeCraftApp {
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, peers: &port_peers }),
+                        model: models.and_then(|models| match node.params.get(nodecraft_nodes::generation::MODEL)? {
+                            nodecraft_types::Value::Text(id) => models.get(id).map(|model| model.label.as_str()),
+                            _ => None,
+                        }),
+                        price: crate::controls::Price::Pending,
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
                             alike: nodecraft_exec::variations::requested(node) > 1
@@ -2245,9 +2252,9 @@ impl NodeCraftApp {
                         ui.ctx().move_to_top(r.layer_id);
                     }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
-                    if node.kind == nodecraft_nodes::deck::ID && self.view.zoom >= card::BODY_MIN_ZOOM {
-                        let inner = r.rect.shrink(t.card_padding);
-                        let area = Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.card_preview_height));
+                    if node.kind == nodecraft_nodes::deck::ID
+                        && let Some(area) = result.slot
+                    {
                         self.deck_thumbnails.paint(
                             ui,
                             &tag_painter,
