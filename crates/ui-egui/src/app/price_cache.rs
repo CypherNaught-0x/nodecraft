@@ -7,6 +7,7 @@
 //! they are known nothing is asked and nothing repaints until the document changes.
 use super::generate::{Quote, RunKind};
 use super::*;
+use crate::card::states::Cost;
 use crate::controls::Price;
 use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp, run_cmds::quote_ahead};
 use std::{
@@ -29,28 +30,21 @@ struct Key {
     routing: RoutingStamp,
 }
 
-/// A price as the run button shows it.
-#[derive(Clone, Debug, PartialEq)]
-enum Known {
-    Free,
-    Unknown,
-    /// In the words of the confirmation.
-    Said(String),
-}
-
-impl Known {
-    /// The confirmation's words for `quote`, within a sentence.
-    fn of(quote: &Quote) -> Self {
-        match quote.price().as_str() {
-            "No charge" => Self::Free,
-            "Unknown price" => Self::Unknown,
-            price => Self::Said(price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}"))),
+/// The confirmation's words for a price as the run button says them, before the run and while it goes on.
+/// An amount that is neither the most it can be nor a part of the whole is an estimate, and says so.
+pub(super) fn on_card(price: &str) -> Cost {
+    match price {
+        "No charge" => Cost::Free,
+        "Unknown price" => Cost::Unknown,
+        price if price.ends_with(" so far") || price.starts_with("Up to ") => {
+            Cost::Said(price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}")))
         }
+        price => Cost::Said(format!("{price} est.")),
     }
 }
 
 struct Entry {
-    price: Known,
+    price: Cost,
     /// What of the document the price depends on, where that is cheap to tell.
     basis: Option<u64>,
     /// It is from before the last change of the document, which it doesn't depend on, or from before
@@ -73,12 +67,7 @@ pub(super) struct PriceCache {
 impl PriceCache {
     /// What `node`'s run button says.
     pub(super) fn shown(&self, node: NodeId) -> Price<'_> {
-        match self.entries.get(&node).map(|entry| &entry.price) {
-            None => Price::Pending,
-            Some(Known::Free) => Price::Free,
-            Some(Known::Unknown) => Price::Unknown,
-            Some(Known::Said(words)) => Price::Said(words),
-        }
+        self.entries.get(&node).map_or(Price::Pending, |entry| entry.price.price())
     }
 }
 
@@ -135,7 +124,7 @@ impl NodeCraftApp {
         // run is asked for.
         let request = json!({"canvas": self.canvas, "mode": RunKind::Generate.mode(), "nodes": [id]});
         let quote = quote_ahead(&self.session, &request, &self.provider_settings()).ok();
-        let price = quote.as_ref().and_then(Quote::read).map_or(Known::Unknown, |quote| Known::of(&quote));
+        let price = quote.as_ref().and_then(Quote::read).map_or(Cost::Unknown, |quote| on_card(&quote.price()));
         let basis = self.session.document().canvases().get(&self.canvas).and_then(|canvas| Basis::of(canvas, &self.session).for_card(id));
         self.prices.entries.insert(id, Entry { price, basis, old: false });
         #[cfg(test)]

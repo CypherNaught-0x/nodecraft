@@ -1,7 +1,7 @@
 //! What a card says about its run, in every state a real run leaves it in: an icon and a word in the
 //! title row, and where the result goes what happened, what it cost and what can be done.
 use super::*;
-use nodecraft_engine::run_jobs::JobState;
+use nodecraft_engine::run_jobs::{JobState, JobView};
 
 fn run(h: &mut Harness<'static, NodeCraftApp>) {
     press(h, Role::Button, "Generate");
@@ -157,4 +157,80 @@ fn a_paid_result_that_waits_is_kept_from_its_card_without_paying_again() {
     frames_until(&mut h, |app| !node(app).history.is_empty());
     assert_eq!(mock.requests().len(), sent, "nothing is sent or charged");
     assert!(h.query_by_label("A paid result isn't on its card").is_none());
+}
+
+fn ended(h: &mut Harness<'static, NodeCraftApp>) {
+    frames_until(h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+    h.run();
+}
+
+/// A card's last job says nothing about those sent before it.
+#[test]
+fn a_failed_card_is_judged_by_all_the_jobs_of_its_run() {
+    let mut taken = MockModel::new(MockOutput::Image);
+    (taken.polls, taken.fail) = (1, Some(MockFailure::Job(nodecraft_providers::ErrorKind::JobFailed)));
+    let mut h = scene(making(image(taken)));
+    run(&mut h);
+    ended(&mut h);
+    let first = h.state().runs.as_ref().unwrap().jobs().first().unwrap().clone();
+    assert!(first.sent && first.priced && first.may_have_been_charged());
+    h.get_by_label_contains("It may still be billed.");
+    // Another of its variations was let go before it was sent.
+    let unsent = |mut job: JobView, run: u64| {
+        (job.state, job.sent) = (JobState::Cancelled, false);
+        job.key.job.0 += 1;
+        job.key.run += run;
+        job
+    };
+    let jobs = |h: &mut Harness<'static, NodeCraftApp>, jobs: Vec<_>| {
+        h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|listed| *listed = jobs);
+        h.run();
+    };
+    jobs(&mut h, vec![first.clone(), unsent(first.clone(), 0)]);
+    h.get_by_label_contains("It may still be billed.");
+    assert!(h.query_by_label_contains("Not charged.").is_none());
+    // A later run that sent nothing doesn't settle what the one before it left open.
+    jobs(&mut h, vec![first.clone(), unsent(first.clone(), 1)]);
+    h.get_by_label_contains("It may still be billed.");
+    assert!(h.query_by_label_contains("Not charged.").is_none());
+    // Nor does clearing the list.
+    jobs(&mut h, Vec::new());
+    h.get_by_label_contains("It may still be billed.");
+}
+
+/// Letting go of a paid result doesn't take back what was paid for it.
+#[test]
+fn a_card_whose_paid_result_was_let_go_never_says_it_was_not_charged() {
+    let mock = image(MockModel { cut_short: Some("the picture stops half way"), ..MockModel::new(MockOutput::Image) });
+    let mut h = scene(making(mock));
+    run(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
+    let id = h.state().runs.as_ref().unwrap().held()[0].id;
+    h.state_mut().session.dispatch("run.held_discard", &json!({"id": id})).unwrap();
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.held().is_empty()));
+    ended(&mut h);
+    assert!(h.query_by_label_contains("Not charged.").is_none());
+    h.get_by_label_contains("It may still be billed.");
+    // One that finished, and whose result then couldn't be saved, leaves no doubt.
+    let mut done = h.state().runs.as_ref().unwrap().jobs().first().unwrap().clone();
+    done.state = JobState::Done;
+    let bill = |done: &JobView, unsent| super::super::card_states::bill(|| std::iter::once(done), false, unsent);
+    assert_eq!(bill(&done, false), Some("A request that finished was billed."));
+    assert_eq!(bill(&done, true), None, "that was the run before");
+    done.priced = false;
+    assert_eq!(bill(&done, false), None, "what is free has no bill");
+}
+
+/// What the stop button says is the price of the run, not of what is left of it.
+#[test]
+fn a_running_price_does_not_fall_as_variations_come_in() {
+    let mut h = running(&slow());
+    let mut done = h.state().runs.as_ref().unwrap().jobs().first().unwrap().clone();
+    done.state = JobState::Done;
+    done.key.job.0 += 1;
+    let mut before = done.clone();
+    before.key.run += 1;
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.splice(0..0, [before, done]).for_each(drop));
+    h.run();
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Stop this card").accesskit_node().value().as_deref(), Some("0.08 USD est."), "of this run");
 }

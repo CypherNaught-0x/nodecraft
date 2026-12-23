@@ -66,7 +66,7 @@ fn the_run_button_says_what_the_confirmation_will_ask_for() {
     let free = MOCK_IMAGE.replace(r#"{ type = "per_call", price = "0.04 USD" }"#, r#"{ type = "free" }"#);
     let unsure = MOCK_IMAGE.replace(r#"{ type = "per_call", price = "0.04 USD" }"#, r#"{ type = "by_usage", currency = "USD" }"#);
     for (catalog, key, asked) in [
-        (MOCK_IMAGE, "0.04 USD", "0.04 USD"),
+        (MOCK_IMAGE, "0.04 USD est.", "0.04 USD"),
         (&bound, "up to 0.04 USD", "Up to 0.04 USD"),
         (&free, "Free", "No charge"),
         (&unsure, "Price not known", "Unknown price"),
@@ -92,7 +92,7 @@ fn the_price_follows_the_card() {
     h.step();
     assert_eq!(on_the_key(&h), None, "the old price is gone with the first frame");
     settle(&mut h);
-    assert_eq!(on_the_key(&h).as_deref(), Some("0.12 USD"));
+    assert_eq!(on_the_key(&h).as_deref(), Some("0.12 USD est."));
     prompt(&mut h, N, "");
     settle(&mut h);
     assert_eq!(on_the_key(&h).as_deref(), Some("Price not known"), "not a run that costs nothing");
@@ -165,7 +165,7 @@ fn a_card_that_only_moves_keeps_its_price_and_an_edit_takes_only_its_own() {
     let mut h = three();
     settle(&mut h);
     let known = |h: &Harness<'static, NodeCraftApp>| [N, M, L].map(|id| h.state().prices.shown(id).words());
-    let price = || Some("0.04 USD".to_owned());
+    let price = || Some("0.04 USD est.".to_owned());
     h.state_mut().session.dispatch("node.move", &json!({"canvas": C, "id": M, "pos": {"x": 510.0, "y": 130.0}})).unwrap();
     h.step();
     assert_eq!(known(&h), [price(), price(), price()]);
@@ -221,7 +221,7 @@ fn another_routing_has_the_prices_asked_again() {
     assert!([N, M, L].iter().all(|id| h.state().prices.shown(*id).words().is_some()), "none of them blinks");
     settle(&mut h);
     assert_eq!(quoted(&h).len(), 6);
-    assert!([N, M, L].iter().all(|id| h.state().prices.shown(*id).words().as_deref() == Some("0.04 USD")), "and none needs its provider set up");
+    assert!([N, M, L].iter().all(|id| h.state().prices.shown(*id).words().as_deref() == Some("0.04 USD est.")), "and none needs its provider set up");
 }
 
 #[test]
@@ -236,7 +236,7 @@ fn nothing_is_quoted_under_the_question_and_its_answer_may_change_the_price() {
     press(&mut h, Role::Button, "Cancel");
     settle(&mut h);
     assert_eq!(quoted(&h).len(), before + 1, "asked once more: a provider may have said its price");
-    assert_eq!(on_the_key(&h).as_deref(), Some("0.04 USD"));
+    assert_eq!(on_the_key(&h).as_deref(), Some("0.04 USD est."));
 }
 
 /// Cards to generate with, as they are made and once they have results, with their prices known.

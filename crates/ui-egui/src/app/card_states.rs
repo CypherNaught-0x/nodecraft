@@ -153,32 +153,32 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
         let (kind, word) = doing(job);
         status.marks.insert(0, Mark { kind, word, said: text.into(), about: time_left(job).map_or_else(Default::default, |left| left.into()), act: None });
         status.note = note(job).map(Into::into);
-        status.going = Some(Going { share: share(job), stoppable: runs.stoppable(canvas, node), cost: cost(mine().filter(|job| !job.state.is_final())) });
+        let runs_on: BTreeSet<u64> = mine().filter(|job| !job.state.is_final()).map(|job| job.key.run).collect();
+        let cost = cost(mine().filter(|job| !job.skipped && runs_on.contains(&job.key.run)));
+        status.going = Some(Going { share: share(job), stoppable: runs.stoppable(canvas, node), cost });
         // One result that waits for a decision doesn't cover the next one's progress.
         status.message = None;
         return;
     }
-    let last = mine().find(|job| !job.skipped);
     let mark = |kind, word: &'static str, act| Mark { kind, word: word.into(), said: text.clone().into(), about: why.clone().unwrap_or_default().into(), act };
     if failed {
         let details = runs.failed_job(canvas, node).map(|_| Act::Details);
         status.marks.push(mark(Kind::Failed, "Failed", details));
         if status.message.is_none() {
             let reason = runs.failure(canvas, node).unwrap_or_default();
-            status.message = Some(failure(reason, bill(last, runs.card(canvas, node).maybe_charged || says_may_be_billed(reason)), details));
+            let charged = runs.card(canvas, node).maybe_charged || says_may_be_billed(reason);
+            status.message = Some(failure(reason, bill(mine, charged, is_skipped(reason)), details));
         }
         return;
     }
     status.marks.push(mark(Kind::Stopped, "Stopped", None));
     if status.message.is_none() {
         let unsent = runs.stopped(canvas, node) == Some(true);
-        let charged = !unsent && runs.card(canvas, node).maybe_charged;
-        let (title, about) = if unsent {
-            ("It never started", "It was stopped, or a card it waits for was. Nothing was sent or charged.")
-        } else if charged && last.is_none_or(|job| job.priced) {
-            ("It was already sent", "It was stopped after that, so it may still be billed.")
-        } else {
-            ("It didn't finish", "It was stopped. Your settings are kept.")
+        let (title, about) = match bill(mine, runs.card(canvas, node).maybe_charged, false) {
+            _ if unsent => ("It never started", "It was stopped, or a card it waits for was. Nothing was sent or charged."),
+            Some(MAYBE) => ("It was already sent", "It was stopped after that, so it may still be billed."),
+            Some(BILLED) => ("It didn't finish", "It was stopped. A request that finished was billed."),
+            _ => ("It didn't finish", "It was stopped. Your settings are kept."),
         };
         let again = ("Run again", "Run this card again; the price is shown first", Act::Again, None);
         status.message = Some(Message { title: title.into(), about: about.into(), main: Some(again), more: None });
@@ -202,18 +202,31 @@ pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) ->
     Message { title, about, main: Some((words, "The price is shown first", act, None)), more: details }
 }
 
-/// What a run that gave nothing cost, as far as it is known. `charged`: the card's last job may have
-/// been, whether or not it is still listed as `last`.
-fn bill(last: Option<&JobView>, charged: bool) -> Option<&'static str> {
-    const MAYBE: &str = "It may still be billed.";
-    const NOT: &str = "Not charged.";
-    let Some(job) = last else { return charged.then_some(MAYBE) };
-    match job {
+const MAYBE: &str = "It may still be billed.";
+const BILLED: &str = "A request that finished was billed.";
+const NOT: &str = "Not charged.";
+
+/// What a run that gave nothing cost, as far as it is known, judged by all the jobs of its card, the
+/// newest first: one that was refused says nothing about the one sent before it. `charged`: one of them
+/// may have been, whether or not it is still listed. `unsent`: this run asked for nothing, so what is
+/// listed is from before it.
+pub(super) fn bill<'a, I: Iterator<Item = &'a JobView>>(jobs: impl Fn() -> I, charged: bool, unsent: bool) -> Option<&'static str> {
+    let run = jobs().find(|job| !job.skipped).map(|job| job.key.run);
+    let mine = || jobs().filter(|job| !job.skipped && Some(job.key.run) == run);
+    let doubtful = |job: &JobView| job.priced && job.may_have_been_charged();
+    // What costs nothing may have been sent too: that alone is no charge to be unsure about.
+    let free = || jobs().any(|job| !job.priced && job.may_have_been_charged());
+    let unanswered = |job: &JobView| job.priced && job.sent && job.state != JobState::Done;
+    if mine().any(doubtful) || charged && (!free() || mine().any(unanswered)) {
+        Some(MAYBE)
+    } else if unsent {
+        None
+    } else if mine().any(|job| job.priced && job.sent && job.state == JobState::Done) {
+        // Its result is not on the card: it couldn't be used, or was let go.
+        Some(BILLED)
+    } else {
         // What runs here, and what is free, has no bill.
-        _ if job.provider.is_none() || job.sent && !job.priced => None,
-        _ if !job.sent => Some(NOT),
-        _ if charged || job.may_have_been_charged() => Some(MAYBE),
-        _ => Some(NOT),
+        mine().any(|job| job.provider.is_some() && (job.priced || !job.sent)).then_some(NOT)
     }
 }
 
@@ -298,26 +311,23 @@ fn note(job: &JobView) -> Option<String> {
     }
 }
 
-/// What the jobs of a card that haven't ended were admitted at, together.
+/// What the jobs of a card's run were admitted at, together: those that ended too, so that the price of a
+/// run doesn't seem to fall as its variations come in.
 fn cost<'a>(jobs: impl Iterator<Item = &'a JobView>) -> Cost {
-    let mut total: Option<nodecraft_types::Money> = None;
-    let mut most = false;
+    let mut totals: BTreeMap<nodecraft_types::Currency, u64> = BTreeMap::new();
+    let (mut complete, mut most) = (true, false);
     for job in jobs.filter(|job| job.priced) {
-        let Some(estimate) = job.estimate else { return Cost::Unknown };
         most |= job.up_to;
-        total = match total {
-            None => Some(estimate),
-            Some(sum) if sum.currency == estimate.currency => match sum.micros.checked_add(estimate.micros) {
-                Some(micros) => Some(nodecraft_types::Money { micros, ..sum }),
-                None => return Cost::Unknown,
-            },
-            Some(_) => return Cost::Unknown,
+        let Some(estimate) = job.estimate else {
+            complete = false;
+            continue;
         };
+        let total = totals.entry(estimate.currency).or_default();
+        let Some(sum) = total.checked_add(estimate.micros) else { return Cost::Unknown };
+        *total = sum;
     }
-    total.map_or(Cost::Free, |total| {
-        let total = nodecraft_exec::cost::format_money(total);
-        Cost::Said(if most { format!("up to {total}") } else { format!("{total} est.") })
-    })
+    let amounts: Vec<String> = totals.into_iter().map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency, micros })).collect();
+    price_cache::on_card(&generate::price_words(&amounts, complete, most))
 }
 
 /// Draws the picture a running job sent of what it is making in `area` of its card, in its own shape.

@@ -464,8 +464,9 @@ only the body, as a poster. See
     row and the variations go into **Run settings**; the price is never cut. What a run does that isn't seen
     there is said above the row: several images for each request, reused results, one seed for all variations,
     Elements and mentions.
-- **The price** on the run button is the one the confirmation will ask for, in its words: **0.04 USD**, **up
-  to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**. It comes from the local quote behind
+- **The price** on the run button is the one the confirmation will ask for, and says how
+  sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
+  While the card runs it is what that whole run was admitted at, in the same words. It comes from the local quote behind
   `run.quote`, for what the button would run and as if its provider were set up already, never from
   `run.estimate`, which sends inputs to a provider. Nothing stands there
   until it is known. Only cards in sight at 55 % and more are priced, the selected one first, one a frame,

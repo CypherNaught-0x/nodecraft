@@ -341,7 +341,7 @@ fn a_card_says_its_price_before_its_provider_is_set_up() {
     let mock = image(MockModel::new(MockOutput::Image));
     let mut h = scene(making(mock.clone()));
     (0..12).for_each(|_| h.step());
-    assert_eq!(h.get_by_role_and_label(Role::Button, "Generate").accesskit_node().value().as_deref(), Some("0.04 USD"));
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Generate").accesskit_node().value().as_deref(), Some("0.04 USD est."));
     assert!(!h.state().runs.as_ref().unwrap().has_cached_adapters(), "and none was set up for it");
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.run_confirm.is_some());
@@ -367,7 +367,7 @@ fn a_price_on_a_card_never_asks_a_provider() {
     h.run();
     click(&mut h, "Cancel");
     settle(&mut h);
-    assert_eq!(key(&h).as_deref(), Some("0.3 USD"));
+    assert_eq!(key(&h).as_deref(), Some("0.3 USD est."));
     assert_eq!(mock.quoted().len(), 1, "and didn't ask again");
 }
 

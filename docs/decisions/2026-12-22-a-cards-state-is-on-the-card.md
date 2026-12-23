@@ -17,10 +17,13 @@ tenth of the work and five seconds, or from how long the model usually takes. Wh
 where what was recorded with the result proves it; otherwise it says "An input or a setting changed".
 
 **Money is said as the queue says it.** The run button is the stop button while its card runs, and shows what
-that run was admitted at. A failed or stopped card says **Not charged** only when nothing was sent or the
-provider proved that it took nothing, and otherwise that it may still be billed; it never says less than the
-notice about the same failure. **Try again** and **Run again** quote first
-and ask, as Generate does; **Keep result** records what was already paid for and sends nothing.
+that run was admitted at: all of it, its finished requests too, so the price doesn't fall while results come
+in. It says it in the words of the next run's price ("0.04 USD est."). A failed or stopped card is judged by
+all the requests of its last run, never by the last one alone. It says **Not charged** only when nothing was
+sent or the provider proved that it took nothing, **A request that finished was billed** when one did, and
+otherwise that it may still be billed; it never says less than the notice about the same failure. **Try
+again** and **Run again** quote first and ask, as Generate does; **Keep result** records what was already paid
+for and sends nothing.
 
 **The picture of a running job is in the slot.** This changes one part of
 [the preview decision](2026-12-22-comfyui-preview-pictures.md), which put it under the card because a card

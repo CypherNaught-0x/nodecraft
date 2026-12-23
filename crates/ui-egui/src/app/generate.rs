@@ -231,7 +231,7 @@ impl CardCost {
 }
 
 /// What amounts come to: all of the price when it is `complete`, and at most that when it is `up_to`.
-fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
+pub(super) fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
     match (totals.is_empty(), complete) {
         (true, true) => "No charge".into(),
         (true, false) => "Unknown price".into(),
