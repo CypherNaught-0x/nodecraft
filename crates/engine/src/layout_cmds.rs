@@ -1,8 +1,8 @@
 //! Atomic selected-node layout using a revision-stamped, scoped host geometry capability.
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
 use nodecraft_graph::{
-    CardLayout, Change, Changeset, MAX_CHANGES,
-    layout::{self, Extent, Mode},
+    CardLayout, Change, Changeset, Field, MAX_CHANGES,
+    layout::{self, Arranged, Extent, GroupFrame, Mode},
 };
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, ProjectId};
 use serde::Deserialize;
@@ -19,6 +19,8 @@ pub struct LayoutContext {
     pub selection: Vec<NodeId>,
     pub extents: Vec<Extent>,
     pub gap: f64,
+    /// What the frames of groups leave free around their cards.
+    pub group_frame: GroupFrame,
     /// The card layout the extents were measured for.
     pub card_layout: CardLayout,
     pub blocked: bool,
@@ -120,13 +122,23 @@ fn run(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     }
     #[cfg(test)]
     ARRANGEMENTS.with(|n| n.set(n.get() + 1));
-    let positions = layout::arrange(canvas, &host.extents, mode, columns, host.gap)?;
-    let result = json!({"moved":positions.len()});
-    if positions.is_empty() && card_layout.is_none() {
+    // Where all cards move, none may be moved out of its group.
+    let Arranged { cards, groups } = if host.extents.len() == canvas.nodes().len() && !canvas.fields().is_empty() {
+        layout::arrange_all(canvas, &host.extents, mode, columns, host.gap, host.group_frame)?
+    } else {
+        Arranged { cards: layout::arrange(canvas, &host.extents, mode, columns, host.gap)?, groups: Vec::new() }
+    };
+    let result = json!({"moved":cards.len()});
+    if cards.is_empty() && groups.is_empty() && card_layout.is_none() {
         return Ok(Effect::None { result });
     }
     let heights = card_layout.map(|layout| Change::SetCanvasCardLayout { canvas: host.canvas, layout });
-    let changes = Changeset::new(heights.into_iter().chain(positions.into_iter().map(|(id, pos)| Change::MoveNode { canvas: host.canvas, id, pos })).collect());
+    let cards = cards.into_iter().map(|(id, pos)| Change::MoveNode { canvas: host.canvas, id, pos });
+    let frames = groups.into_iter().filter_map(|(id, rect)| {
+        let field = Field { rect, ..canvas.fields().get(&id)?.clone() };
+        Some(Change::PutField { canvas: host.canvas, field })
+    });
+    let changes = Changeset::new(heights.into_iter().chain(cards).chain(frames).collect());
     Ok(Effect::Edit { changes, result, gesture: None })
 }
 fn enabled(c: &Context<'_>, v: &Value) -> Result<(), Error> {
@@ -145,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{mode:grid|layered,columns?:integer,nodes?:[uuid],card_layout?:compact|roomy}; atomic layout of `nodes` on the shown canvas (agents: name them rather than relying on the selection), else of the selection, using current host geometry; columns is grid-only. card_layout also sets how tall this canvas's cards may be (see canvas.set_card_layout) and arranges them for that, in the same undo step; it needs every node of the canvas.",
+        params_doc: "{mode:grid|layered,columns?:integer,nodes?:[uuid],card_layout?:compact|roomy}; atomic layout of `nodes` on the shown canvas (agents: name them rather than relying on the selection), else of the selection, using current host geometry; columns is grid-only. card_layout also sets how tall this canvas's cards may be (see canvas.set_card_layout) and arranges them for that, in the same undo step; it needs every node of the canvas. When every node is named, each field stays together: its nodes are arranged inside it, its frame is fitted to them, and it is placed as one (columns then counts it as one). Otherwise fields stay where they are.",
         enabled,
         run,
     }]
@@ -171,6 +183,7 @@ mod tests {
             selection: ids.clone(),
             extents: ids.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 24.0, right: 16.0, bottom: 8.0 }).collect(),
             gap: 64.0,
+            group_frame: Default::default(),
             card_layout: CardLayout::Compact,
             blocked: false,
         }));
@@ -202,6 +215,7 @@ mod tests {
             selection: measured.to_vec(),
             extents: measured.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 24.0, right: 16.0, bottom: 8.0 }).collect(),
             gap: 64.0,
+            group_frame: Default::default(),
             card_layout: CardLayout::Compact,
             blocked: false,
         }));
@@ -232,6 +246,7 @@ mod tests {
             selection: ids.to_vec(),
             extents: ids.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 24.0, right: 16.0, bottom: 8.0 }).collect(),
             gap: 64.0,
+            group_frame: Default::default(),
             card_layout,
             blocked: false,
         };

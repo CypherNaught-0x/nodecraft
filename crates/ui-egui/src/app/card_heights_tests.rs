@@ -304,3 +304,52 @@ fn a_canvas_with_one_card_is_tidied_up_as_well() {
     assert!(app.tidy_up(&ctx, None), "{:?}", app.notice);
     assert_eq!(app.card_heights(), CardLayout::Roomy);
 }
+
+#[test]
+fn tidying_up_takes_cards_nothing_here_can_show_along() {
+    let ctx = egui::Context::default();
+    let mut app = gallery(CardLayout::Compact);
+    let canvas = app.canvas;
+    for (n, x) in [(200, 0.0), (201, 30.0)] {
+        let mut node = Node::new(NodeId::from_bytes([n; 16]), "missing.plugin");
+        node.pos = nodecraft_graph::Position { x, y: 60.0 };
+        app.session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    }
+    assert!(app.tidy_up(&ctx, None), "{:?}", app.notice);
+    assert_eq!(app.card_heights(), CardLayout::Roomy);
+    assert_eq!(overlaps(&mut app), 0);
+}
+
+/// Two fields on the gallery, one of them folded up, and cards in neither.
+#[test]
+fn tidying_up_keeps_fields_together_and_fits_them_to_their_cards() {
+    let ctx = egui::Context::default();
+    let mut app = gallery(CardLayout::Compact);
+    let canvas = app.canvas;
+    let fields = [[2_u8, 3, 9], [5, 6, 12]].map(|cards| (nodecraft_types::FieldId::from_bytes([cards[0]; 16]), cards.map(|n| NodeId::from_bytes([n; 16]))));
+    for (n, (id, cards)) in fields.iter().enumerate() {
+        let field = json!({"id": id, "title": "Field", "rect": {"pos": {"x": 40.0, "y": 900.0 * n as f32}, "width": 400.0, "height": 300.0}});
+        app.session.dispatch("field.create", &json!({"canvas": canvas, "field": field, "nodes": cards})).unwrap();
+    }
+    app.session.dispatch("field.update", &json!({"canvas": canvas, "field": fields[1].0, "collapsed": true})).unwrap();
+    let before = app.session.document().clone();
+    assert!(app.tidy_up(&ctx, None), "{:?}", app.notice);
+    assert_eq!(overlaps(&mut app), 0);
+    let frames = fields.map(|(id, cards)| {
+        let rect = app.session.document().canvases()[&canvas].fields()[&id].rect;
+        (Rect::from_min_size(Pos2::new(rect.pos.x, rect.pos.y), Vec2::new(rect.width, rect.height)), cards)
+    });
+    assert!(!frames[0].0.intersects(frames[1].0), "{frames:?}");
+    let header = app.theme.tokens().field_header_height;
+    for (id, rect) in &app.navigation.geometry.rects {
+        for (frame, cards) in &frames {
+            let under_header = frame.with_min_y(frame.top() + header);
+            assert!(if cards.contains(id) { under_header.contains_rect(*rect) } else { !frame.intersects(*rect) }, "{id}: {rect:?} {frame:?}");
+        }
+    }
+    let after = app.session.document().clone();
+    assert!(app.tidy_up(&ctx, None), "{:?}", app.notice);
+    assert_eq!(app.session.document(), &after, "it is tidy already");
+    app.session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(app.session.document(), &before, "one step takes back cards, fields and heights");
+}

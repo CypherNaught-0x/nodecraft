@@ -6,7 +6,7 @@ use nodecraft_graph::layout::Extent;
 use serde_json::Value as Json;
 pub(super) const COMMAND: &str = "canvas.auto_format";
 pub(super) const TIDY: &str = "Tidy up all cards";
-pub(super) const ABOUT_TIDY: &str = "Make every card as tall as what it shows, and arrange them all";
+pub(super) const ABOUT_TIDY: &str = "Make every card as tall as what it shows, and arrange them all. Fields keep their cards.";
 // Consume a disabled toolbar's pointer input before *any* widgets are built, including
 // editors supplied by a host before app.show. The capability lasts just one pass and is
 // rearmed by the visible owner; it never restores a prior focus or changes focus policy.
@@ -133,7 +133,9 @@ impl NodeCraftApp {
             &mut self.navigation.tidied
         };
         geometry.refresh(&mut self.session, self.canvas, self.theme);
-        let sizes = &geometry.sizes;
+        let (sizes, rects) = (&geometry.sizes, &geometry.rects);
+        // Setting the heights takes every card. One that can't be shown today has the size of what stands in for it.
+        let whole = requested_card_layout(params).is_some();
         let mut extents = Vec::new();
         let mut selection = Vec::new();
         let wanted = nodes.unwrap_or_else(|| self.selection.nodes().iter().copied().collect());
@@ -143,7 +145,8 @@ impl NodeCraftApp {
         {
             selection = wanted;
             for id in &selection {
-                if let (Some(node), Some(size)) = (scene.nodes().get(id), sizes.get(id)) {
+                let size = sizes.get(id).copied().or_else(|| rects.get(id).filter(|_| whole).map(Rect::size));
+                if let (Some(node), Some(size)) = (scene.nodes().get(id), size) {
                     let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.inputs.is_empty(), !node.outputs.is_empty());
                     extents.push(Extent {
                         id: *id,
@@ -165,6 +168,11 @@ impl NodeCraftApp {
             selection,
             extents,
             gap: f64::from(t.layout_gap),
+            group_frame: nodecraft_graph::layout::GroupFrame {
+                padding: f64::from(t.field_padding),
+                header: f64::from(t.field_header_height),
+                least: [f64::from(t.field_min_width), f64::from(t.field_min_height)],
+            },
             card_layout,
             blocked,
         }
@@ -207,7 +215,7 @@ impl NodeCraftApp {
         !self.layout_busy(ctx)
     }
     /// Makes every card as tall as what it shows and arranges them all for it, along their wires where there are
-    /// any, in one undo step. How a canvas from before cards could be that tall gets there. `owner` is the menu
+    /// any and each field's together, in one undo step. How a canvas from before cards could be that tall gets there. `owner` is the menu
     /// it was asked from; whether it was done.
     pub(super) fn tidy_up(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> bool {
         let Some(scene) = self.session.document().canvases().get(&self.canvas) else { return false };

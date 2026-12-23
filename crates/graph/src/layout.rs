@@ -1,8 +1,8 @@
 //! Deterministic selected-node layout. No document mutation or UI dependencies.
 //! Outer cell origins and spans use an 8-world-point lattice, deliberately, so converting
 //! bodies to f32 does not reorder aligned rows with different positive decoration insets.
-use crate::{Canvas, MAX_CHANGES, Position};
-use nodecraft_types::{Error, ErrorKind, NodeId};
+use crate::{Canvas, FieldRect, MAX_CHANGES, Position};
+use nodecraft_types::{Error, ErrorKind, FieldId, NodeId};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LATTICE: f64 = 8.0;
@@ -24,6 +24,20 @@ pub struct Extent {
     pub right: f64,
     pub bottom: f64,
 }
+/// What the frame of a group leaves free around its cards, and how small it may be.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GroupFrame {
+    pub padding: f64,
+    /// Over them, besides the padding.
+    pub header: f64,
+    pub least: [f64; 2],
+}
+/// What [`arrange_all`] moves: cards, and the frames of groups.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arranged {
+    pub cards: Vec<(NodeId, Position)>,
+    pub groups: Vec<(FieldId, FieldRect)>,
+}
 impl Extent {
     fn validate(self) -> Result<(), Error> {
         if ![self.width, self.height, self.left, self.top, self.right, self.bottom].into_iter().all(|n| n.is_finite() && (0.0..=METRIC).contains(&n))
@@ -36,12 +50,27 @@ impl Extent {
         }
         Ok(())
     }
-    fn width(self) -> f64 {
-        align(self.width + self.left + self.right)
+    /// Its cell where it is saved at `pos` now.
+    fn cell<K>(self, key: K, pos: Position, mode: Mode) -> Cell<K> {
+        let (x, y) = (f64::from(pos.x) - self.left, f64::from(pos.y) - self.top);
+        // Recover a previously emitted row origin only when the current body is its exact
+        // f32 roundtrip. At legal coordinates f32 ULP <= 1, below the 8-point lattice;
+        // tiny positive heights must not split an emitted row after inset cancellation.
+        let canonical_y = lattice(y);
+        let row_y = if mode == Mode::Grid && (canonical_y + self.top) as f32 == pos.y { canonical_y } else { y };
+        Cell { key, x, y, row_y, width: self.width + self.left + self.right, height: self.height + self.top + self.bottom }
     }
-    fn height(self) -> f64 {
-        align(self.height + self.top + self.bottom)
-    }
+}
+/// What is placed as one: a card with its insets, or a whole group.
+#[derive(Clone, Copy)]
+struct Cell<K> {
+    key: K,
+    x: f64,
+    y: f64,
+    /// Where its row starts, for a grid.
+    row_y: f64,
+    width: f64,
+    height: f64,
 }
 fn invalid(message: &str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
@@ -51,6 +80,9 @@ fn align(n: f64) -> f64 {
 }
 fn key(n: f64) -> i64 {
     (n / LATTICE).round() as i64
+}
+fn lattice(n: f64) -> f64 {
+    key(n) as f64 * LATTICE
 }
 fn ranks(canvas: &Canvas) -> Result<BTreeMap<NodeId, usize>, Error> {
     let mut degree: BTreeMap<_, usize> = canvas.nodes().keys().map(|id| (*id, 0)).collect();
@@ -117,34 +149,176 @@ pub fn validate_input(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: 
 /// membership and MAX_CHANGES. Every proposed position is checked before returning any.
 pub fn arrange(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Option<usize>, gap: f64) -> Result<Vec<(NodeId, Position)>, Error> {
     validate_input(canvas, extents, mode, columns, gap)?;
-    let mut seen = BTreeSet::new();
-    let mut ordered = Vec::with_capacity(extents.len());
-    let mut anchor = (f64::INFINITY, f64::INFINITY);
+    let ranks = if mode == Mode::Layered { ranks(canvas)? } else { BTreeMap::new() };
+    let mut cells = Vec::with_capacity(extents.len());
+    let mut insets = BTreeMap::new();
     for e in extents {
-        e.validate()?;
-        if !seen.insert(e.id) {
-            return Err(invalid("duplicate layout node"));
-        }
-        let node = canvas.nodes().get(&e.id).ok_or_else(|| invalid("selected layout node is unavailable"))?;
-        let (x, y) = (f64::from(node.pos.x), f64::from(node.pos.y));
-        if !x.is_finite() || !y.is_finite() || x.abs() > COORD || y.abs() > COORD {
-            return Err(invalid("layout source position is outside bounds"));
-        }
-        let (x, y) = (x - e.left, y - e.top);
-        anchor.0 = anchor.0.min(x);
-        anchor.1 = anchor.1.min(y);
-        // Recover a previously emitted row origin only when the current body is its exact
-        // f32 roundtrip. At legal coordinates f32 ULP <= 1, below the 8-point lattice;
-        // tiny positive heights must not split an emitted row after inset cancellation.
-        let canonical_y = key(y) as f64 * LATTICE;
-        let row_y = if mode == Mode::Grid && (canonical_y + e.top) as f32 == node.pos.y { canonical_y } else { y };
-        ordered.push((row_y, x, e.id, *e));
+        cells.push(e.cell(e.id, position(canvas, e.id)?, mode));
+        insets.insert(e.id, (e.left, e.top));
     }
+    let mut result = Vec::with_capacity(cells.len());
+    for (id, x, y) in place(cells, &ranks, mode, columns, gap)? {
+        let (left, top) = insets.get(&id).ok_or_else(|| invalid("layout node is unavailable"))?;
+        moved(canvas, id, x + left, y + top, &mut result)?;
+    }
+    Ok(result)
+}
+/// The same for all cards of a canvas, whose groups stay together: the cards of a group are arranged among
+/// themselves, along their wires where there are any between them, and the group is placed as one, in a
+/// frame that fits them. One without cards keeps its size.
+pub fn arrange_all(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Option<usize>, gap: f64, frame: GroupFrame) -> Result<Arranged, Error> {
+    validate_input(canvas, extents, mode, columns, gap)?;
+    if ![frame.padding, frame.header, frame.least[0], frame.least[1]].into_iter().all(|n| n.is_finite() && (0.0..=4096.0).contains(&n)) {
+        return Err(invalid("layout group frame is outside bounds"));
+    }
+    let group = |id: &NodeId| canvas.nodes().get(id)?.field.filter(|field| canvas.fields().contains_key(field));
+    let mut members: BTreeMap<FieldId, Vec<Extent>> = canvas.fields().keys().map(|id| (*id, Vec::new())).collect();
+    let mut cells = Vec::with_capacity(extents.len());
+    let mut insets = BTreeMap::new();
+    for e in extents {
+        match group(&e.id).and_then(|id| members.get_mut(&id)) {
+            Some(members) => members.push(*e),
+            None => cells.push(e.cell(Block::Card(e.id), position(canvas, e.id)?, mode)),
+        }
+        insets.insert(e.id, (e.left, e.top));
+    }
+    let ranks = if mode == Mode::Layered { ranks(canvas)? } else { BTreeMap::new() };
+    let wired: BTreeSet<FieldId> =
+        canvas.edges().values().filter_map(|edge| group(&edge.from.node).filter(|from| group(&edge.to.node) == Some(*from))).collect();
+    // Where the cards of each group go in its frame, and how large that is.
+    let mut inside: BTreeMap<FieldId, (Vec<(NodeId, f64, f64)>, [f64; 2])> = BTreeMap::new();
+    for (id, members) in members {
+        let field = canvas.fields().get(&id).ok_or_else(|| invalid("layout group is unavailable"))?;
+        let mode = if wired.contains(&id) { mode } else { Mode::Grid };
+        let mut own = Vec::with_capacity(members.len());
+        for e in &members {
+            own.push(e.cell(e.id, position(canvas, e.id)?, mode));
+        }
+        let sizes: BTreeMap<_, _> = own.iter().map(|cell| (cell.key, (cell.width, cell.height))).collect();
+        let mut placed = if own.is_empty() { Vec::new() } else { place(own, &ranks, mode, None, gap)? };
+        let corner = placed.iter().fold((f64::INFINITY, f64::INFINITY), |(left, top), (_, x, y)| (left.min(*x), top.min(*y)));
+        let mut far = (0.0_f64, 0.0_f64);
+        for (id, x, y) in &mut placed {
+            (*x, *y) = (*x - corner.0 + frame.padding, *y - corner.1 + frame.padding + frame.header);
+            let (width, height) = sizes.get(id).copied().unwrap_or_default();
+            far = (far.0.max(*x + width), far.1.max(*y + height));
+        }
+        let size = if placed.is_empty() {
+            [f64::from(field.rect.width), f64::from(field.rect.height)]
+        } else {
+            [(far.0 + frame.padding).max(frame.least[0]), (far.1 + frame.padding).max(frame.least[1])]
+        };
+        let (x, y) = (f64::from(field.rect.pos.x), f64::from(field.rect.pos.y));
+        if ![x, y].into_iter().all(|n| n.is_finite() && n.abs() <= COORD) || !size.into_iter().all(|n| n.is_finite() && n > 0.0) {
+            return Err(invalid("layout group is outside bounds"));
+        }
+        cells.push(Cell { key: Block::Group(id), x, y, row_y: y, width: size[0], height: size[1] });
+        inside.insert(id, (placed, size));
+    }
+    let block = |id: &NodeId| group(id).map_or(Block::Card(*id), Block::Group);
+    let ranks = if mode == Mode::Layered { block_ranks(canvas, &cells, &ranks, block)? } else { BTreeMap::new() };
+    let mut result = Arranged::default();
+    for (key, x, y) in place(cells, &ranks, mode, columns, gap)? {
+        let id = match key {
+            Block::Card(id) => {
+                let (left, top) = insets.get(&id).ok_or_else(|| invalid("layout node is unavailable"))?;
+                moved(canvas, id, x + left, y + top, &mut result.cards)?;
+                continue;
+            }
+            Block::Group(id) => id,
+        };
+        let (placed, [width, height]) = inside.remove(&id).ok_or_else(|| invalid("layout group is unavailable"))?;
+        for (id, dx, dy) in placed {
+            let (left, top) = insets.get(&id).ok_or_else(|| invalid("layout node is unavailable"))?;
+            moved(canvas, id, x + dx + left, y + dy + top, &mut result.cards)?;
+        }
+        let rect = FieldRect { pos: Position { x: x as f32, y: y as f32 }, width: width as f32, height: height as f32 };
+        rect.validate().map_err(|_| invalid("a formatted group would exceed canvas coordinate bounds"))?;
+        if canvas.fields().get(&id).is_some_and(|field| field.rect != rect) {
+            result.groups.push((id, rect));
+        }
+    }
+    Ok(result)
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Block {
+    Card(NodeId),
+    Group(FieldId),
+}
+/// The ranks of cards and whole groups. Wires can lead out of a group and back in, which has no order: then
+/// what holds the first of the cards that are left goes first.
+fn block_ranks(
+    canvas: &Canvas,
+    cells: &[Cell<Block>],
+    ranks: &BTreeMap<NodeId, usize>,
+    block: impl Fn(&NodeId) -> Block,
+) -> Result<BTreeMap<Block, usize>, Error> {
+    let mut degree: BTreeMap<Block, usize> = cells.iter().map(|cell| (cell.key, 0)).collect();
+    let mut links: BTreeMap<Block, BTreeSet<Block>> = BTreeMap::new();
+    for edge in canvas.edges().values() {
+        let (from, to) = (block(&edge.from.node), block(&edge.to.node));
+        if from != to && links.entry(from).or_default().insert(to) {
+            let d = degree.get_mut(&to).ok_or_else(|| invalid("layout edge endpoint is unavailable"))?;
+            *d = d.saturating_add(1);
+        }
+    }
+    let mut first: BTreeMap<Block, usize> = degree.keys().map(|key| (*key, usize::MAX)).collect();
+    for (id, rank) in ranks {
+        first.entry(block(id)).and_modify(|first| *first = (*first).min(*rank));
+    }
+    let mut left: BTreeSet<(usize, Block)> = first.iter().map(|(key, rank)| (*rank, *key)).collect();
+    let mut ready: BTreeSet<Block> = degree.iter().filter(|(_, n)| **n == 0).map(|(key, _)| *key).collect();
+    let mut result: BTreeMap<Block, usize> = BTreeMap::new();
+    while let Some(key) = ready.pop_first().or_else(|| left.first().map(|(_, key)| *key)) {
+        if !left.remove(&(first.get(&key).copied().unwrap_or(usize::MAX), key)) {
+            continue;
+        }
+        let rank = *result.entry(key).or_insert(0);
+        for next in links.get(&key).into_iter().flatten() {
+            if !left.contains(&(first.get(next).copied().unwrap_or(usize::MAX), *next)) {
+                continue;
+            }
+            let after = rank.saturating_add(1);
+            result.entry(*next).and_modify(|rank| *rank = (*rank).max(after)).or_insert(after);
+            let d = degree.get_mut(next).ok_or_else(|| invalid("layout endpoint is unavailable"))?;
+            *d = d.saturating_sub(1);
+            if *d == 0 {
+                ready.insert(*next);
+            }
+        }
+    }
+    Ok(result)
+}
+/// Where `id` is saved; [`validate_input`] checked that it is within bounds.
+fn position(canvas: &Canvas, id: NodeId) -> Result<Position, Error> {
+    canvas.nodes().get(&id).map(|node| node.pos).ok_or_else(|| invalid("selected layout node is unavailable"))
+}
+/// Adds `id` at its new place to `result`, unless it is there already.
+fn moved(canvas: &Canvas, id: NodeId, x: f64, y: f64, result: &mut Vec<(NodeId, Position)>) -> Result<(), Error> {
+    if !x.is_finite() || !y.is_finite() || x.abs() > COORD || y.abs() > COORD {
+        return Err(invalid("formatted selection would exceed canvas coordinate bounds"));
+    }
+    let pos = Position { x: x as f32, y: y as f32 };
+    if canvas.nodes().get(&id).is_some_and(|n| n.pos != pos) {
+        result.push((id, pos));
+    }
+    Ok(())
+}
+/// The new outer origin of each cell.
+fn place<K: Copy + Ord>(
+    mut ordered: Vec<Cell<K>>,
+    ranks: &BTreeMap<K, usize>,
+    mode: Mode,
+    columns: Option<usize>,
+    gap: f64,
+) -> Result<Vec<(K, f64, f64)>, Error> {
+    let count = ordered.len();
+    let anchor = ordered.iter().fold((f64::INFINITY, f64::INFINITY), |(left, top), cell| (left.min(cell.x), top.min(cell.y)));
     ordered.sort_by(|a, b| {
         if mode == Mode::Grid {
-            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+            a.row_y.total_cmp(&b.row_y).then(a.x.total_cmp(&b.x)).then(a.key.cmp(&b.key))
         } else {
-            (key(a.0), key(a.1), a.2).cmp(&(key(b.0), key(b.1), b.2))
+            (key(a.y), key(a.x), a.key).cmp(&(key(b.y), key(b.x), b.key))
         }
     });
     if mode == Mode::Grid {
@@ -153,42 +327,42 @@ pub fn arrange(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Option<
         let mut start = 0;
         while start < ordered.len() {
             let first = ordered.get(start).ok_or_else(|| invalid("layout row unavailable"))?;
-            let mut bottom = first.0 + first.3.height + first.3.top + first.3.bottom;
+            let mut bottom = first.row_y + first.height;
             let mut end = start + 1;
             while let Some(next) = ordered.get(end) {
-                if next.0 >= bottom {
+                if next.row_y >= bottom {
                     break;
                 }
-                bottom = bottom.max(next.0 + next.3.height + next.3.top + next.3.bottom);
+                bottom = bottom.max(next.row_y + next.height);
                 end += 1;
             }
             if let Some(row) = ordered.get_mut(start..end) {
-                row.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+                row.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.key.cmp(&b.key)));
             }
             start = end;
         }
     }
-    let anchor = (key(anchor.0) as f64 * LATTICE, key(anchor.1) as f64 * LATTICE);
+    let anchor = (lattice(anchor.0), lattice(anchor.1));
     let gap = align(gap);
-    let mut cells = Vec::with_capacity(extents.len());
+    let mut cells = Vec::with_capacity(count);
     match mode {
         Mode::Grid => {
             let n = columns.unwrap_or_else(|| {
                 let mut n = 1usize;
-                while n.saturating_mul(n) < extents.len() {
+                while n.saturating_mul(n) < count {
                     n += 1;
                 }
                 n
             });
-            let rows = extents.len().div_ceil(n);
+            let rows = count.div_ceil(n.max(1));
             let mut widths = vec![0.0_f64; n];
             let mut heights = vec![0.0_f64; rows];
-            for (i, (_, _, _, e)) in ordered.iter().enumerate() {
-                if let Some(w) = widths.get_mut(i % n) {
-                    *w = w.max(e.width());
+            for (i, cell) in ordered.iter().enumerate() {
+                if let Some(w) = widths.get_mut(i % n.max(1)) {
+                    *w = w.max(align(cell.width));
                 }
-                if let Some(h) = heights.get_mut(i / n) {
-                    *h = h.max(e.height());
+                if let Some(h) = heights.get_mut(i / n.max(1)) {
+                    *h = h.max(align(cell.height));
                 }
             }
             let offsets = |sizes: &[f64]| {
@@ -204,43 +378,31 @@ pub fn arrange(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Option<
             };
             let xs = offsets(&widths);
             let ys = offsets(&heights);
-            for (i, (_, _, _, e)) in ordered.into_iter().enumerate() {
-                let x = xs.get(i % n).ok_or_else(|| invalid("layout column is unavailable"))?;
-                let y = ys.get(i / n).ok_or_else(|| invalid("layout row is unavailable"))?;
-                cells.push((e, anchor.0 + x, anchor.1 + y));
+            for (i, cell) in ordered.into_iter().enumerate() {
+                let x = xs.get(i % n.max(1)).ok_or_else(|| invalid("layout column is unavailable"))?;
+                let y = ys.get(i / n.max(1)).ok_or_else(|| invalid("layout row is unavailable"))?;
+                cells.push((cell.key, anchor.0 + x, anchor.1 + y));
             }
         }
         Mode::Layered => {
-            let ranks = ranks(canvas)?;
-            let mut groups: BTreeMap<usize, Vec<Extent>> = BTreeMap::new();
-            for (_, _, id, e) in ordered {
-                let rank = ranks.get(&id).ok_or_else(|| invalid("layout rank is unavailable"))?;
-                groups.entry(*rank).or_default().push(e);
+            let mut groups: BTreeMap<usize, Vec<Cell<K>>> = BTreeMap::new();
+            for cell in ordered {
+                let rank = ranks.get(&cell.key).ok_or_else(|| invalid("layout rank is unavailable"))?;
+                groups.entry(*rank).or_default().push(cell);
             }
             let mut x = anchor.0;
             for group in groups.values() {
-                let width = group.iter().map(|e| e.width()).fold(0.0_f64, f64::max);
+                let width = group.iter().map(|cell| align(cell.width)).fold(0.0_f64, f64::max);
                 let mut y = anchor.1;
-                for e in group {
-                    cells.push((*e, x, y));
-                    y += e.height() + gap;
+                for cell in group {
+                    cells.push((cell.key, x, y));
+                    y += align(cell.height) + gap;
                 }
                 x += width + gap;
             }
         }
     }
-    let mut result = Vec::with_capacity(cells.len());
-    for (e, x, y) in cells {
-        let (x, y) = (x + e.left, y + e.top);
-        if !x.is_finite() || !y.is_finite() || x.abs() > COORD || y.abs() > COORD {
-            return Err(invalid("formatted selection would exceed canvas coordinate bounds"));
-        }
-        let pos = Position { x: x as f32, y: y as f32 };
-        if canvas.nodes().get(&e.id).is_some_and(|n| n.pos != pos) {
-            result.push((e.id, pos));
-        }
-    }
-    Ok(result)
+    Ok(cells)
 }
 
 #[cfg(test)]
@@ -495,5 +657,109 @@ mod tests {
             proptest::prop_assert!(arrange(&c,&e,mode,None,64.0).unwrap().is_empty());
             if layered {for i in 1..n {proptest::prop_assert!(c.nodes().get(&id(i)).unwrap().pos.x<c.nodes().get(&id(i+1)).unwrap().pos.x);}}
         }
+    }
+
+    const FRAME: GroupFrame = GroupFrame { padding: 32.0, header: 32.0, least: [160.0, 96.0] };
+    fn group(n: u8) -> FieldId {
+        FieldId::from_bytes([n; 16])
+    }
+    /// `count` cards, of which each `(field, cards)` is a group, and wires.
+    fn grouped(count: u8, groups: &[(u8, &[u8])], wires: &[(u8, u8)]) -> Canvas {
+        let mut canvas = scene(count, 40.0);
+        for (field, cards) in groups {
+            canvas.fields.insert(group(*field), crate::Field::new(group(*field), "Group"));
+            for card in *cards {
+                canvas.nodes.get_mut(&id(*card)).unwrap().field = Some(group(*field));
+            }
+        }
+        for (n, (from, to)) in wires.iter().enumerate() {
+            let edge = Edge {
+                id: EdgeId::from_bytes([n as u8 + 1; 16]),
+                from: Endpoint { node: id(*from), port: "out".into() },
+                to: Endpoint { node: id(*to), port: "in".into() },
+                order: 0,
+            };
+            canvas.edges.insert(edge.id, edge);
+        }
+        canvas
+    }
+    fn sizes(canvas: &Canvas) -> Vec<Extent> {
+        let sized =
+            |(n, id): (usize, &NodeId)| Extent { id: *id, width: 320.0, height: 90.0 + 130.0 * (n % 4) as f64, left: 5.0, top: 18.0, right: 10.0, bottom: 3.0 };
+        canvas.nodes().keys().enumerate().map(sized).collect()
+    }
+    /// Arranges all, checks that groups hold their cards and nothing else, and returns the canvas.
+    fn tidied(mut canvas: Canvas, mode: Mode) -> Canvas {
+        let extents = sizes(&canvas);
+        let done = arrange_all(&canvas, &extents, mode, None, 64.0, FRAME).unwrap();
+        for (id, pos) in done.cards {
+            canvas.nodes.get_mut(&id).unwrap().pos = pos;
+        }
+        for (id, rect) in done.groups {
+            canvas.fields.get_mut(&id).unwrap().rect = rect;
+        }
+        let apart = |a: [f64; 4], b: [f64; 4]| a[0] >= b[2] || b[0] >= a[2] || a[1] >= b[3] || b[1] >= a[3];
+        let frame = |field: &crate::Field| {
+            let (x, y) = (f64::from(field.rect.pos.x), f64::from(field.rect.pos.y));
+            [x, y, x + f64::from(field.rect.width), y + f64::from(field.rect.height)]
+        };
+        let cards: Vec<_> = extents
+            .iter()
+            .map(|e| {
+                let pos = canvas.nodes()[&e.id].pos;
+                let (x, y) = (f64::from(pos.x), f64::from(pos.y));
+                (e.id, [x - e.left, y - e.top, x + e.width + e.right, y + e.height + e.bottom])
+            })
+            .collect();
+        for (n, (id, a)) in cards.iter().enumerate() {
+            assert!(cards.iter().skip(n + 1).all(|(_, b)| apart(*a, *b)), "{id} {mode:?}");
+            for field in canvas.fields().values() {
+                let f = frame(field);
+                if canvas.nodes()[id].field == Some(field.id) {
+                    assert!(a[0] >= f[0] + 32.0 && a[1] >= f[1] + 64.0 && a[2] <= f[2] - 32.0 && a[3] <= f[3] - 32.0, "{id} {a:?} {f:?}");
+                } else {
+                    assert!(apart(*a, f), "{id} {a:?} {f:?} {mode:?}");
+                }
+            }
+        }
+        let frames: Vec<_> = canvas.fields().values().map(frame).collect();
+        assert!(frames.iter().enumerate().all(|(n, a)| frames.iter().skip(n + 1).all(|b| apart(*a, *b))), "{frames:?}");
+        let again = arrange_all(&canvas, &extents, mode, None, 64.0, FRAME).unwrap();
+        assert_eq!(again, Arranged::default(), "what is arranged stays, {mode:?}");
+        canvas
+    }
+    #[test]
+    fn groups_stay_together_whatever_is_wired_to_them() {
+        for mode in [Mode::Grid, Mode::Layered] {
+            tidied(grouped(6, &[], &[(1, 2)]), mode);
+            tidied(grouped(9, &[(1, &[2, 5, 7]), (2, &[1, 9]), (3, &[])], &[(1, 2), (2, 3), (5, 7), (4, 9)]), mode);
+            // Out of a group and back in, and two groups that feed each other.
+            tidied(grouped(7, &[(1, &[1, 3]), (2, &[4, 6])], &[(1, 2), (2, 3), (3, 4), (1, 6), (6, 7)]), mode);
+            tidied(grouped(4, &[(1, &[1, 4]), (2, &[2, 3])], &[(1, 2), (3, 4)]), mode);
+            tidied(grouped(3, &[(1, &[1, 2, 3])], &[]), mode);
+        }
+        // Along the wires: what feeds a group stands before it.
+        let done = tidied(grouped(4, &[(1, &[2, 3])], &[(1, 2), (3, 4)]), Mode::Layered);
+        let x = |n: u8| done.nodes()[&id(n)].pos.x;
+        assert!(x(1) < x(2) && x(3) < x(4) && x(2) < x(4));
+    }
+    #[test]
+    fn hostile_groups_are_refused_or_left_alone() {
+        let canvas = grouped(3, &[(1, &[1])], &[]);
+        let extents = sizes(&canvas);
+        let frame = |padding| GroupFrame { padding, ..FRAME };
+        for bad in [f64::NAN, -1.0, f64::INFINITY, 1e9] {
+            assert!(arrange_all(&canvas, &extents, Mode::Grid, None, 64.0, frame(bad)).is_err());
+        }
+        for (x, width) in [(f32::NAN, 10.0), (0.0, f32::INFINITY), (0.0, -1.0), (0.0, 0.0), (9_999_999.0, 20_000_000.0)] {
+            let mut canvas = grouped(3, &[(1, &[])], &[]);
+            let field = canvas.fields.get_mut(&group(1)).unwrap();
+            (field.rect.pos.x, field.rect.width) = (x, width);
+            assert!(arrange_all(&canvas, &extents, Mode::Layered, None, 64.0, FRAME).is_err(), "{x} {width}");
+        }
+        // A card that names a group the canvas doesn't have is in none.
+        let mut canvas = grouped(3, &[], &[]);
+        canvas.nodes.get_mut(&id(1)).unwrap().field = Some(group(9));
+        assert_eq!(arrange_all(&canvas, &extents, Mode::Grid, None, 64.0, FRAME).unwrap().groups, []);
     }
 }

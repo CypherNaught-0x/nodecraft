@@ -307,7 +307,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | `−` / `+` under a generation card's prompt | one variation fewer or more. How many images one request makes (the parameter tagged `generated_image_count`) and **Variations as cards** are in **Run settings** |
 | Select one card | a toolbar above it with what acts on the card: **Expand** (it has an image), **Save result**, **Duplicate** (⌘/Ctrl+D), **Improve prompt** (a generation card), **Open as app** (a Technique card) and the card's menu. With several results **Save result** is a menu. A model that is switched off or about to be has a warning there that opens the model picker or its replacement |
 | `⋯` in a card's title row or its toolbar | the menu a right-click on the card opens |
-| **Tidy up all cards** in a card's menu or the palette | make every card as tall as what it shows and arrange them all for it, along their wires where there are any (`canvas.auto_format` with `card_layout: roomy`, one undo step) |
+| **Tidy up all cards** in a card's menu or the palette | make every card as tall as what it shows and arrange them all for it, along their wires where there are any (`canvas.auto_format` with `card_layout: roomy`, one undo step). Each field keeps its cards: they are arranged inside it, its frame is fitted to them and it is placed as one. A card that can't be shown here goes along at the size of what stands in for it |
 | Edit a parameter | schema-typed value through `node.param_set`; Enter or blur commits, ⌘/Ctrl+Enter for multiline text |
 | ⌘/Ctrl+Z / ⌘/Ctrl+Shift+Z outside text fields | undo / redo document edits |
 
@@ -750,7 +750,9 @@ this is the layout policy for stable repeated formatting, not coordinate clampin
 left/top insets are added to each cell origin to position the body. Body positions outside the
 canvas coordinate domain reject the entire action. Grid defaults to ceil(sqrt(selection count));
 programmatic callers can supply columns. Dependency order ranks the whole DAG, including paths
-through unselected nodes, then places selected ranks in left-to-right columns. It does not move
+through unselected nodes, then places selected ranks in left-to-right columns. When every node of the
+canvas is arranged, a field and its nodes are placed as one block; a smaller selection leaves fields where
+they are. It does not move
 unselected obstacles or promise optimal edge crossings. Reapplication with unchanged selection,
 logical extents and topology is a no-op, including after camera zoom changes and at large legal coordinates.
 Grid ordering groups connected positive vertical-overlap intervals, then orders each group by
