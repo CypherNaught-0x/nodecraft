@@ -368,6 +368,235 @@ fn a_deleted_card_leaves_the_draft() {
     assert!(says(&h, "Each use: 1 job"));
 }
 
+/// Publishes the greeting under `name`, as the panel does.
+fn publish_as(h: &mut App, name: &str) -> (TechniqueId, CanvasId) {
+    h.state_mut().selection.replace([PLACE, LINE].into_iter().collect());
+    h.state_mut().publish_selection(None);
+    h.run_steps(8);
+    retype(h, "Name", name);
+    click(h, "Publish");
+    click(h, "Done");
+    let made = versions(h).into_iter().find(|version| version.2 == name).unwrap();
+    (made.0, made.3)
+}
+
+fn publish_as_says(h: &App) -> String {
+    h.get_by_role_and_label(Role::ComboBox, "Publish as").value().unwrap_or_default()
+}
+
+/// Chooses `row` in "Publish as".
+fn choose_as(h: &mut App, row: &str) {
+    h.get_by_role_and_label(Role::ComboBox, "Publish as").scroll_to_me();
+    h.run_steps(12);
+    h.get_by_role_and_label(Role::ComboBox, "Publish as").click();
+    h.run_steps(12);
+    h.get_by_role_and_label(Role::RadioButton, row).click();
+    h.run_steps(20);
+}
+
+#[test]
+fn what_was_typed_stays_when_something_else_is_published_as() {
+    let mut h = harness(postcard());
+    with_a_use(&mut h);
+    open_from_menu(&mut h, &[PLACE, LINE, PHOTO, SOFT]);
+    retype(&mut h, "Name", "Postcard");
+    h.query_all_by_role_and_label(Role::TextInput, "Input name").next().unwrap().click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("Town".into()));
+    h.run_steps(8);
+    click(&mut h, "Take out Soft photo");
+    let inputs = |h: &App| h.query_all_by_role_and_label(Role::TextInput, "Input name").filter_map(|field| field.value()).collect::<Vec<_>>();
+    let outputs = |h: &App| h.query_all_by_role_and_label(Role::TextInput, "Output name").filter_map(|field| field.value()).collect::<Vec<_>>();
+    assert_eq!((inputs(&h), outputs(&h)), (vec!["Town".to_owned(), "Image".into()], vec!["Greeting".to_owned()]));
+    // To look at the choice and take the one that is chosen already is no change.
+    choose_as(&mut h, "A new Technique");
+    assert_eq!((value(&h, "Name").as_str(), inputs(&h).len(), outputs(&h).len()), ("Postcard", 2, 1));
+    // The next version of the other one has its own rows, with what was typed about them.
+    choose_as(&mut h, "Version 2 of “Greeting card”");
+    assert_eq!((value(&h, "Name"), inputs(&h), outputs(&h)), ("Postcard".into(), vec!["Town".to_owned()], vec!["Greeting".to_owned()]));
+    assert!(says(&h, "The input “Place” is called “Town” now. Its wires stay."), "it is still the same input");
+    choose_as(&mut h, "A new Technique");
+    assert_eq!((value(&h, "Name").as_str(), inputs(&h), outputs(&h)), ("Postcard", vec!["Town".to_owned(), "Image".into()], vec!["Greeting".to_owned()]));
+    // Asked for again it comes to the front as it is; for something else it asks to be finished first.
+    crate::app::topbar_tests::open_entry(&mut h, "Techniques");
+    h.run_steps(12);
+    click(&mut h, LABEL);
+    assert_eq!(value(&h, "Name"), "Postcard");
+    assert_eq!(h.ctx.top_layer_id(), Some(crate::floating::layer(egui::Id::new("nodecraft.publish_technique"))));
+    click(&mut h, "Publish new version…");
+    assert_eq!(value(&h, "Name"), "Postcard");
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("this one first")), "{:?}", h.state().notice);
+}
+
+#[test]
+fn every_technique_of_a_canvas_is_named_and_numbered_as_it_will_be() {
+    let mut h = harness(postcard());
+    let made: Vec<_> = ["Ant", "Bee", "Cat", "Dog", "Eel", "Fox"].map(|name| publish_as(&mut h, name)).into();
+    let last = made[5];
+    assert!(h.state_mut().open_publishing(C, Vec::new(), Some(last.0)));
+    h.run_steps(8);
+    assert_eq!(publish_as_says(&h), "Version 2 of “Fox”");
+    choose_as(&mut h, "A new Technique");
+    choose_as(&mut h, "Version 2 of “Fox”");
+    click(&mut h, "Publish version 2");
+    click(&mut h, "Done");
+    // The number of a version that was removed isn't given to another.
+    let second = versions(&h).into_iter().find(|version| version.0 == last.0 && version.1 == 2).unwrap().3;
+    h.state_mut().session.dispatch("technique.remove", &json!({"canvas": second})).unwrap();
+    assert!(h.state_mut().open_publishing(C, Vec::new(), Some(last.0)));
+    h.run_steps(8);
+    assert_eq!(publish_as_says(&h), "Version 3 of “Fox”");
+    assert!(has(&h, Role::Button, "Publish version 3"));
+}
+
+#[test]
+fn a_card_that_comes_back_has_its_row_back() {
+    let mut h = harness(postcard());
+    with_a_use(&mut h);
+    let technique = versions(&h)[0].0;
+    assert!(h.state_mut().open_publishing(C, Vec::new(), Some(technique)));
+    h.run_steps(8);
+    retype(&mut h, "Input name", "Town");
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": PLACE})).unwrap();
+    h.run_steps(8);
+    assert!(says(&h, "This canvas no longer has “Place” of version 1. Version 2 would be without it."));
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(8);
+    assert_eq!(value(&h, "Input name"), "Town");
+    assert!(!says(&h, "no longer has") && says(&h, "The input “Place” is called “Town” now. Its wires stay."), "it is the same input as before");
+    // One that was gone when the panel opened is there too once it is back.
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": PLACE})).unwrap();
+    assert!(h.state_mut().open_publishing(C, Vec::new(), Some(technique)));
+    h.run_steps(8);
+    assert!(!has(&h, Role::TextInput, "Input name"));
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(8);
+    assert_eq!(value(&h, "Input name"), "Place");
+    assert!(says(&h, "Nothing has changed."));
+}
+
+#[test]
+fn deleted_cards_do_not_turn_the_selection_into_the_whole_canvas() {
+    let mut h = harness(postcard());
+    with_a_use(&mut h);
+    open_from_menu(&mut h, &[SOFT, PHOTO]);
+    let remove = |h: &mut App, id: NodeId| {
+        h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": id})).unwrap();
+        h.run_steps(8);
+    };
+    remove(&mut h, PHOTO);
+    choose_as(&mut h, "Version 2 of “Greeting card”");
+    assert_eq!(value(&h, "Output name"), "Greeting");
+    choose_as(&mut h, "A new Technique");
+    assert_eq!(value(&h, "Output name"), "Soft photo", "what is left of the selection");
+    remove(&mut h, SOFT);
+    assert!(!has(&h, Role::TextInput, "Output name"));
+    choose_as(&mut h, "Version 2 of “Greeting card”");
+    choose_as(&mut h, "A new Technique");
+    assert!(says(&h, "The cards you selected are gone."));
+    assert_eq!(value(&h, "Output name"), "Greeting", "it is still about the next version");
+}
+
+#[test]
+fn the_library_is_offered_for_what_it_can_keep() {
+    let mut h = harness(postcard());
+    open_from_menu(&mut h, &[PLACE, LINE, PHOTO, SOFT]);
+    click(&mut h, "Publish");
+    assert!(h.get_by_role_and_label(Role::Button, "Add to library").accesskit_node().is_disabled());
+    assert!(says(&h, "can't go in the library yet"), "it says why before anyone tries");
+    click(&mut h, "Done");
+    open_from_menu(&mut h, &[PLACE, LINE]);
+    click(&mut h, "Publish");
+    click(&mut h, "Add to library");
+    assert!(says(&h, "Kept in your library"), "{:?}", h.state().notice);
+}
+
+/// A picture made from a typed prompt by a model with a price, in a session that hasn't set up its provider.
+fn painting() -> NodeCraftApp {
+    let snapshot = priced("0.04 USD");
+    let kinds = snapshot.registry().unwrap();
+    let mut project = Project::new(ProjectId::from_bytes([0xac; 16]), "Untitled").unwrap();
+    let values = [("model".into(), Value::Text("mock-square".into())), ("prompt".into(), Value::Text("A harbour".into()))].into();
+    let node = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(PHOTO, Default::default(), &values).unwrap();
+    for change in [Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }, Change::AddNode { canvas: C, node }] {
+        change.apply(&mut project).unwrap();
+    }
+    let mut resources = nodecraft_engine::commands::Resources::default();
+    resources.insert(snapshot.run_catalog());
+    resources.insert(snapshot);
+    let session = Session::with_registries(project, nodecraft_engine::commands::Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources);
+    NodeCraftApp::from_session(session, C).unwrap()
+}
+
+fn priced(price: &str) -> nodecraft_engine::generation_catalog::GenerationCatalog {
+    let toml = format!(
+        r#"
+[[model]]
+id = "mock-square"
+provider = "mock"
+provider_model = "mock-image"
+label = "Mock image"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = {{ type = "per_call", price = "{price}" }}
+[[model.modes]]
+id = "text-to-image"
+output = "image"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+"#
+    );
+    let catalog = nodecraft_engine::run_cmds::RunCatalog::new(nodecraft_catalog::Catalog::from_toml(&toml).unwrap()).unwrap();
+    nodecraft_engine::generation_catalog::GenerationCatalog::new(catalog).unwrap()
+}
+
+#[test]
+fn the_price_follows_the_catalog_and_the_providers_while_the_panel_is_open() {
+    let mut h = harness(painting());
+    h.state_mut().publish_canvas(None);
+    h.run_steps(8);
+    assert!(says(&h, "Each use: 1 job · 0.04 USD"), "a provider need not be set up to publish, nor to know the price");
+    assert!(!h.get_by_role_and_label(Role::Button, "Publish").accesskit_node().is_disabled());
+    let revision = h.state().session.revision();
+    h.state_mut().session.swap_resource(Some(priced("0.09 USD").run_catalog()));
+    h.run_steps(8);
+    assert!(says(&h, "Each use: 1 job · 0.09 USD"));
+    // A provider that is set up now, at an address of the person's own: nobody knows what it takes for a free model.
+    h.state_mut().session.swap_resource(Some(priced("0 USD").run_catalog()));
+    h.run_steps(8);
+    assert!(!says(&h, "Unknown price"));
+    let mut routing = nodecraft_engine::provider_routing::ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(OwnAddress)).unwrap();
+    routing.select(PHOTO, "mock", binding.target()).unwrap();
+    h.state_mut().session.set_provider_routing(routing).unwrap();
+    h.run_steps(8);
+    assert!(says(&h, "Each use: 1 job · Unknown price"));
+    assert_eq!(h.state().session.revision(), revision, "none of it is a change of the document");
+}
+
+/// The mock provider's name at an address of the person's own. It is never sent anything.
+struct OwnAddress;
+type Refused<'a, T> = nodecraft_providers::BoxFuture<'a, Result<T, nodecraft_providers::ProviderError>>;
+impl nodecraft_providers::Provider for OwnAddress {
+    fn id(&self) -> &str {
+        "mock"
+    }
+    fn custom_base_url(&self) -> Option<&str> {
+        Some("https://gateway.example/v1")
+    }
+    fn submit<'a>(&'a self, _: &'a nodecraft_providers::ProviderJob) -> Refused<'a, nodecraft_providers::Submission> {
+        unreachable!("nothing is run")
+    }
+    fn poll<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> Refused<'a, nodecraft_providers::JobProgress> {
+        unreachable!("nothing is run")
+    }
+    fn cancel<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> Refused<'a, ()> {
+        unreachable!("nothing is run")
+    }
+}
+
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_publishing() {

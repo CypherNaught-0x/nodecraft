@@ -528,8 +528,9 @@ impl NodeCraftApp {
                 return;
             }
             Action::Publish(Some((technique, source))) => {
-                self.open_canvas(source);
-                self.open_publishing(source, Vec::new(), Some(technique));
+                if self.open_publishing(source, Vec::new(), Some(technique)) {
+                    self.open_canvas(source);
+                }
                 return;
             }
             Action::UpdateTemplates => self.session.dispatch("templates.update", &json!({})).map(|_| ()),

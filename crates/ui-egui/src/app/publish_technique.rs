@@ -15,10 +15,12 @@ use crate::type_roles::Role;
 use egui::{Layout, Stroke, StrokeKind, Ui, vec2};
 use nodecraft_engine::Session;
 use nodecraft_engine::session::DocumentLineage;
+use nodecraft_engine::settings::ProviderSettings;
 use nodecraft_engine::technique_cmds::{
     self, TechniqueChangeKind, TechniqueCheck, TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePart,
     TechniquePortChoice,
 };
+use nodecraft_engine::technique_node_cmds::MAX_UPGRADES;
 use nodecraft_graph::{Canvas, MAX_TECHNIQUE_NAME_BYTES, Node, Project};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, NodeId, PortType, TechniqueId, Value};
 use serde_json::{Value as Json, json};
@@ -27,7 +29,7 @@ use serde_json::{Value as Json, json};
 pub(super) const LABEL: &str = "Publish as Technique…";
 /// The command behind it, which the palette lists under [`LABEL`].
 pub(super) const COMMAND: &str = "technique.draft";
-/// Most techniques the menus of one canvas offer a new version of.
+/// Most techniques a card's menu offers a new version of; the Techniques panel has them all.
 const MAX_OFFERED: usize = 5;
 /// Longest description, in characters: it is a line or two, not a manual.
 const MAX_DESCRIPTION: usize = 1000;
@@ -39,6 +41,8 @@ pub(super) struct Publishing {
     /// The cards it was opened for; all of the canvas when there are none.
     nodes: Vec<NodeId>,
     stage: Stage,
+    /// It was asked for again, and goes in front of the other panels.
+    front: bool,
 }
 
 enum Stage {
@@ -53,15 +57,27 @@ impl Publishing {
     }
 }
 
+/// A technique that was published from a canvas.
+pub(super) struct Before {
+    technique: TechniqueId,
+    name: String,
+    /// The last version there is.
+    version: u32,
+    /// The number the next one gets: that of a version that was removed isn't used again.
+    next: u32,
+}
+
 /// What is being filled in.
 struct Form {
-    /// What can be published from this canvas again: the technique, its name and last version.
-    before: Vec<(TechniqueId, String, u32)>,
+    /// What can be published from this canvas again.
+    before: Vec<Before>,
     /// The names of what the last version had and this canvas no longer has.
     missing: Vec<String>,
     /// The fields that aren't lists. The lists are in the three sections until it is checked.
     of: TechniqueDraft,
     tags: String,
+    /// The [`Form::texts`] as they were drafted; none for one that was changed by hand since.
+    drafted: [Option<String>; 4],
     inputs: Section,
     outputs: Section,
     settings: Section,
@@ -74,7 +90,7 @@ struct Form {
 #[derive(Default)]
 struct Section {
     rows: Vec<Line>,
-    /// What was taken out, to be put back as it was.
+    /// What was taken out, or went with its card, to be put back as it was.
     out: Vec<Line>,
     choices: Vec<Choice>,
 }
@@ -87,6 +103,10 @@ struct Line {
     name: String,
     description: String,
     key: Option<String>,
+    /// Its name and description as they were drafted; none for one that was added or changed by hand.
+    drafted: Option<(String, String)>,
+    /// Where it stood, while its card is gone.
+    gone: Option<usize>,
 }
 
 /// Something that could be one.
@@ -105,7 +125,8 @@ struct Choice {
 
 /// The last check, and what it was a check of.
 struct Checked {
-    revision: u64,
+    /// [`technique_cmds::check_stamp`]: the document, the catalog and the providers.
+    basis: [u8; 32],
     /// Everything that was filled in, whether or not it is used.
     all: TechniqueDraft,
     /// The draft as the commands take it: without an input or a setting none of the outputs is made from.
@@ -123,6 +144,8 @@ struct Published {
     version: u32,
     canvas: CanvasId,
     kept: bool,
+    /// Why the library can't keep it.
+    unkeepable: Option<String>,
     /// How many cards were upgraded to it.
     upgraded: Option<usize>,
     error: Option<String>,
@@ -130,7 +153,7 @@ struct Published {
 
 /// What was asked for, done once the panel is drawn.
 enum Ask {
-    /// Fill it in again, for a new technique or the next version of this one.
+    /// Fill it in for a new technique, or for the next version of this one.
     Start(Option<TechniqueId>),
     Publish,
     Select(Vec<NodeId>),
@@ -143,20 +166,23 @@ enum Ask {
 }
 
 /// The techniques last published from `canvas`, by name.
-pub(super) fn published_from(document: &Project, canvas: CanvasId) -> Vec<(TechniqueId, String, u32)> {
-    let mut found: Vec<(TechniqueId, String, u32)> = Vec::new();
-    for info in document.canvases().values().filter_map(Canvas::technique_info).filter(|info| !info.retired && info.source == Some(canvas)) {
-        match found.iter_mut().find(|(id, ..)| *id == info.id) {
-            Some(known) if known.2 < info.version => (known.1, known.2) = (info.name.clone(), info.version),
+pub(super) fn published_from(document: &Project, canvas: CanvasId) -> Vec<Before> {
+    let versions = || document.canvases().values().filter_map(Canvas::technique_info);
+    let mut found: Vec<Before> = Vec::new();
+    for info in versions().filter(|info| !info.retired && info.source == Some(canvas)) {
+        match found.iter_mut().find(|known| known.technique == info.id) {
+            Some(known) if known.version < info.version => (known.name, known.version) = (info.name.clone(), info.version),
             Some(_) => {}
             None => {
                 // By name; there are only ever a few.
-                let at = found.iter().position(|known| (&known.1, known.0) > (&info.name, info.id)).unwrap_or(found.len());
-                found.insert(at, (info.id, info.name.clone(), info.version));
+                let at = found.iter().position(|known| (&known.name, known.technique) > (&info.name, info.id)).unwrap_or(found.len());
+                found.insert(at, Before { technique: info.id, name: info.name.clone(), version: info.version, next: 0 });
             }
         }
     }
-    found.truncate(MAX_OFFERED);
+    for known in &mut found {
+        known.next = versions().filter(|info| info.id == known.technique).map(|info| info.version).max().unwrap_or(0).saturating_add(1);
+    }
     found
 }
 
@@ -168,7 +194,7 @@ pub(super) fn menu(ui: &mut Ui, document: &Project, canvas: CanvasId) -> Option<
         chosen = Some(None);
     }
     let before = published_from(document, canvas);
-    for (technique, name, version) in &before {
+    for Before { technique, name, version, .. } in before.iter().take(MAX_OFFERED) {
         let name = super::sheet_view::line(name);
         // Its name is only needed to tell it from others.
         let label = if before.len() == 1 { "Publish new version…".to_owned() } else { format!("New version of “{name}”…") };
@@ -183,9 +209,31 @@ fn unreadable() -> Error {
     Error::new(ErrorKind::Internal, "The Technique couldn't be read. Try again.")
 }
 
+/// Those of `nodes` that are still on the canvas; none when they were all deleted, which isn't the
+/// same as an empty list: that means the whole canvas.
+fn still_there(nodes: &[NodeId], source: &Canvas) -> Option<Vec<NodeId>> {
+    let there: Vec<NodeId> = nodes.iter().copied().filter(|node| source.nodes().contains_key(node)).collect();
+    (nodes.is_empty() || !there.is_empty()).then_some(there)
+}
+
+impl Line {
+    fn drafted(node: NodeId, of: String, name: String, description: String, key: Option<String>) -> Self {
+        Self { node, of, drafted: Some((name.clone(), description.clone())), name, description, key, gone: None }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.node == other.node && self.of == other.of
+    }
+
+    /// Whether it says something a person put there.
+    fn edited(&self) -> bool {
+        self.drafted.as_ref().is_none_or(|(name, description)| (name, description) != (&self.name, &self.description))
+    }
+}
+
 impl Section {
     fn ports(rows: Vec<TechniqueDraftPort>, choices: Vec<TechniquePortChoice>, input: bool) -> Self {
-        let rows = rows.into_iter().map(|row| Line { node: row.node, of: row.port, name: row.name, description: row.description, key: row.key }).collect();
+        let rows = rows.into_iter().map(|row| Line::drafted(row.node, row.port, row.name, row.description, row.key)).collect();
         let choice = |choice: TechniquePortChoice| {
             let now = match choice.example {
                 _ if !input => String::new(),
@@ -200,7 +248,7 @@ impl Section {
     }
 
     fn settings(rows: Vec<TechniqueDraftParam>, choices: Vec<TechniqueParamChoice>) -> Self {
-        let rows = rows.into_iter().map(|row| Line { node: row.node, of: row.param, name: row.name, description: row.description, key: row.key }).collect();
+        let rows = rows.into_iter().map(|row| Line::drafted(row.node, row.param, row.name, row.description, row.key)).collect();
         let choice = |choice: TechniqueParamChoice| {
             let now = choice.example.map(|now| format!("now “{now}”")).unwrap_or_default();
             Choice { node: choice.node, of: choice.param, name: choice.name, card: choice.card, what: choice.label, now, port_type: None }
@@ -218,16 +266,75 @@ impl Section {
         };
         self.rows.iter().map(port).collect()
     }
+
+    /// Whether a person changed something about it.
+    fn edited(&self) -> bool {
+        self.rows.iter().any(Line::edited) || self.out.iter().any(|row| row.gone.is_none())
+    }
+
+    /// Goes along with a change of the document, which `now` was drafted from. A row goes with its
+    /// card, and is back where it was once that is.
+    fn follow(&mut self, source: &Canvas, now: Option<Self>, again: bool) {
+        let there = |node: NodeId| source.nodes().contains_key(&node);
+        let (mut back, out): (Vec<Line>, Vec<Line>) = std::mem::take(&mut self.out).into_iter().partition(|row| row.gone.is_some() && there(row.node));
+        self.out = out;
+        for (at, mut row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+            if there(row.node) {
+                self.rows.push(row);
+            } else {
+                row.gone = Some(at);
+                self.out.push(row);
+            }
+        }
+        back.sort_by_key(|row| row.gone);
+        for mut row in back {
+            let at = row.gone.take().map_or(self.rows.len(), |at| at.min(self.rows.len()));
+            self.rows.insert(at, row);
+        }
+        let Some(now) = now else {
+            self.choices.retain(|choice| there(choice.node));
+            return;
+        };
+        self.choices = now.choices;
+        // What the last version had and couldn't be found when this was filled in may be back too.
+        for row in now.rows.into_iter().filter(|_| again) {
+            match self.rows.iter_mut().chain(&mut self.out).find(|mine| mine.same(&row)) {
+                Some(mine) => mine.key = mine.key.take().or(row.key),
+                None => self.rows.push(row),
+            }
+        }
+    }
+
+    /// Takes over what a person did in `from`, which was filled in for something else.
+    fn carry(&mut self, from: Self) {
+        for mut row in from.rows.into_iter().filter(Line::edited) {
+            (row.key, row.drafted) = (None, None);
+            match self.rows.iter_mut().find(|mine| mine.same(&row)) {
+                Some(mine) => *mine = Line { key: mine.key.take(), ..row },
+                None if self.choices.iter().any(|choice| choice.is(&row)) => self.rows.push(row),
+                None => self.out.push(row),
+            }
+        }
+        for mut row in from.out {
+            row.key = None;
+            if let Some(at) = self.rows.iter().position(|mine| mine.same(&row)).filter(|_| row.gone.is_none()) {
+                row.key = self.rows.remove(at).key;
+            }
+            self.out.push(row);
+        }
+    }
 }
 
 impl Form {
     fn new(session: &Session, canvas: CanvasId, nodes: &[NodeId], technique: Option<TechniqueId>) -> Result<Self, Error> {
         let suggestion = technique_cmds::suggestion(session, canvas, nodes.to_vec(), technique)?;
         let mut of = suggestion.draft;
+        let tags = of.tags.join(", ");
         Ok(Self {
+            drafted: [&of.name, &of.description, &of.category, &tags].map(|text| Some(text.clone())),
             before: published_from(session.document(), canvas),
             missing: suggestion.missing,
-            tags: of.tags.join(", "),
+            tags,
             inputs: Section::ports(std::mem::take(&mut of.inputs), suggestion.inputs, true),
             outputs: Section::ports(std::mem::take(&mut of.outputs), suggestion.outputs, false),
             settings: Section::settings(std::mem::take(&mut of.params), suggestion.params),
@@ -235,6 +342,48 @@ impl Form {
             checked: None,
             error: None,
         })
+    }
+
+    /// [`Self::new`] for those of `nodes` that are left.
+    fn anew(session: &Session, canvas: CanvasId, nodes: &[NodeId], technique: Option<TechniqueId>) -> Result<Self, Error> {
+        let left = session.document().canvases().get(&canvas).and_then(|source| still_there(nodes, source));
+        match left {
+            // The next version is about the cards of the last one, whatever was selected.
+            None if technique.is_none() => Err(Error::new(ErrorKind::Conflict, "The cards you selected are gone. Cancel, and select others.")),
+            left => Self::new(session, canvas, &left.unwrap_or_default(), technique),
+        }
+    }
+
+    /// What is written in a field of its own: the name, what it does, the category and the tags.
+    fn texts(&mut self) -> [&mut String; 4] {
+        [&mut self.of.name, &mut self.of.description, &mut self.of.category, &mut self.tags]
+    }
+
+    fn sections(&mut self) -> [&mut Section; 3] {
+        [&mut self.inputs, &mut self.outputs, &mut self.settings]
+    }
+
+    /// Whether a person changed something in it, which would be lost with it.
+    fn edited(&self) -> bool {
+        let texts = [&self.of.name, &self.of.description, &self.of.category, &self.tags];
+        texts.iter().zip(&self.drafted).any(|(text, drafted)| drafted.as_ref() != Some(text))
+            || [&self.inputs, &self.outputs, &self.settings].into_iter().any(Section::edited)
+    }
+
+    /// Takes over what a person did in `from`, which was filled in for something else.
+    fn carry(&mut self, mut from: Self) {
+        let drafted = std::mem::take(&mut from.drafted);
+        let texts = from.texts().map(std::mem::take);
+        let changed: Vec<Option<String>> = texts.into_iter().zip(drafted).map(|(text, drafted)| (drafted.as_ref() != Some(&text)).then_some(text)).collect();
+        for (drafted, _) in self.drafted.iter_mut().zip(&changed).filter(|(_, changed)| changed.is_some()) {
+            *drafted = None;
+        }
+        for (mine, changed) in self.texts().into_iter().zip(changed) {
+            *mine = changed.unwrap_or_else(|| std::mem::take(mine));
+        }
+        for (mine, theirs) in self.sections().into_iter().zip(from.sections()) {
+            mine.carry(std::mem::take(theirs));
+        }
     }
 
     /// Everything as it is filled in now.
@@ -260,28 +409,26 @@ impl Form {
         }
     }
 
-    /// Checks it again when it, or the document, isn't what was last checked. Only local work:
-    /// nothing is asked of a provider.
-    fn check(&mut self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) {
-        let revision = session.revision();
+    /// Checks it again when it, the document, the catalog or a provider isn't what was last
+    /// checked. Only local work: nothing is asked of a provider.
+    fn check(&mut self, session: &Session, canvas: CanvasId, nodes: &[NodeId], settings: impl FnOnce() -> ProviderSettings) {
+        let basis = technique_cmds::check_stamp(session);
         let mut all = self.draft();
-        let edited_since = match &self.checked {
-            Some(checked) if checked.revision == revision && checked.all == all => return,
-            Some(checked) => checked.revision != revision,
+        let moved_on = match &self.checked {
+            Some(checked) if checked.basis == basis && checked.all == all => return,
+            Some(checked) => checked.basis != basis,
             None => false,
         };
         let Some(source) = session.document().canvases().get(&canvas) else { return };
-        if edited_since {
-            // Cards that went take what was said about them along.
-            let there = |node: &NodeId| source.nodes().contains_key(node);
-            let nodes: Vec<NodeId> = nodes.iter().copied().filter(there).collect();
-            let now = Self::new(session, canvas, &nodes, self.of.technique).ok();
-            let mut now = now.map(|now| [now.inputs, now.outputs, now.settings].map(|section| section.choices).into_iter());
-            for section in [&mut self.inputs, &mut self.outputs, &mut self.settings] {
-                section.rows.retain(|row| there(&row.node));
-                if let Some(choices) = now.as_mut().and_then(Iterator::next) {
-                    section.choices = choices;
-                }
+        if moved_on {
+            let again = self.of.technique.is_some();
+            let now = Self::anew(session, canvas, nodes, self.of.technique).ok().map(|mut now| {
+                (self.before, self.missing) = (std::mem::take(&mut now.before), std::mem::take(&mut now.missing));
+                now.sections().map(std::mem::take)
+            });
+            let mut now = now.into_iter().flatten();
+            for section in self.sections() {
+                section.follow(source, now.next(), again);
             }
             all = self.draft();
         }
@@ -291,8 +438,8 @@ impl Form {
         let mut sent = all.clone();
         sent.inputs.retain(|row| made_from.contains(&row.node));
         sent.params.retain(|row| made_from.contains(&row.node));
-        let found = technique_cmds::check(session, &sent).map_err(|error| crate::palette::sentence(&error.message));
-        self.checked = Some(Checked { revision, all, sent, inputs: used(&self.inputs), settings: used(&self.settings), found });
+        let found = technique_cmds::check(session, &sent, &settings()).map_err(|error| crate::palette::sentence(&error.message));
+        self.checked = Some(Checked { basis, all, sent, inputs: used(&self.inputs), settings: used(&self.settings), found });
     }
 
     fn found(&self) -> Option<&TechniqueCheck> {
@@ -607,7 +754,8 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
         let ports = [&form.inputs, &form.outputs].into_iter().filter(|_| choice.port_type.is_some()).flat_map(|section| &section.rows);
         let taken: Vec<&str> = rows.iter().chain(ports).map(|row| row.name.as_str()).collect();
         let name = free_name(&choice.name, &taken);
-        rows.push(back.unwrap_or_else(|| Line { node: choice.node, of: choice.of.clone(), name, description: String::new(), key: None }));
+        let new = || Line { node: choice.node, of: choice.of.clone(), name, description: String::new(), key: None, drafted: None, gone: None };
+        rows.push(back.unwrap_or_else(new));
     }
     *form.section(part) = Section { rows, out, choices };
 }
@@ -617,7 +765,9 @@ fn since(ui: &mut Ui, t: &Tokens, found: &TechniqueCheck, missing: &[String]) {
     let Some(last) = found.since else { return };
     controls::section_head(ui, t, &format!("Since version {last}"), "");
     if !missing.is_empty() {
-        remark(ui, t, Tone::Warning, format!("The cards of {} are gone, so version {} would be without.", missing.join(", "), found.version));
+        let (names, it) = (missing.join("”, “"), if missing.len() == 1 { "it" } else { "them" });
+        let words = format!("This canvas no longer has “{names}” of version {last}. Version {} would be without {it}.", found.version);
+        remark(ui, t, Tone::Warning, words);
     }
     if found.changes.is_empty() {
         controls::note(ui, t, "Nothing has changed.");
@@ -670,19 +820,17 @@ impl Form {
             ui.add_space(t.space_xs);
         }
         if !self.before.is_empty() {
-            let version = self.before.iter().find(|(id, ..)| Some(*id) == self.of.technique);
-            let again = |name: &str, version: u32| format!("Version {} of “{}”", version.saturating_add(1), super::sheet_view::line(name));
-            let shown = version.map_or_else(|| "A new Technique".to_owned(), |(_, name, version)| again(name, *version));
+            let words = |of: Option<&Before>| {
+                of.map_or_else(|| "A new Technique".to_owned(), |of| format!("Version {} of “{}”", of.next, super::sheet_view::line(&of.name)))
+            };
+            let shown = words(self.before.iter().find(|before| Some(before.technique) == self.of.technique));
             Field { label: "Publish as", ..Default::default() }.choice(ui, t, &shown, |ui| {
-                for (id, name, version) in &self.before {
-                    let row = controls::MenuRow { name: &again(name, *version), chosen: Some(self.of.technique == Some(*id)), ..Default::default() };
-                    if row.show(ui, t).clicked() {
-                        ask = Some(Ask::Start(Some(*id)));
+                for of in self.before.iter().map(Some).chain([None]) {
+                    let technique = of.map(|of| of.technique);
+                    let row = controls::MenuRow { name: &words(of), chosen: Some(self.of.technique == technique), ..Default::default() };
+                    if row.show(ui, t).clicked() && self.of.technique != technique {
+                        ask = Some(Ask::Start(technique));
                     }
-                }
-                let row = controls::MenuRow { name: "A new Technique", chosen: Some(self.of.technique.is_none()), ..Default::default() };
-                if row.show(ui, t).clicked() {
-                    ask = Some(Ask::Start(None));
                 }
             });
         }
@@ -778,7 +926,8 @@ impl Published {
             let hint = "Upgrading keeps the wires and values that still fit. One undo takes it back.";
             let picture = Some(Tile::Kind(Icon::Technique, t.text_muted));
             controls::Entry { picture, name: &name, hint, whole: true, say: None }.show(ui, t, |ui| {
-                if controls::button("Upgrade").size(Size::Card).name(&format!("Upgrade {}", counted(older, "card", "cards"))).show(ui, t).clicked() {
+                let name = format!("Upgrade {}", counted(older.min(MAX_UPGRADES), "card", "cards"));
+                if controls::button("Upgrade").size(Size::Card).name(&name).show(ui, t).clicked() {
                     ask = Some(Ask::Upgrade);
                 }
             });
@@ -791,10 +940,10 @@ impl Published {
             let (name, hint) = if self.kept {
                 ("Kept in your library", "Every project can place it from the Techniques panel.")
             } else {
-                ("Use it in other projects", "Your library keeps a copy, without its example results.")
+                ("Use it in other projects", self.unkeepable.as_deref().unwrap_or("Your library keeps a copy, without its example results."))
             };
             controls::Entry { picture, name, hint, whole: true, say: None }.show(ui, t, |ui| {
-                if !self.kept && controls::button("Add to library").size(Size::Card).show(ui, t).clicked() {
+                if !self.kept && controls::button("Add to library").size(Size::Card).enabled(self.unkeepable.as_deref()).show(ui, t).clicked() {
                     ask = Some(Ask::Keep);
                 }
             });
@@ -845,11 +994,23 @@ impl NodeCraftApp {
         self.selection.nodes().iter().copied().collect()
     }
 
-    /// Opens the panel to publish `nodes` of `canvas`; whether it could.
+    /// Opens the panel to publish `nodes` of `canvas`; whether it could. What a person filled in is
+    /// never replaced: while there is any, that panel comes to the front.
     pub(super) fn open_publishing(&mut self, canvas: CanvasId, nodes: Vec<NodeId>, technique: Option<TechniqueId>) -> bool {
+        if let Some(Publishing { canvas: open, nodes: picked, stage: Stage::Fill(form), front, .. }) = &mut self.publishing {
+            let same = *open == canvas && form.of.technique == technique;
+            let same_cards = technique.is_some() || *picked == nodes;
+            if (same && same_cards) || form.edited() {
+                *front = true;
+                if !(same && same_cards) {
+                    self.notice = self.notices.warning("Publish or cancel this one first. It has changes of yours.");
+                }
+                return same;
+            }
+        }
         match Form::new(&self.session, canvas, &nodes, technique) {
             Ok(form) => {
-                self.publishing = Some(Publishing { canvas, lineage: self.session.document_lineage(), nodes, stage: Stage::Fill(Box::new(form)) });
+                self.publishing = Some(Publishing { canvas, lineage: self.session.document_lineage(), nodes, stage: Stage::Fill(Box::new(form)), front: true });
                 true
             }
             Err(error) => {
@@ -870,11 +1031,14 @@ impl NodeCraftApp {
             return;
         }
         let panel_id = publishing.panel_id();
-        let Publishing { canvas, nodes, stage, .. } = &mut publishing;
-        let (session, previews) = (&self.session, &mut self.previews);
-        if let Stage::Fill(form) = stage {
-            form.check(session, *canvas, nodes);
+        if std::mem::take(&mut publishing.front) {
+            ctx.move_to_top(crate::floating::layer(panel_id));
         }
+        let Publishing { canvas, nodes, stage, .. } = &mut publishing;
+        if let Stage::Fill(form) = stage {
+            form.check(&self.session, *canvas, nodes, || self.provider_settings());
+        }
+        let (session, previews) = (&self.session, &mut self.previews);
         let Some(source) = session.document().canvases().get(canvas) else { return };
         let library = session.enabled("library.list", &json!({})).is_ok();
         let here = session.document().canvases().get(&self.canvas).is_some_and(|canvas| canvas.kind() == nodecraft_graph::CanvasKind::Canvas);
@@ -925,14 +1089,16 @@ impl NodeCraftApp {
                 self.selection.replace(nodes.into_iter().collect());
             }
             Ask::Show(node) => self.show_card(publishing.canvas, node),
-            Ask::Start(technique) => match Form::new(&self.session, publishing.canvas, &publishing.nodes, technique) {
-                Ok(form) => publishing.stage = Stage::Fill(Box::new(form)),
-                Err(error) => {
-                    if let Stage::Fill(form) = &mut publishing.stage {
-                        form.error = Some(crate::palette::sentence(&error.message));
+            Ask::Start(technique) => {
+                let Stage::Fill(form) = &mut publishing.stage else { return true };
+                match Form::anew(&self.session, publishing.canvas, &publishing.nodes, technique) {
+                    Ok(new) => {
+                        let old = std::mem::replace(&mut **form, new);
+                        form.carry(old);
                     }
+                    Err(error) => form.error = Some(crate::palette::sentence(&error.message)),
                 }
-            },
+            }
             Ask::Publish => {
                 if let Stage::Fill(form) = &mut publishing.stage {
                     match self.publish_form(form) {
@@ -949,7 +1115,8 @@ impl NodeCraftApp {
                 let Stage::Done(done) = &mut publishing.stage else { return true };
                 let result = match ask {
                     Ask::Upgrade => self.session.dispatch("technique.upgrade_all", &json!({"version": done.canvas})).map(|made| {
-                        done.upgraded = made.get("nodes").and_then(Json::as_array).map(Vec::len);
+                        let more = made.get("nodes").and_then(Json::as_array).map_or(0, Vec::len);
+                        done.upgraded = Some(done.upgraded.unwrap_or(0).saturating_add(more));
                     }),
                     Ask::Keep => self.session.dispatch("library.add", &json!({"canvas": done.canvas})).map(|_| {
                         done.kept = true;
@@ -990,7 +1157,9 @@ impl NodeCraftApp {
         fields.insert("technique".into(), json!(technique));
         let made = self.session.dispatch("technique.publish", &params)?;
         let version = made.get("version").and_then(Json::as_u64).and_then(|version| u32::try_from(version).ok()).unwrap_or(1);
-        Ok(Published { name: draft.name.clone(), technique, version, canvas, kept: false, upgraded: None, error: None })
+        let entry = self.session.document().canvases().get(&canvas).map(nodecraft_engine::library::entry);
+        let unkeepable = entry.and_then(Result::err).map(|error| crate::palette::sentence(&error.message));
+        Ok(Published { name: draft.name.clone(), technique, version, canvas, kept: false, unkeepable, upgraded: None, error: None })
     }
 }
 

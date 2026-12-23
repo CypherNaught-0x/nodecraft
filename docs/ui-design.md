@@ -926,7 +926,7 @@ can be the first click:
   what is on the card now ("Text · for example “Lisbon”"). **Say what … is for** opens a line for a
   description, which the app's form shows. **Take out** removes a row; **Add an input**, **Add an output** and
   **Add a setting** (grouped by card) list what else there is and bring a removed row back as it was.
-- `technique.check` runs again whenever the draft or the document changes. What it finds stands
+- `technique.check` runs again whenever the draft, the document, the model catalog or a provider changes. What it finds stands
   below the field it is about; an input or a setting none of the outputs is made from says so and is left
   out. The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
   things there are to fix. It is only local work: nothing is sent to a provider.
@@ -940,7 +940,11 @@ undo step).
 **Publish new version…** is in the menu of any card on the canvas a Technique was published from, and
 beside its last version in the Techniques panel. It starts from the last version, says under **Since
 version N** what is different, and warns in the section concerned when cards that use it would lose a wire or
-a value. **Publish as** switches between the next version and a new Technique.
+a value. **Publish as** switches between the next version and a new Technique, and keeps what was changed
+by hand. The menu names five Techniques at most, the panel all of them. A row whose card is deleted goes with
+it and is back when that is undone. While the panel holds changes, asking to publish again brings it
+to the front instead of filling in another. **Add to library** is off, with the reason below it, for a version the
+library can't keep.
 
 `pictures_of_publishing` (an ignored test) draws all of it at every size in both themes.
 
