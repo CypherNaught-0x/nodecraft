@@ -10,7 +10,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 type Shell = Harness<'static, NodeCraftApp>;
 
-fn shell(app: NodeCraftApp, size: Vec2, kind: ThemeKind) -> Shell {
+pub(in crate::app) fn shell(app: NodeCraftApp, size: Vec2, kind: ThemeKind) -> Shell {
     let mut app = app;
     app.theme = kind;
     let mut h = Harness::builder()

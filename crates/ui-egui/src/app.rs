@@ -2260,7 +2260,7 @@ impl NodeCraftApp {
                     }
                     if let Some(tag) = node.tag.and_then(|id| canvas.tags().get(&id)) {
                         let marker = Rect::from_min_size(
-                            r.rect.min + Vec2::splat(t.navigation_gap),
+                            card::under_head(r.rect, self.view.zoom, t).min + Vec2::splat(t.navigation_gap),
                             Vec2::new(t.tag_marker_width, t.tag_row_height.min(r.rect.height())),
                         );
                         tag_painter.rect_filled(marker, t.tag_marker_width, t.tag_color(tag.color.as_deref()));
@@ -2366,10 +2366,10 @@ impl NodeCraftApp {
                     if self.tag_filter.active() {
                         let matches = self.tag_filter.matches(node.id);
                         if matches {
-                            tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t);
+                            tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, card::under_head(r.rect, self.view.zoom, t), node.id, t);
                         }
                         tag_painter.rect_stroke(
-                            r.rect.expand(t.tag_marker_width),
+                            card::object(r.rect, self.view.zoom, t).expand(t.tag_marker_width),
                             t.card_radius,
                             egui::Stroke::new(if matches { t.handle_stroke * 2.0 } else { t.handle_stroke }, if matches { t.accent } else { t.panel_stroke }),
                             egui::StrokeKind::Outside,
@@ -3895,7 +3895,7 @@ impl NodeCraftApp {
             && let Some(rect) = self.painted.get(&node.id).filter(|rect| rect.contains(world))
         {
             painter.rect_stroke(
-                self.view.rect_to_screen(origin, *rect).expand(t.drop_ring_gap),
+                self.view.rect_to_screen(origin, card::object(*rect, self.view.zoom, t)).expand(t.drop_ring_gap),
                 t.card_radius,
                 egui::Stroke::new(t.drop_ring_width, t.accent),
                 egui::StrokeKind::Outside,

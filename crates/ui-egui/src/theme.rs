@@ -31,6 +31,11 @@ pub struct Tokens {
     /// The fine line that gives a card its edge: light along the inner top in the dark theme, a
     /// dark outline in the light one.
     pub card_edge: Color32,
+    /// `card_edge` goes all the way round rather than along the top.
+    pub card_edge_round: bool,
+    /// The accent ring of a selected card, outside it, in screen points.
+    pub selection_ring: f32,
+    /// The outline of a card too small to have a shadow, under the pointer and selected.
     pub card_stroke: Color32,
     pub card_stroke_hover: Color32,
     pub card_stroke_selected: Color32,
@@ -229,6 +234,8 @@ pub struct Tokens {
     pub card_lift: f32,
     /// A bypassed card's outline: width, dash and gap, in `control_stroke`.
     pub bypass_dash: [f32; 3],
+    /// The icon tile before a card's title.
+    pub card_tile: f32,
     /// How much of its type's colour an icon tile's fill takes.
     pub tile_tint: f32,
     /// How much a wire keeps of its colour while something it doesn't touch is selected.
@@ -408,6 +415,8 @@ pub const DARK: Tokens = Tokens {
     card_fill: rgb(0x202024),
     card_head: rgb(0x19191c),
     card_edge: rgba(0xffffff, 0x0f),
+    card_edge_round: false,
+    selection_ring: 2.0,
     card_stroke: rgb(0x2d2d31),
     card_stroke_hover: rgb(0x7e7e89),
     card_stroke_selected: rgb(0xf4f0e7),
@@ -553,6 +562,7 @@ pub const DARK: Tokens = Tokens {
     shadow_float: shadows((2, 6, 102), (16, 40, 115)),
     card_lift: 18.0,
     bypass_dash: [1.5, 5.0, 5.0],
+    card_tile: 22.0,
     tile_tint: 0.16,
     wire_rest: 0.72,
     motion_press: 0.09,
@@ -650,6 +660,7 @@ pub const LIGHT: Tokens = Tokens {
     card_fill: rgb(0xffffff),
     card_head: rgb(0xf7f7f8),
     card_edge: rgba(0x000000, 0x14),
+    card_edge_round: true,
     card_stroke: rgb(0xd9d9de),
     card_stroke_hover: rgb(0x82828c),
     card_stroke_selected: rgb(0x1d1c1a),

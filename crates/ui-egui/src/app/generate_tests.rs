@@ -405,7 +405,7 @@ fn an_edit_after_the_quote_closes_nothing_silently_and_never_starts_the_old_run(
 #[test]
 fn enter_on_the_card_generates_and_f2_still_renames() {
     let (mut h, runs) = scene("mock-square");
-    let card = "Rename A RED SQUARE";
+    let card = "Rename A red square";
     h.get_by_role_and_label(Role::Button, card).focus();
     h.run();
     h.key_press(egui::Key::Enter);

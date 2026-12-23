@@ -1,5 +1,15 @@
 //! The card's title: what it says, and the row that shows and edits it.
 use super::*;
+use crate::type_roles::Role;
+
+/// Said beside the title while what was typed on the card is neither saved nor on screen.
+const UNSAVED: &str = "Not saved";
+
+/// How large a title is in world points: never too small to read on screen, and in whole points, so
+/// that zooming doesn't draw every letter anew at each step.
+fn title_size(zoom: f32, t: &Tokens) -> f32 {
+    (t.body_size * zoom).round().max(t.title_min_screen_px) / zoom
+}
 
 /// Automatic titles are derived view data, never written back during rendering.
 pub fn title(node: &Node, descriptor: Option<&NodeDescriptor>) -> String {
@@ -27,11 +37,50 @@ pub fn title(node: &Node, descriptor: Option<&NodeDescriptor>) -> String {
     clipped
 }
 
-/// Shows the title in `row`, or the field that edits it. `response` is the whole card's.
+/// What stands before a card's title: what kind of thing it makes, in the colour of its type.
+fn tile(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> crate::controls::Tile<'static> {
+    use crate::icons::Icon;
+    let made = descriptor.map_or(node.outputs.as_slice(), |d| d.outputs.as_slice()).first().map(|port| port.port_type.modality);
+    let own = match node.kind.as_str() {
+        nodecraft_nodes::element::ID => Some(Icon::Elements),
+        nodecraft_nodes::technique::ID => Some(Icon::Technique),
+        nodecraft_nodes::export::ID => Some(Icon::Download),
+        nodecraft_nodes::folder::ID => Some(Icon::Open),
+        nodecraft_nodes::deck::ID => Some(Icon::Document),
+        _ => None,
+    };
+    let icon = own.unwrap_or_else(|| match (descriptor, made) {
+        (Some(d), Some(_)) if d.category == nodecraft_nodes::Category::Action => Icon::Sliders,
+        (_, Some(made)) => Icon::of(made),
+        // A note, whose whole point is its words.
+        (Some(_), None) => Icon::Text,
+        (None, None) => Icon::File,
+    });
+    crate::controls::Tile::Kind(icon, made.map_or(t.text_muted, |made| t.wire(made)))
+}
+
+/// Says something about the card at the right end of its title row: an icon in its own colour and a
+/// word, beside a title that is `size` large. Returns where it begins, which is as far as the title may go.
+pub(super) fn state(ui: &egui::Ui, row: Rect, icon: crate::icons::Icon, ink: egui::Color32, word: &str, size: f32, t: &Tokens) -> f32 {
+    let mut format = Role::Label.format(t.text);
+    format.font_id.size = size * t.label_size / t.body_size;
+    format.line_height = None;
+    let galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(word.to_owned(), format));
+    let left = row.right() - galley.size().x;
+    ui.painter().galley(Pos2::new(left, row.center().y - galley.size().y / 2.0), galley, t.text);
+    let mark = Rect::from_center_size(Pos2::new(left - t.space_xs - t.icon_small_size / 2.0, row.center().y), Vec2::splat(t.icon_small_size));
+    icon.paint(ui.ctx(), ui.painter(), mark, ink, t);
+    mark.left() - t.space_s
+}
+
+/// Shows the title in `row`, or the field that edits it, with the card's tile before it where there is
+/// a title row (`framed`). `response` is the whole card's. Returns the title's own, unless it is being
+/// edited.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
-    label_rect: Rect,
+    row: Rect,
+    framed: bool,
     node: &Node,
     descriptor: Option<&NodeDescriptor>,
     composes: bool,
@@ -40,18 +89,26 @@ pub(super) fn show(
     editor: &mut EditorState,
     intents: &mut Vec<Intent>,
     t: &Tokens,
-) {
-    let px = (t.caps_size * zoom).round().max(t.title_min_screen_px);
+) -> Option<egui::Response> {
+    let size = title_size(zoom, t);
+    let mut row = row;
+    if framed {
+        let place = Rect::from_center_size(Pos2::new(row.left() + t.space_s + t.card_tile / 2.0, row.center().y), Vec2::splat(t.card_tile));
+        let tile = tile(node, descriptor, t);
+        tile.paint(ui, place, t);
+        row.min.x = place.right() + t.space_s;
+        row.max.x -= t.space_m;
+    }
     if editor.title.as_ref().is_some_and(|draft| draft.original != node.title && draft.text == draft.original) {
         editor.title = None;
     }
     if let Some(draft) = &mut editor.title {
         let edit = egui::TextEdit::singleline(&mut draft.text)
             .id(ui.id().with("title_edit"))
-            .font(FontId::monospace(px / zoom))
+            .font(FontId::proportional(size))
             .char_limit(4096)
             .hint_text("Automatic title");
-        let r = ui.field(|ui| ui.put(label_rect, edit));
+        let r = ui.field(|ui| ui.put(row.shrink2(Vec2::new(0.0, t.space_xs)), edit));
         if draft.focus {
             r.request_focus();
             draft.focus = false;
@@ -69,16 +126,38 @@ pub(super) fn show(
         } else if r.lost_focus() {
             editor.title = None;
         }
+        None
     } else {
-        let label = title(node, descriptor).to_uppercase();
-        let label = if editor.hidden_dirty { format!("{label} • UNSAVED") } else { label };
-        let r = ui.interact(label_rect, ui.id().with("title"), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Rename {label}")));
-        crate::focus::ring_if_focused(ui, ui.painter(), &r, label_rect, 0.0, 1.0 / zoom, t);
-        let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::monospace(px / zoom), t.text_muted);
-        job.wrap = egui::text::TextWrapping { max_width: label_rect.width(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        ui.painter().with_clip_rect(label_rect.intersect(ui.clip_rect())).galley(label_rect.left_top(), galley, t.text_muted);
+        let label = title(node, descriptor);
+        // The whole row is the title to a pointer, whatever stands at its right.
+        let r = ui.interact(row, ui.id().with("title"), Sense::click());
+        let mut name = format!("Rename {label}");
+        if editor.hidden_dirty {
+            name.push_str(", ");
+            name.push_str(&UNSAVED.to_lowercase());
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &name));
+        let mut room = row;
+        if editor.hidden_dirty {
+            room.max.x = state(ui, room, crate::icons::Icon::Warning, t.stale, UNSAVED, size, t);
+        }
+        let mut format = Role::Name.weight(600.0).format(t.text);
+        format.font_id.size = size;
+        // Its own line: the row it is centred in is what gives it room.
+        format.line_height = None;
+        let mut job = egui::text::LayoutJob::single_section(label, format);
+        job.wrap = egui::text::TextWrapping { max_width: room.width().max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let galley = ui.painter().layout_job(job);
+        let top = if framed {
+            room.center().y - galley.size().y / 2.0
+        } else {
+            // On the canvas above the card. The ring of a selected one fits under the letters.
+            room.bottom() - galley.size().y
+        };
+        let at = Pos2::new(room.left(), top);
+        let shown = Rect::from_min_size(at, galley.size());
+        ui.painter().galley(at, galley, t.text);
+        crate::focus::ring_if_focused(ui, ui.painter(), &r, shown, f32::from(t.key_radius), 1.0 / zoom, t);
         // Enter on a focused generation card generates; elsewhere it renames, as F2 does.
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let focused = r.has_focus() || response.has_focus();
@@ -87,6 +166,6 @@ pub(super) fn show(
         } else if r.double_clicked() || focused && (enter || ui.input(|i| i.key_pressed(egui::Key::F2))) {
             editor.title = Some(Draft { original: node.title.clone(), text: node.title.clone(), focus: true, was_focused: false });
         }
-        r.on_hover_text("Double-click or press F2 to rename. Clear the title to use the prompt.");
+        Some(r.on_hover_text("Double-click or press F2 to rename. Clear the title to use the prompt."))
     }
 }

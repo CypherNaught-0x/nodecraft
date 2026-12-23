@@ -1,7 +1,9 @@
-//! The card as an object: which one lies on top.
+//! The card as an object: which one lies on top, what its title row says and does, and what can be
+//! seen through.
 use super::tests::bulk71_app;
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
+use nodecraft_engine::import::{Incoming, import_files};
 
 type Shell = Harness<'static, NodeCraftApp>;
 
@@ -75,4 +77,130 @@ fn a_selected_card_comes_to_the_front_and_stays_there() {
     h.state_mut().selection.only(front);
     h.run();
     assert!(place(&h, front) > place(&h, back), "the last one selected is the one on top");
+}
+
+#[test]
+fn the_title_row_is_a_part_of_its_card() {
+    let (mut h, back, _) = overlapping();
+    let (t, app) = (h.state().theme.tokens(), h.state());
+    let object = app.view.rect_to_screen(app.viewport.min, card::object(app.painted[&back], app.view.zoom, t));
+    let title = Pos2::new(object.left() + 60.0, object.top() + 12.0);
+    assert!(!body(&h, back).contains(title), "above the body");
+
+    click(&mut h, title);
+    assert!(h.state().selection.contains(back), "a click on the title selects the card");
+    // Its ring lies outside, round the title row too, and hides nothing.
+    let ring = |shape: &egui::Shape| matches!(shape, egui::Shape::Rect(r) if r.stroke.color == t.card_stroke_selected && r.stroke_kind == egui::StrokeKind::Outside && r.rect.min.distance(object.min) < 0.1 && r.rect.max.distance(object.max) < 0.1);
+    assert_eq!(h.output().shapes.iter().filter(|clipped| ring(&clipped.shape)).count(), 1);
+
+    let from = body(&h, back).min;
+    h.drag_at(title);
+    h.run();
+    h.hover_at(title + Vec2::new(0.0, 60.0));
+    h.run();
+    h.drop_at(title + Vec2::new(0.0, 60.0));
+    h.run();
+    assert!((body(&h, back).min - from - Vec2::new(0.0, 60.0)).length() < 8.0, "it moves by its title: {:?}", body(&h, back).min - from);
+
+    for _ in 0..2 {
+        click(&mut h, title + Vec2::new(0.0, 60.0));
+    }
+    let typing = h.query_all_by_role(egui::accesskit::Role::TextInput).filter(|field| field.is_focused()).count();
+    assert_eq!(typing, 1, "a double click renames it");
+}
+
+/// A landscape of our own, for a card to show.
+fn picture() -> Vec<u8> {
+    let (width, height) = (480_u32, 270_u32);
+    let mut rgba = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let (fx, fy) = (x as f32 / width as f32, y as f32 / height as f32);
+            let ridge = 0.62 + 0.07 * (fx * 6.0).sin() + 0.03 * (fx * 17.0).cos();
+            let sun = ((fx - 0.62) * 1.78).hypot(fy - 0.42) < 0.13;
+            let color = match (fy > ridge + 0.16, fy > ridge, sun) {
+                (true, ..) => [44, 32, 74],
+                (_, true, _) => [92, 54, 110],
+                (_, _, true) => [255, 226, 170],
+                _ => [(90.0 + 170.0 * fy) as u8, (60.0 + 90.0 * fy) as u8, (120.0 + 20.0 * fy) as u8],
+            };
+            rgba.extend(color.into_iter().chain([255]));
+        }
+    }
+    nodecraft_media::encode_png(width, height, &rgba, &Default::default()).unwrap()
+}
+
+/// A small film: words, a picture, what is made of them and what is done with it.
+fn film() -> (NodeCraftApp, [NodeId; 7]) {
+    let mut app = NodeCraftApp::headless().unwrap();
+    let canvas = app.canvas;
+    let old: Vec<_> = app.session.document().canvases()[&canvas].nodes().keys().copied().collect();
+    for id in old {
+        app.session.dispatch("node.remove", &json!({"canvas": canvas, "id": id})).unwrap();
+    }
+    let ids: [NodeId; 7] = std::array::from_fn(|i| NodeId::from_bytes([i as u8 + 1; 16]));
+    let text = |words: &str| Value::Text(words.into());
+    let cards = [
+        (0, "source.text", "Mood", (0.0, 0.0), vec![("text", text("Dunes at dusk, low sun behind the ridge. Nobody in the frame."))]),
+        (
+            1,
+            "generation.image",
+            "Dune at dusk",
+            (450.0, 0.0),
+            vec![("model", text("openai-images.sunburst")), ("prompt", text("Same ridge, ten minutes later. Keep the haze."))],
+        ),
+        (2, "image.grade", "Colour grade", (900.0, 0.0), vec![]),
+        (3, "structure.router", "", (0.0, 640.0), vec![]),
+        (4, "generation.audio", "Narration", (450.0, 640.0), vec![("prompt", text("The desert keeps its own time."))]),
+        (5, "media.export", "", (900.0, 640.0), vec![]),
+    ];
+    for (i, kind, title, (x, y), params) in cards {
+        let values = params.into_iter().map(|(name, value)| (name.into(), value)).collect();
+        let mut node = app.session.kinds().get(kind).unwrap().instantiate_instance(ids[i], Default::default(), &values).unwrap();
+        node.title = title.into();
+        node.pos = nodecraft_graph::Position { x, y };
+        app.session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    }
+    let at = nodecraft_graph::Position { x: 0.0, y: 290.0 };
+    import_files(&mut app.session, canvas, at, 300.0, &[Incoming { name: "Dune reference.png", bytes: &picture() }], &[ids[6]]).unwrap();
+    (app, ids)
+}
+
+fn pictured(name: &str, size: Vec2, app: NodeCraftApp, scene: impl Fn(&mut Shell)) {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let mut h = appearance::look_tests::shell(app, size, crate::theme::ThemeKind::Dark);
+    for _ in 0..60 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    scene(&mut h);
+    appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), name);
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_cards() {
+    let window = Vec2::new(1440.0, 900.0);
+    for zoom in [1.0, 0.7, 0.4, 0.15] {
+        let (app, ids) = film();
+        pictured(&format!("cards-{:.0}", zoom * 100.0), window, app, |h| {
+            h.state_mut().view = CanvasView { zoom, pan: Vec2::new(70.0, 150.0) };
+            h.state_mut().selection.only(ids[1]);
+            h.run_steps(20);
+            let over = body(h, ids[2]);
+            h.hover_at(Pos2::new(over.center().x, over.top() + 4.0));
+            h.run_steps(20);
+            assert!(h.query_by_label("Rename Dune at dusk").is_some());
+        });
+    }
+    let (mut app, ids) = film();
+    let canvas = app.canvas;
+    for (id, x, y) in [(ids[1], 220.0, 40.0), (ids[2], 420.0, 150.0)] {
+        app.session.dispatch("node.move", &json!({"canvas": canvas, "id": id, "pos": {"x": x, "y": y}})).unwrap();
+    }
+    pictured("cards-overlapping", Vec2::new(1000.0, 700.0), app, |h| {
+        h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(60.0, 130.0) };
+        h.state_mut().selection.only(ids[1]);
+        h.run_steps(20);
+    });
 }

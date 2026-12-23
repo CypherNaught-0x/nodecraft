@@ -20,8 +20,8 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `canvas_bg` | `#0b0b0d` | `#ececee` | infinite canvas |
 | `grid_dot` | `#2a2a30` | `#cacad0` | grid dots (contrast with the canvas held between 1.2 and 3 by a test) |
 | `card_fill` / `card_head` | `#202024` / `#19191c` | `#ffffff` / `#f7f7f8` | node card body and its title row |
-| `card_edge` | white 6 % | black 8 % | the fine line that gives a card its edge |
-| `card_stroke` / `_hover` / `_selected` | `#2d2d31` / `#7e7e89` / `#f4f0e7` | `#d9d9de` / `#82828c` / `#1d1c1a` | card border by state |
+| `card_edge` | white 6 % | black 8 % | the fine line that gives a card its edge: along the top in the dark theme, all the way round in the light one (`card_edge_round`) |
+| `card_stroke` / `_hover` / `_selected` | `#2d2d31` / `#7e7e89` / `#f4f0e7` | `#d9d9de` / `#82828c` / `#1d1c1a` | a card's border while it is too small on screen for a shadow / under the pointer / the ring of a selected card |
 | `prompt_fill` | `#161619` | `#f2f2f4` | fields: text boxes, a generation card's prompt, checkboxes |
 | `panel_fill` / `panel_stroke` | `#26262b` / `#3e3e46` | `#ffffff` / `#d9d9de` | what floats over the canvas: bars, menus, panels, dialogs |
 | `hairline` | `#33333a` | `#e2e2e6` | dividers and groups inside a surface |
@@ -135,7 +135,7 @@ result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rat
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
 Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
-label gap 6, the label above a card 10.5 pt monospace (`caps_size`), labels and hints 12 pt (`label_size`), body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
+label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
 points across; the generation toolbar is 36 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
 120-wide model, aspect, references, result, status and button columns, the prompt taking the
 rest but never less than 240; Row settings opens at the right edge five control rows down; its
@@ -396,12 +396,36 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
   dots are drawn per frame, and they are tiny squares (4 vertices) rather than circles.
 - Card text is laid out at whole-point sizes so continuous zooming doesn't rasterise a new glyph
   size every frame. Below 55% zoom a card shows its title and, instead of its controls, an overview:
-  a thumbnail of its image, or else its kind and whether it has a result (`card::overview`).
+  a thumbnail of its image, or else its kind and whether it has a result (`card::poster`).
   Titles, the overview's words, the run status and the stale badge (which the status ends before)
   stay at least 9 screen points
   even at 15%; body controls appear only at readable scale. A line that no longer fits is left out,
   down to a bar in the colour of what the card makes.
+- Icons on the canvas are rasterised at steps of √2, not at every zoom (`Icon::paint`), so that zooming doesn't
+  make a texture per frame.
 - Cards outside the viewport are not painted.
+
+## A card as an object
+
+From 55 % zoom up a card is one solid object: its title row, `card_head` over a hairline, then its body,
+`card_fill`, with two shadows under both. The title row takes the space above the body that a title always
+had and the first 8 points of the body's own margin, so card sizes, ports and saved positions are what they
+were; `card::object` is the whole of it and what is drawn round a card goes round that. Further out there is
+only the body with a thin border, and the title stands above it on the canvas. See
+[the decision](decisions/2026-12-22-a-card-is-one-object.md).
+
+- **Title row.** A tile with the icon of what the card makes, in that type's colour (actions show sliders;
+  Elements, Techniques, exports, folders and decks have an icon of their own), then the title as it is
+  written. Its accessible name is **Rename** and that title. The row is a part of the card: click it to
+  select, drag it to move, right-click it for the menu, double-click it to rename.
+- **State.** What is said about a card stands at the right end of the title row, an icon in the state's
+  colour and a word (`title::state`), and is a part of the accessible name: **Not saved**.
+- **Selected.** An `accent` ring 2 screen points wide (`selection_ring`), outside the card and touching it, so
+  it covers nothing. The keyboard's focus ring stands off, outside that one. Ports are painted over both.
+- **Under the pointer** the edge fades to `card_stroke_hover`, and stays while the pointer is over anything
+  the card holds.
+- **On top.** Selecting a card brings it to the front, once. It stays there when it is let go, until another
+  one is selected. Clicks, wire drops and running pictures all go by that same order.
 
 ## Review corrections for graph cards
 
@@ -429,12 +453,12 @@ limit error and remain editable rather than truncating persisted content.
 
 Undo/redo uses command shortcut metadata (including Ctrl+Y), and does not erase invalid or dirty
 drafts. Escape belongs to the active editor even when egui drops focus first. A dirty field or
-title hidden by zoom/culling remains a draft, with a visible unsaved notice and explicit discard
+title hidden by zoom/culling remains a draft, with a visible **Not saved** beside the title and explicit discard
 action. Hidden conditional fields keep their draft and suppress unresolvable field errors; the
 same notice offers a way to discard. These drafts are not silently committed during rendering.
 
 New sizing tokens cover preview length, editor rows, title minimum size and handle hit/stroke
-sizes. Selecting a card brings it to the front, once: it stays on top until another one is selected. The home bounds are computed only for startup/reset.
+sizes. The home bounds are computed only for startup/reset.
 
 ## Discussion markers
 

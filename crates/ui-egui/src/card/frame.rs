@@ -40,7 +40,7 @@ impl PortLinks<'_> {
     }
 }
 
-/// Positive distances outside the body, including the clipped title/UNSAVED notice and
+/// Positive distances outside the body, including the title and what is said beside it and
 /// minimum screen-sized output handle. Called only with a validated canvas zoom.
 pub fn outer_insets(t: &Tokens, zoom: f32, output: bool) -> (f32, f32, f32, f32) {
     let top = t.caps_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap;
@@ -53,18 +53,67 @@ pub fn cull_margin(t: &Tokens, zoom: f32) -> f32 {
     top.max(right).max(bottom) * zoom
 }
 
-/// The card's surface and the border that says whether it is selected or under the pointer.
-pub(super) fn surface(ui: &egui::Ui, rect: Rect, response: &egui::Response, selected: bool, zoom: f32, t: &Tokens) {
-    let stroke = if selected {
-        t.card_stroke_selected
-    } else if response.hovered() {
-        t.card_stroke_hover
-    } else {
-        t.card_stroke
-    };
-    ui.painter().rect(rect, t.card_radius, t.card_fill, Stroke::new(t.stroke_hairline / zoom, stroke), StrokeKind::Inside);
-    // Which card Enter acts on, when focus came from the keyboard (#1108).
-    crate::focus::ring_if_focused(ui, ui.painter(), response, rect, f32::from(t.card_radius), 1.0 / zoom, t);
+/// The whole card at its place `body`: the title row above it belongs to it where its body is drawn.
+/// What is drawn round a card goes round this.
+pub(crate) fn object(body: Rect, zoom: f32, t: &Tokens) -> Rect {
+    if zoom >= BODY_MIN_ZOOM { Rect::from_min_max(body.min - Vec2::new(0.0, outer_insets(t, zoom, false).1), body.max) } else { body }
+}
+
+/// The title row of `object`. It reaches a little into the body, whose own margin is free there.
+pub(super) fn head(object: Rect, body: Rect, t: &Tokens) -> Rect {
+    Rect::from_min_max(object.min, Pos2::new(object.right(), body.top() + t.space_s))
+}
+
+/// What of `body` lies under the title row: where a mark on the card's side may begin.
+pub(crate) fn under_head(body: Rect, zoom: f32, t: &Tokens) -> Rect {
+    if zoom >= BODY_MIN_ZOOM { Rect::from_min_max(Pos2::new(body.left(), body.top() + t.space_s), body.max) } else { body }
+}
+
+/// The card as a solid object: its shadows, its ground, its title row and its edge.
+pub(super) fn ground(ui: &egui::Ui, body: Rect, response: &egui::Response, zoom: f32, t: &Tokens) {
+    let painter = ui.painter();
+    let hairline = t.stroke_hairline / zoom;
+    // Its outline shows as the pointer arrives, and stays while it is over what the card holds.
+    let over = ui.is_enabled() && response.contains_pointer();
+    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), over, ui.style().animation_time);
+    if zoom < BODY_MIN_ZOOM {
+        let edge = Stroke::new(hairline, t.card_stroke.lerp_to_gamma(t.card_stroke_hover, near));
+        painter.rect(body, t.card_radius, t.card_fill, edge, StrokeKind::Inside);
+        return;
+    }
+    let object = object(body, zoom, t);
+    let corners = egui::CornerRadius::same(t.card_radius);
+    for shadow in t.shadow_card {
+        painter.add(shadow.as_shape(object, corners));
+    }
+    painter.rect_filled(object, corners, t.card_fill);
+    let mut head = head(object, body, t);
+    let top = egui::CornerRadius { sw: 0, se: 0, ..corners };
+    if !t.card_edge_round {
+        // Light on the top edge: a line of it, which fades round the corners.
+        painter.rect_filled(head, top, t.card_head.blend(t.card_edge));
+        head.min.y += hairline;
+    }
+    painter.rect_filled(head, top, t.card_head);
+    painter.hline(object.x_range(), head.bottom(), Stroke::new(hairline, t.hairline));
+    let rest = if t.card_edge_round { t.card_edge } else { egui::Color32::TRANSPARENT };
+    if t.card_edge_round || near > 0.0 {
+        painter.rect_stroke(object, corners, Stroke::new(hairline, rest.lerp_to_gamma(t.card_stroke_hover, near)), StrokeKind::Inside);
+    }
+}
+
+/// The rings round the card: the accent one of a selected card, which touches it, and the one that says
+/// which card Enter acts on when focus came from the keyboard (#1108), which stands off.
+pub(super) fn rings(ui: &egui::Ui, body: Rect, response: &egui::Response, selected: bool, zoom: f32, t: &Tokens) {
+    let mut object = object(body, zoom, t);
+    let mut radius = f32::from(t.card_radius);
+    if selected {
+        let width = t.selection_ring / zoom;
+        ui.painter().rect_stroke(object, radius, Stroke::new(width, t.card_stroke_selected), StrokeKind::Outside);
+        object = object.expand(width);
+        radius += width;
+    }
+    crate::focus::ring_if_focused(ui, ui.painter(), response, object, radius, 1.0 / zoom, t);
 }
 
 /// The ports on the card's edges, always painted last.

@@ -31,6 +31,7 @@ mod slot;
 pub(crate) mod states;
 mod title;
 pub use frame::{PORT_HIT, PeerTitles, PortLinks, cull_margin, outer_insets};
+pub(crate) use frame::{object, under_head};
 pub use generate::Roles;
 pub use listed::Listed;
 pub(crate) use settings::control_with_mode;
@@ -297,11 +298,14 @@ pub fn show(
     parent.ctx().set_sublayer(parent.layer_id(), layer);
     let transform = egui::emath::TSTransform::new(origin.to_vec2() + view.pan, view.zoom);
     parent.ctx().set_transform_layer(layer, transform);
-    let label_rect = Rect::from_min_size(
-        rect.left_top() - Vec2::new(0.0, outer_insets(t, view.zoom, false).1),
-        Vec2::new(rect.width(), t.caps_size.max(t.title_min_screen_px / view.zoom) + t.control_gap),
-    );
-    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(label_rect)));
+    let framed = view.zoom >= BODY_MIN_ZOOM;
+    let object = frame::object(rect, view.zoom, t);
+    let title_row = if framed {
+        frame::head(object, rect, t)
+    } else {
+        Rect::from_min_max(rect.left_top() - Vec2::new(0.0, outer_insets(t, view.zoom, false).1), rect.right_top())
+    };
+    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(title_row)));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
     // in world coordinates. Transform the card's accessibility subtree as well.
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -324,7 +328,10 @@ pub fn show(
     ui.style_mut().spacing.button_padding = Vec2::new(t.space_xs, around);
     ui.style_mut().spacing.icon_width = t.icon_size;
     ui.style_mut().spacing.icon_spacing = t.space_xs;
-    let response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
+    // The title row is part of the card, to take hold of as well.
+    let mut response = ui.interact(object, ui.id().with("card"), Sense::click_and_drag());
+    // What the rest of the shell places by a card goes by its body.
+    response.rect = rect;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
     if response.clicked() {
         response.request_focus();
@@ -342,8 +349,18 @@ pub fn show(
             intents.push(Intent::Move(pos));
         }
     }
-    frame::surface(&ui, rect, &response, selected, view.zoom, t);
-    title::show(&mut ui, label_rect, node, descriptor, composer.is_some(), &response, view.zoom, editor, &mut intents, t);
+    frame::ground(&ui, rect, &response, view.zoom, t);
+    frame::rings(&ui, rect, &response, selected, view.zoom, t);
+    let title = title::show(&mut ui, title_row, framed, node, descriptor, composer.is_some(), &response, view.zoom, editor, &mut intents, t);
+    // A click on the title is a click on its card. One from the keyboard is the title's own.
+    if let Some(title) = title.filter(|title| title.clicked_by(egui::PointerButton::Primary) || title.secondary_clicked() || title.long_touched()) {
+        if title.clicked_by(egui::PointerButton::Primary) {
+            response.request_focus();
+        }
+        context = context.union(title.clone());
+        response = response.union(title);
+        response.rect = rect;
+    }
     editor.hide_fields(visible);
     if view.zoom >= BODY_MIN_ZOOM {
         // Below the editing zoom the body's controls are too small to aim at (#1114): they keep

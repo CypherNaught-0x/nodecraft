@@ -322,14 +322,14 @@ fn hiding_the_overlay_leaves_the_document_revision_and_history_untouched() {
 fn hiding_the_overlay_hides_the_overlay_and_nothing_else_on_the_card() {
     let mut h = image();
     assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_some(), "the card's own parameters are visible");
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A RED SQUARE").is_some(), "and the card itself is there");
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A red square").is_some(), "and the card itself is there");
     press_h(&mut h);
     assert_eq!(overlay(&h), [false, false, false], "the overlay is gone");
     assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_some(), "its parameter stays");
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A RED SQUARE").is_some(), "so does the card");
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A red square").is_some(), "so does the card");
     // Hiding is painting only: Enter on the focused card still asks to run (#83), with no arrow
     // on the card to click.
-    h.get_by_role_and_label(Role::Button, "Rename A RED SQUARE").focus();
+    h.get_by_role_and_label(Role::Button, "Rename A red square").focus();
     h.run();
     h.key_press(egui::Key::Enter);
     h.run();
