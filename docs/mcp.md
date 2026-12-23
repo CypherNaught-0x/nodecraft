@@ -64,7 +64,7 @@ human-only commands are exactly those of the stdio server.
 
 ## In the desktop app
 
-**Automation › Enable MCP server** (the plug button in the top bar) starts the same server inside
+**Automation › Enable MCP server** (in the project menu) starts the same server inside
 the app, on `http://127.0.0.1:41116/mcp` (`[automation] mcp_port` in `config.toml` changes the
 port; below 1024 means the default). It is off until the person turns it on, and the choice is kept
 in settings (`[automation] mcp_server`), so it starts with the app afterwards. It serves the window
@@ -378,8 +378,9 @@ newer release is on the update channel in settings (#123), and under `install` w
 the person started stands (#540). Agents can't download or install updates: `app.install_update`
 and `app.restart_to_update` are not MCP tools, so replacing the app and restarting it stays the
 person's choice, and so does whether it checks at startup (`app.update_checks_on` and
-`app.update_checks_off`). Opening the palette or the shortcuts list over their work
-(`view.palette`, `view.shortcuts`) is theirs too. The standalone CLI and the browser build report the check unavailable.
+`app.update_checks_off`). Opening the palette, a menu or a panel over their work
+(`view.palette`, `view.shortcuts`, `view.project_menu`, `view.queue`, `view.budgets` and the other `view.*`
+commands that open one) is theirs too. The standalone CLI and the browser build report the check unavailable.
 
 **Diagnostics:** `app.diagnostics` returns what a bug report needs (rec-6): `text` for people, and the
 same as fields: version, system, graphics card, FFmpeg, the latest warnings and how the session
