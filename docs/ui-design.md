@@ -460,7 +460,8 @@ only the body, as a poster. See
     a picture of another shape that ground has a third of the picture's average colour in it, and a hairline
     (`card_edge`) ends a white or black one; while
     there is none, the icon of its type and a few words. What is missing is said there too, such as a file
-    that isn't found.
+    that isn't found. An empty Folder card has its **Import folder…** button there; a filled one names the folder
+    in a row with **Import again…**.
   - **Settings,** a row each: the model first, then the kind's parameters from its schema. A slider's whole
     row is the slider; double-click it, or press Enter on it, to type the number. What is typed stays in the
     row until it is a value the setting takes, with what is wrong below the rows.

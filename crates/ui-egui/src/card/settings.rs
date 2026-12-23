@@ -32,6 +32,17 @@ pub fn folder_summary(node: &Node) -> String {
 const MODEL_FIXED: &str = "The model can't be changed here right now";
 /// Between a card's name for a folder and what it says about it.
 const FOLDER: &str = "Folder";
+/// Said on hover by what imports a folder into its card.
+pub(super) const IMPORT_ABOUT: &str = "Choose a folder; its files replace the ones this card holds";
+
+/// Whether `node`, a folder's card, holds no files.
+pub(super) fn empty_folder(node: &Node) -> bool {
+    nodecraft_nodes::folder::stored(node).is_ok_and(|files| files.is_empty())
+}
+
+pub(super) fn import_button(words: &'static str) -> controls::Button<'static> {
+    controls::button(words).size(controls::Size::Card)
+}
 
 pub(super) struct Settings<'a> {
     pub node: &'a Node,
@@ -90,7 +101,12 @@ impl<'a> Settings<'a> {
 
     /// Whether something stands above the rows.
     fn has_notes(&self) -> bool {
-        self.outdated || self.descriptor.is_none() || matches!(self.node.kind.as_str(), nodecraft_nodes::folder::ID | nodecraft_nodes::export::ID)
+        self.outdated || self.descriptor.is_none() || self.node.kind == nodecraft_nodes::export::ID || self.holds_folder()
+    }
+
+    /// It is a folder's card, and not empty: an empty one has all it says and offers in its slot.
+    fn holds_folder(&self) -> bool {
+        self.node.kind == nodecraft_nodes::folder::ID && !empty_folder(self.node)
     }
 
     /// The hint under a row whose list hasn't been fetched.
@@ -113,7 +129,7 @@ impl<'a> Settings<'a> {
             height += match (self.descriptor, self.node.kind.as_str()) {
                 // A sentence or two.
                 (None, _) => line * 3.0 + row,
-                (Some(_), nodecraft_nodes::folder::ID) => row * 2.0,
+                (Some(_), nodecraft_nodes::folder::ID) if self.holds_folder() => row,
                 (Some(_), nodecraft_nodes::export::ID) => row * 3.0,
                 _ => 0.0,
             };
@@ -256,14 +272,19 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
                 intents.push(Intent::Model);
             }
         }
-        Some(_) if node.kind == nodecraft_nodes::folder::ID => {
-            let summary = folder_summary(node);
-            // With no picture to show, the slot says it.
-            if nodecraft_engine::split::image_rows(node).1 > 0 {
-                ui.add(egui::Label::new(Role::Body.text(&summary, t.text)).truncate()).on_hover_text(&summary);
-            }
-            let label = if nodecraft_nodes::folder::stored(node).is_ok_and(|files| files.is_empty()) { "Import folder…" } else { "Import again…" };
-            if button(label).show(ui, t).on_hover_text("Choose a folder; its files replace the ones this card holds").clicked() {
+        Some(_) if settings.holds_folder() => {
+            // With no picture to show, the slot says what it holds.
+            let shows = nodecraft_engine::split::image_rows(node).1 > 0;
+            let name = nodecraft_nodes::folder::folder_name(node);
+            let said: String = if shows { folder_summary(node) } else { name.chars().take(48).collect() };
+            let again = import_button("Import again…").look(controls::Look::Quiet);
+            let width = again.width(ui, t);
+            let (row, about) = rows::fact(ui, FOLDER, if said.is_empty() { Err("No name") } else { Ok(&said) }, width, t);
+            about.on_hover_text(folder_summary(node));
+            let place = Rect::from_min_max(Pos2::new(row.right() - width - t.inset, row.top()), row.max);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            let pressed = ui.scope_builder(egui::UiBuilder::new().max_rect(place).layout(layout), |ui| again.show(ui, t)).inner;
+            if pressed.on_hover_text(IMPORT_ABOUT).clicked() {
                 intents.push(Intent::ImportFolder);
             }
         }

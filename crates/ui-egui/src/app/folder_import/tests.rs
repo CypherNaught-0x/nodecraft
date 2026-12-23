@@ -172,6 +172,11 @@ fn an_empty_folder_card_imports_from_its_button() {
     assert_eq!(card.id, id);
     assert_eq!(folder::values(&card, folder::ALL_NAMES).unwrap().len(), 2, "{:?}", h.state().notice);
     assert_eq!(folder::modality(&card).unwrap(), nodecraft_types::Modality::Text);
+    // Once it holds files, the folder is a row of its own with the way to replace it.
+    h.run();
+    let (row, again) = (h.get_by_label("Folder").rect(), h.get_by_label("Import again…").rect());
+    assert!((row.center().y - again.center().y).abs() < 1.0 && row.right() < again.left(), "{row:?} {again:?}");
+    assert!(h.query_by_label("Import folder…").is_none());
 }
 
 /// The File menu's Import folder… has no place of its own: two of them must not land on each other.

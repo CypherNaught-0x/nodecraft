@@ -124,7 +124,19 @@ pub(super) fn show(
         ui.interact(area, ui.id().with("missing"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.as_str()));
     } else if node.kind == nodecraft_nodes::folder::ID {
         let words = super::folder_summary(node);
-        empty(ui, area, Icon::Open, &words, t);
+        if super::settings::empty_folder(node) {
+            let import = super::settings::import_button("Import folder…");
+            let (width, height) = (import.width(ui, t), t.card_row_height);
+            let bottom = empty_over(ui, area, Icon::Open, &words, height + t.space_s, t);
+            let place = Rect::from_center_size(Pos2::new(area.center().x, bottom + t.space_s + height / 2.0), Vec2::new(width, height));
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("import").max_rect(place));
+            child.set_clip_rect(area.intersect(ui.clip_rect()));
+            if import.show(&mut child, t).on_hover_text(super::settings::IMPORT_ABOUT).clicked() {
+                intents.push(Intent::ImportFolder);
+            }
+        } else {
+            empty(ui, area, Icon::Open, &words, t);
+        }
         ui.interact(area, ui.id().with("folder"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.as_str()));
     } else if let Some(state) = super::states::state(node, descriptor).filter(|_| spare) {
         // The poster and the title row say it for a screen reader.
@@ -177,6 +189,11 @@ pub(super) fn icon(descriptor: Option<&NodeDescriptor>) -> Icon {
 
 /// A place with nothing in it: `sign`, where there is room for it, over what is said about it.
 fn empty(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, t: &Tokens) {
+    empty_over(ui, area, sign, words, 0.0, t);
+}
+
+/// The same with room for something `below` tall under the words, whose bottom it returns.
+fn empty_over(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, below: f32, t: &Tokens) -> f32 {
     ground(ui.painter(), area, t);
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let mut job = egui::text::LayoutJob::single_section(words.to_owned(), Role::Hint.format(t.text_muted));
@@ -184,16 +201,18 @@ fn empty(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, t: &Tokens) {
     job.halign = egui::Align::Center;
     let galley = painter.layout_job(job);
     let side = t.icon_large_size;
-    let tall = side + t.space_s + galley.size().y;
-    let mut top = area.center().y - galley.size().y / 2.0;
+    let tall = side + t.space_s + galley.size().y + below;
+    let mut top = area.center().y - (galley.size().y + below) / 2.0;
     if tall + t.space_l <= area.height() {
         top = area.center().y - tall / 2.0;
         let place = Rect::from_center_size(Pos2::new(area.center().x, top + side / 2.0), Vec2::splat(side));
         sign.paint(ui.ctx(), &painter, place, t.text_muted, t);
         top += side + t.space_s;
     }
+    let bottom = top + galley.size().y;
     // A centred galley's origin is its middle.
     painter.galley(Pos2::new(area.center().x, top), galley, t.text_muted);
+    bottom
 }
 
 /// A picture in a slot: whole, with the slot's corners, on its ground where it leaves some free.
