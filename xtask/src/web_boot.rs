@@ -11,9 +11,9 @@
 //! no script. It has a throwaway profile and can't resolve any host name: only this machine's own
 //! server answers.
 
-mod chrome;
+pub(crate) mod chrome;
 mod picture;
-mod site;
+pub(crate) mod site;
 #[cfg(test)]
 mod tests;
 

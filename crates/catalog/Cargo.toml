@@ -19,10 +19,14 @@ toml.workspace = true
 # The browser build carries the catalog files compressed (build.rs, src/packed.rs).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 flate2 = { workspace = true }
+serde_json = { workspace = true }
 
 [build-dependencies]
 flate2 = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
 
 [dev-dependencies]
 flate2 = { workspace = true }
 proptest.workspace = true
+serde_json = { workspace = true }

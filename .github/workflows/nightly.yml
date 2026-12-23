@@ -75,6 +75,12 @@ jobs:
       # Fails over the per-file cap of common static hosts, and warns from 90% of it.
       - name: Build and package the static site
         run: packaging/web/package.sh
+      # Small modules whose data the browser has to unpack. Its tests and the next step's are counted
+      # apart, so that neither can go missing behind the other.
+      - name: Packed modules come out the same in the browser
+        run: |
+          cargo test -p xtask --bin xtask web_pack -- --ignored | tee "$RUNNER_TEMP/tests.txt"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/tests.txt"
       # Pages that panicked, stayed blank or reported an error, to know that the next step can fail.
       - name: The start check catches what it is for
         run: |
@@ -82,6 +88,9 @@ jobs:
           grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/tests.txt"
       - name: The app starts in headless Chrome, and offers unsaved work back after a crash
         run: cargo xtask web-boot --shots "$RUNNER_TEMP/web-boot"
+      # Last, so that a module over its budget doesn't hide whether it starts. A release only warns.
+      - name: The module is within its size budget
+        run: packaging/web/package.sh --skip-build --check-budget
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

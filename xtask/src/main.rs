@@ -14,6 +14,7 @@ mod test_step;
 mod update_feed;
 mod version;
 mod web_boot;
+mod web_pack;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +37,10 @@ commands:
                   start the packaged browser app (packaging/web/package.sh; SITE is another build's
                   folder) in headless Chrome, and fail if it reports an error, stays blank or loses
                   unsaved work in a crash. --shots keeps pictures. Needs Chrome (or CHROME)
+  web-pack <file.wasm>
+                  shrink a finished WebAssembly module: keep one copy of functions that do the same,
+                  and compress its data, which it then unpacks itself when it starts
+                  (packaging/web/package.sh does this to the browser app)
   catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md),
                   and warn about prices last checked more than 90 days ago
   decisions       check docs/decisions/: one dated file per decision, none in decisions.md
@@ -109,7 +114,7 @@ fn main() -> ExitCode {
             };
         }
         Some(
-            command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "web-boot" | "update-key"
+            command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "web-boot" | "web-pack" | "update-key"
             | "update-feed" | "template-key" | "template-sign"),
         ) => root().and_then(|root| {
             eprintln!("xtask workspace: {}", root.display());
@@ -118,6 +123,7 @@ fn main() -> ExitCode {
                 "wasm" => cmd_wasm(&root),
                 "browser" => browser::run(&root),
                 "web-boot" => web_boot::run(&root, &rest),
+                "web-pack" => web_pack::run(&rest),
                 "ci" => cmd_ci(&root, &rest),
                 "catalog-check" => cmd_catalog_check(&root),
                 "decisions" => decisions::check(&root),
