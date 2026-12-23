@@ -783,7 +783,7 @@ there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
+Save a copy… and Versions…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
 is shown in a panel, and copied from there) and Open log folder. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
@@ -796,7 +796,7 @@ same rows with a chevron (`stock::submenu`); Appearance is `choice_menu_width` w
 theme and motion in use. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
-control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Project storage… and
+control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Versions…, Project storage… and
 Copy diagnostics…, with the same rules: while it is open the canvas gets no keys or clicks.
 
 **Project storage** (from the File menu or the palette) shows how much of its limits the project and
@@ -807,6 +807,13 @@ itself, saying what is removed and that undo can't reach past it, and only a cli
 run is in progress the button is disabled, since the run may still need that media. A run the project
 has no room for says so in its confirmation, which offers **Project storage…** in place of a start
 button; **Change budgets…** shows only when a budget refuses the run.
+
+**Versions** (from the File menu or the palette) keeps the project as it is under a name, and lists
+what was kept, newest first, with its date and number of cards. Choosing one shows what changed
+since, card by card, and offers **Restore** (one undoable step, which keeps the project as it was as
+a version first), **Open as copy** (asks about unsaved changes as Open does, and leaves this
+project's file alone), Rename… and Delete…, which asks in the panel. See the
+[decision](decisions/2026-12-22-named-versions.md).
 
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
@@ -1080,7 +1087,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Application row, Tag filter, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |

@@ -375,6 +375,9 @@ fn every_top_bar_panel_opens_on_a_sheet() {
     h.state_mut().open_diagnostics();
     h.run();
     assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "Copy diagnostics opens");
+    h.state_mut().versions.open();
+    h.run();
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 3, "Versions opens");
 }
 
 #[test]

@@ -305,6 +305,11 @@ pub(super) fn storage_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     menu_item(ui, Some(Icon::Server), "Project storage…", None, None, t).on_hover_text("How full this project is, and removing media nothing uses")
 }
 
+/// The File menu's entry for the Versions panel.
+pub(super) fn versions_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    menu_item(ui, Some(Icon::Clock), "Versions…", None, None, t).on_hover_text("Keep the project as it is under a name, and go back to an earlier state")
+}
+
 /// The File menu's entry for the Copy diagnostics panel.
 pub(super) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")

@@ -409,6 +409,7 @@ mod notice_actions;
 mod notices;
 mod project_storage;
 mod recipe;
+mod versions;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod option_fetch;
@@ -675,6 +676,7 @@ pub struct NodeCraftApp {
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
     project_storage: project_storage::ProjectStoragePanel,
+    versions: versions::VersionsPanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     diagnostics: diagnostics::DiagnosticsPanel,
@@ -1225,6 +1227,12 @@ impl NodeCraftApp {
         }
     }
 
+    /// A kept state took the project's place, as a copy no file holds.
+    fn kept_opened(&mut self) {
+        self.versions.replaced();
+        self.after_file_open();
+    }
+
     /// The project a new window starts with: one canvas holding a sample Text node.
     fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
         let canvas = CanvasId::from_bytes([1; 16]);
@@ -1421,6 +1429,7 @@ impl NodeCraftApp {
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
             project_storage: Default::default(),
+            versions: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2835,6 +2844,10 @@ impl NodeCraftApp {
                     self.project_storage.open();
                     palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
                 }
+                palette::Outcome::Chosen(palette::Target::Command("version.list")) => {
+                    self.versions.open();
+                    palette::remember(ui.ctx(), &palette::Target::Command("version.list"));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2900,6 +2913,7 @@ impl NodeCraftApp {
         self.comfy_server_panel(ctx, t);
         self.budgets_panel(ctx, t);
         self.project_storage_panel(ctx, t);
+        self.versions_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);

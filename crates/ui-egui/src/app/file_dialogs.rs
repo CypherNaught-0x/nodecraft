@@ -35,20 +35,32 @@ impl Stamp {
             && !app.bulk.has_uncommitted()
     }
 }
+/// What takes this project's place once its unsaved changes are saved or discarded.
+#[derive(Clone)]
+pub(super) enum Next {
+    File(PathBuf),
+    /// A kept state of a project, as an unsaved copy.
+    Copy(super::versions::Kept),
+}
+impl From<PathBuf> for Next {
+    fn from(path: PathBuf) -> Self {
+        Self::File(path)
+    }
+}
 enum Purpose {
     Open,
-    Save { then_open: Option<PathBuf> },
+    Save { then_open: Option<Next> },
 }
 enum Phase {
     Picking {
         future: PickFuture,
         purpose: Purpose,
     },
-    Confirm(PathBuf),
+    Confirm(Next),
     /// A save found that something else changed the project's file, and wrote nothing.
     Changed(Changed),
     Saving {
-        then_open: Option<PathBuf>,
+        then_open: Option<Next>,
         saved_path: Option<PathBuf>,
     },
     /// A background open of this file is running (#367); edits are refused until it settles.
@@ -56,6 +68,8 @@ enum Phase {
         path: PathBuf,
         after: AfterOpen,
     },
+    /// A copy of a kept state is opening in the background.
+    Copying(super::versions::Kept),
     /// Recovery's "Recover" is restoring the offered work in the background (#367). The offer
     /// stays here, so a failure or cancellation asks the question again.
     Recovering(Box<super::recovery::RecoveryOffer>),
@@ -66,7 +80,7 @@ struct Changed {
     file: PathBuf,
     /// The location a Save As named, which was that same file.
     save_as: Option<PathBuf>,
-    then_open: Option<PathBuf>,
+    then_open: Option<Next>,
 }
 enum ChangedAnswer {
     SaveCopy,
@@ -455,23 +469,83 @@ impl NodeCraftApp {
             self.notice = self.notices.error(error);
             return;
         }
+        self.choose_next(Next::File(path), stamp);
+    }
+    fn choose_next(&mut self, next: Next, stamp: Stamp) {
         if self.session.file_status().dirty {
-            self.files.pending = Some(Pending { stamp, phase: Phase::Confirm(path) });
+            self.files.pending = Some(Pending { stamp, phase: Phase::Confirm(next) });
         } else {
-            self.open_selected(path, false);
+            self.open_next(next, false);
         }
     }
-    fn save_then_open(&mut self, path: PathBuf, stamp: Stamp) {
+    fn open_next(&mut self, next: Next, discard: bool) {
+        match next {
+            Next::File(path) => self.open_selected(path, discard),
+            Next::Copy(kept) => self.start_copy(kept, discard),
+        }
+    }
+    /// Opens a kept state as an unsaved copy in this window, asking about unsaved changes first,
+    /// as File > Open does. The same things refuse it.
+    pub(super) fn open_kept(&mut self, kept: super::versions::Kept, ctx: &egui::Context) {
+        if self.files.pending.is_some() || self.file_busy(ctx) {
+            return;
+        }
+        if let Some(message) = self.file_unavailable_message() {
+            self.notice = self.notices.error(message);
+            return;
+        }
+        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
+            self.notice = self.notices.warning("Finish or discard the current field edits before opening a copy.");
+            return;
+        }
+        if !self.shaders_applied() || !self.commit_mesh_views(ctx, true) {
+            return;
+        }
+        self.files.own_frame(ctx);
+        self.notice = None;
+        self.choose_next(Next::Copy(kept), Stamp::capture(self));
+        ctx.request_repaint();
+    }
+    /// Opens the copy on the save runner, as [`Self::start_background_open`] opens a file.
+    fn start_copy(&mut self, kept: super::versions::Kept, discard: bool) {
+        let mut params = kept.params.clone();
+        if let Some(params) = params.as_object_mut() {
+            params.insert("discard_dirty".into(), discard.into());
+            params.insert("background".into(), true.into());
+        }
+        let flag = |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+        match self.session.dispatch(kept.command, &params) {
+            Ok(result) if flag(&result, "opening") => {
+                self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Copying(kept) });
+            }
+            Ok(result) if flag(&result, "opened") => self.copy_settled(&kept, Ok(())),
+            Ok(_) => self.copy_settled(&kept, Err(OpenFailed::Unconfirmed)),
+            Err(error) => self.copy_settled(&kept, Err(OpenFailed::from_error(&error))),
+        }
+    }
+    fn copy_settled(&mut self, kept: &super::versions::Kept, outcome: Result<(), OpenFailed>) {
+        let name = &kept.name;
+        match outcome {
+            Ok(()) => {
+                self.kept_opened();
+                self.notify(NoticeKind::Success, format!("{name} is open as an unsaved copy. Save it to keep it as a file of its own."));
+            }
+            Err(OpenFailed::Cancelled) => self.notify(NoticeKind::Info, format!("Opening {name} was cancelled; the current project is unchanged.")),
+            Err(failed) => self.notify(NoticeKind::Error, format!("{name} couldn't be opened: {}. The current project is unchanged.", failed.clause())),
+        }
+    }
+    fn save_then_open(&mut self, next: impl Into<Next>, stamp: Stamp) {
         let status = self.session.file_status();
+        let next = Some(next.into());
         if status.location.is_none() || status.read_only {
-            self.start_picker(stamp, Purpose::Save { then_open: Some(path) });
+            self.start_picker(stamp, Purpose::Save { then_open: next });
         } else {
-            self.start_file_save(None, Some(path), stamp, false);
+            self.start_file_save(None, next, stamp, false);
         }
     }
     /// Saves to `path`, or the project's own file. `overwrite` replaces that file even if something
     /// else changed it, once the person has said so.
-    fn start_file_save(&mut self, path: Option<PathBuf>, then_open: Option<PathBuf>, stamp: Stamp, overwrite: bool) {
+    fn start_file_save(&mut self, path: Option<PathBuf>, then_open: Option<Next>, stamp: Stamp, overwrite: bool) {
         let result = match &path {
             Some(path) => admitted(path, true)
                 .map_err(|message| Error::new(ErrorKind::InvalidInput, message))
@@ -489,7 +563,7 @@ impl NodeCraftApp {
             Err(error) => self.complete_file_save(stamp, then_open, path, Err(error)),
         }
     }
-    fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<PathBuf>, saved_path: Option<PathBuf>, result: Result<(), Error>) {
+    fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<Next>, saved_path: Option<PathBuf>, result: Result<(), Error>) {
         let unchanged = stamp.matches(self);
         if let Err(error) = &result
             && nodecraft_format::is_changed_on_disk(error)
@@ -512,8 +586,8 @@ impl NodeCraftApp {
         if let Some(path) = saved_path {
             self.remember_project(&path);
         }
-        if let Some(path) = then_open {
-            self.open_selected(path, false);
+        if let Some(next) = then_open {
+            self.open_next(next, false);
         } else {
             self.say_unapplied_shader();
         }
@@ -547,6 +621,19 @@ impl NodeCraftApp {
                 Err(error) => Err(OpenFailed::from_error(&error)),
             };
             self.open_settled(path, after, outcome, same_session);
+            self.clear_file_input(ctx);
+            return;
+        }
+        if let Some(Pending { phase: Phase::Copying(kept), stamp }) = self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Copying(_))) {
+            self.files.own_frame(ctx);
+            let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
+            let outcome = match result {
+                Ok(_) if opened && same_session => Ok(()),
+                Ok(_) if same_session => Err(OpenFailed::Unconfirmed),
+                Ok(_) => Err(OpenFailed::Unfinished),
+                Err(error) => Err(OpenFailed::from_error(&error)),
+            };
+            self.copy_settled(&kept, outcome);
             self.clear_file_input(ctx);
             return;
         }
@@ -672,6 +759,15 @@ impl NodeCraftApp {
                 }
                 self.file_progress(ctx);
             }
+            Phase::Copying(kept) => {
+                let same_session = Arc::ptr_eq(&pending.stamp.session, &self.session.view_identity());
+                if same_session && self.session.file_status().operation.is_some() {
+                    self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Copying(kept) });
+                } else {
+                    self.copy_settled(&kept, Err(OpenFailed::Unfinished));
+                }
+                self.file_progress(ctx);
+            }
             Phase::Recovering(offer) => {
                 let same_session = Arc::ptr_eq(&pending.stamp.session, &self.session.view_identity());
                 if same_session && self.session.file_status().operation.is_some() {
@@ -702,7 +798,7 @@ impl NodeCraftApp {
                     }
                 }
             }
-            Phase::Confirm(path) => {
+            Phase::Confirm(next) => {
                 if !pending.stamp.matches(self) {
                     self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
                 } else {
@@ -710,7 +806,11 @@ impl NodeCraftApp {
                     let t = *self.theme.tokens();
                     let id = egui::Id::new("file_dirty_confirmation");
                     crate::floating::ask(ctx, id, "Save changes before opening?", &t, |ui| {
-                        ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
+                        let opens = match &next {
+                            Next::File(_) => "the selected file".to_owned(),
+                            Next::Copy(kept) => format!("{} as a copy", kept.name),
+                        };
+                        ui.label(format!("Save keeps the current project. Discard opens {opens} without saving these changes."));
                         crate::floating::answers(ui, &t, |ui| {
                             if controls::button("Save").look(Look::Primary).show(ui, &t).clicked() {
                                 choice = Some(0);
@@ -725,10 +825,10 @@ impl NodeCraftApp {
                     });
                     progressed = choice.is_some();
                     match choice {
-                        Some(0) => self.save_then_open(path, pending.stamp),
-                        Some(1) => self.open_selected(path, true),
+                        Some(0) => self.save_then_open(next, pending.stamp),
+                        Some(1) => self.open_next(next, true),
                         Some(_) => {}
-                        None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Confirm(path) }),
+                        None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Confirm(next) }),
                     }
                 }
             }
@@ -815,6 +915,7 @@ impl NodeCraftApp {
         let mut import_folder = false;
         let mut save_results = false;
         let mut save_copy = false;
+        let mut versions = false;
         let mut focus_owner = false;
         let mut storage = false;
         let mut appearance = None;
@@ -892,6 +993,7 @@ impl NodeCraftApp {
                 }
                 let refused = copies.as_ref().err().map(|error| error.message.as_str());
                 save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
+                versions = super::topbar::versions_item(ui, t).clicked();
                 ui.separator();
                 save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
@@ -915,14 +1017,25 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let chosen =
-            action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || appearance.is_some() || diagnostics || log_folder;
+        let chosen = action.is_some()
+            || recent.is_some()
+            || import_folder
+            || save_results
+            || save_copy
+            || versions
+            || storage
+            || appearance.is_some()
+            || diagnostics
+            || log_folder;
         let owns = was_open || self.files.menu_open || chosen;
         if chosen || focus_owner {
             self.files.menu_open = false;
         }
         if save_copy {
             self.start_save_copy();
+        }
+        if versions {
+            self.versions.open();
         }
         if storage {
             self.project_storage.open();

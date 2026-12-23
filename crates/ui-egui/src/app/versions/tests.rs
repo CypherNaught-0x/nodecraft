@@ -1,0 +1,161 @@
+use super::*;
+use crate::app::storage::StorageSetup;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
+
+type Window = Harness<'static, NodeCraftApp>;
+
+fn window(app: NodeCraftApp) -> Window {
+    let mut h = Harness::builder().with_size(egui::Vec2::new(1400.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run();
+    h
+}
+fn press(h: &mut Window, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run();
+}
+fn on_disk(dir: &std::path::Path) -> NodeCraftApp {
+    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join("recovery"), locks: None, open: None }).unwrap()
+}
+fn note(app: &mut NodeCraftApp, n: u8, text: &str) {
+    let values = [("text".to_owned(), nodecraft_types::Value::Text(text.into()))].into();
+    let node = nodecraft_engine::generation_catalog::default_registry()
+        .unwrap()
+        .0
+        .get("source.text")
+        .unwrap()
+        .descriptor()
+        .instantiate(NodeId::from_bytes([n; 16]), &values)
+        .unwrap();
+    app.session.dispatch("node.add", &json!({"canvas": app.canvas, "node": node})).unwrap();
+}
+fn cards(h: &Window) -> usize {
+    h.state().session.document().canvases()[&h.state().canvas].nodes().len()
+}
+fn named(h: &Window) -> Vec<String> {
+    nodecraft_engine::version_cmds::newest_first(h.state().session.document()).into_iter().map(|version| version.name.clone()).collect()
+}
+/// Types a name and keeps the project under it, as a person does.
+fn keep(h: &mut Window, name: &str) {
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run();
+    h.event(egui::Event::Text(name.into()));
+    h.run();
+    press(h, "Save version");
+}
+
+#[test]
+fn a_version_is_kept_from_the_file_menu_and_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(on_disk(dir.path()));
+    let before = cards(&h);
+    press(&mut h, "File");
+    press(&mut h, "Versions…");
+    assert!(!h.state().files.menu_open());
+    h.get_by_label("No versions yet.");
+    assert!(h.state().why_not_keep().is_some(), "a version needs a name");
+    keep(&mut h, "First cut");
+    assert_eq!(named(&h), ["First cut"]);
+    h.get_by_label("Nothing has changed since.");
+    note(h.state_mut(), 9, "a later idea");
+    h.run();
+    h.get_by_label("Since then:");
+    h.get_by_label_contains("1 card added");
+
+    press(&mut h, "Restore");
+    assert_eq!(cards(&h), before);
+    assert_eq!(named(&h), ["Before restoring “First cut”", "First cut"]);
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("back as “First cut” kept it")), "{:?}", h.state().notice);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run();
+    assert_eq!((cards(&h), named(&h)), (before + 1, vec!["First cut".to_owned()]));
+}
+
+#[test]
+fn a_version_is_renamed_and_deleted_only_after_a_yes() {
+    let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
+    h.state_mut().versions.open();
+    h.run();
+    keep(&mut h, "First cut");
+    press(&mut h, "Rename…");
+    h.get_by_role_and_label(Role::TextInput, "Note").click();
+    h.run();
+    h.event(egui::Event::Text("Sent on Monday".into()));
+    h.run();
+    press(&mut h, "Rename");
+    h.get_by_label("Sent on Monday");
+    press(&mut h, "Delete…");
+    press(&mut h, "Keep");
+    assert_eq!(named(&h), ["First cut"]);
+    press(&mut h, "Delete…");
+    press(&mut h, "Delete version");
+    assert!(named(&h).is_empty());
+    h.get_by_label("No versions yet.");
+}
+
+#[test]
+fn opening_a_copy_asks_about_unsaved_changes_and_leaves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(on_disk(dir.path()));
+    let before = cards(&h);
+    h.state_mut().versions.open();
+    h.run();
+    keep(&mut h, "First cut");
+    let file = dir.path().join("work.ncraft");
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": file})).unwrap();
+    note(h.state_mut(), 9, "a later idea");
+    h.run();
+    press(&mut h, "Open as copy");
+    h.get_by_label_contains("Discard opens “First cut” as a copy");
+    press(&mut h, "Cancel");
+    assert_eq!(cards(&h), before + 1);
+    press(&mut h, "Open as copy");
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    for _ in 0..400 {
+        if h.state().session.file_status().location.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    h.run();
+    let status = h.state().session.file_status();
+    assert!(status.location.is_none() && status.dirty, "{status:?} {:?}", h.state().notice);
+    assert_eq!((cards(&h), named(&h).len()), (before, 0));
+    // The file has what was saved on the way.
+    let saved = nodecraft_format::decode(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved.project.versions().len(), 1);
+    assert_eq!(saved.project.canvases().values().map(|canvas| canvas.nodes().len()).sum::<usize>(), before + 1);
+}
+
+#[test]
+fn choosing_it_in_the_palette_opens_the_panel() {
+    let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
+    h.state_mut().palette = Some(crate::palette::Palette::new(egui::Pos2::ZERO, egui::Pos2::new(300.0, 300.0)));
+    h.run();
+    h.event(egui::Event::Text("project versions".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.state().palette.is_none() && h.state().versions.open, "{:?}", h.state().notice);
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_versions() {
+    let full = || {
+        let mut app = NodeCraftApp::with_services(Default::default()).unwrap();
+        for (n, name) in ["First cut", "With the blue sky", "Sent to the client"].into_iter().enumerate() {
+            let id = VersionId::from_bytes([u8::try_from(n + 1).unwrap(); 16]);
+            app.session.dispatch("version.save", &json!({"id": id, "name": name, "at_ms": 1_782_000_000_000u64 + n as u64 * 90_000_000})).unwrap();
+            note(&mut app, u8::try_from(n + 20).unwrap(), "A calm sea at dusk");
+        }
+        app.versions.open();
+        app
+    };
+    crate::app::appearance::look_tests::at_every_size("versions", full, (Role::Button, "Restore"), |h| {
+        h.run_steps(8);
+        h.state_mut().versions.choose(Some(VersionId::from_bytes([2; 16])));
+        h.run_steps(20);
+    });
+}
