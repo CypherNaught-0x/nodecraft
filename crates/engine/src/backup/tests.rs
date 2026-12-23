@@ -85,7 +85,7 @@ fn fill(folder: &Path, techniques: &[(u8, u32)], pictures: &[u8], hero: u8, glow
     FileSkills::new(folder.join("skills")).save(&crate::skills::to_bytes(&skills).unwrap()).unwrap();
 }
 
-/// Every file below `folder` with its bytes, locks aside.
+/// Every file below `folder` with its bytes, locks aside, named with `/` on every system.
 fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![folder.to_owned()];
@@ -95,7 +95,8 @@ fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
             if path.is_dir() {
                 folders.push(path);
             } else if path.extension().is_none_or(|e| e != "lock") && path.file_name().is_none_or(|n| n != ".lock" && n != ".skills.lock") {
-                found.insert(path.strip_prefix(folder).unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap());
+                let name = path.strip_prefix(folder).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                found.insert(name, std::fs::read(&path).unwrap());
             }
         }
     }
