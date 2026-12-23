@@ -23,18 +23,33 @@ impl NodeCraftApp {
                 Err(_) => {}
             }
         }
+        // These read the live window too, so their services answer nobody but this shell.
+        let open = [("canvas.search_open", self.search.open), ("canvas.tag_filter_open", self.tag_filter.open), ("canvas.comments_toggle", false)];
+        for (id, open) in open {
+            if let Some(spec) = self.session.registry().specs().find(|spec| spec.id == id).filter(|_| !open && !self.on_sheet()) {
+                entries.push(palette::Entry::command(spec, None));
+            }
+        }
         palette::sort(&mut entries);
         entries
     }
 
     /// Runs a command chosen in the palette; whether it ran.
     pub(super) fn dispatch_live_palette_command(&mut self, ctx: &egui::Context, id: &str) -> bool {
-        if Self::is_navigation_command(id) {
+        let live = Self::is_navigation_command(id) || matches!(id, "canvas.search_open" | "canvas.tag_filter_open" | "canvas.comments_toggle");
+        if live {
             // The chosen palette is already closed. Relinquish only its query; another editor
             // or an active gesture still refuses the ordinary live navigation dispatch.
             Palette::release_text_focus(ctx);
             self.text_focused = canvas::text_input_focused(ctx);
-            match self.dispatch_navigation(ctx, id, &self.palette_command_params(id)) {
+            let params = self.palette_command_params(id);
+            let done = match id {
+                "canvas.search_open" => self.dispatch_search(ctx, id, &params),
+                "canvas.tag_filter_open" => self.dispatch_tag_filter(ctx, id, &params),
+                "canvas.comments_toggle" => self.dispatch_comments(ctx, id, &params),
+                _ => self.dispatch_navigation(ctx, id, &params),
+            };
+            match done {
                 Ok(_) => true,
                 Err(error) => {
                     self.notice = self.notices.error(error.message);
