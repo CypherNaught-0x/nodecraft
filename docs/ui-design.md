@@ -987,7 +987,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
    pending drop, folder import, library import and background export progress. They are above panels and
    chrome, but not on a panel's controls: the stack stays left of an open panel, or, where that leaves it
    too narrow, takes a few lines at the bottom, which panels leave free while it is there
-   (`Notices::make_room`). The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
+   (`Notices::make_room`). Comments and the tag filter don't take part in that yet: in a small window a
+   notice can lie over their lower left corner. The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
    staleness decision), so a menu the keyboard owns is never under a notice.
 6. **Tooltips** (`Tooltip`): egui's own, above everything.
 

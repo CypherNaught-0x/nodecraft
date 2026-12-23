@@ -173,14 +173,14 @@ impl NodeCraftApp {
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
-                    // Whatever became of it since, this one needn't be paid for again.
-                    let free = self.runs.as_ref().is_some_and(|runs| {
+                    // Only its job knows whether it cost something, and that may have left the list since.
+                    let paid = self.runs.as_ref().is_some_and(|runs| {
                         let same =
                             |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
-                        runs.jobs().iter().filter(same).any(|job| !job.priced)
+                        runs.jobs().iter().filter(same).any(|job| job.priced)
                     });
                     controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
-                    ui.label(Role::Hint.text(if free { "Made, not on its card yet" } else { "Paid for, not on its card yet" }, t.text));
+                    ui.label(Role::Hint.text(if paid { "Paid for, not on its card yet" } else { "Made, not on its card yet" }, t.text));
                     if marked && !view.saved {
                         ui.label(Role::Hint.text("until quit", t.text_muted)).on_hover_text("Too large to keep across restarts, or it couldn't be saved");
                     }

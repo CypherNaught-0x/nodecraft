@@ -243,11 +243,7 @@ impl NodeCraftApp {
             match preview.shown.as_ref().map(|(_, shown)| shown) {
                 Some(Ok(shown)) => match room {
                     Some(room) => {
-                        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
-                            // The scroll bar floats over the content's edge.
-                            ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
-                            again = contents(ui, name, shown, &t);
-                        });
+                        floating::scrolled(ui, room, &t, |ui| again = contents(ui, name, shown, &t));
                     }
                     None => again = contents(ui, name, shown, &t),
                 },

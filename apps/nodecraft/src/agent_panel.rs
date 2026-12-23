@@ -659,7 +659,11 @@ fn effect_lines(ui: &mut egui::Ui, impact: &Impact, t: &Tokens) {
     };
     for line in &effects.lines {
         if line.removes {
-            controls::standing(ui, t, Icon::Trash, t.danger, &line.text);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_xs;
+                controls::mark(ui, t, Icon::Trash, t.danger, Role::Label.line_height());
+                ui.add(egui::Label::new(Role::Label.text(&line.text, t.text)).wrap());
+            });
         } else {
             ui.add(egui::Label::new(Role::Label.text(&line.text, t.text)).wrap());
         }
