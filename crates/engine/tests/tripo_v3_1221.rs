@@ -484,14 +484,7 @@ fn a_technique_published_with_the_switched_off_version_is_placed_and_asks_for_an
     session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
     let params = |session: &Session| session.document().canvases().get(&C).unwrap().nodes().get(&placed).unwrap().params.clone();
     assert_eq!(params(&session), [("prompt".to_owned(), text("A red chair"))].into(), "no version is chosen for the person");
-    let canvas = session.document().canvases().get(&C).unwrap();
-    let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds()).unwrap();
-    let mut routing = ProviderRouting::new();
-    let binding = routing.bind_default(Arc::new(Untouched("tripo"))).unwrap();
-    for inner in expanded.inner.keys() {
-        routing.select(*inner, "tripo", binding.target()).unwrap();
-    }
-    session.set_provider_routing(routing).unwrap();
+    route_inner(&mut session);
     let run = json!({"canvas": C, "mode": "selected", "nodes": [placed]});
     let quote = session.dispatch("run.quote", &run).unwrap();
     assert_eq!(quote["allowed"], false, "{quote}");
@@ -505,6 +498,18 @@ fn a_technique_published_with_the_switched_off_version_is_placed_and_asks_for_an
     session.dispatch("technique.upgrade", &json!({"canvas": C, "node": placed, "version": version})).unwrap();
     assert_eq!(params(&session).get("model_version"), Some(&text("v3.1-20260211")));
     assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// Chooses the provider for the cards inside the placed Techniques.
+fn route_inner(session: &mut Session) {
+    let canvas = session.document().canvases().get(&C).unwrap();
+    let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds()).unwrap();
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(Untouched("tripo"))).unwrap();
+    for inner in expanded.inner.keys() {
+        routing.select(*inner, "tripo", binding.target()).unwrap();
+    }
+    session.set_provider_routing(routing).unwrap();
 }
 
 /// The Technique's fields for `technique.check` and `technique.publish`: the chair, with these settings.
@@ -553,6 +558,11 @@ fn a_switched_off_version_is_refused_beside_its_setting_and_never_replaced_unask
     let said = check(&mut session, &exposed);
     assert_eq!((&said["ok"], &said["price"]["totals"]["USD"]["micros"], &said["price"]["complete"]), (&json!(true), &json!(200_000), &json!(true)), "{said}");
     publish(&mut session, version, exposed).unwrap();
+    let placed = NodeId::from_bytes([71; 16]);
+    session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    route_inner(&mut session);
+    let quote = session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [placed]})).unwrap();
+    assert_eq!(quote["totals"]["USD"]["micros"], said["price"]["totals"]["USD"]["micros"], "{quote}");
     assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
 }
 fn chosen(session: &Session) -> &str {
