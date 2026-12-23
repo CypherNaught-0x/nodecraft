@@ -1,5 +1,7 @@
 //! Human folder choice and preview for the shared workflow-result commands (#966).
 use super::{NodeCraftApp, Target};
+use crate::controls::{self, Look};
+use crate::type_roles::Role;
 use nodecraft_engine::{
     export_job::{ExportResult, ExportWatch},
     local_export::{ExportHost, dispatch_with_host},
@@ -77,143 +79,139 @@ impl NodeCraftApp {
         let mut cancel = None;
         let mut include = self.include_recipe();
         let mut images = None;
-        egui::Modal::new(egui::Id::new("results_save966"))
-            .frame(egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding))
-            .backdrop_color(t.canvas_bg)
-            .show(ctx, |ui| {
-                ui.set_max_width(t.card_width * 2.0);
-                match &mut state {
-                    State::Preview { session, revision, host, params, pattern, active, preview } => {
-                        ui.heading("Save workflow results");
-                        ui.label("Original media and recorded run settings. Existing files are kept.");
-                        let explicit = params.get("targets").is_some();
-                        let mut changed = false;
-                        if !explicit {
-                            ui.horizontal(|ui| {
-                                changed |= ui.selectable_value(active, false, "All history").changed();
-                                changed |= ui.selectable_value(active, true, "Active results only").changed();
-                            });
-                        } else {
-                            ui.label("Only the chosen historical result items.");
-                        }
-                        ui.label("Filename pattern (original extension is added)");
-                        changed |= ui.add(egui::TextEdit::singleline(pattern).char_limit(128)).changed();
-                        ui.small("{title}  {generation}  {index}  {node}  {output}  {item}  {hash}");
-                        // The same choice as every other export's; the preview window can change it too.
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT);
-                            if ui.button(crate::app::PREVIEW_RECIPE).on_hover_text("Show what the saved images would hold").clicked() {
-                                let mut wanted = params.clone();
-                                wanted["recipe"] = json!(true);
-                                images = Some(dispatch_with_host(&mut self.session, host, "export.results_plan", &wanted));
+        let title = match &state {
+            State::Preview { .. } => "Save workflow results",
+            State::Working(_) => "Saving workflow results…",
+            State::Done(_) => "Workflow result save finished",
+        };
+        crate::floating::ask(ctx, egui::Id::new("results_save966"), title, &t, |ui| match &mut state {
+            State::Preview { session, revision, host, params, pattern, active, preview } => {
+                ui.label("Original media and recorded run settings. Existing files are kept.");
+                let explicit = params.get("targets").is_some();
+                let mut changed = false;
+                if !explicit {
+                    changed |= controls::segmented(ui, &t, "Which results", active, &[(false, "All history"), (true, "Active results only")]).changed();
+                } else {
+                    ui.label("Only the chosen historical result items.");
+                }
+                let field = controls::Field {
+                    label: "Filename pattern (original extension is added)",
+                    hint: Some("{title}  {generation}  {index}  {node}  {output}  {item}  {hash}"),
+                    limit: Some(128),
+                    ..Default::default()
+                };
+                changed |= field.text(ui, &t, pattern).changed();
+                // The same choice as every other export's; the preview window can change it too.
+                ui.horizontal_wrapped(|ui| {
+                    controls::checkbox(ui, &t, crate::app::INCLUDE_RECIPE, &mut include).on_hover_text(crate::app::INCLUDE_RECIPE_HINT);
+                    let show = controls::button(crate::app::PREVIEW_RECIPE).look(Look::Quiet).size(controls::Size::Card).show(ui, &t);
+                    if show.on_hover_text("Show what the saved images would hold").clicked() {
+                        let mut wanted = params.clone();
+                        wanted["recipe"] = json!(true);
+                        images = Some(dispatch_with_host(&mut self.session, host, "export.results_plan", &wanted));
+                    }
+                });
+                if params["recipe"] != json!(include) {
+                    params["recipe"] = json!(include);
+                    changed = true;
+                }
+                if !Arc::ptr_eq(session, &self.session.view_identity()) {
+                    *preview = Err("The project was replaced; choose results and a folder again.".into());
+                } else if changed || *revision != self.session.revision() {
+                    params["template"] = json!(pattern);
+                    params["history"] = json!(if *active { "active" } else { "all" });
+                    *preview = dispatch_with_host(&mut self.session, host, "export.results_plan", params).map_err(|e| e.message);
+                    *revision = self.session.revision();
+                }
+                match preview {
+                    Ok(preview) => {
+                        crate::floating::facts(ui, &t, |ui| {
+                            ui.label(Role::Name.text(format!("{} media files; {} ready", preview["total"], preview["ready"]), t.text));
+                            if include {
+                                let count = preview["recipes"].as_u64().unwrap_or(0);
+                                ui.label(if count == 1 { "1 image has a recipe".to_owned() } else { format!("{count} images have a recipe") });
+                            }
+                            ui.label(Role::Hint.text("First filenames:", t.text_muted));
+                            if let Some(examples) = preview["examples"].as_array() {
+                                for example in examples {
+                                    ui.label(example["file"].as_str().or_else(|| example["error"].as_str()).unwrap_or("Unavailable filename"));
+                                }
                             }
                         });
-                        if params["recipe"] != json!(include) {
-                            params["recipe"] = json!(include);
-                            changed = true;
-                        }
-                        if !Arc::ptr_eq(session, &self.session.view_identity()) {
-                            *preview = Err("The project was replaced; choose results and a folder again.".into());
-                        } else if changed || *revision != self.session.revision() {
-                            params["template"] = json!(pattern);
-                            params["history"] = json!(if *active { "active" } else { "all" });
-                            *preview = dispatch_with_host(&mut self.session, host, "export.results_plan", params).map_err(|e| e.message);
-                            *revision = self.session.revision();
-                        }
-                        match preview {
-                            Ok(preview) => {
-                                ui.label(format!("{} media files; {} ready", preview["total"], preview["ready"]));
-                                if include {
-                                    let count = preview["recipes"].as_u64().unwrap_or(0);
-                                    ui.label(if count == 1 { "1 image has a recipe".to_owned() } else { format!("{count} images have a recipe") });
-                                }
-                                ui.label("First filenames:");
-                                if let Some(examples) = preview["examples"].as_array() {
-                                    for example in examples {
-                                        ui.label(example["file"].as_str().or_else(|| example["error"].as_str()).unwrap_or("Unavailable filename"));
-                                    }
-                                }
-                                ui.label("workflow-results.json records actual names, hashes and historical settings. Name clashes receive a numbered suffix.");
-                            }
-                            Err(reason) => {
-                                ui.colored_label(t.danger, reason.as_str());
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            start = ui.add_enabled(preview.is_ok(), egui::Button::new("Save files")).clicked();
-                            dismiss = ui.button("Cancel").clicked();
-                        });
+                        ui.label("workflow-results.json records actual names, hashes and historical settings. Name clashes receive a numbered suffix.");
                     }
-                    State::Working(watch) => {
-                        let status = watch.status();
-                        ui.heading("Saving workflow results…");
-                        if let Some(progress) = status.progress {
-                            ui.label(format!("{} of {} checked • {} saved • {} failed", progress.completed, progress.total, progress.written, progress.failed));
-                            let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
-                            ui.add(egui::ProgressBar::new(ratio));
-                        } else {
-                            ui.label("Waiting for the background worker…");
-                        }
-                        ui.label("Completed files are kept when cancelled.");
-                        if ui
-                            .add_enabled(
-                                status.cancellable && self.session.export_watch().is_some_and(|current| current.same_job(watch)),
-                                egui::Button::new("Cancel save"),
-                            )
-                            .clicked()
-                        {
-                            cancel = Some(status.id);
-                        }
-                        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                    }
-                    State::Done(result) => {
-                        ui.heading("Workflow result save finished");
-                        match result {
-                            ExportResult::Results { report } => {
-                                ui.label(format!(
-                                    "{} saved • {} failed{}",
-                                    report.written(),
-                                    report.failed(),
-                                    if report.cancelled { " • cancelled" } else { "" }
-                                ));
-                                let mut recipes = crate::app::recipe::Tally::default();
-                                report.entries.iter().filter_map(|entry| entry.recipe.as_ref()).for_each(|recipe| recipes.add(recipe));
-                                report.entries.iter().filter_map(|entry| entry.old_recipe).for_each(|old| recipes.add_old(old));
-                                let sentence = recipes.sentence(false);
-                                if !sentence.is_empty() {
-                                    ui.add(egui::Label::new(sentence.trim()).wrap());
-                                }
-                                if let Some(name) = &report.manifest {
-                                    ui.label(format!("Manifest: {name}"));
-                                }
-                                if let Some(error) = &report.manifest_error {
-                                    ui.colored_label(t.danger, format!("Manifest: {error}"));
-                                }
-                                egui::ScrollArea::vertical().max_height(t.card_width).show(ui, |ui| {
-                                    for entry in &report.entries {
-                                        ui.label(format!(
-                                            "{}: {}{}",
-                                            entry.file.as_deref().or(entry.suggested_name.as_deref()).unwrap_or("Result"),
-                                            entry.state,
-                                            entry.reason.as_ref().map(|e| format!(" — {e}")).unwrap_or_default()
-                                        ));
-                                    }
-                                });
-                            }
-                            ExportResult::Failed { error, .. } => {
-                                ui.colored_label(t.danger, &error.message);
-                            }
-                            ExportResult::Cancelled => {
-                                ui.label("Save cancelled.");
-                            }
-                            ExportResult::Exported { .. } | ExportResult::Batch { .. } => {
-                                ui.label("Saved.");
-                            }
-                        }
-                        dismiss = ui.button("Done").clicked();
+                    Err(reason) => {
+                        ui.colored_label(t.danger, reason.as_str());
                     }
                 }
-            });
+                let why_not = preview.is_err().then_some("These files can't be saved as they are");
+                crate::floating::answers(ui, &t, |ui| {
+                    start = controls::button("Save files").look(Look::Primary).enabled(why_not).show(ui, &t).clicked();
+                    dismiss = controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked();
+                });
+            }
+            State::Working(watch) => {
+                let status = watch.status();
+                if let Some(progress) = status.progress {
+                    ui.label(format!("{} of {} checked • {} saved • {} failed", progress.completed, progress.total, progress.written, progress.failed));
+                    let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
+                    ui.add(egui::ProgressBar::new(ratio).fill(t.text));
+                } else {
+                    ui.label("Waiting for the background worker…");
+                }
+                ui.label("Completed files are kept when cancelled.");
+                let current = self.session.export_watch().is_some_and(|current| current.same_job(watch));
+                let why_not = (!(status.cancellable && current)).then_some("The save is finishing");
+                crate::floating::answers(ui, &t, |ui| {
+                    if controls::button("Cancel save").enabled(why_not).show(ui, &t).clicked() {
+                        cancel = Some(status.id);
+                    }
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            State::Done(result) => {
+                match result {
+                    ExportResult::Results { report } => {
+                        ui.label(format!("{} saved • {} failed{}", report.written(), report.failed(), if report.cancelled { " • cancelled" } else { "" }));
+                        let mut recipes = crate::app::recipe::Tally::default();
+                        report.entries.iter().filter_map(|entry| entry.recipe.as_ref()).for_each(|recipe| recipes.add(recipe));
+                        report.entries.iter().filter_map(|entry| entry.old_recipe).for_each(|old| recipes.add_old(old));
+                        let sentence = recipes.sentence(false);
+                        if !sentence.is_empty() {
+                            ui.add(egui::Label::new(sentence.trim()).wrap());
+                        }
+                        if let Some(name) = &report.manifest {
+                            ui.label(format!("Manifest: {name}"));
+                        }
+                        if let Some(error) = &report.manifest_error {
+                            ui.colored_label(t.danger, format!("Manifest: {error}"));
+                        }
+                        egui::ScrollArea::vertical().max_height(t.card_width).show(ui, |ui| {
+                            for entry in &report.entries {
+                                ui.label(format!(
+                                    "{}: {}{}",
+                                    entry.file.as_deref().or(entry.suggested_name.as_deref()).unwrap_or("Result"),
+                                    entry.state,
+                                    entry.reason.as_ref().map(|e| format!(" — {e}")).unwrap_or_default()
+                                ));
+                            }
+                        });
+                    }
+                    ExportResult::Failed { error, .. } => {
+                        ui.colored_label(t.danger, &error.message);
+                    }
+                    ExportResult::Cancelled => {
+                        ui.label("Save cancelled.");
+                    }
+                    ExportResult::Exported { .. } | ExportResult::Batch { .. } => {
+                        ui.label("Saved.");
+                    }
+                }
+                crate::floating::answers(ui, &t, |ui| {
+                    dismiss = controls::button("Done").look(Look::Primary).show(ui, &t).clicked();
+                });
+            }
+        });
         if include != self.include_recipe() {
             self.set_include_recipe(include);
         }

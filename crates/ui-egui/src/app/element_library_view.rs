@@ -225,7 +225,7 @@ impl NodeCraftApp {
                                         .id(rename_id())
                                         .desired_width(t.card_width / 2.0)
                                         .char_limit(nodecraft_nodes::element::MAX_NAME);
-                                    let edit = ui.add(edit).on_hover_text("Enter renames it; Escape or clicking away keeps its name");
+                                    let edit = ui.add_field(edit).on_hover_text("Enter renames it; Escape or clicking away keeps its name");
                                     if view.focus_rename {
                                         edit.request_focus();
                                     }
@@ -254,10 +254,10 @@ impl NodeCraftApp {
                                     action = Some(Action::Place(entry.name.clone()));
                                 }
                                 let mut shared = entry.shared;
-                                if ui.checkbox(&mut shared, "Shared").on_hover_text("Mark it meant for others; Elements are private until you do").changed() {
+                                if ui.check(&mut shared, "Shared").on_hover_text("Mark it meant for others; Elements are private until you do").changed() {
                                     action = Some(Action::Share { name: entry.name.clone(), shared });
                                 }
-                                let more = ui.menu_button("…", |ui| {
+                                let more = ui.menu("…", |ui| {
                                     if ui
                                         .button("Rename")
                                         .on_hover_text("Elements already on a canvas update from it only if they carry its new name")

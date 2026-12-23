@@ -172,7 +172,7 @@ impl NodeCraftApp {
         let mut rotate = false;
         crate::floating::panel(ctx, "Automation", egui::Id::new("nodecraft.automation"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
             let mut on = enabled;
-            if ui.checkbox(&mut on, "Enable MCP server").on_hover_text("Let AI agents on this computer work on this window through MCP").changed() {
+            if ui.check(&mut on, "Enable MCP server").on_hover_text("Let AI agents on this computer work on this window through MCP").changed() {
                 toggle = Some(on);
             }
             ui.label(

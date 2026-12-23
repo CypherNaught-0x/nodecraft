@@ -150,4 +150,4 @@ impl NodeCraftApp {
 
 #[cfg(test)]
 #[path = "ui_scale_tests.rs"]
-mod tests;
+pub(super) mod tests;

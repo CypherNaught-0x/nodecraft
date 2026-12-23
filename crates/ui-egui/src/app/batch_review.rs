@@ -297,9 +297,8 @@ impl NodeCraftApp {
         crate::floating::panel(ctx, "Batch items", egui::Id::new(BATCH_REVIEW_ID), crate::floating::Home::CenterTop, t)
             .open(&mut open)
             .default_width(t.batch_review_width)
-            .vscroll(true)
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(&title).strong());
+                ui.label(crate::type_roles::Role::Name.text(&title, t.text));
                 if running {
                     ui.label(egui::RichText::new("Running: these are the results from before; they update when it finishes.").color(t.accent_text));
                 }
@@ -381,7 +380,7 @@ impl NodeCraftApp {
         let height = if images { t.batch_review_cell } else { t.control_row_height };
         let size = Vec2::new(t.batch_review_cell, height);
         let label = |ui: &mut egui::Ui, text: &str| {
-            ui.add_sized(size, egui::Label::new(egui::RichText::new(text).strong()).truncate());
+            ui.add_sized(size, egui::Label::new(crate::type_roles::Role::Name.text(text, t.text)).truncate());
         };
         egui::ScrollArea::both().id_salt("batch_review_grid").max_height(t.batch_review_cell * 4.0).show_rows(
             ui,

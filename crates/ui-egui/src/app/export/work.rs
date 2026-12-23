@@ -305,7 +305,7 @@ impl NodeCraftApp {
             (egui::Align2::LEFT_TOP, egui::vec2(t.card_padding, t.card_padding))
         };
         let shown = egui::Area::new(egui::Id::new("background_export")).order(egui::Order::Foreground).anchor(anchor, offset).show(ctx, |ui| {
-            egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding).show(ui, |ui| {
+            crate::theme::bar_frame(t).show(ui, |ui| {
                 ui.set_max_width(t.card_width);
                 let phase = match status.phase {
                     _ if !same_job && status.result.is_none() => "Cancelling previous export…",

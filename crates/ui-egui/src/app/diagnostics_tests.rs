@@ -34,6 +34,9 @@ fn choose(h: &mut Harness<'static, NodeCraftApp>, entry: &str) {
     crate::app::topbar_tests::reveal(h, "File");
     h.get_by_label("File").click();
     h.run();
+    // The menu scrolls in a short window.
+    h.get_by_label(entry).scroll_to_me();
+    h.run_steps(12);
     h.get_by_label(entry).click();
 }
 

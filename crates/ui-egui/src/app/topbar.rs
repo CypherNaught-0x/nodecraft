@@ -11,6 +11,8 @@ pub(super) struct Topbar {
     pub more: Option<Rect>,
     /// What the File menu opens below (#1123): the File entry, or More while File is in it.
     pub file: Option<Rect>,
+    /// How many entries the row's right end held when last drawn, and how wide it was.
+    pub tail: Option<(usize, f32)>,
 }
 
 pub(super) fn popup_id() -> egui::Id {
@@ -167,6 +169,8 @@ const LEAD: u8 = 4;
 pub(super) struct Control {
     pub(super) entry: Entry,
     pub(super) enabled: bool,
+    /// It is off only while something else has the input, so it isn't dimmed.
+    waits: bool,
     active: bool,
     badge: Option<String>,
     hint: String,
@@ -213,21 +217,25 @@ pub(super) fn file_popup<R>(ctx: &egui::Context, anchor: Rect, open: &mut bool, 
     // The menu frame's own margins and stroke sit outside the scrolled body: leave room for them
     // too, or a short window would push the menu up over File.
     let frame = egui::Frame::menu(&ctx.global_style()).total_margin().sum().y;
-    let room = (screen.bottom() - anchor.bottom() - t.navigation_gap - t.navigation_margin - frame).max(t.navigation_toolbar_height);
+    // Clear of the bar that holds the entry, its padding and outline.
+    let gap = t.navigation_gap + t.stroke_hairline + t.space_xs;
+    let room = (screen.bottom() - anchor.bottom() - gap - t.space_s - frame).max(t.navigation_toolbar_height);
     let width = t.file_menu_width.min((screen.width() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height));
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("comments_toolbar"));
-    egui::Popup::new(file_popup_id(), ctx.clone(), anchor, layer)
+    crate::stock::lasting_menu_popup(egui::Popup::new(file_popup_id(), ctx.clone(), anchor, layer))
         .kind(egui::PopupKind::Menu)
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
-        .style(egui::containers::menu::menu_style)
-        .gap(t.navigation_gap)
+        .gap(gap)
         .width(width)
         .open_bool(open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(width);
             ui.set_max_width(width);
-            egui::ScrollArea::vertical().max_height(room).show(ui, add).inner
+            if width < t.file_menu_width {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            }
+            // Asked for outright: a popup offers its content 400 points at most.
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, add).inner
         })
         .map(|shown| shown.inner)
 }
@@ -236,10 +244,11 @@ impl Control {
     fn width(&self, ui: &egui::Ui, t: &Tokens) -> f32 {
         let text_width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::TextStyle::Button.resolve(ui.style()), t.text).size().x;
         text_width(self.entry.label())
-            + t.icon_size.min(egui::TextStyle::Button.resolve(ui.style()).size)
+            + t.icon_size
             + t.control_gap
             + t.navigation_gap * 2.0
-            + self.badge.as_ref().map_or(0.0, |badge| text_width(badge) + t.control_gap)
+            // egui pushes a badge right with a stretch before it, which has a gap of its own.
+            + self.badge.as_ref().map_or(0.0, |badge| text_width(badge) + t.control_gap * 2.0)
     }
 
     fn show(&self, ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
@@ -250,7 +259,7 @@ impl Control {
             .button(ui, egui::RichText::new(self.entry.label()).color(color), t)
             .gap(t.control_gap)
             .wrap_mode(egui::TextWrapMode::Extend)
-            .frame_when_inactive(false)
+            .frame_when_inactive(self.active)
             .selected(self.active)
             .image_tint_follows_text_color(true)
             .min_size(Vec2::new(0.0, t.navigation_toolbar_height));
@@ -259,7 +268,7 @@ impl Control {
             let color = if self.entry == Entry::File { t.stale } else { color };
             button = button.right_text(egui::RichText::new(badge).color(color));
         }
-        let response = ui.add_enabled(self.enabled, button);
+        let response = crate::stock::waiting(ui, self.waits, |ui| ui.add_enabled(self.enabled, button));
         // Keep the run count in the established accessible name as well as the visible badge.
         let label = if self.entry == Entry::Search {
             crate::shortcut::with_shortcut(ui.ctx(), "Search", "Command+F")
@@ -278,27 +287,27 @@ impl Control {
     }
 }
 
-/// One File menu entry: its icon and label, its shortcut on the right as this platform spells
-/// it (and in its accessible name), disabled with `blocked` as the reason when project storage
-/// is unavailable.
-pub(super) fn menu_item(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str, key: Option<&str>, blocked: Option<&str>, t: &Tokens) -> egui::Response {
-    let mut button = icon.button(ui, label, t);
-    if let Some(key) = key {
-        button = button.shortcut_text(crate::palette::shortcut_chip(ui.ctx(), key, false, t));
-    }
-    let enabled = blocked.is_none();
-    let response = ui.add_enabled(enabled, button);
+/// One File menu entry: its sign where it has one of its own, its label, its shortcut on the right as
+/// this platform spells it (and in its accessible name), disabled with `blocked` as the reason when
+/// project storage is unavailable.
+pub(super) fn menu_item(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, key: Option<&str>, blocked: Option<&str>, t: &Tokens) -> egui::Response {
+    // A menu squeezed into a tiny window keeps the words; the shortcut is in the entry's name.
+    let roomy = ui.available_width() >= t.file_menu_width / 2.0;
+    let keys = key.filter(|_| roomy).map(|key| crate::shortcut::format_shortcut(ui.ctx(), key));
+    let response = crate::controls::MenuRow { icon, name: label, keys: keys.as_deref(), why_not: blocked, ..Default::default() }.show(ui, t);
     let name = key.map_or_else(|| label.to_owned(), |key| crate::shortcut::with_shortcut(ui.ctx(), label, key));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name.as_str()));
-    match blocked {
-        Some(why) => response.on_disabled_hover_text(why),
-        None => response,
-    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, blocked.is_none(), name.as_str()));
+    response
 }
 
 /// The File menu's entry for the Project storage panel.
 pub(super) fn storage_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
-    menu_item(ui, Icon::Info, "Project storage…", None, None, t).on_hover_text("How full this project is, and removing media nothing uses")
+    menu_item(ui, Some(Icon::Server), "Project storage…", None, None, t).on_hover_text("How full this project is, and removing media nothing uses")
+}
+
+/// The File menu's entry for the Copy diagnostics panel.
+pub(super) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")
 }
 
 impl NodeCraftApp {
@@ -306,7 +315,7 @@ impl NodeCraftApp {
         self.topbar.rect.unwrap_or_else(|| {
             // Not drawn yet: the row's height is its controls' inside its padding and stroke.
             let t = self.theme.tokens();
-            let height = t.navigation_toolbar_height + 2.0 * (t.navigation_gap + t.handle_stroke);
+            let height = t.navigation_toolbar_height + 2.0 * (t.navigation_gap + t.stroke_hairline);
             Rect::from_min_size(
                 self.viewport.right_top() + Vec2::new(-t.navigation_margin - t.search_button_width, t.navigation_margin),
                 Vec2::new(t.search_button_width, height),
@@ -398,7 +407,24 @@ impl NodeCraftApp {
             ),
             (Comments, !sheet && !comments.blocked, self.comments.open, None, "Discussions pinned to this canvas".to_owned()),
         ]);
-        entries.into_iter().map(|(entry, enabled, active, badge, hint)| Control { entry, enabled: enabled && shell_enabled, active, badge, hint }).collect()
+        let busy = |entry: Entry| match entry {
+            File => !file_enabled,
+            Tags => !sheet && tags.viewport_available && tags.blocked,
+            Search => !sheet && search.viewport_available && search.blocked,
+            Comments => !sheet && comments.blocked,
+            _ => false,
+        };
+        entries
+            .into_iter()
+            .map(|(entry, enabled, active, badge, hint)| Control {
+                entry,
+                enabled: enabled && shell_enabled,
+                waits: busy(entry) || (enabled && !shell_enabled),
+                active,
+                badge,
+                hint,
+            })
+            .collect()
     }
 
     /// Returns foreground pointer ownership, including the overflow menu's opening frame.
@@ -414,9 +440,11 @@ impl NodeCraftApp {
         let ranks: Vec<u8> = controls.iter().map(|control| control.entry.rank(control.active)).collect();
         let more_width = {
             let font = egui::TextStyle::Button.resolve(ui.style());
-            ui.painter().layout_no_wrap("More".to_owned(), font.clone(), t.text).size().x + t.icon_size.min(font.size) + t.control_gap + t.navigation_gap * 2.0
+            ui.painter().layout_no_wrap("More".to_owned(), font, t.text).size().x + t.icon_size + t.control_gap + t.navigation_gap * 2.0
         };
-        let shown = fit(&widths, &groups, &ranks, more_width, available - t.navigation_gap * 2.0, t.navigation_gap);
+        // Inside the bar's padding and outline.
+        let room = (available - (t.navigation_gap + t.stroke_hairline) * 2.0).max(1.0);
+        let shown = fit(&widths, &groups, &ranks, more_width, room, t.navigation_gap);
         let collapsed = shown.iter().any(|show| !show);
         if !collapsed {
             egui::Popup::close_id(ui.ctx(), popup_id());
@@ -438,6 +466,8 @@ impl NodeCraftApp {
         let mut file_rect = None;
         let mut disabled = Vec::new();
         let mut more_rect = None;
+        // Its place in the canvas's layer, below the bar and every panel.
+        let lift = ui.painter().add(egui::Shape::Noop);
         let toolbar = egui::Area::new(egui::Id::new("comments_toolbar"))
             .order(egui::Order::Foreground)
             .movable(false)
@@ -445,65 +475,75 @@ impl NodeCraftApp {
             .constrain_to(self.viewport)
             .show(ui.ctx(), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(t.navigation_gap);
+                ui.spacing_mut().interact_size.y = t.navigation_toolbar_height;
                 ui.spacing_mut().button_padding = Vec2::new(t.navigation_gap, t.control_vertical_padding);
                 ui.visuals_mut().selection.bg_fill = t.selection_fill;
                 ui.visuals_mut().selection.stroke = egui::Stroke::new(t.handle_stroke, t.selection_text);
-                egui::Frame::NONE
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.navigation_gap)
-                    .show(ui, |ui| {
-                        // With only More and the tail left the row stays compact at the right.
-                        let full = shown.iter().zip(&groups).any(|(show, group)| *show && *group != TAIL);
-                        if full {
-                            ui.set_width((available - t.navigation_gap * 2.0).max(1.0));
-                        }
-                        ui.horizontal(|ui| {
-                            let mut group = None;
-                            let mut more_drawn = false;
-                            for (control, show) in controls.iter().zip(shown.iter().copied()) {
-                                if !show {
-                                    continue;
-                                }
-                                if control.entry.group() == TAIL && collapsed && !more_drawn {
-                                    more_drawn = true;
-                                    (more_rect, menu_rect) = self.topbar_more(ui, &controls, &shown, menu_enabled, &mut action);
-                                    group = Some(u8::MAX);
-                                }
-                                if group.is_some_and(|group| group != control.entry.group()) {
-                                    if full && control.entry.group() == TAIL {
-                                        let tail = controls
-                                            .iter()
-                                            .zip(widths.iter().zip(shown.iter()))
-                                            .filter(|(c, (_, show))| c.entry.group() == TAIL && **show)
-                                            .map(|(_, (width, _))| width + t.navigation_gap)
-                                            .sum::<f32>();
-                                        ui.add_space((ui.available_width() - tail - t.navigation_gap * 2.0).max(0.0));
-                                    }
-                                    ui.separator();
-                                }
-                                group = Some(control.entry.group());
-                                let response = control.show(ui, t);
-                                if !control.enabled {
-                                    disabled.push(response.rect);
-                                }
-                                match control.entry {
-                                    Entry::Search => self.topbar.search = Some(response.rect),
-                                    Entry::Comments => self.topbar.comments = Some(response.rect),
-                                    Entry::File => file_rect = Some(response.rect),
-                                    _ => {}
-                                }
-                                if response.clicked() {
-                                    action = Some(control.entry);
-                                }
+                crate::theme::bar_frame(t).inner_margin(t.navigation_gap).show(ui, |ui| {
+                    // With only More and the tail left the row stays compact at the right.
+                    let full = shown.iter().zip(&groups).any(|(show, group)| *show && *group != TAIL);
+                    if full {
+                        ui.set_width(room);
+                    }
+                    ui.horizontal(|ui| {
+                        let mut group = None;
+                        let mut more_drawn = false;
+                        let mut tail_from = None;
+                        for (control, show) in controls.iter().zip(shown.iter().copied()) {
+                            if !show {
+                                continue;
                             }
-                            if collapsed && !more_drawn {
+                            if control.entry.group() == TAIL && collapsed && !more_drawn {
+                                more_drawn = true;
                                 (more_rect, menu_rect) = self.topbar_more(ui, &controls, &shown, menu_enabled, &mut action);
+                                group = Some(u8::MAX);
                             }
-                        });
+                            if group.is_some_and(|group| group != control.entry.group()) {
+                                if full && control.entry.group() == TAIL {
+                                    let tail = controls
+                                        .iter()
+                                        .zip(widths.iter().zip(shown.iter()))
+                                        .filter(|(c, (_, show))| c.entry.group() == TAIL && **show)
+                                        .map(|(_, (width, _))| width + t.navigation_gap)
+                                        .sum::<f32>();
+                                    // Exactly at the right end, once drawn: the widths above are estimates.
+                                    let count = shown.iter().zip(&groups).filter(|(show, group)| **show && **group == TAIL).count();
+                                    let measured = self.topbar.tail.filter(|(entries, _)| *entries == count).map(|(_, width)| width);
+                                    let room = ui.available_width() - measured.unwrap_or(tail + t.navigation_gap * 2.0);
+                                    ui.add_space(room.max(0.0));
+                                    tail_from = Some((count, ui.cursor().left()));
+                                }
+                                ui.separator();
+                            }
+                            group = Some(control.entry.group());
+                            let response = control.show(ui, t);
+                            if !control.enabled {
+                                disabled.push(response.rect);
+                            }
+                            match control.entry {
+                                Entry::Search => self.topbar.search = Some(response.rect),
+                                Entry::Comments => self.topbar.comments = Some(response.rect),
+                                Entry::File => file_rect = Some(response.rect),
+                                _ => {}
+                            }
+                            if response.clicked() {
+                                action = Some(control.entry);
+                            }
+                        }
+                        if let Some((count, from)) = tail_from {
+                            let tail = Some((count, ui.min_rect().right() - from)).filter(|(_, width)| width.is_finite());
+                            if tail != self.topbar.tail {
+                                self.topbar.tail = tail;
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        if collapsed && !more_drawn {
+                            (more_rect, menu_rect) = self.topbar_more(ui, &controls, &shown, menu_enabled, &mut action);
+                        }
                     });
+                });
             });
+        ui.painter().set(lift, crate::theme::wide_shadow(toolbar.response.rect, t));
         self.topbar.rect = Some(toolbar.response.rect);
         self.topbar.more = more_rect;
         self.topbar.file = file_rect.or(more_rect);
@@ -536,26 +576,25 @@ impl NodeCraftApp {
     /// Returns the button's rect and the open menu's.
     fn topbar_more(&self, ui: &mut egui::Ui, controls: &[Control], shown: &[bool], enabled: bool, action: &mut Option<Entry>) -> (Option<Rect>, Option<Rect>) {
         let t = self.theme.tokens();
-        let response = ui
-            .add_enabled(enabled, Icon::More.button(ui, "More", t).gap(t.control_gap).min_size(Vec2::new(0.0, t.navigation_toolbar_height)))
+        let button = Icon::More.button(ui, "More", t).gap(t.control_gap).min_size(Vec2::new(0.0, t.navigation_toolbar_height));
+        let response = crate::stock::waiting(ui, true, |ui| ui.add_enabled(enabled, button))
             .on_hover_text("The menu entries without room in this row; finish any active editor or gesture before opening")
             .on_disabled_hover_text("Finish the active editor or gesture first");
-        let menu = egui::Popup::menu(&response).id(popup_id()).show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height((self.viewport.height() - t.navigation_toolbar_height - t.navigation_margin * 3.0).max(t.navigation_toolbar_height))
-                .show(ui, |ui| {
-                    let mut group = None;
-                    for (control, _) in controls.iter().zip(shown.iter()).filter(|(_, show)| !**show) {
-                        if group.is_some_and(|group| group != control.entry.group()) {
-                            ui.separator();
-                        }
-                        group = Some(control.entry.group());
-                        if control.show(ui, t).clicked() {
-                            *action = Some(control.entry);
-                            ui.close();
-                        }
+        let menu = crate::stock::menu_popup(egui::Popup::menu(&response).id(popup_id())).show(|ui| {
+            let room = (self.viewport.height() - t.navigation_toolbar_height - t.navigation_margin * 3.0).max(t.navigation_toolbar_height);
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                let mut group = None;
+                for (control, _) in controls.iter().zip(shown.iter()).filter(|(_, show)| !**show) {
+                    if group.is_some_and(|group| group != control.entry.group()) {
+                        ui.separator();
                     }
-                });
+                    group = Some(control.entry.group());
+                    if control.show(ui, t).clicked() {
+                        *action = Some(control.entry);
+                        ui.close();
+                    }
+                }
+            });
         });
         (Some(response.rect), menu.map(|menu| menu.response.rect))
     }

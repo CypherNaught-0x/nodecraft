@@ -1,6 +1,7 @@
 //! The history strip on a card with results (#81): step through them, pick the active one
 //! (what downstream nodes use), and delete, extract, export or clear them. It only reports intents; the
 //! app turns them into `history.*` commands.
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{RichText, Sense};
 use nodecraft_graph::{Generation, Node};
@@ -273,7 +274,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
             }
             // Built only while hovered: a preview walks the result's text.
             let chip = if chip.hovered() { chip.on_hover_text(preview(generation, t)) } else { chip };
-            chip.context_menu(|ui| {
+            crate::stock::context_menu(&chip, |ui| {
                 if ui.add_enabled(!is_active, egui::Button::new("Use this result")).clicked() {
                     intent = Some(HistoryIntent::Select(generation.id));
                     ui.close();
@@ -290,7 +291,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
                         ui.add_enabled(false, egui::Button::new("Extract to canvas"));
                     }
                     _ => {
-                        ui.menu_button("Extract to canvas", |ui| {
+                        ui.menu("Extract to canvas", |ui| {
                             for (label, port, item) in &targets {
                                 if ui.button(label).clicked() {
                                     intent = Some(HistoryIntent::Extract { generation: generation.id, port: port.clone(), item: *item });
@@ -314,7 +315,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
                             .on_disabled_hover_text(result.as_ref().err().map_or("Only media results export to a file.", |e| e.message.as_str()));
                     }
                     _ => {
-                        ui.menu_button("Export", |ui| {
+                        ui.menu("Export", |ui| {
                             for (label, port, item, name) in targets {
                                 if ui.button(label).clicked() {
                                     intent = Some(HistoryIntent::Export { generation: generation.id, port: port.clone(), item: *item, name: name.clone() });
@@ -336,7 +337,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
                         ui.add_enabled(false, egui::Button::new("Copy")).on_disabled_hover_text("Only text and image results copy.");
                     }
                     _ => {
-                        ui.menu_button("Copy", |ui| {
+                        ui.menu("Copy", |ui| {
                             for (label, port, item) in &targets {
                                 if ui.button(label).clicked() {
                                     intent = Some(HistoryIntent::Copy { generation: generation.id, port: port.clone(), item: *item });

@@ -641,23 +641,16 @@ impl NodeCraftApp {
                     .constrain(false)
                     .fixed_pos(screen)
                     .show(&ctx, |ui| {
-                        let response = ui
-                            .add_enabled_ui(available, |ui| {
-                                crate::comments::pin_bubble(
-                                    ui,
-                                    t,
-                                    root.resolved,
-                                    self.comments.open && self.comments.active == Some(*id),
-                                    root.replies.len() + 1,
-                                )
-                            })
-                            .inner
-                            .on_hover_text(format!(
-                                "{} — {} messages{}",
-                                crate::comments::preview(&root.text),
-                                root.replies.len() + 1,
-                                if root.resolved { " (resolved; reopen in Comments)" } else { " (open discussion)" }
-                            ));
+                        let response = crate::stock::live_ui(ui, available, |ui| {
+                            crate::comments::pin_bubble(ui, t, root.resolved, self.comments.open && self.comments.active == Some(*id), root.replies.len() + 1)
+                        })
+                        .inner
+                        .on_hover_text(format!(
+                            "{} — {} messages{}",
+                            crate::comments::preview(&root.text),
+                            root.replies.len() + 1,
+                            if root.resolved { " (resolved; reopen in Comments)" } else { " (open discussion)" }
+                        ));
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Discussion pin {id}")));
                         response
                     });
@@ -721,281 +714,271 @@ impl NodeCraftApp {
                 .constrain(false)
                 .show(&ctx, |ui| {
                     if !available {
-                        ui.disable();
+                        crate::stock::inert(ui);
                     }
-                    egui::Frame::NONE
-                        .fill(t.panel_fill)
-                        .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                        .corner_radius(t.panel_radius)
-                        .inner_margin(t.card_padding)
-                        .show(ui, |ui| {
-                            ui.set_width((width - 2.0 * t.card_padding).max(1.0));
-                            ui.set_max_height(height);
-                            egui::ScrollArea::vertical().max_height((height - 2.0 * t.card_padding).max(1.0)).show(ui, |ui| {
-                                ui.heading("Comments · Local");
-                                if ui.button("Close comments").clicked() {
-                                    action = Some(Action::Close);
+                    crate::theme::panel_frame(t).show(ui, |ui| {
+                        ui.set_width((width - 2.0 * t.card_padding).max(1.0));
+                        ui.set_max_height(height);
+                        egui::ScrollArea::vertical().max_height((height - 2.0 * t.card_padding).max(1.0)).show(ui, |ui| {
+                            ui.title("Comments · Local");
+                            if ui.button("Close comments").clicked() {
+                                action = Some(Action::Close);
+                            }
+                            crate::stock::live_ui(ui, available, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Pin on canvas").clicked() {
+                                        action = Some(Action::Compose(None));
+                                    }
+                                    if self.selection.len() == 1
+                                        && ui.button("Pin on selected node").clicked()
+                                        && let Some(id) = self.selection.nodes().iter().next()
+                                    {
+                                        action = Some(Action::Compose(Some(*id)));
+                                    }
+                                    if ui.button("Add note").clicked() {
+                                        action = Some(Action::Note);
+                                    }
+                                });
+                            });
+                            ui.check(&mut self.comments.show_resolved, "Show resolved");
+                            let scene = self.session.document().canvases().get(&self.canvas);
+                            if let Some(scene) = scene {
+                                let mut count = 0usize;
+                                for root in scene
+                                    .comments()
+                                    .values()
+                                    .filter(|root| self.comments.show_resolved || !root.resolved)
+                                    .skip(self.comments.page.saturating_mul(MESSAGE_PAGE))
+                                    .take(MESSAGE_PAGE)
+                                {
+                                    count += 1;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(format!(
+                                                "{}{} · {}",
+                                                if root.resolved { "Resolved · " } else { "" },
+                                                crate::comments::preview(&root.text),
+                                                crate::comments::message_count(root.replies.len() + 1)
+                                            ))
+                                            .wrap(),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(Action::Open(root.id));
+                                    }
                                 }
-                                ui.add_enabled_ui(available, |ui| {
+                                ui.horizontal(|ui| {
+                                    if self.comments.page > 0 && ui.button("Previous discussions").clicked() {
+                                        self.comments.page = self.comments.page.saturating_sub(1);
+                                    }
+                                    if count == MESSAGE_PAGE && ui.button("More discussions").clicked() {
+                                        self.comments.page = self.comments.page.saturating_add(1);
+                                    }
+                                });
+                                if let Some(root) = self.comments.active.and_then(|id| scene.comments().get(&id)) {
+                                    ui.separator();
+                                    ui.label(if root.node.is_some() { "Pinned to node" } else { "Pinned to canvas" });
+                                    ui.label(crate::comments::preview(&root.text));
                                     ui.horizontal_wrapped(|ui| {
-                                        if ui.button("Pin on canvas").clicked() {
-                                            action = Some(Action::Compose(None));
+                                        if ui.button("Edit root").clicked() {
+                                            action = Some(Action::Edit(Target::Root(root.id)));
+                                        }
+                                        if ui.button(if root.resolved { "Reopen" } else { "Resolve" }).clicked() {
+                                            action = Some(Action::Resolve(!root.resolved));
+                                        }
+                                        if ui.button("Delete discussion").clicked() {
+                                            action = Some(Action::Remove);
+                                        }
+                                        if root.node.is_some() && ui.button("Detach pin").clicked() {
+                                            action = Some(Action::Detach);
                                         }
                                         if self.selection.len() == 1
-                                            && ui.button("Pin on selected node").clicked()
+                                            && ui.button("Attach to selected node").clicked()
                                             && let Some(id) = self.selection.nodes().iter().next()
                                         {
-                                            action = Some(Action::Compose(Some(*id)));
-                                        }
-                                        if ui.button("Add note").clicked() {
-                                            action = Some(Action::Note);
+                                            action = Some(Action::Attach(*id));
                                         }
                                     });
-                                });
-                                ui.scope(|ui| {
-                                    crate::comments::checkbox_visuals(ui.visuals_mut(), t);
-                                    ui.checkbox(&mut self.comments.show_resolved, "Show resolved");
-                                });
-                                let scene = self.session.document().canvases().get(&self.canvas);
-                                if let Some(scene) = scene {
-                                    let mut count = 0usize;
-                                    for root in scene
-                                        .comments()
-                                        .values()
-                                        .filter(|root| self.comments.show_resolved || !root.resolved)
-                                        .skip(self.comments.page.saturating_mul(MESSAGE_PAGE))
-                                        .take(MESSAGE_PAGE)
-                                    {
-                                        count += 1;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(format!(
-                                                    "{}{} · {}",
-                                                    if root.resolved { "Resolved · " } else { "" },
-                                                    crate::comments::preview(&root.text),
-                                                    crate::comments::message_count(root.replies.len() + 1)
-                                                ))
-                                                .wrap(),
-                                            )
-                                            .clicked()
-                                        {
-                                            action = Some(Action::Open(root.id));
-                                        }
+                                    if ui.button("Read root message").clicked() {
+                                        self.comments.message = Some(root.id);
+                                        self.comments.chunk = 0;
                                     }
-                                    ui.horizontal(|ui| {
-                                        if self.comments.page > 0 && ui.button("Previous discussions").clicked() {
-                                            self.comments.page = self.comments.page.saturating_sub(1);
-                                        }
-                                        if count == MESSAGE_PAGE && ui.button("More discussions").clicked() {
-                                            self.comments.page = self.comments.page.saturating_add(1);
-                                        }
-                                    });
-                                    if let Some(root) = self.comments.active.and_then(|id| scene.comments().get(&id)) {
-                                        ui.separator();
-                                        ui.label(if root.node.is_some() { "Pinned to node" } else { "Pinned to canvas" });
-                                        ui.label(crate::comments::preview(&root.text));
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui.button("Edit root").clicked() {
-                                                action = Some(Action::Edit(Target::Root(root.id)));
-                                            }
-                                            if ui.button(if root.resolved { "Reopen" } else { "Resolve" }).clicked() {
-                                                action = Some(Action::Resolve(!root.resolved));
-                                            }
-                                            if ui.button("Delete discussion").clicked() {
-                                                action = Some(Action::Remove);
-                                            }
-                                            if root.node.is_some() && ui.button("Detach pin").clicked() {
-                                                action = Some(Action::Detach);
-                                            }
-                                            if self.selection.len() == 1
-                                                && ui.button("Attach to selected node").clicked()
-                                                && let Some(id) = self.selection.nodes().iter().next()
-                                            {
-                                                action = Some(Action::Attach(*id));
-                                            }
-                                        });
-                                        if ui.button("Read root message").clicked() {
-                                            self.comments.message = Some(root.id);
-                                            self.comments.chunk = 0;
-                                        }
-                                        let page = self
-                                            .comments
-                                            .message
-                                            .and_then(|id| root.replies.iter().position(|reply| reply.id == id))
-                                            .map_or(0, |index| index / MESSAGE_PAGE);
-                                        for (index, reply) in root.replies.iter().enumerate().skip(page.saturating_mul(MESSAGE_PAGE)).take(MESSAGE_PAGE) {
-                                            ui.label(crate::comments::preview(&reply.text));
-                                            ui.push_id(reply.id, |ui| {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    if ui.button(format!("Read reply {}", index + 1)).clicked() {
-                                                        self.comments.message = Some(reply.id);
-                                                        self.comments.chunk = 0;
-                                                    }
-                                                    if ui.button(format!("Edit reply {}", index + 1)).clicked() {
-                                                        action = Some(Action::Edit(Target::Reply(root.id, reply.id)));
-                                                    }
-                                                    if ui.button(format!("Delete reply {}", index + 1)).clicked() {
-                                                        action = Some(Action::RemoveReply(reply.id));
-                                                    }
-                                                })
-                                            });
-                                        }
-                                        if page > 0 && ui.button("Previous messages").clicked() {
-                                            self.comments.message = root.replies.get((page - 1) * MESSAGE_PAGE).map(|reply| reply.id);
-                                            self.comments.chunk = 0;
-                                        }
-                                        if root.replies.len() > (page + 1) * MESSAGE_PAGE && ui.button("More messages").clicked() {
-                                            self.comments.message = root.replies.get((page + 1) * MESSAGE_PAGE).map(|reply| reply.id);
-                                            self.comments.chunk = 0;
-                                        }
-                                        if !root.resolved && ui.button("Reply").clicked() {
-                                            match self.comments.allocate_comment(self.session.document()) {
-                                                Ok(id) => action = Some(Action::Edit(Target::NewReply(root.id, id))),
-                                                Err(error) => self.notice = self.notices.error(error.message),
-                                            }
-                                        }
-                                        if let Some(id) = self.comments.message {
-                                            let text = if id == root.id {
-                                                Some(root.text.as_str())
-                                            } else {
-                                                root.replies.iter().find(|reply| reply.id == id).map(|reply| reply.text.as_str())
-                                            };
-                                            if let Some(text) = text {
-                                                let (chunk, end) = crate::comments::chunk(text, self.comments.chunk);
-                                                ui.label(chunk);
-                                                if end < text.len() && ui.button("Next text chunk").clicked() {
-                                                    self.comments.chunk = end;
-                                                }
-                                                if self.comments.chunk > 0 && ui.button("Read from start").clicked() {
+                                    let page = self
+                                        .comments
+                                        .message
+                                        .and_then(|id| root.replies.iter().position(|reply| reply.id == id))
+                                        .map_or(0, |index| index / MESSAGE_PAGE);
+                                    for (index, reply) in root.replies.iter().enumerate().skip(page.saturating_mul(MESSAGE_PAGE)).take(MESSAGE_PAGE) {
+                                        ui.label(crate::comments::preview(&reply.text));
+                                        ui.push_id(reply.id, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui.button(format!("Read reply {}", index + 1)).clicked() {
+                                                    self.comments.message = Some(reply.id);
                                                     self.comments.chunk = 0;
                                                 }
+                                                if ui.button(format!("Edit reply {}", index + 1)).clicked() {
+                                                    action = Some(Action::Edit(Target::Reply(root.id, reply.id)));
+                                                }
+                                                if ui.button(format!("Delete reply {}", index + 1)).clicked() {
+                                                    action = Some(Action::RemoveReply(reply.id));
+                                                }
+                                            })
+                                        });
+                                    }
+                                    if page > 0 && ui.button("Previous messages").clicked() {
+                                        self.comments.message = root.replies.get((page - 1) * MESSAGE_PAGE).map(|reply| reply.id);
+                                        self.comments.chunk = 0;
+                                    }
+                                    if root.replies.len() > (page + 1) * MESSAGE_PAGE && ui.button("More messages").clicked() {
+                                        self.comments.message = root.replies.get((page + 1) * MESSAGE_PAGE).map(|reply| reply.id);
+                                        self.comments.chunk = 0;
+                                    }
+                                    if !root.resolved && ui.button("Reply").clicked() {
+                                        match self.comments.allocate_comment(self.session.document()) {
+                                            Ok(id) => action = Some(Action::Edit(Target::NewReply(root.id, id))),
+                                            Err(error) => self.notice = self.notices.error(error.message),
+                                        }
+                                    }
+                                    if let Some(id) = self.comments.message {
+                                        let text = if id == root.id {
+                                            Some(root.text.as_str())
+                                        } else {
+                                            root.replies.iter().find(|reply| reply.id == id).map(|reply| reply.text.as_str())
+                                        };
+                                        if let Some(text) = text {
+                                            let (chunk, end) = crate::comments::chunk(text, self.comments.chunk);
+                                            ui.label(chunk);
+                                            if end < text.len() && ui.button("Next text chunk").clicked() {
+                                                self.comments.chunk = end;
+                                            }
+                                            if self.comments.chunk > 0 && ui.button("Read from start").clicked() {
+                                                self.comments.chunk = 0;
                                             }
                                         }
                                     }
                                 }
-                                if let Some(key) = self.comments.editing {
-                                    let other_bytes =
-                                        self.comments.bytes().saturating_sub(self.comments.drafts.get(&key).map_or(0, |draft| draft.text.capacity()));
-                                    if let Some(draft) = self.comments.drafts.get_mut(&key) {
-                                        ui.separator();
-                                        ui.label(match draft.target {
-                                            Target::Create(_) => "New discussion draft",
-                                            Target::NewReply(..) => "Reply draft",
-                                            Target::Root(_) => "Edit root message",
-                                            Target::Reply(..) => "Edit reply",
-                                        });
-                                        ui.label("Save explicitly; leaving focus keeps the draft");
-                                        let id = egui::Id::new("discussion_edit").with(key);
-                                        let mut rejected = false;
-                                        let ceiling = draft.limit().saturating_add(4).min(MAX_DRAFT_BYTES.saturating_sub(other_bytes));
-                                        let label = ui.label("Discussion message");
-                                        let editing = self.comments.focus_pending == Some(key) || ctx.memory(|m| m.focused()) == Some(id);
-                                        let response = if editing {
-                                            let editor_height = t.body_size * t.text_rows as f32 + 2.0 * t.control_gap;
-                                            let area = egui::ScrollArea::vertical()
-                                                .id_salt(("discussion_buffer", key))
-                                                .max_height(editor_height)
-                                                .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    ui.add(
-                                                        egui::TextEdit::multiline(&mut crate::comments::Buffer::new(&mut draft.text, ceiling, &mut rejected))
-                                                            .id(id)
-                                                            .desired_rows(t.text_rows)
-                                                            .desired_width(f32::INFINITY),
-                                                    )
-                                                    .labelled_by(label.id)
-                                                });
-                                            draft.editor_height = area.inner_rect.height();
-                                            let response = area.inner;
-                                            // Retain only our bounded draft, not egui's up-to100 full String
-                                            // snapshots. Cancel and accepted-document undo are explicit.
-                                            if let Some(mut state) = egui::TextEdit::load_state(&ctx, id) {
-                                                state.clear_undoer();
-                                                state.store(&ctx, id);
-                                            }
-                                            response
-                                        } else {
-                                            let height = draft.editor_height.max(t.body_size * t.text_rows as f32);
-                                            ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-                                                ui.set_min_height(height);
-                                                ui.add(egui::Label::new(crate::comments::preview(&draft.text)).truncate());
-                                                let response = ui.button("Continue editing message");
-                                                if response.clicked() {
-                                                    self.comments.focus_pending = Some(key);
-                                                    ctx.request_repaint();
-                                                }
-                                                response
-                                            })
-                                            .inner
-                                        };
-                                        if self.comments.focus_pending == Some(key) && ui.is_visible() {
-                                            if response.has_focus() {
-                                                self.comments.focus_pending = None;
-                                            } else {
-                                                response.request_focus();
+                            }
+                            if let Some(key) = self.comments.editing {
+                                let other_bytes = self.comments.bytes().saturating_sub(self.comments.drafts.get(&key).map_or(0, |draft| draft.text.capacity()));
+                                if let Some(draft) = self.comments.drafts.get_mut(&key) {
+                                    ui.separator();
+                                    ui.label(match draft.target {
+                                        Target::Create(_) => "New discussion draft",
+                                        Target::NewReply(..) => "Reply draft",
+                                        Target::Root(_) => "Edit root message",
+                                        Target::Reply(..) => "Edit reply",
+                                    });
+                                    ui.label("Save explicitly; leaving focus keeps the draft");
+                                    let id = egui::Id::new("discussion_edit").with(key);
+                                    let mut rejected = false;
+                                    let ceiling = draft.limit().saturating_add(4).min(MAX_DRAFT_BYTES.saturating_sub(other_bytes));
+                                    let label = ui.label("Discussion message");
+                                    let editing = self.comments.focus_pending == Some(key) || ctx.memory(|m| m.focused()) == Some(id);
+                                    let response = if editing {
+                                        let editor_height = t.body_size * t.text_rows as f32 + 2.0 * t.space_s;
+                                        let area = egui::ScrollArea::vertical()
+                                            .id_salt(("discussion_buffer", key))
+                                            .max_height(editor_height)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.add_field(
+                                                    egui::TextEdit::multiline(&mut crate::comments::Buffer::new(&mut draft.text, ceiling, &mut rejected))
+                                                        .id(id)
+                                                        .desired_rows(crate::stock::lines_in(ui, editor_height - 2.0 * t.space_s))
+                                                        .desired_width(f32::INFINITY),
+                                                )
+                                                .labelled_by(label.id)
+                                            });
+                                        draft.editor_height = area.inner_rect.height();
+                                        let response = area.inner;
+                                        // Retain only our bounded draft, not egui's up-to100 full String
+                                        // snapshots. Cancel and accepted-document undo are explicit.
+                                        if let Some(mut state) = egui::TextEdit::load_state(&ctx, id) {
+                                            state.clear_undoer();
+                                            state.store(&ctx, id);
+                                        }
+                                        response
+                                    } else {
+                                        let height = draft.editor_height.max(t.body_size * t.text_rows as f32);
+                                        ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
+                                            ui.set_min_height(height);
+                                            ui.add(egui::Label::new(crate::comments::preview(&draft.text)).truncate());
+                                            let response = ui.button("Continue editing message");
+                                            if response.clicked() {
+                                                self.comments.focus_pending = Some(key);
                                                 ctx.request_repaint();
                                             }
+                                            response
+                                        })
+                                        .inner
+                                    };
+                                    if self.comments.focus_pending == Some(key) && ui.is_visible() {
+                                        if response.has_focus() {
+                                            self.comments.focus_pending = None;
+                                        } else {
+                                            response.request_focus();
+                                            ctx.request_repaint();
                                         }
-                                        draft.dirty |= response.changed();
-                                        if rejected {
-                                            draft.error = Some("Paste exceeds the message or total unsaved-draft byte limit; nothing was truncated.".into());
+                                    }
+                                    draft.dirty |= response.changed();
+                                    if rejected {
+                                        draft.error = Some("Paste exceeds the message or total unsaved-draft byte limit; nothing was truncated.".into());
+                                    }
+                                    if !Arc::ptr_eq(&draft.session, &self.session.view_identity())
+                                        || draft.revision != self.session.revision()
+                                        || draft.project != self.session.document().id()
+                                        || draft.canvas != self.canvas
+                                    {
+                                        ui.label("Document changed. Review/reload or save as a new discussion; this draft is retained.");
+                                    }
+                                    if let Some(error) = &draft.error {
+                                        ui.colored_label(t.danger, error);
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("Save message").clicked() {
+                                            action = Some(Action::Save);
+                                        }
+                                        if ui.button("Cancel draft").clicked() {
+                                            action = Some(Action::Cancel);
+                                        }
+                                        if ui.button("Reload current message").clicked() {
+                                            action = Some(Action::Reload);
+                                        }
+                                        if ui.button("Save as new discussion").clicked() {
+                                            action = Some(Action::SaveNew);
+                                        }
+                                    });
+                                    if (response.has_focus() || response.lost_focus())
+                                        && ui.input_mut(|i| {
+                                            i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                                        })
+                                    {
+                                        action = Some(Action::Save);
+                                    }
+                                }
+                            }
+                            if !self.comments.drafts.is_empty() {
+                                ui.separator();
+                                ui.label("Retained unsaved drafts");
+                                for (key, draft) in &self.comments.drafts {
+                                    ui.horizontal(|ui| {
+                                        if ui.button(format!("Resume draft {key}")).clicked() {
+                                            action = Some(Action::Resume(*key));
+                                        }
+                                        if ui.button(format!("Discard draft {key}")).clicked() {
+                                            action = Some(Action::Discard(*key));
                                         }
                                         if !Arc::ptr_eq(&draft.session, &self.session.view_identity())
-                                            || draft.revision != self.session.revision()
                                             || draft.project != self.session.document().id()
                                             || draft.canvas != self.canvas
                                         {
-                                            ui.label("Document changed. Review/reload or save as a new discussion; this draft is retained.");
+                                            ui.label("orphaned");
                                         }
-                                        if let Some(error) = &draft.error {
-                                            ui.colored_label(t.danger, error);
-                                        }
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui.button("Save message").clicked() {
-                                                action = Some(Action::Save);
-                                            }
-                                            if ui.button("Cancel draft").clicked() {
-                                                action = Some(Action::Cancel);
-                                            }
-                                            if ui.button("Reload current message").clicked() {
-                                                action = Some(Action::Reload);
-                                            }
-                                            if ui.button("Save as new discussion").clicked() {
-                                                action = Some(Action::SaveNew);
-                                            }
-                                        });
-                                        if (response.has_focus() || response.lost_focus())
-                                            && ui.input_mut(|i| {
-                                                i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
-                                                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
-                                            })
-                                        {
-                                            action = Some(Action::Save);
-                                        }
-                                    }
+                                    });
                                 }
-                                if !self.comments.drafts.is_empty() {
-                                    ui.separator();
-                                    ui.label("Retained unsaved drafts");
-                                    for (key, draft) in &self.comments.drafts {
-                                        ui.horizontal(|ui| {
-                                            if ui.button(format!("Resume draft {key}")).clicked() {
-                                                action = Some(Action::Resume(*key));
-                                            }
-                                            if ui.button(format!("Discard draft {key}")).clicked() {
-                                                action = Some(Action::Discard(*key));
-                                            }
-                                            if !Arc::ptr_eq(&draft.session, &self.session.view_identity())
-                                                || draft.project != self.session.document().id()
-                                                || draft.canvas != self.canvas
-                                            {
-                                                ui.label("orphaned");
-                                            }
-                                        });
-                                    }
-                                }
-                            });
+                            }
                         });
+                    });
                 });
             if !egui::Popup::is_any_open(&ctx) && panel.response.rect.intersects(crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay) {
                 ctx.move_to_top(panel.response.layer_id);
@@ -1172,8 +1155,7 @@ mod tests {
         compose(&mut h, "A local discussion");
         assert_eq!(h.state().session.document(), &original);
         assert!(!h.state().session.can_undo());
-        h.get_by_role_and_label(Role::Button, "Save message").click();
-        h.run();
+        crate::app::tests::click_shown(&mut h, Role::Button, "Save message");
         assert_eq!(
             h.state().session.revision(),
             1,
@@ -1182,23 +1164,17 @@ mod tests {
             h.state().comments.drafts.values().map(|draft| draft.error.as_deref()).collect::<Vec<_>>()
         );
         let id = h.state().comments.active.unwrap();
-        h.get_by_role_and_label(Role::Button, "Reply").click();
-        h.run();
+        crate::app::tests::click_shown(&mut h, Role::Button, "Reply");
         h.event(egui::Event::Text("A reply".into()));
         h.run();
-        h.get_by_role_and_label(Role::Button, "Save message").click();
-        h.run();
+        crate::app::tests::click_shown(&mut h, Role::Button, "Save message");
         assert_eq!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().comments().get(&id).unwrap().replies.len(), 1);
-        h.get_by_role_and_label(Role::Button, "Resolve").click();
-        h.run();
+        crate::app::tests::click_shown(&mut h, Role::Button, "Resolve");
         assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().comments().get(&id).unwrap().resolved);
-        h.get_by_role_and_label(Role::CheckBox, "Show resolved").click();
-        h.run();
+        crate::app::tests::click_shown(&mut h, Role::CheckBox, "Show resolved");
         h.get_by_role_and_label(Role::Button, "Resolved · A local discussion · 2 messages");
-        h.get_by_role_and_label(Role::Button, "Reopen").click();
-        h.run();
-        h.get_by_role_and_label(Role::Button, "Add note").click();
-        h.run();
+        crate::app::tests::click_shown(&mut h, Role::Button, "Reopen");
+        crate::app::tests::click_shown(&mut h, Role::Button, "Add note");
         assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().values().any(|node| node.kind == "structure.note"));
         h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
         h.run();
@@ -1847,9 +1823,12 @@ mod more_tests {
         h.run();
         let actual = h.ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap();
         let t = h.state().theme.tokens();
-        assert!(actual.width() <= t.comments_width + 2.0 * t.handle_stroke, "real panel expanded to {actual:?}");
+        assert!(actual.width() <= t.comments_width + 2.0 * t.stroke_hairline, "real panel expanded to {actual:?}");
         assert!(h.state().viewport.contains_rect(actual));
         for label in ["Read reply 1", "Edit reply 1", "Delete reply 1"] {
+            // The thread is longer than the panel, which scrolls.
+            h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+            h.run_steps(12);
             let rect = h.get_by_role_and_label(Role::Button, label).rect();
             assert!(actual.contains_rect(rect), "{label} escaped panel: {rect:?}");
         }

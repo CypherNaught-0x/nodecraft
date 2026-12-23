@@ -28,7 +28,7 @@ fn right_click(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) {
         let app = h.state();
         let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
         let descriptor = app.session.kinds().get(&node.kind).ok().map(|k| k.descriptor());
-        app.view.rect_to_screen(app.viewport.min, card::world_rect(node, descriptor, app.theme.tokens())).min + Vec2::splat(6.0)
+        app.view.rect_to_screen(app.viewport.min, card::world_rect(node, descriptor, app.theme.tokens())).left_center() + Vec2::new(6.0, 0.0)
     };
     h.hover_at(pos);
     for pressed in [true, false] {

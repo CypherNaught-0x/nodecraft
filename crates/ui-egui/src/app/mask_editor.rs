@@ -2,6 +2,7 @@
 //! outpainting, and wire the edit card. It edits the Mask and Expand cards `mask.create` adds,
 //! only through commands: each finished stroke is one `node.mask_set`, so one undo step.
 use super::NodeCraftApp;
+use crate::stock::{StockChoice as _, StockUi as _};
 use crate::{card, ids, theme::Tokens};
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_actions::image::{ImageLimits, Raster};
@@ -213,9 +214,9 @@ impl NodeCraftApp {
         let mut create = false;
         let canvas = self.canvas;
         let id = editor.mask;
-        let modal = egui::Modal::new(egui::Id::new("mask_editor")).show(&ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("mask_editor")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(&ctx, |ui| {
             ui.set_width(t.viewer_width);
-            ui.heading("Mask");
+            ui.title("Mask");
             drift_banner(ui, &target, canvas, id, &t, &mut commands);
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut editor.erase, false, "Brush");
@@ -235,7 +236,7 @@ impl NodeCraftApp {
                 for (name, label, on) in [("transparent", "Include transparent areas", target.options.transparent), ("invert", "Invert", target.options.invert)]
                 {
                     let mut value = on;
-                    if ui.checkbox(&mut value, label).changed() {
+                    if ui.check(&mut value, label).changed() {
                         commands.push(("node.param_set", json!({"canvas": canvas, "id": id, "name": name, "value": param_json(Value::Bool(value))})));
                     }
                 }
@@ -248,7 +249,7 @@ impl NodeCraftApp {
                     let (mut apply, mut held) = (false, false);
                     for (side, value) in SIDE_LABELS.iter().zip(margins.iter_mut()) {
                         let label = ui.label(*side);
-                        let r = ui.add(egui::DragValue::new(value).range(0..=mask::MAX_MARGIN).speed(4.0).suffix(" px")).labelled_by(label.id);
+                        let r = ui.add_field(egui::DragValue::new(value).range(0..=mask::MAX_MARGIN).speed(4.0).suffix(" px")).labelled_by(label.id);
                         apply |= r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus());
                         held |= r.dragged() || r.has_focus();
                     }
@@ -271,12 +272,12 @@ impl NodeCraftApp {
                 ui.label(egui::RichText::new(warning).color(t.danger));
             }
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut editor.prompt).hint_text("Describe the change").desired_width(t.viewer_width * 0.5));
+                ui.add_field(egui::TextEdit::singleline(&mut editor.prompt).hint_text("Describe the change").desired_width(t.viewer_width * 0.5));
                 let chosen = editor.model.clone().filter(|m| models.contains(m)).or_else(|| models.first().cloned());
                 let label = ui.label(egui::RichText::new("Model").color(t.text_muted));
                 egui::ComboBox::from_id_salt("mask_model")
                     .selected_text(chosen.as_deref().unwrap_or("No model takes a mask"))
-                    .show_ui(ui, |ui| {
+                    .show_choice(ui, |ui| {
                         for model in &models {
                             if ui.selectable_label(chosen.as_ref() == Some(model), model).clicked() {
                                 editor.model = Some(model.clone());

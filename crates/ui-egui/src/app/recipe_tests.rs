@@ -86,7 +86,7 @@ fn app(bytes: &[u8], mime: &str, recorded: bool) -> NodeCraftApp {
 
 fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
     let builder = Harness::builder().with_size(Vec2::new(1200.0, 800.0));
-    let builder = if std::env::var_os("NODECRAFT_RECIPE_EVIDENCE").is_some() { builder.wgpu() } else { builder };
+    let builder = if std::env::var_os("NODECRAFT_RECIPE_EVIDENCE").is_some() { builder.with_pixels_per_point(2.0).wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
     h
@@ -95,11 +95,7 @@ fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
 /// A picture for a person to look at, when `NODECRAFT_RECIPE_EVIDENCE` names a folder.
 pub(in crate::app) fn evidence(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     if let Some(dir) = std::env::var_os("NODECRAFT_RECIPE_EVIDENCE") {
-        for _ in 0..6 {
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+        crate::app::appearance::look_tests::save_both(h, std::path::Path::new(&dir), name);
     }
 }
 
@@ -282,6 +278,51 @@ fn the_preview_shows_what_is_stored_and_holds_the_same_choice() {
     assert!(h.query_by_label("Done").is_none());
 }
 
+/// The smallest window at the largest interface size has no room for the recipe between the steps and the
+/// answers, so the whole question scrolls; in a larger one only the recipe does, and Done stays put.
+#[test]
+fn done_can_be_reached_with_several_images_in_the_smallest_window() {
+    let images = || (1..=3).map(|n| (format!("Fox {n}.png"), json!({"canvas": C, "id": PICTURE, "generation": RESULT}))).collect::<Vec<_>>();
+    for percent in [100, 200] {
+        let mut h = show(app(&png(), "image/png", true));
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
+        h.run();
+        h.state_mut().preview_recipes(images());
+        h.run_steps(8);
+        let what = format!("{percent} %");
+        crate::app::panel_check::check_question(&h, egui::Id::new(QUESTION), &what);
+        h.get_by_label("1 of 3");
+        let screen = h.ctx.content_rect();
+        assert!((screen.width() - 64_000.0 / percent as f32).abs() < 1.0, "{what}: {screen:?}");
+        // Where the question's content can be seen: its frame less the padding.
+        let seen = |h: &Harness<'static, NodeCraftApp>| {
+            let inside = egui::AreaState::load(&h.ctx, egui::Id::new(QUESTION)).unwrap().rect().shrink(h.state().theme.tokens().dialog_padding);
+            inside.expand(1.0).contains_rect(h.get_by_label("Done").rect())
+        };
+        evidence(&mut h, &format!("16-preview-smallest-window-{percent}"));
+        assert_eq!(seen(&h), percent == 100, "{what}: Done before scrolling");
+        h.hover_at(screen.center());
+        for _ in 0..40 {
+            if seen(&h) {
+                break;
+            }
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(4);
+        }
+        assert!(seen(&h), "{what}: Done {:?} can't be scrolled to", h.get_by_label("Done").rect());
+        evidence(&mut h, &format!("17-preview-smallest-window-{percent}-end"));
+        press(&mut h, "Done");
+        h.run();
+        assert!(h.query_by_label("Done").is_none(), "{what}: Done was pressed");
+    }
+}
+
 #[test]
 fn the_preview_says_when_the_file_already_holds_a_comfyui_workflow() {
     let mut picture = nodecraft_media::PngTextWriter::new(Vec::new(), "prompt", r#"{"1": {"class_type": "SaveImage", "inputs": {}}}"#).unwrap();
@@ -380,7 +421,7 @@ fn saving_results_has_the_choice_and_its_preview() {
     h.state_mut().start_results_save(None);
     // The window takes its new height first.
     h.run_steps(4);
-    h.get_by_label("Save workflow results");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results");
     assert!(h.query_by_label("1 image has a recipe").is_none());
     press_top(&mut h, INCLUDE);
     h.run();
@@ -395,7 +436,7 @@ fn saving_results_has_the_choice_and_its_preview() {
     h.run();
     press(&mut h, "Save files");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while h.query_by_label("Workflow result save finished").is_none() {
+    while h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Workflow result save finished").is_none() {
         h.step();
         assert!(std::time::Instant::now() < end, "{:?}", h.state().notice);
         std::thread::sleep(std::time::Duration::from_millis(1));

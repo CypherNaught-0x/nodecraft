@@ -31,7 +31,8 @@ fn bounds(node: &egui_kittest::Node<'_>) -> Option<Rect> {
 
 /// Pairs of the panel's own on-screen controls that cross; a control may share space only with
 /// its own accessibility descendants. Clipping isn't checked: egui's tree doesn't mark scroll
-/// areas, so content scrolled out of view can't be told from content cut off.
+/// areas, so content scrolled out of view can't be told from content cut off. A panel's footer is
+/// below its scroll area ([`crate::floating::footer_row`]): what the body scrolls under it is hidden.
 pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: Rect) -> Vec<String> {
     // The panel's window node is its area's move response, `<id>.with("move")` in egui 0.36:
     // matched by id, so a neighbouring panel or a modal can never stand in for it.
@@ -46,6 +47,7 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         stack.extend(node.children());
     }
     let Some(window) = window else { return vec![format!("no window node for the panel {id:?} at {panel:?}")] };
+    let footer = crate::floating::footer_row(&h.ctx, id);
     let mut controls: Vec<(String, Rect, String, Vec<String>)> = Vec::new();
     let mut found = Vec::new();
     let mut stack = vec![(window, Vec::<String>::new())];
@@ -63,7 +65,8 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         }
         let name = format!("{role:?} {:?}", node.accesskit_node().label().unwrap_or_default());
         // What a scroll area hides isn't on screen to cross anything.
-        if panel.contains_rect(rect) {
+        let hidden = footer.is_some_and(|row| rect.bottom() > row.min && !(row.contains(rect.top()) && row.contains(rect.bottom())));
+        if panel.contains_rect(rect) && !hidden {
             controls.push((name, rect, id, ancestors));
         }
     }
@@ -108,6 +111,23 @@ pub(super) fn check_question(h: &Harness<'static, NodeCraftApp>, id: egui::Id, w
     assert!(screen.expand(1.0).contains_rect(rect), "{what}: {rect:?} leaves the window {screen:?}");
     let crossing = overlaps(h, id, rect);
     assert!(crossing.is_empty(), "{what}:\n{}", crossing.join("\n"));
+}
+
+/// The answers of the open question: `main` is far right, `others` follow to its left in that order,
+/// and `lost`, which loses something, is far left with room before the next one.
+pub(super) fn check_answers(h: &Harness<'static, NodeCraftApp>, main: &str, others: &[&str], lost: &str) {
+    use egui_kittest::kittest::Queryable;
+    let dialog = h.get_by_role(Role::Dialog);
+    let place = |name: &str| dialog.get_by_role_and_label(Role::Button, name).rect();
+    let (edge, first, last) = (dialog.rect(), place(main), place(lost));
+    assert!((edge.right() - first.right() - (last.left() - edge.left())).abs() < 1.0, "{main} {first:?} and {lost} {last:?} in {edge:?}");
+    let mut left = first.left();
+    for name in others {
+        let rect = place(name);
+        assert!(rect.right() < left && rect.center().y == first.center().y, "{name} {rect:?}");
+        left = rect.left();
+    }
+    assert!(last.right() + 8.0 < left, "{lost} {last:?} stands apart");
 }
 
 /// A menu (the File menu, #1123): it is open, lies on the screen, and none of its own on-screen

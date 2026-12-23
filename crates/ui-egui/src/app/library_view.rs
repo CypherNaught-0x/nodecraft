@@ -200,9 +200,9 @@ impl NodeCraftApp {
                 browse = super::library_browsers::show(ui, t, &mut self.library.browsers, &mut self.previews, &self.session, self.canvas, selected);
                 return;
             }
-            egui::ScrollArea::vertical().max_height(t.sheet_list_height).show(ui, |ui| {
+            ui.scope(|ui| {
                 ui.set_max_width(t.dialog_width);
-                ui.label(egui::RichText::new("This project").strong().color(t.text));
+                ui.label(crate::type_roles::Role::Name.text("This project", t.text));
                 if own.is_empty() {
                     ui.label(egui::RichText::new("Nothing published yet. Select nodes and publish them as a technique.").color(t.text_muted));
                 }
@@ -225,7 +225,7 @@ impl NodeCraftApp {
                     }
                 }
                 ui.separator();
-                ui.label(egui::RichText::new("Library").strong().color(t.text));
+                ui.label(crate::type_roles::Role::Name.text("Library", t.text));
                 match &self.library.listed {
                     _ if !library => {
                         ui.label(egui::RichText::new("The technique library isn't available here.").color(t.text_muted));
@@ -275,7 +275,7 @@ impl NodeCraftApp {
                 }
                 if let Some(listing) = &self.library.shaders {
                     ui.separator();
-                    ui.label(egui::RichText::new("Shaders").strong().color(t.text));
+                    ui.label(crate::type_roles::Role::Name.text("Shaders", t.text));
                     let shaders: &[(String, u32)] = match listing {
                         Ok(shaders) => shaders,
                         Err(error) => {
@@ -315,7 +315,7 @@ impl NodeCraftApp {
                     Some(Ok(listing)) if !listing.templates.is_empty() => {
                         ui.separator();
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Starter templates").strong().color(t.text));
+                            ui.label(crate::type_roles::Role::Name.text("Starter templates", t.text));
                             let update = if template_waiting {
                                 Err("Templates are being updated, read or cleared; wait for it to finish".to_owned())
                             } else {
@@ -370,7 +370,7 @@ impl NodeCraftApp {
                             )
                             .wrap(),
                         );
-                        ui.add(egui::TextEdit::singleline(&mut self.library.template_query).hint_text("Find a template"));
+                        ui.add_field(egui::TextEdit::singleline(&mut self.library.template_query).hint_text("Find a template"));
                         let query = self.library.template_query.to_lowercase();
                         for entry in listing.templates.iter().filter(|entry| {
                             query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.features.iter().any(|feature| feature.contains(&query))

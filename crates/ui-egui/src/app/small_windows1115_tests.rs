@@ -73,6 +73,33 @@ fn the_row_fits_and_overflows_from_its_right_at_every_size() {
     }
 }
 
+/// The row keeps the canvas's margin on both sides at every width, with a count on an entry and
+/// with a panel open, and says what each of them needs exactly.
+#[test]
+fn the_row_keeps_its_margins_at_every_width() {
+    for (counted, open) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut h = harness(Vec2::new(640.0, 700.0), crate::theme::ThemeKind::Dark);
+        let t = h.state().theme.tokens();
+        if counted {
+            let ctx = h.ctx.clone();
+            h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags":[],"untagged":true})).unwrap();
+        }
+        h.state_mut().budgets.open = open;
+        for width in (640..=1440).step_by(16).map(|width| width as f32) {
+            h.set_size(Vec2::new(width, 700.0));
+            h.run_steps(3);
+            let (bar, viewport) = (h.state().topbar_rect(), h.state().viewport);
+            let what = format!("{width} wide, counted {counted}, open {open}: {bar:?}");
+            assert!((bar.right() - (viewport.right() - t.navigation_margin)).abs() < 0.6, "{what}");
+            assert!((bar.left() - viewport.left() - t.navigation_margin).abs() < 0.6, "{what}");
+            let buttons = row_buttons(&h);
+            assert!(!open || buttons.iter().any(|(label, _)| *label == "Budgets"), "{what}");
+            let last = buttons.iter().find(|(label, _)| *label == "Comments").unwrap().1;
+            assert!((bar.right() - last.right() - t.navigation_gap - t.stroke_hairline).abs() < 0.6, "{what}: Comments ends at {last:?}");
+        }
+    }
+}
+
 #[test]
 fn the_more_menu_holds_only_what_the_row_has_no_room_for() {
     let mut h = harness(Vec2::new(800.0, 520.0), crate::theme::ThemeKind::Dark);
@@ -247,7 +274,13 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     assert!(h.state().files.menu_open());
     check_menu(&h, topbar::file_popup_id(), "File menu at 640 × 400");
     let open = h.get_by_label("Open… (Ctrl+O)").rect();
-    assert!(open.top() >= file.bottom() - 1.0, "it opens below File: {open:?} {file:?}");
+    let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
+    assert!((menu.top() - bar.bottom() - 4.0).abs() < 0.6 && open.top() > menu.top(), "it opens just below the bar: {menu:?} {bar:?}");
+    // Submenus are rows like the others: the words of all of them start in one column.
+    for label in ["Open recent", "Appearance", "Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)"] {
+        let row = h.get_by_label(label).rect();
+        assert_eq!((row.x_range(), row.height()), (open.x_range(), 32.0), "{label}");
+    }
     for label in ["Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)", "Save workflow results…", "Import folder…"] {
         h.get_by_label(label);
     }
@@ -358,15 +391,112 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
         check_menu(&h, topbar::file_popup_id(), &format!("File menu at {what}"));
         let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
         assert!(menu.top() >= file.bottom() - 1.0, "{what}: the menu {menu:?} stays below File {file:?}");
+        // At 200 % the menu has room for three rows under what is wrong with the storage, and scrolls.
+        h.get_by_label("Open recent").scroll_to_me();
+        h.run_steps(8);
         h.get_by_label("Open recent").click();
         h.run_steps(4);
         let screen = h.ctx.content_rect();
         h.get_by_label("Clear recent projects").scroll_to_me();
-        h.run_steps(4);
+        h.run_steps(12);
         let clear = h.get_by_label("Clear recent projects").rect();
         assert!(screen.expand(1.0).contains_rect(clear), "{what}: Clear recent projects {clear:?} leaves {screen:?}");
         h.get_by_label("Clear recent projects").click();
         h.run();
         assert!(h.state().files.projects.recent().is_empty(), "{what}: Clear was reached and cleared the list");
     }
+}
+
+/// Drawn over panels, the map's row would take the clicks meant for the end of a panel that has
+/// the whole of a short window: it goes while one is open, and comes back after.
+#[test]
+fn a_panels_last_button_can_be_pressed_in_the_smallest_window() {
+    let mut h = harness(SIZES[0], crate::theme::ThemeKind::Dark);
+    assert!(h.query_by_label("Fit all").is_some());
+    reveal(&mut h, "Budgets");
+    h.get_by_role_and_label(Role::Button, "Budgets").click();
+    h.run();
+    assert!(h.query_by_label("Fit all").is_none(), "a panel has its room");
+    let id = egui::Id::new("nodecraft.budgets");
+    let panel = egui::AreaState::load(&h.ctx, id).unwrap().rect();
+    h.hover_at(panel.center());
+    for _ in 0..4 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(8);
+    }
+    let save = h.get_by_role_and_label(Role::Button, "Save").rect();
+    let panel = egui::AreaState::load(&h.ctx, id).unwrap().rect();
+    assert!(panel.contains_rect(save), "{save:?} in {panel:?}");
+    for pos in [save.center(), save.left_top() + Vec2::splat(4.0), save.right_bottom() - Vec2::splat(4.0)] {
+        assert_eq!(h.ctx.layer_id_at(pos), Some(crate::floating::layer(id)), "nothing lies over Save at {pos:?}");
+    }
+    h.drag_at(save.center());
+    h.run_steps(1);
+    h.drop_at(save.center());
+    h.run();
+    assert!(h.state().budgets.status.is_some(), "the press reached Save");
+    h.get_by_label("Close window").click();
+    h.run();
+    assert!(h.query_by_label("Fit all").is_some());
+
+    // The panel two selected cards bring up counts as well.
+    let mut h = harness(SIZES[0], crate::theme::ThemeKind::Dark);
+    let canvas = h.state().canvas;
+    let nodes: std::collections::BTreeSet<_> = [201, 202].map(|n| nodecraft_types::NodeId::from_bytes([n; 16])).into();
+    for id in &nodes {
+        let node = nodecraft_graph::Node::new(*id, "source.text");
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    }
+    h.state_mut().selection.replace(nodes);
+    h.run();
+    let panel = h.get_by_role_and_label(Role::Window, "Shared parameters").rect();
+    let row = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).overlay;
+    assert_eq!(h.query_by_label("Fit all").is_none(), panel.intersects(row), "{panel:?} {row:?}");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Fit all").is_some());
+}
+
+/// A refused change is said above the settings, on the screen, and the panel keeps its size however
+/// long it stays: said below a list that takes all the room, it grew by a line with every frame.
+#[test]
+fn a_message_in_shared_parameters_stays_on_screen_and_the_panel_keeps_its_size() {
+    let mut h = harness(Vec2::new(900.0, 420.0), crate::theme::ThemeKind::Dark);
+    let canvas = h.state().canvas;
+    // The deterministic tool with the most settings: more than fit.
+    let kind = h
+        .state()
+        .session
+        .kinds()
+        .descriptors()
+        .filter(|kind| !nodecraft_nodes::generation::is_generation(&kind.id))
+        .max_by_key(|kind| kind.params.params.len())
+        .unwrap()
+        .clone();
+    let nodes: std::collections::BTreeSet<_> = [201, 202].map(|n| NodeId::from_bytes([n; 16])).into();
+    for id in &nodes {
+        let node = kind.instantiate(*id, &Default::default()).unwrap();
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    }
+    h.state_mut().selection.replace(nodes);
+    h.run();
+    let panel = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Window, "Shared parameters").rect();
+    let before = panel(&h);
+    const WHY: &str = "The text is longer than a card can hold. Shorten it and try again.";
+    h.state_mut().bulk.failed(WHY.to_owned());
+    h.run_steps(2);
+    let first = panel(&h);
+    h.run_steps(30);
+    assert_eq!(panel(&h), first, "it stays as it is");
+    assert!((first.height() - before.height()).abs() < 1.0, "{before:?} {first:?}: the list was already as tall as fits");
+    let said = h.get_by_label(WHY).rect();
+    let screen = h.ctx.content_rect();
+    assert!(screen.contains_rect(first) && first.contains_rect(said), "{said:?} in {first:?} in {screen:?}");
+    let resets: Vec<_> = h.query_all_by_label("Reset all to default").map(|node| node.rect().height()).collect();
+    assert!(resets.len() > 3 && resets.iter().all(|height| *height >= 24.0), "{resets:?}");
 }

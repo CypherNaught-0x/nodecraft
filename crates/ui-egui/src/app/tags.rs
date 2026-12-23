@@ -17,12 +17,12 @@ pub(super) fn is_command(id: &str) -> bool {
 }
 pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection, t: &theme::Tokens, order: &[TagId]) -> Option<TagAction> {
     let mut action = None;
-    ui.menu_button("Tag selected nodes", |ui| {
+    ui.menu("Tag selected nodes", |ui| {
         if ui.add_enabled(!selection.is_empty(), egui::Button::new("Clear tag")).clicked() {
             action = Some(TagAction::Clear);
             ui.close();
         }
-        ui.label("Standard colors");
+        ui.menu_note(egui::RichText::new("Standard colors").color(t.text_muted));
         for (index, (_, name)) in PALETTE.iter().enumerate() {
             if ui
                 .add_enabled(!selection.is_empty(), egui::Button::new(egui::RichText::new(*name).color(t.tag_colors.get(index).copied().unwrap_or(t.text))))
@@ -33,7 +33,7 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection
             }
         }
         ui.separator();
-        ui.label("Existing tags");
+        ui.menu_note(egui::RichText::new("Existing tags").color(t.text_muted));
         let mut counts: BTreeMap<TagId, usize> = BTreeMap::new();
         for id in selection.nodes() {
             if let Some(tag) = canvas.nodes().get(id).and_then(|n| n.tag) {
@@ -290,11 +290,10 @@ impl NodeCraftApp {
             egui::Area::new(ui.id().with("tag_filter_overlay")).order(egui::Order::Foreground).fixed_pos(rect.min).movable(false).constrain(false).show(
                 &ctx,
                 |ui| {
-                    crate::comments::checkbox_visuals(ui.visuals_mut(), t);
                     ui.set_min_size(rect.size());
                     ui.set_max_size(rect.size());
+                    crate::theme::paint_panel(ui.painter(), rect, t);
                     ui.set_clip_rect(rect);
-                    ui.painter().rect(rect, t.panel_radius, t.panel_fill, egui::Stroke::new(t.handle_stroke, t.panel_stroke), egui::StrokeKind::Inside);
                     ui.add_space(t.navigation_gap);
                     let header = ui.add_enabled(allowed, egui::Button::new("Tag filter · highlight matches"));
                     focus_ids.push(header.id);
@@ -324,7 +323,7 @@ impl NodeCraftApp {
                         filter = Some((BTreeSet::new(), false));
                     }
                     let mut untagged = self.tag_filter.untagged;
-                    let r = ui.add_enabled(allowed, egui::Checkbox::new(&mut untagged, "Untagged"));
+                    let r = ui.tick(untagged, |ui| ui.add_enabled(allowed, egui::Checkbox::new(&mut untagged, "Untagged")));
                     focus_ids.push(r.id);
                     control_rects.push(r.rect);
                     if r.changed() {
@@ -349,12 +348,12 @@ impl NodeCraftApp {
                                     };
                                     let mut selected = self.tag_filter.tags.contains(&tag.id);
                                     let text = tag_definitions::row_text(ui, tag, "", t);
-                                    let r = tag_definitions::row(ui, allowed, egui::Checkbox::new(&mut selected, text), t);
+                                    let r = ui.tick(selected, |ui| tag_definitions::row(ui, allowed, egui::Checkbox::new(&mut selected, text), t));
                                     let keyboard_menu = allowed && r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
                                     if keyboard_menu {
                                         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
                                     }
-                                    egui::Popup::context_menu(&r).anchor(&r).show(|ui| {
+                                    crate::stock::menu_popup(egui::Popup::context_menu(&r).anchor(&r)).show(|ui| {
                                         let rename = ui.button("Rename tag…");
                                         if keyboard_menu {
                                             rename.request_focus();

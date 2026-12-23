@@ -4,6 +4,9 @@
 //! the engine rather than charged. The toolbar over a selected generation card and the image
 //! viewer it opens live here too.
 use super::*;
+use crate::controls::{self, Look};
+use crate::feedback::{Tone, remark};
+use crate::stock::StockChoice as _;
 use nodecraft_types::ParamControl;
 use serde_json::Value as Json;
 
@@ -153,6 +156,8 @@ pub(super) struct Quote {
     reused: usize,
     /// The nodes of the listed steps, in run order.
     steps: Vec<NodeId>,
+    /// What each card of the listed steps costs, in run order: a technique's steps are its card's.
+    cards: Vec<CardCost>,
     /// How many steps the run has, listed or not.
     steps_total: usize,
     /// Nodes a whole-canvas run leaves for the next one, after a batch it feeds (#965).
@@ -165,6 +170,104 @@ pub(super) struct Quote {
     capped: bool,
     /// The project has no room for the media it makes; the Project storage panel can make some.
     no_room: bool,
+}
+
+/// How many cards a question about a run names.
+const NAMED: usize = 6;
+
+/// What one card of a run costs, as far as it is known.
+#[derive(Clone, Debug, PartialEq)]
+struct CardCost {
+    node: NodeId,
+    models: Vec<String>,
+    totals: std::collections::BTreeMap<nodecraft_types::Currency, u64>,
+    /// Some of it is only known while it runs.
+    unknown: bool,
+    up_to: bool,
+}
+
+impl CardCost {
+    /// The cost of every card in `steps`; none of them when a step says nothing usable, since a
+    /// list that leaves something out would look like the whole price. `estimated` are the cards
+    /// priced for one job because how many they run isn't known yet.
+    fn read(steps: &[Json], up_to: &[NodeId], estimated: &[NodeId]) -> Vec<Self> {
+        let mut cards: Vec<Self> = Vec::new();
+        for step in steps {
+            let Some(node) = step.get("node").and_then(|node| serde_json::from_value(node.clone()).ok()) else { return Vec::new() };
+            let at = cards.iter().position(|card| card.node == node).unwrap_or_else(|| {
+                cards.push(Self { node, models: Vec::new(), totals: Default::default(), unknown: estimated.contains(&node), up_to: up_to.contains(&node) });
+                cards.len().saturating_sub(1)
+            });
+            let Some(card) = cards.get_mut(at) else { return Vec::new() };
+            for model in step.get("models").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(line) {
+                if !card.models.contains(&model) {
+                    card.models.push(model);
+                }
+            }
+            let jobs = step.get("jobs").and_then(Json::as_u64);
+            // A step that runs nothing costs nothing, whatever its price would have been.
+            card.unknown |= jobs != Some(0) && step.get("unpriced").is_some_and(Json::is_string);
+            if let Some(price) = step.get("price").filter(|price| !price.is_null()) {
+                // It is one job's price until the number of jobs is known.
+                card.unknown |= jobs.is_none();
+                let currency = price.get("currency").and_then(|currency| serde_json::from_value(currency.clone()).ok());
+                let (Some(currency), Some(micros)) = (currency, price.get("micros").and_then(Json::as_u64)) else { return Vec::new() };
+                let total = card.totals.entry(currency).or_insert(0);
+                let Some(sum) = total.checked_add(micros) else { return Vec::new() };
+                *total = sum;
+            }
+        }
+        cards
+    }
+
+    fn price(&self) -> String {
+        let totals: Vec<String> = self
+            .totals
+            .iter()
+            .map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency: *currency, micros: *micros }))
+            .collect();
+        price_words(&totals, !self.unknown, self.up_to)
+    }
+}
+
+/// What amounts come to: all of the price when it is `complete`, and at most that when it is `up_to`.
+fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
+    match (totals.is_empty(), complete) {
+        (true, true) => "No charge".into(),
+        (true, false) => "Unknown price".into(),
+        (false, true) if up_to => format!("Up to {}", totals.join(" + ")),
+        (false, true) => totals.join(" + "),
+        // What is known is the most those steps can cost, not what they will cost.
+        (false, false) if up_to => format!("Up to {} so far", totals.join(" + ")),
+        (false, false) => format!("{} so far", totals.join(" + ")),
+    }
+}
+
+/// One line of what a run costs: a card, its model below, and its price at the right edge.
+struct CostRow {
+    name: String,
+    model: String,
+    price: String,
+}
+
+impl CostRow {
+    fn show(&self, ui: &mut egui::Ui, t: &Tokens) {
+        use crate::type_roles::Role;
+        let price = controls::width_of(ui, &self.price, Role::Name.weight(500.0));
+        ui.spacing_mut().interact_size.y = Role::Name.line_height();
+        ui.horizontal_top(|ui| {
+            let room = (ui.available_width() - price - t.space_m).max(t.control_height);
+            ui.vertical(|ui| {
+                ui.set_max_width(room);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(Role::Name.text(&self.name, t.text)).truncate());
+                if !self.model.is_empty() {
+                    ui.add(egui::Label::new(Role::Hint.text(&self.model, t.text_muted)).truncate());
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| ui.label(Role::Name.text(&self.price, t.text)));
+        });
+    }
 }
 
 /// What a quote says when a card asks for several variations with a pinned seed (#808).
@@ -205,6 +308,10 @@ impl Quote {
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
+        let nodes = |key: &str| -> Vec<NodeId> {
+            value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect()
+        };
+        let cards = CardCost::read(steps, &nodes("up_to"), &nodes("estimated"));
         let up_to = value.get("up_to").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let alike = value.get("alike").and_then(Json::as_array).map_or(0, Vec::len);
         let reused = value.get("reused").and_then(Json::as_array).map_or(0, Vec::len);
@@ -230,6 +337,7 @@ impl Quote {
             alike,
             reused,
             steps,
+            cards,
             steps_total,
             waiting,
             cached_only,
@@ -256,15 +364,7 @@ impl Quote {
     }
 
     pub(super) fn price(&self) -> String {
-        match (self.totals.is_empty(), self.complete) {
-            (true, true) => "No charge".into(),
-            (true, false) => "Unknown price".into(),
-            (false, true) if self.up_to => format!("Up to {}", self.totals.join(" + ")),
-            (false, true) => self.totals.join(" + "),
-            // What is known is the most those steps can cost, not what they will cost.
-            (false, false) if self.up_to => format!("Up to {} so far", self.totals.join(" + ")),
-            (false, false) => format!("{} so far", self.totals.join(" + ")),
-        }
+        price_words(&self.totals, self.complete, self.up_to)
     }
 }
 
@@ -475,6 +575,7 @@ impl NodeCraftApp {
         let mut requote = false;
         let mut change_caps = false;
         let mut make_room = false;
+        let costs = if stale { Vec::new() } else { self.cost_rows(&confirm.quote, &confirm.nodes) };
         // A run of the whole canvas names the cards it runs (#965); a card's own run is that card.
         let runs = (confirm.kind.whole() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
         // A card still running from an earlier run would be generated, and charged, twice: a
@@ -491,15 +592,13 @@ impl NodeCraftApp {
         };
         let providers_ready = self.providers_ready();
         let (mut open_keys, mut open_comfy) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("run_confirm")).show(ui.ctx(), |ui| {
-            ui.set_width(t.dialog_width);
-            ui.heading(confirm.kind.title());
+        let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.kind.title(), &t, |ui| {
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
             if !providers_ready {
-                ui.label(egui::RichText::new(super::empty_canvas::NO_PROVIDER).color(t.stale));
+                remark(ui, &t, Tone::Warning, super::empty_canvas::NO_PROVIDER);
                 ui.horizontal(|ui| {
-                    open_keys = ui.button("Open API keys").clicked();
-                    open_comfy = ui.button("Open ComfyUI").clicked();
+                    open_keys = controls::button("Open API keys").show(ui, &t).clicked();
+                    open_comfy = controls::button("Open ComfyUI").show(ui, &t).clicked();
                 });
             }
             let quote = &confirm.quote;
@@ -519,10 +618,27 @@ impl NodeCraftApp {
                     ui.label(note);
                 }
             } else {
-                ui.label(egui::RichText::new(quote.price()).color(t.text).strong());
                 if let Some(runs) = &runs {
                     ui.label(runs);
                 }
+                crate::floating::facts(ui, &t, |ui| {
+                    for row in &costs {
+                        row.show(ui, &t);
+                    }
+                    if costs.len() > 1 {
+                        ui.add_space(t.space_xs);
+                        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), t.stroke_hairline), Sense::hover());
+                        ui.painter().rect_filled(line, 0.0, t.hairline);
+                        ui.add_space(t.space_xs);
+                        CostRow { name: "Total".into(), model: String::new(), price: quote.price() }.show(ui, &t);
+                    }
+                    if quote.reused > 0 {
+                        ui.label(format!("{} reused, free", quote.reused));
+                    }
+                    if quote.quoted > 0 {
+                        ui.label(format!("{} step(s) are priced by their provider's quote.", quote.quoted));
+                    }
+                });
                 if quote.waiting > 0 {
                     ui.label(format!(
                         "{} card(s) after a batch wait for this run's results: press {} (Run changed) again once it finishes.",
@@ -531,15 +647,14 @@ impl NodeCraftApp {
                     ));
                 }
                 if busy > 0 {
-                    ui.colored_label(
-                        t.danger,
+                    remark(
+                        ui,
+                        &t,
+                        Tone::Error,
                         format!(
                             "{busy} card(s) in this run are still running from an earlier run. Wait for them to finish, then quote again, so they aren't generated and charged twice."
                         ),
                     );
-                }
-                if quote.reused > 0 {
-                    ui.label(format!("{} reused, free", quote.reused));
                 }
                 if quote.cached_only {
                     ui.label("Uses cached results where needed; results already active stay in place. No generation runs.");
@@ -549,19 +664,16 @@ impl NodeCraftApp {
                         ui.label(format!("{} job(s) are priced only while they run.", quote.unpriced_jobs));
                     }
                     ui.label("Part of the price is unknown or estimated. The run stops at the amount shown above.");
-                    ui.checkbox(&mut confirm.partial, "Accept the unknown part of the price");
+                    controls::checkbox(ui, &t, "Accept the unknown part of the price", &mut confirm.partial);
                 }
                 if confirm.estimating.is_some() {
                     ui.label("Asking the provider for a price, which sends it this run's inputs (nothing is charged)…");
-                }
-                if quote.quoted > 0 {
-                    ui.label(format!("{} step(s) are priced by their provider's quote.", quote.quoted));
                 }
                 if let Some(note) = &confirm.estimate_note {
                     ui.label(note);
                 }
                 if quote.alike > 0 {
-                    ui.colored_label(t.stale, ALIKE);
+                    remark(ui, &t, Tone::Warning, ALIKE);
                 }
                 if quote.resumable {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");
@@ -581,15 +693,17 @@ impl NodeCraftApp {
                 });
             }
             if let Some(error) = &confirm.error {
-                ui.colored_label(t.danger, error);
+                remark(ui, &t, Tone::Error, error);
                 // The host may have taken the run before it failed, so the same price is never
                 // offered again from here; generating again quotes afresh.
                 ui.label("The run may have started. Check its results before generating again.");
             }
-            ui.horizontal(|ui| {
+            // Enter answers nothing here and no button has the keyboard: a run starts with a click, or
+            // with the Tab key and then Enter.
+            crate::floating::answers(ui, &t, |ui| {
                 let failed = confirm.error.is_some();
                 if stale && !failed {
-                    requote = ui.button("Quote again").clicked();
+                    requote = controls::button("Quote again").look(Look::Primary).show(ui, &t).clicked();
                 } else if quote.allowed && !failed {
                     let title = confirm.kind.title();
                     let label = if quote.cached_only {
@@ -599,15 +713,24 @@ impl NodeCraftApp {
                     } else {
                         format!("{title} for {}", quote.price_after_for())
                     };
-                    start = ui.add_enabled(quote.acceptable(confirm.partial) && busy == 0, egui::Button::new(label)).clicked();
+                    let why_not = if busy > 0 {
+                        Some("Some of these cards are still running")
+                    } else if !quote.listed {
+                        Some("This run has more steps than can be reviewed here")
+                    } else {
+                        (!quote.acceptable(confirm.partial)).then_some("Accept the unknown part of the price first")
+                    };
+                    start = controls::button(label).look(Look::Primary).enabled(why_not).show(ui, &t).clicked();
                 }
                 if quote.no_room && !quote.allowed && !stale {
-                    make_room = ui.button("Project storage…").on_hover_text("See what the project holds and make room for this run").clicked();
+                    let button = controls::button("Project storage…").show(ui, &t);
+                    make_room = button.on_hover_text("See what the project holds and make room for this run").clicked();
                 }
                 if quote.capped && !quote.allowed && !stale {
-                    change_caps = ui.button("Change budgets…").on_hover_text("Raise or remove the cap that blocks this run").clicked();
+                    let button = controls::button("Change budgets…").show(ui, &t);
+                    change_caps = button.on_hover_text("Raise or remove the cap that blocks this run").clicked();
                 }
-                close |= ui.button(if failed { "Close" } else { "Cancel" }).clicked();
+                close |= controls::button(if failed { "Close" } else { "Cancel" }).look(Look::Quiet).show(ui, &t).clicked();
             });
         });
         if change_caps {
@@ -656,9 +779,30 @@ impl NodeCraftApp {
         true
     }
 
+    /// What a quoted run costs, card by card, and in one line with all of it when its cards can't be
+    /// told apart: a quote that doesn't list every step, or more of them than are worth reading.
+    fn cost_rows(&self, quote: &Quote, asked: &[NodeId]) -> Vec<CostRow> {
+        let canvas = self.session.document().canvases().get(&self.canvas);
+        let named = |id: &NodeId| {
+            canvas
+                .and_then(|canvas| canvas.nodes().get(id))
+                .map(|node| line(&card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor()))))
+                .unwrap_or_else(|| "A card that is gone".to_owned())
+        };
+        if quote.listed && (2..=NAMED).contains(&quote.cards.len()) {
+            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.models.join(", "), price: card.price() }).collect();
+        }
+        let (name, model) = match (quote.cards.as_slice(), asked) {
+            ([card], _) if quote.listed => (named(&card.node), card.models.join(", ")),
+            ([], [card]) => (named(card), String::new()),
+            (_, _) if !quote.listed => (format!("{} steps", quote.steps_total), String::new()),
+            (cards, _) => (format!("{} cards", cards.len().max(asked.len())), String::new()),
+        };
+        vec![CostRow { name, model, price: quote.price() }]
+    }
+
     /// Which cards a quoted run of the whole canvas runs, in run order: the first few by title.
     fn steps_line(&self, quote: &Quote) -> Option<String> {
-        const NAMED: usize = 6;
         let canvas = self.session.document().canvases().get(&self.canvas)?;
         let mut cards: Vec<NodeId> = Vec::new();
         // A technique card's inlined steps are listed under it, once.
@@ -741,13 +885,10 @@ impl NodeCraftApp {
         let mut download_all = false;
         let mut save_intent = None;
         egui::Area::new(egui::Id::new(("generation_toolbar", id))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
-            ui.add_enabled_ui(interactive, |ui| {
-                egui::Frame::new()
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.control_gap)
+            crate::stock::live_ui(ui, interactive, |ui| {
+                crate::theme::bar_frame(t).inner_margin(t.control_gap)
                     .show(ui, |ui| {
+                        crate::stock::compact(ui, t);
                         ui.set_min_height(t.toolbar_height - 2.0 * t.control_gap);
                         ui.horizontal(|ui| {
                             let model = match node.params.get(nodecraft_nodes::generation::MODEL) {
@@ -759,7 +900,7 @@ impl NodeCraftApp {
                                 short.push('…');
                             }
                             let r = ui
-                                .add_enabled(editable(nodecraft_nodes::generation::MODEL), egui::Button::new(&short))
+                                .add_when(editable(nodecraft_nodes::generation::MODEL), egui::Button::new(&short))
                                 .on_hover_text(format!("Model: {model}. Click to change it."))
                                 .on_disabled_hover_text(format!("Model: {model}. It can't be changed here right now."));
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, r.enabled(), format!("Model {short}")));
@@ -770,7 +911,7 @@ impl NodeCraftApp {
                                 let (text, color) = if retiring.over { ("Model switched off", t.danger) } else { ("Model ending soon", t.stale) };
                                 let enabled = editable(nodecraft_nodes::generation::MODEL);
                                 let r = ui
-                                    .add_enabled(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
+                                    .add_when(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
                                     .on_hover_text(format!("{} Click to review the change.", retiring.notice))
                                     .on_disabled_hover_text(&retiring.notice);
                                 if r.clicked() {
@@ -809,7 +950,7 @@ impl NodeCraftApp {
                                     let label = ui.label(egui::RichText::new(&spec.label).color(t.text_muted));
                                     egui::ComboBox::from_id_salt(("toolbar_aspect", id))
                                         .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
-                                        .show_ui(ui, |ui| {
+                                        .show_choice(ui, |ui| {
                                             for option in options {
                                                 ui.selectable_value(&mut selected, option.value.clone(), &option.label);
                                             }
@@ -829,7 +970,7 @@ impl NodeCraftApp {
                                 }
                             }
                             if let Some(assist) = &assist {
-                                let r = ui.add_enabled(assist.is_ok(), egui::Button::new("Improve prompt"));
+                                let r = ui.add_when(assist.is_ok(), egui::Button::new("Improve prompt"));
                                 improve = match assist {
                                     Ok(()) => {
                                         r.on_hover_text("Add a text card that rewrites this prompt and feeds the rewrite in. Run it to see the rewrite; edit the prompt there from then on").clicked()
@@ -846,7 +987,7 @@ impl NodeCraftApp {
                             match downloads {
                                 [] => {
                                     if let Err(error) = &result {
-                                        ui.add_enabled(false, egui::Button::new("Download")).on_disabled_hover_text(&error.message);
+                                        ui.add_when(false, egui::Button::new("Download")).on_disabled_hover_text(&error.message);
                                     }
                                 }
                                 [(_, port, item, name)] => {
@@ -857,7 +998,7 @@ impl NodeCraftApp {
                                     }
                                 }
                                 many => {
-                                    ui.menu_button("Download", |ui| {
+                                    ui.menu("Download", |ui| {
                                         let targets = crate::result_save::active(node);
                                         save_intent = crate::result_save::menu(ui, &targets, self.recipes.include, t);
                                         ui.separator();
@@ -934,6 +1075,7 @@ impl NodeCraftApp {
         crate::floating::panel(ctx, "Image", egui::Id::new("image_viewer"), crate::floating::Home::CenterTop, &t)
             .open(&mut open)
             .default_width(t.viewer_width)
+            .vscroll(false)
             .show(ctx, |ui| {
                 let width = ui.available_width();
                 let height = match (&preview, asset.meta.width, asset.meta.height) {
@@ -1081,6 +1223,70 @@ mod tests {
     fn quote(steps: Json, complete: bool) -> Json {
         json!({"token": "t", "complete": complete, "allowed": true, "blocks": [], "blocked": null,
             "totals": {"USD": {"currency": "USD", "micros": 80_000, "text": "$0.08"}}, "steps": steps})
+    }
+
+    #[test]
+    fn a_quote_says_what_each_card_costs_or_nothing_of_it() {
+        let node = |n: u8| NodeId::from_bytes([n; 16]);
+        let step = |n: u8, model: &str, micros: Option<u64>, unpriced: Option<&str>| {
+            let price = micros.map(|micros| json!({"currency": "USD", "micros": micros, "text": "x"}));
+            json!({"node": node(n), "jobs": 1, "models": [model], "price": price, "unpriced": unpriced})
+        };
+        // A technique's steps are its card's.
+        let steps = json!([
+            step(1, "a", Some(40_000), None),
+            step(2, "b", Some(10_000), None),
+            step(1, "c", Some(1_000_000), None),
+            step(3, "d", None, Some("by usage")),
+            step(2, "b", None, Some("by usage")),
+            step(4, "e", None, None)
+        ]);
+        let mut value = quote(steps, false);
+        value["up_to"] = json!([node(1)]);
+        let cards = Quote::read(&value).unwrap().cards;
+        let read: Vec<_> = cards.iter().map(|card| (card.node, card.models.join(", "), card.price())).collect();
+        let expected = [(1, "a, c", "Up to 1.04 USD"), (2, "b", "0.01 USD so far"), (3, "d", "Unknown price"), (4, "e", "No charge")];
+        assert_eq!(read, expected.map(|(n, models, price)| (node(n), models.to_owned(), price.to_owned())));
+        // A list that leaves something out, or an amount no one can add, would look like the whole price.
+        for broken in [json!({"jobs": 1}), json!({"node": node(1), "price": {"micros": 5}}), step(1, "a", Some(u64::MAX), None)] {
+            let steps = json!([step(1, "a", Some(1), None), broken]);
+            assert!(Quote::read(&quote(steps, true)).unwrap().cards.is_empty());
+        }
+    }
+
+    /// The price of one job isn't the card's while no one knows how many it runs.
+    #[test]
+    fn a_card_whose_jobs_are_not_counted_yet_shows_its_price_so_far() {
+        let node = |n: u8| NodeId::from_bytes([n; 16]);
+        let price = json!({"currency": "USD", "micros": 40_000, "text": "x"});
+        let step = |n: u8, jobs: Json, price: &Json, unpriced: Json| json!({"node": node(n), "jobs": jobs, "price": price, "unpriced": unpriced});
+        let steps = json!([
+            step(1, json!(null), &price, json!(null)),
+            step(2, json!(null), &price, json!(null)),
+            // Known here, but another step of the same card is estimated.
+            step(3, json!(1), &price, json!(null)),
+            step(4, json!(0), &json!(null), json!("by usage")),
+            step(5, json!(1), &price, json!(null)),
+            step(5, json!(0), &json!(null), json!("by usage")),
+            // Free, however many there are.
+            step(6, json!(null), &json!(null), json!(null)),
+            step(7, json!(null), &json!(null), json!("by usage")),
+        ]);
+        let mut value = quote(steps, false);
+        value["estimated"] = json!([node(3)]);
+        value["up_to"] = json!([node(2)]);
+        let cards = Quote::read(&value).unwrap().cards;
+        let read: Vec<_> = cards.iter().map(|card| (card.node, card.price())).collect();
+        let expected = [
+            (1, "0.04 USD so far"),
+            (2, "Up to 0.04 USD so far"),
+            (3, "0.04 USD so far"),
+            (4, "No charge"),
+            (5, "0.04 USD"),
+            (6, "No charge"),
+            (7, "Unknown price"),
+        ];
+        assert_eq!(read, expected.map(|(n, price)| (node(n), price.to_owned())));
     }
 
     #[test]

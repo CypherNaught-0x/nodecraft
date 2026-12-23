@@ -8,6 +8,7 @@
 //! colour, a one-line summary and its shortcut right-aligned. Typing ranks every entry together,
 //! naming its section on the right. A command that can't run now is listed greyed, after those
 //! that can, with the reason in place of its summary; choosing it does nothing.
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Pos2, Rect, Vec2};
 use nodecraft_types::{Error, ErrorKind, Modality};
@@ -468,105 +469,100 @@ impl Palette {
         let mut chosen = None;
         let mut scrolled = None;
         let area = egui::Area::new(egui::Id::new("quick_add_palette")).order(egui::Order::Foreground).constrain(false).fixed_pos(top_left).show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(t.panel_fill)
-                .stroke(egui::Stroke::new(t.stroke_hairline, t.panel_stroke))
-                .corner_radius(t.panel_radius)
-                .inner_margin(margin)
-                .show(ui, |ui| {
-                    ui.set_width((width - margin * 2.0 - t.stroke_hairline * 2.0).max(0.0));
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .id(Self::query_id())
-                            .hint_text("Add a node or run a command…")
-                            .desired_width(f32::INFINITY)
-                            .char_limit(QUERY_CHARS),
-                    );
-                    // Keep typing going to the query, even after a click on the popup's padding.
-                    if self.focus || ui.ctx().memory(|m| m.focused().is_none()) {
-                        edit.request_focus();
-                        self.focus = false;
+            crate::theme::panel_frame(t).inner_margin(margin).show(ui, |ui| {
+                ui.set_width((width - margin * 2.0 - t.stroke_hairline * 2.0).max(0.0));
+                let edit = ui.add_field(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id(Self::query_id())
+                        .hint_text("Add a node or run a command…")
+                        .desired_width(f32::INFINITY)
+                        .char_limit(QUERY_CHARS),
+                );
+                // Keep typing going to the query, even after a click on the popup's padding.
+                if self.focus || ui.ctx().memory(|m| m.focused().is_none()) {
+                    edit.request_focus();
+                    self.focus = false;
+                }
+                if edit.changed() {
+                    self.highlighted = 0;
+                    items = layout(entries, &self.query, &recent);
+                }
+                let rows_now = rows(&items);
+                if rows_now.is_empty() {
+                    ui.label(egui::RichText::new("Nothing matches").color(t.text_muted));
+                }
+                // Item tops in the list, and the highlighted row's (with its heading when it
+                // starts a section), to keep it in view.
+                let mut tops = Vec::with_capacity(items.len());
+                let mut y = 0.0;
+                let mut row = 0usize;
+                let mut highlight = (0.0, 0.0);
+                for (index, item) in items.iter().enumerate() {
+                    tops.push(y);
+                    if matches!(item, Item::Row { .. }) {
+                        if row == self.highlighted {
+                            let header = index.checked_sub(1).and_then(|i| items.get(i)).is_some_and(|i| matches!(i, Item::Header(_)));
+                            highlight = (if header { y - header_height } else { y }, y + row_height);
+                        }
+                        row += 1;
                     }
-                    if edit.changed() {
-                        self.highlighted = 0;
-                        items = layout(entries, &self.query, &recent);
+                    y += item_height(item);
+                }
+                let total = y;
+                let mut offset = self.scroll;
+                if first_frame || edit.changed() {
+                    offset = 0.0;
+                } else if up || down {
+                    if highlight.0 < offset {
+                        offset = highlight.0;
+                    } else if highlight.1 > offset + list_height {
+                        offset = highlight.1 - list_height;
                     }
-                    let rows_now = rows(&items);
-                    if rows_now.is_empty() {
-                        ui.label(egui::RichText::new("Nothing matches").color(t.text_muted));
-                    }
-                    // Item tops in the list, and the highlighted row's (with its heading when it
-                    // starts a section), to keep it in view.
-                    let mut tops = Vec::with_capacity(items.len());
-                    let mut y = 0.0;
+                }
+                // The area's room is last frame's size: ask for the list's height outright.
+                let mut scroll = egui::ScrollArea::vertical()
+                    .id_salt("entries")
+                    .auto_shrink([false, true])
+                    .max_height(list_height)
+                    .min_scrolled_height(list_height.min(total));
+                if first_frame || up || down || edit.changed() {
+                    scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+                }
+                let output = scroll.show_viewport(ui, |ui, viewport| {
+                    ui.set_height(total);
+                    let origin = ui.max_rect().min;
+                    let width = ui.max_rect().width();
                     let mut row = 0usize;
-                    let mut highlight = (0.0, 0.0);
                     for (index, item) in items.iter().enumerate() {
-                        tops.push(y);
+                        let top = tops.get(index).copied().unwrap_or_default();
+                        let height = item_height(item);
+                        let position = row;
                         if matches!(item, Item::Row { .. }) {
-                            if row == self.highlighted {
-                                let header = index.checked_sub(1).and_then(|i| items.get(i)).is_some_and(|i| matches!(i, Item::Header(_)));
-                                highlight = (if header { y - header_height } else { y }, y + row_height);
-                            }
                             row += 1;
                         }
-                        y += item_height(item);
-                    }
-                    let total = y;
-                    let mut offset = self.scroll;
-                    if first_frame || edit.changed() {
-                        offset = 0.0;
-                    } else if up || down {
-                        if highlight.0 < offset {
-                            offset = highlight.0;
-                        } else if highlight.1 > offset + list_height {
-                            offset = highlight.1 - list_height;
+                        if top + height < viewport.min.y || top > viewport.max.y {
+                            continue;
                         }
-                    }
-                    // The area's room is last frame's size: ask for the list's height outright.
-                    let mut scroll = egui::ScrollArea::vertical()
-                        .id_salt("entries")
-                        .auto_shrink([false, true])
-                        .max_height(list_height)
-                        .min_scrolled_height(list_height.min(total));
-                    if first_frame || up || down || edit.changed() {
-                        scroll = scroll.vertical_scroll_offset(offset.max(0.0));
-                    }
-                    let output = scroll.show_viewport(ui, |ui, viewport| {
-                        ui.set_height(total);
-                        let origin = ui.max_rect().min;
-                        let width = ui.max_rect().width();
-                        let mut row = 0usize;
-                        for (index, item) in items.iter().enumerate() {
-                            let top = tops.get(index).copied().unwrap_or_default();
-                            let height = item_height(item);
-                            let position = row;
-                            if matches!(item, Item::Row { .. }) {
-                                row += 1;
-                            }
-                            if top + height < viewport.min.y || top > viewport.max.y {
-                                continue;
-                            }
-                            let rect = Rect::from_min_size(origin + Vec2::new(0.0, top), Vec2::new(width, height));
-                            match *item {
-                                Item::Header(title) => header(ui, rect, title, t),
-                                Item::Row { entry: at, hint } => {
-                                    let Some(entry) = entries.get(at) else { continue };
-                                    let selected = position == self.highlighted;
-                                    let response = paint_row(ui, rect, entry, selected, hint, position, t);
-                                    // Follow the pointer only when it moves, so resting it doesn't fight ↑/↓.
-                                    if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
-                                        self.highlighted = position;
-                                    }
-                                    if response.clicked() && entry.available() {
-                                        chosen = Some(entry.target.clone());
-                                    }
+                        let rect = Rect::from_min_size(origin + Vec2::new(0.0, top), Vec2::new(width, height));
+                        match *item {
+                            Item::Header(title) => header(ui, rect, title, t),
+                            Item::Row { entry: at, hint } => {
+                                let Some(entry) = entries.get(at) else { continue };
+                                let selected = position == self.highlighted;
+                                let response = paint_row(ui, rect, entry, selected, hint, position, t);
+                                // Follow the pointer only when it moves, so resting it doesn't fight ↑/↓.
+                                if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                                    self.highlighted = position;
+                                }
+                                if response.clicked() && entry.available() {
+                                    chosen = Some(entry.target.clone());
                                 }
                             }
                         }
-                    });
-                    scrolled = Some((output.state.offset.y, output.inner_rect.height(), rows_now.is_empty()));
+                    }
                 });
+                scrolled = Some((output.state.offset.y, output.inner_rect.height(), rows_now.is_empty()));
+            });
         });
         if let Some((offset, list, empty)) = scrolled {
             self.scroll = offset;
@@ -600,7 +596,7 @@ impl Palette {
 fn header(ui: &mut egui::Ui, rect: Rect, title: &'static str, t: &Tokens) {
     let response = ui.interact(rect, ui.id().with(("palette_header", title)), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
-    let galley = egui::WidgetText::from(egui::RichText::new(title).size(t.label_size).strong().color(t.text_muted)).into_galley(
+    let galley = egui::WidgetText::from(crate::type_roles::Role::Caps.text(title, t.text_muted)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         rect.width(),
@@ -627,9 +623,9 @@ fn paint_row(ui: &mut egui::Ui, rect: Rect, entry: &Entry, selected: bool, hint:
     }
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, t.panel_radius, t.selection_fill);
+        painter.rect_filled(rect, t.control_radius, t.selection_fill);
     } else if response.hovered() {
-        painter.rect_filled(rect, t.panel_radius, ui.visuals().widgets.hovered.weak_bg_fill);
+        painter.rect_filled(rect, t.control_radius, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     // Greyed when it can't run, highlighted or not.
     let (strong, muted) = match (selected, available) {

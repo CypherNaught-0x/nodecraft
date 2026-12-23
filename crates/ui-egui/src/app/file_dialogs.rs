@@ -1,5 +1,6 @@
 //! UI-only location acquisition. Every file mutation still goes through Session dispatch.
 use super::*;
+use crate::controls::{self, Look};
 use nodecraft_engine::settings::ProjectSettings;
 use std::{
     future::Future,
@@ -706,18 +707,19 @@ impl NodeCraftApp {
                     self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
                 } else {
                     let mut choice = None;
-                    egui::Modal::new(egui::Id::new("file_dirty_confirmation")).show(ctx, |ui| {
-                        ui.heading("Save changes before opening?");
+                    let t = *self.theme.tokens();
+                    let id = egui::Id::new("file_dirty_confirmation");
+                    crate::floating::ask(ctx, id, "Save changes before opening?", &t, |ui| {
                         ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
-                        ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() {
+                        crate::floating::answers(ui, &t, |ui| {
+                            if controls::button("Save").look(Look::Primary).show(ui, &t).clicked() {
                                 choice = Some(0);
                             }
-                            if ui.button("Discard").clicked() {
-                                choice = Some(1);
-                            }
-                            if ui.button("Cancel").clicked() {
+                            if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
                                 choice = Some(2);
+                            }
+                            if crate::floating::apart(ui, &t, controls::button("Discard").look(Look::Danger)).clicked() {
+                                choice = Some(1);
                             }
                         });
                     });
@@ -747,10 +749,9 @@ impl NodeCraftApp {
         let title = format!("{name} changed on disk");
         let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
         let mut answer = keys.enter.then_some(ChangedAnswer::SaveCopy).or(keys.escape.then_some(ChangedAnswer::Cancel));
-        crate::floating::question(ctx, id, &title, &t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.heading(&title);
-            let when = super::when::written(&changed.file).and_then(super::when::date).map(|date| format!(" It was last written on {date}.")).unwrap_or_default();
+        crate::floating::ask(ctx, id, &title, &t, |ui| {
+            let when =
+                super::when::written(&changed.file).and_then(super::when::date).map(|date| format!(" It was last written on {date}.")).unwrap_or_default();
             ui.label(
                 egui::RichText::new(format!(
                     "Another program, a synced folder or another computer changed this file after NodeCraft last read or saved it.{when} Nothing was saved."
@@ -764,19 +765,20 @@ impl NodeCraftApp {
                 ))
                 .color(t.text_muted),
             );
-            ui.add_space(t.control_gap);
-            ui.horizontal(|ui| {
-                if ui.add(crate::floating::primary_button("Save a copy…", &t)).clicked() {
+            crate::floating::answers(ui, &t, |ui| {
+                if controls::button("Save a copy…").look(Look::Primary).show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::SaveCopy);
                 }
-                if ui.button("Save anyway").clicked() {
+                if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
+                    answer = Some(ChangedAnswer::Cancel);
+                }
+                // Two answers lose something. Reload, which loses the work in this window, stands
+                // apart; Save anyway replaces the other version, and Cancel keeps it from the main answer.
+                if controls::button("Save anyway").show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::SaveAnyway);
                 }
-                if ui.button("Reload").clicked() {
+                if crate::floating::apart(ui, &t, controls::button("Reload").look(Look::Danger)).clicked() {
                     answer = Some(ChangedAnswer::Reload);
-                }
-                if ui.button("Cancel").clicked() {
-                    answer = Some(ChangedAnswer::Cancel);
                 }
             });
         });
@@ -796,6 +798,8 @@ impl NodeCraftApp {
     /// and pointer while open. Its entries run the same flows the shortcuts and the palette do;
     /// an entry that can't run now stays listed, disabled, and says why on hover.
     pub(super) fn file_menu(&mut self, ui: &egui::Ui, t: &Tokens) -> bool {
+        use super::topbar::menu_item as item;
+        use crate::icons::Icon;
         if self.recovery.is_some() || self.files.pending.is_some() {
             self.files.menu_was_open = false;
             return self.files.pending.is_some();
@@ -813,6 +817,7 @@ impl NodeCraftApp {
         let mut save_copy = false;
         let mut focus_owner = false;
         let mut storage = false;
+        let mut appearance = None;
         let mut diagnostics = false;
         let mut log_folder = false;
         if self.files.menu_open {
@@ -825,57 +830,59 @@ impl NodeCraftApp {
             let copies = self.session.access().copies();
             let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
             let entries = [
-                ("file.open", "Open…", shortcut("file.open"), crate::icons::Icon::Open),
-                ("file.save", "Save", shortcut("file.save"), crate::icons::Icon::Save),
-                ("file.save_as", "Save as…", shortcut("file.save_as"), crate::icons::Icon::Save),
+                ("file.open", "Open…", shortcut("file.open"), Some(Icon::Open)),
+                ("file.save", "Save", shortcut("file.save"), Some(Icon::Save)),
+                ("file.save_as", "Save as…", shortcut("file.save_as"), None),
             ];
             let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
             let mut open = true;
             super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
                 if let Some(message) = &unavailable {
-                    // Left-aligned: the menu's justified layout would stretch the words apart.
-                    ui.vertical(|ui| ui.add(egui::Label::new(egui::RichText::new(message).color(t.danger)).wrap()));
+                    ui.menu_problem(message);
                     if owner_busy {
-                        focus_owner = ui
-                            .add_enabled(focus_enabled, egui::Button::new("Focus the other window"))
-                            .on_disabled_hover_text("Switch to the other NodeCraft window with your window switcher. Its File menu can open or save projects.")
-                            .clicked();
+                        let why = "Switch to the other NodeCraft window with your window switcher. Its File menu can open or save projects.";
+                        focus_owner = item(ui, None, "Focus the other window", None, (!focus_enabled).then_some(why), t).clicked();
                     }
                     ui.separator();
                 }
                 let blocked = unavailable.as_deref();
                 let (first, rest) = entries.split_at(1);
                 for (id, label, key, icon) in first {
-                    if super::topbar::menu_item(ui, *icon, label, *key, blocked, t).clicked() {
+                    if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);
                     }
                 }
                 // Up to 16 projects and Clear: the list scrolls in a short window.
                 let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
-                let (submenu, _) = egui::containers::menu::SubMenuButton::new("Open recent").ui(ui, |ui| {
-                    ui.set_max_width(t.file_menu_width);
-                    egui::ScrollArea::vertical().max_height(recent_room).show(ui, |ui| {
+                ui.submenu(Icon::Clock, "Open recent", t.file_menu_width, |ui| {
+                    egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
                         if paths.is_empty() {
                             ui.add_enabled(false, egui::Label::new(egui::RichText::new("No recent projects").color(t.text_muted)));
                         }
                         for path in &paths {
-                            ui.horizontal(|ui| {
-                                let label = Path::new(path)
-                                    .file_name()
-                                    .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
-                                    .unwrap_or_default();
-                                let response = ui.add_enabled(blocked.is_none(), egui::Button::new(label).truncate());
-                                let response = match blocked {
-                                    Some(why) => response.on_disabled_hover_text(why),
-                                    None => response,
-                                };
-                                if response.clicked() {
-                                    recent = Some(PathBuf::from(path));
-                                }
-                                if ui.small_button("Remove").on_hover_text("Forget this project; the file stays where it is").clicked() {
-                                    remove = Some(path.clone());
-                                }
-                            });
+                            let label = Path::new(path)
+                                .file_name()
+                                .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+                                .unwrap_or_default();
+                            // A long name gives way to its Remove button.
+                            egui::Sides::new().shrink_left().show(
+                                ui,
+                                |ui| {
+                                    let response = ui.add_enabled(blocked.is_none(), egui::Button::new(label).truncate());
+                                    let response = match blocked {
+                                        Some(why) => response.on_disabled_hover_text(why),
+                                        None => response,
+                                    };
+                                    if response.clicked() {
+                                        recent = Some(PathBuf::from(path));
+                                    }
+                                },
+                                |ui| {
+                                    if ui.button("Remove").on_hover_text("Forget this project; the file stays where it is").clicked() {
+                                        remove = Some(path.clone());
+                                    }
+                                },
+                            );
                         }
                         ui.separator();
                         clear = ui
@@ -885,32 +892,25 @@ impl NodeCraftApp {
                             .clicked();
                     });
                 });
-                // Named without the arrow egui draws after it.
-                submenu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open recent"));
                 for (id, label, key, icon) in rest {
-                    if super::topbar::menu_item(ui, *icon, label, *key, blocked, t).clicked() {
+                    if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);
                     }
                 }
                 let refused = copies.as_ref().err().map(|error| error.message.as_str());
-                save_copy = super::topbar::menu_item(ui, crate::icons::Icon::Save, "Save a copy…", None, refused, t).clicked();
+                save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
                 ui.separator();
-                save_results = ui
-                    .add_enabled(super::folder_saving_unavailable().is_none(), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
+                save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
-                    .on_disabled_hover_text(super::folder_saving_unavailable().unwrap_or_default())
                     .clicked();
-                import_folder = ui
-                    .add_enabled(!importing, crate::icons::Icon::Open.button(ui, "Import folder…", t))
+                import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
                     .on_hover_text("Add a folder's files as one Folder card")
-                    .on_disabled_hover_text("A folder is being imported")
                     .clicked();
                 ui.separator();
+                appearance = self.appearance_menu(ui);
                 storage = super::topbar::storage_item(ui, t).clicked();
-                diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
-                    .on_hover_text("Shows what a bug report needs, for you to read and copy")
-                    .clicked();
-                log_folder = super::topbar::menu_item(ui, crate::icons::Icon::Open, "Open log folder", None, log_blocked.as_deref(), t).clicked();
+                diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
+                log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
             });
             if !open {
                 self.files.menu_open = false;
@@ -922,7 +922,8 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let chosen = action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || diagnostics || log_folder;
+        let chosen =
+            action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || appearance.is_some() || diagnostics || log_folder;
         let owns = was_open || self.files.menu_open || chosen;
         if chosen || focus_owner {
             self.files.menu_open = false;
@@ -932,6 +933,9 @@ impl NodeCraftApp {
         }
         if storage {
             self.project_storage.open();
+        }
+        if let Some(choice) = appearance {
+            self.set_appearance(choice);
         }
         if diagnostics {
             self.open_diagnostics();

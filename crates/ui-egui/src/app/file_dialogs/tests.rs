@@ -139,7 +139,8 @@ fn dirty_cancel_discard_and_save_before_open_preserve_exact_work() {
         settle(&mut h);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
         settle(&mut h);
-        h.get_by_label("Save changes before opening?");
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before opening?");
+        crate::app::panel_check::check_answers(&h, "Save", &["Cancel"], "Discard");
         h.get_by_label(choice).click();
         settle(&mut h);
         if choice == "Cancel" {
@@ -306,7 +307,7 @@ fn dirty_confirmation_invalidates_before_discard_after_a_new_edit() {
     settle(&mut h);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     settle(&mut h);
-    h.get_by_label("Save changes before opening?");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before opening?");
     add(h.state_mut(), 53);
     let expected = h.state().session.document().clone();
     h.step();
@@ -511,7 +512,7 @@ fn render_file407_workflow_evidence() {
     settle(&mut h);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     settle(&mut h);
-    h.get_by_label("Save changes before opening?");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before opening?");
     h.render().unwrap().save(output.join("dirty-confirmation.png")).unwrap();
     h.get_by_label("Discard").click();
     settle(&mut h);
@@ -1209,7 +1210,7 @@ fn past_progress_delay(h: &mut Harness<'static, NodeCraftApp>) {
     }
 }
 fn progress_shown(h: &Harness<'static, NodeCraftApp>, title: &str) -> bool {
-    h.query_by_label(title).is_some()
+    h.query_by_role_and_label(egui::accesskit::Role::Dialog, title).is_some()
 }
 
 #[test]
@@ -1457,7 +1458,7 @@ fn unapplied_shader_changes_hold_back_opening_and_are_mentioned_after_saving() {
     h.query_all_by_label("Show shader").next().unwrap().click();
     settle(&mut h);
     assert!(h.state().shader_editor.as_ref().is_some_and(|editor| editor.node == shader && editor.draft.source.contains("oops")));
-    h.get_by_label("Revert").click();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Revert");
     settle(&mut h);
     assert!(h.state_mut().begin_file("file.open", &ctx));
     settle(&mut h);
@@ -1539,6 +1540,7 @@ fn saving_over_a_file_changed_on_disk_asks_what_to_do() {
         let copy = dir.file("copy.ncraft");
         let (mut h, file, theirs) = changed_on_disk(&dir, vec![Some(copy.clone())]);
         assert!(h.query_by_label_contains("It was last written on").is_some(), "with the file's date");
+        crate::app::panel_check::check_answers(&h, "Save a copy…", &["Cancel", "Save anyway"], "Reload");
         h.get_by_label(choice).click();
         settle(&mut h);
         settle(&mut h);

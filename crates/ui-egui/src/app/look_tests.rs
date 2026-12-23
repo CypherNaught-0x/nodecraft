@@ -1,0 +1,177 @@
+//! Pictures of the interface with its real theme, for a person to look at beside the design:
+//! `NODECRAFT_SHOTS=/abs/folder cargo xtask … nextest run --run-ignored only -E 'test(pictures_)'`.
+//! The other tests check what is in them; these only make sure that what a picture is named after is there.
+use super::super::tests::bulk71_app;
+use super::super::topbar_tests::reveal;
+use super::super::ui_scale::tests as ui_scale_tests;
+use super::*;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
+
+type Shell = Harness<'static, NodeCraftApp>;
+
+fn shell(app: NodeCraftApp, size: Vec2, kind: ThemeKind) -> Shell {
+    let mut app = app;
+    app.theme = kind;
+    let mut h = Harness::builder()
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(120)
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run_steps(8);
+    h
+}
+
+fn save(h: &mut Shell, name: &str) {
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+}
+
+/// Saves what the window shows in both themes, as `{name}-dark.png` and `{name}-light.png` in `folder`.
+pub(in crate::app) fn save_both(h: &mut Shell, folder: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(folder).unwrap();
+    let before = h.state().theme;
+    for (kind, theme) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        h.state_mut().theme = kind;
+        for _ in 0..8 {
+            h.step();
+            // What is decoded on another thread arrives meanwhile.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.render().unwrap().save(folder.join(format!("{name}-{theme}.png"))).unwrap();
+    }
+    h.state_mut().theme = before;
+}
+
+fn press(h: &mut Shell, label: &str) {
+    reveal(h, label);
+    h.get_all_by_label(label).next().unwrap().click();
+    h.run_steps(8);
+}
+
+fn secondary(h: &mut Shell, pos: Pos2) {
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    h.run_steps(20);
+}
+
+/// Draws `scene` in both themes. It has to show a thing of the kind and with (a part of) the name in
+/// `shows`.
+fn for_both(name: &str, size: Vec2, app: impl Fn() -> NodeCraftApp, shows: (Role, &str), scene: impl Fn(&mut Shell)) {
+    for (kind, theme) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = shell(app(), size, kind);
+        scene(&mut h);
+        let (role, words) = shows;
+        let there = h.query_all_by(|node| node.role() == role && node.label().unwrap_or_default().contains(words));
+        assert!(there.count() > 0, "{name} doesn't show {shows:?}");
+        save(&mut h, &format!("{name}-{theme}"));
+    }
+}
+
+const WINDOW: Vec2 = Vec2::new(1000.0, 700.0);
+const SMALL: Vec2 = Vec2::new(640.0, 400.0);
+
+fn plain() -> NodeCraftApp {
+    NodeCraftApp::headless().unwrap()
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_panels() {
+    for (size, at) in [(WINDOW, ""), (SMALL, "small-")] {
+        for panel in ["API keys", "Budgets", "Techniques", "Sheets", "Comments", "File"] {
+            let shows = match panel {
+                "Comments" => (Role::Button, "Close comments"),
+                "File" => (Role::Button, "Save as…"),
+                _ => (Role::Window, panel),
+            };
+            let name = format!("{at}{}", panel.to_lowercase().replace(' ', "-"));
+            for_both(&name, size, plain, shows, |h| press(h, panel));
+        }
+    }
+    for_both("shortcuts", WINDOW, plain, (Role::Window, "Keyboard shortcuts"), |h| {
+        h.state_mut().shortcuts_open = true;
+        h.run_steps(8);
+    });
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_canvas() {
+    for_both("canvas", Vec2::new(1400.0, 900.0), plain, (Role::Button, "Fit all"), |_| {});
+    for_both("shared-parameters", Vec2::new(1200.0, 800.0), bulk71_app, (Role::Window, "Shared parameters"), |_| {});
+    for_both("card-menu", WINDOW, plain, (Role::Button, "Comment on this node"), |h| {
+        let app = h.state();
+        let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap().id;
+        let at = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&node]).min + Vec2::splat(8.0);
+        secondary(h, at);
+    });
+    for_both("palette", WINDOW, plain, (Role::TextInput, ""), |h| {
+        let viewport = h.state().viewport;
+        h.state_mut().open_palette_in_middle(viewport);
+        h.run_steps(20);
+    });
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_questions_and_the_picker() {
+    let open_picker = |h: &mut Shell| {
+        let viewport = h.state().viewport;
+        let ctx = h.ctx.clone();
+        let zoom = h.state().view.zoom;
+        let (x, y) = (viewport.width() / zoom / 2.0 - 60.0, viewport.height() / zoom / 2.0 - 60.0);
+        h.state_mut().dispatch_navigation(&ctx, "canvas.pan_to", &serde_json::json!({"x": x, "y": y})).unwrap();
+        h.run_steps(20);
+        h.get_by_label("Change model…").click();
+        h.run_steps(20);
+    };
+    let review = |h: &mut Shell| {
+        open_picker(h);
+        h.event(egui::Event::Text("openai-images.flare".into()));
+        h.run_steps(8);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(20);
+    };
+    for_both("model-picker", WINDOW, ui_scale_tests::app, (Role::CheckBox, ""), open_picker);
+    for_both("question", WINDOW, ui_scale_tests::app, (Role::Dialog, ""), review);
+    for (percent, at) in [(130, "130"), (200, "200")] {
+        let size = |h: &mut Shell| {
+            h.state_mut().session.dispatch("view.ui_scale.set", &serde_json::json!({"percent": percent})).unwrap();
+            h.run_steps(8);
+        };
+        for_both(&format!("question-{at}"), Vec2::new(1280.0, 720.0), ui_scale_tests::app, (Role::Dialog, ""), |h| {
+            size(h);
+            review(h);
+        });
+        for_both(&format!("file-{at}"), Vec2::new(1280.0, 720.0), plain, (Role::Button, "Save as…"), |h| {
+            size(h);
+            press(h, "File");
+        });
+    }
+    for_both("appearance", WINDOW, plain, (Role::RadioButton, "Dark"), |h| {
+        press(h, "File");
+        h.get_by_label("Appearance").click();
+        h.run_steps(20);
+    });
+    for_both("search", WINDOW, plain, (Role::TextInput, ""), |h| {
+        h.get_all_by_label_contains("Search").next().unwrap().click();
+        h.run_steps(8);
+    });
+    for_both(
+        "sheet",
+        WINDOW,
+        || super::super::sheet_tests::batch::full_sheet(3),
+        (Role::CheckBox, ""),
+        |h| {
+            press(h, "Sheets");
+            press(h, "Foxes (sheet)");
+            h.run_steps(20);
+        },
+    );
+}

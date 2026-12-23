@@ -1,6 +1,9 @@
 use super::*;
 use crate::app::storage::StorageSetup;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable},
+};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -31,14 +34,41 @@ impl Drop for Scratch {
 
 const ADDED: nodecraft_types::NodeId = nodecraft_types::NodeId::from_bytes([80; 16]);
 
-/// A launch as the desktop app does it: storage over the folder's journal, the startup question
-/// if there is one, and a first frame.
+/// A launch as the desktop app does it: storage over the folder's journal, and the startup question
+/// if there is one, read by the person.
 fn launch(dir: &Scratch, open: Option<PathBuf>) -> Harness<'static, NodeCraftApp> {
+    let app = launching(dir, open);
+    let mut h = Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run();
+    if h.state().recovery.is_some() {
+        read(&mut h);
+    }
+    h
+}
+
+/// The time it takes to read the question: the answers that lose the work wait that long.
+fn read(h: &mut Harness<'static, NodeCraftApp>) {
+    let time = |h: &Harness<'static, NodeCraftApp>| h.ctx.input(|i| i.time);
+    let until = time(h) + 1.1;
+    while time(h) < until {
+        h.step();
+    }
+}
+
+/// What a launch shows, before its first frame.
+fn launching(dir: &Scratch, open: Option<PathBuf>) -> NodeCraftApp {
     let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open }).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.attach_recovery(dir.journal(), kept);
-    let mut h = Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
-    h.run();
+    app
+}
+
+/// [`launch`] in a window `width` wide up to the first moment the question is there, with frames as short
+/// as a real window's.
+fn launch_unread(dir: &Scratch, width: f32) -> Harness<'static, NodeCraftApp> {
+    let builder = Harness::builder().with_size(egui::Vec2::new(width, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(120);
+    let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), launching(dir, None));
+    h.run_steps(3);
     h
 }
 
@@ -653,11 +683,169 @@ fn an_answer_that_goes_away_under_the_pointer_never_becomes_discarding() {
     watch_closely(&mut h);
     until_said(&mut h, "a.ncraft: not there now");
     let discard = h.get_by_label("Discard these changes").rect();
-    assert!(discard.left() > start.right(), "{discard:?} and {start:?}");
+    assert!(discard.right() < start.left(), "{discard:?} and {start:?}");
     h.event(button(false));
     h.run();
     assert!(asked(&h), "nothing was answered");
     assert_eq!(dir.kept_files(), 1);
+}
+
+/// Going back to the last save loses the work, so it isn't beside Recover as the second best answer; and
+/// no two answers are ever above one another, whichever of them there are.
+#[test]
+fn start_from_last_save_stands_clear_of_recover_and_of_discarding() {
+    let dir = Scratch::new("apart");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    let place = |h: &Harness<'static, NodeCraftApp>, label: &str| h.get_by_label(label).rect();
+    let clear = |h: &Harness<'static, NodeCraftApp>, answers: &[&str]| {
+        let places: Vec<_> = answers.iter().map(|label| place(h, label)).collect();
+        for pair in places.windows(2) {
+            assert!(pair[0].right() < pair[1].left(), "{answers:?}: {places:?}");
+        }
+        let recover = places.last().unwrap();
+        assert!(places.iter().rev().skip(1).all(|other| other.top() >= recover.bottom()), "a line below Recover: {places:?}");
+    };
+    clear(&h, &["Start from last save", "Recover"]);
+    let start = place(&h, "Start from last save");
+    // Tried, and it doesn't open: now discarding is offered too.
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    h.get_by_label("Start from last save").click();
+    settle(&mut h);
+    clear(&h, &["Discard these changes", "Start from last save", "Recover"]);
+    assert_eq!(place(&h, "Start from last save").x_range(), start.x_range(), "it stays where it was");
+}
+
+/// In a window too narrow to give each its place side by side, the answer that has just appeared can't
+/// be pressed at once.
+#[test]
+fn in_a_narrow_window_an_answer_that_has_just_appeared_waits() {
+    let dir = Scratch::new("narrow-answer");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    h.set_size(egui::Vec2::new(320.0, 700.0));
+    h.run();
+    assert!(!h.get_by_label("Start from last save").accesskit_node().is_disabled(), "it has been read");
+    std::fs::remove_file(dir.project()).unwrap();
+    watch_closely(&mut h);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label("Discard these changes").is_none() {
+        assert!(std::time::Instant::now() < deadline, "the question never changed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert!(h.get_by_label("Discard these changes").accesskit_node().is_disabled());
+    h.get_by_label("Discard these changes").click();
+    h.step();
+    assert!(asked(&h) && dir.kept_files() == 1, "nothing was answered");
+    h.run_steps(8);
+    h.get_by_label("Discard these changes").click();
+    settle(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(dir.kept_files(), 0);
+}
+
+fn waits(h: &Harness<'static, NodeCraftApp>, answer: &str) -> bool {
+    h.get_by_label(answer).accesskit_node().is_disabled()
+}
+
+/// A press and a release at `at`, a frame each.
+fn press_at(h: &mut Harness<'static, NodeCraftApp>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+}
+
+/// The last save doesn't open, so the question is asked again with Discard these changes where Start
+/// from last save was: the second click of a double-click lands on it and must lose nothing.
+#[test]
+fn a_double_click_on_start_from_last_save_never_discards_the_work() {
+    // Frames between the clicks: as a quick and a slower hand do it, and at once.
+    for pause in [6, 18, 0] {
+        let dir = Scratch::new(&format!("double-click-{pause}"));
+        crash(&dir, true);
+        std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+        // Too narrow for two answers side by side, so one can take the other's place.
+        let mut h = launch_unread(&dir, 320.0);
+        read(&mut h);
+        h.state_mut().session.set_save_runner(Arc::new(Refuses));
+        let copy = h.state().recovery.as_ref().unwrap().kept.clone();
+        let bytes = std::fs::read(&copy).unwrap();
+        let at = h.get_by_label("Start from last save").rect().center();
+        press_at(&mut h, at);
+        h.run_steps(pause);
+        press_at(&mut h, at);
+        assert!(h.get_by_label("Discard these changes").rect().contains(at), "the second click was on it");
+        assert!(asked(&h), "nothing was answered, {pause} frames apart");
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes, "the unsaved work is still there");
+        assert!(waits(&h, "Discard these changes") && waits(&h, "Start from last save"));
+        // Recover loses nothing, so it doesn't wait.
+        assert!(!waits(&h, "Recover"));
+        h.get_by_label("Recover").click();
+        settle(&mut h);
+        assert!(has_added(&h));
+    }
+}
+
+/// However the question comes to be there, the answers that lose the work wait and Recover doesn't.
+#[test]
+fn answers_that_lose_the_work_wait_whenever_the_question_appears() {
+    let check = |h: &mut Harness<'static, NodeCraftApp>, how: &str, answers: &[&str]| {
+        assert!(asked(h), "{how}");
+        for answer in answers {
+            assert!(waits(h, answer), "{how}: {answer}");
+        }
+        assert!(!waits(h, "Recover"), "{how}");
+        read(h);
+        for answer in answers {
+            assert!(!waits(h, answer), "{how}, once read: {answer}");
+        }
+    };
+    let dir = Scratch::new("waits");
+    crash(&dir, true);
+    let mut h = launch_unread(&dir, 1000.0);
+    check(&mut h, "opened", &["Start from last save"]);
+    // Cancelled, it is asked again with the very same answers.
+    let gate = Arc::new(Gate::default());
+    h.state_mut().session.set_save_runner(gate.clone());
+    h.get_by_label("Start from last save").click();
+    h.step();
+    until_progress(&mut h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    gate.release();
+    settle(&mut h);
+    check(&mut h, "after a cancelled open", &["Start from last save"]);
+    // The open fails before the question was away for even one frame.
+    h.state_mut().session.set_save_runner(Arc::new(Refuses));
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    for how in ["after a failed open", "after it failed again"] {
+        h.get_by_label("Start from last save").click();
+        h.step();
+        h.step();
+        // The answer says why it waits, and that is true here, where the file neither came nor went. A
+        // tooltip takes a pointer that moved some time after the click and then rested.
+        h.run_steps(8);
+        h.hover_at(h.get_by_label("Discard these changes").rect().center());
+        h.run_steps(35);
+        h.get_by_label("This question has just appeared or changed. Read it first");
+        check(&mut h, how, &["Start from last save", "Discard these changes"]);
+    }
+
+    // Work that was never saved has its one other answer on Recover's line.
+    let dir = Scratch::new("waits-unsaved");
+    crash(&dir, false);
+    let mut h = launch_unread(&dir, 1000.0);
+    check(&mut h, "opened, never saved", &["Discard these changes"]);
+    // And a copy that can't be replayed can be deleted.
+    let dir = Scratch::new("waits-unreadable");
+    std::fs::write(dir.journal(), b"not a journal at all").unwrap();
+    let mut h = launch_unread(&dir, 1000.0);
+    assert!(waits(&h, "Delete") && !waits(&h, "Continue"));
+    read(&mut h);
+    assert!(!waits(&h, "Delete"));
 }
 
 /// A file on a disconnected drive isn't there, which doesn't mean there is no saved version; the
@@ -703,6 +891,7 @@ fn work_whose_last_save_does_not_open_can_be_discarded() {
     settle(&mut h);
     assert!(asked(&h));
     h.get_by_label("Start from last save");
+    read(&mut h);
     h.get_by_label("Discard these changes").click();
     settle(&mut h);
     assert!(!asked(&h));
@@ -932,6 +1121,14 @@ impl Gate {
     }
 }
 
+/// A runner without a thread to spare: what it is given runs at once, inside the click's frame.
+struct Refuses;
+impl nodecraft_engine::save_runner::SaveRunner for Refuses {
+    fn spawn(&self, job: nodecraft_engine::save_runner::SaveJob) -> Result<(), nodecraft_engine::save_runner::SaveJob> {
+        Err(job)
+    }
+}
+
 /// A crashed, saved project offered at launch, with "Start from last save" clicked over a held
 /// runner: the open is running, nothing has changed yet.
 struct Held367 {
@@ -967,7 +1164,7 @@ fn start_from_last_save_held(test: &str) -> Held367 {
 /// Steps until the progress window has appeared (it waits a moment, so quick opens don't flash).
 fn until_progress(h: &mut Harness<'static, NodeCraftApp>) {
     for _ in 0..200 {
-        if h.query_by_label("Opening project…").is_some() {
+        if h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Opening project…").is_some() {
             // A new window is sized on its first frame; let it settle where clicks land.
             for _ in 0..4 {
                 h.step();
@@ -1045,6 +1242,7 @@ fn cancelling_a_background_last_save_open_keeps_the_copy_and_the_project_and_ask
     );
     assert!(asked(&h));
     // The question works as before: start from the last save again, this time letting it finish.
+    read(&mut h);
     h.get_by_label("Start from last save").click();
     h.step();
     gate.release();
@@ -1084,12 +1282,6 @@ fn a_last_save_result_for_a_replaced_session_touches_neither_the_copy_nor_the_ne
 
 #[test]
 fn a_last_save_open_the_runner_refuses_runs_inline_and_drops_the_copy_after_it() {
-    struct Refuses;
-    impl nodecraft_engine::save_runner::SaveRunner for Refuses {
-        fn spawn(&self, job: nodecraft_engine::save_runner::SaveJob) -> Result<(), nodecraft_engine::save_runner::SaveJob> {
-            Err(job)
-        }
-    }
     let dir = Scratch::new("last-save-inline367");
     crash(&dir, true);
     let mut h = launch(&dir, None);
@@ -1127,7 +1319,7 @@ fn startup_open_and_a_recovery_offer_ask_only_once_the_open_has_settled() {
     app.session.set_save_runner(gate.clone());
     let mut h = Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.step();
-    assert!(h.query_by_label("Opening project…").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Opening project…").is_some());
     assert!(!asked(&h), "one modal at a time");
     gate.release();
     settle(&mut h);
@@ -1204,7 +1396,7 @@ fn recover_restores_in_the_background_behind_its_progress_window() {
     assert!(h.state().recovery_deciding(), "queued runs stay paused while it restores");
     assert!(h.state().window_title().contains("(recovering…)"), "{}", h.state().window_title());
     past_progress_delay(&mut h);
-    assert!(h.query_by_label("Recovering unsaved work…").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recovering unsaved work…").is_some());
     h.get_by_label("Copying the recovered work's media…");
     // Keys and pointer meanwhile reach nothing behind it.
     let revision = h.state().session.revision();
@@ -1213,7 +1405,7 @@ fn recover_restores_in_the_background_behind_its_progress_window() {
     assert_eq!(h.state().session.revision(), revision);
     held.release();
     settle(&mut h);
-    assert!(h.query_by_label("Recovering unsaved work…").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recovering unsaved work…").is_none());
     assert!(has_added(&h), "the edit is back");
     let status = h.state().session.file_status();
     assert!(status.dirty && status.operation.is_none());
@@ -1505,6 +1697,32 @@ fn enter_recovers_and_escape_answers_nothing() {
     assert!(has_added(&h));
 }
 
+/// Asked in the first frame, before the bar and the map are drawn for the first time, the question
+/// still lies over both.
+#[test]
+fn the_question_lies_over_everything_from_the_start() {
+    for size in [egui::Vec2::new(1000.0, 700.0), egui::Vec2::new(640.0, 400.0)] {
+        let dir = Scratch::new("on-top");
+        crash(&dir, true);
+        let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
+        let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
+        app.attach_recovery(dir.journal(), kept);
+        let mut h = Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.run_steps(2);
+        let id = egui::Id::new("nodecraft.recovery");
+        let question = egui::LayerId::new(egui::Order::Foreground, id);
+        let top = h.ctx.memory(|m| m.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).last());
+        assert_eq!(top, Some(question), "{size:?}");
+        let rect = egui::AreaState::load(&h.ctx, id).unwrap().rect().shrink(2.0);
+        for x in 0..=20 {
+            for y in 0..=20 {
+                let pos = rect.lerp_inside(egui::vec2(x as f32 / 20.0, y as f32 / 20.0));
+                assert_eq!(h.ctx.layer_id_at(pos), Some(question), "{size:?} at {pos:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_unreadable_copy_can_be_shown_and_deleted() {
     let dir = Scratch::new("delete-unreadable");
@@ -1533,6 +1751,7 @@ fn render_recovery_question_evidence() {
         let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
         crate::theme::apply(&h.ctx, theme);
         h.run();
+        read(&mut h);
         h.render().unwrap().save(output.join(name)).unwrap();
         h
     };
@@ -1564,4 +1783,54 @@ fn render_recovery_question_evidence() {
     let dir = Scratch::new("question-evidence-unreadable");
     std::fs::write(dir.journal(), b"not a journal at all").unwrap();
     drop(render(&dir, "recovery-unreadable.png", dark));
+}
+
+/// The narrow question right after the first click of a double-click on Start from last save, whose file
+/// is damaged, and once it has been read.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_recovery_question_asked_again() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(PathBuf::from) else { return };
+    let dir = Scratch::new("picture-again");
+    crash(&dir, true);
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    let builder = Harness::builder().with_size((320.0, 700.0)).with_pixels_per_point(2.0).with_step_dt(1.0 / 60.0).wgpu();
+    let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), launching(&dir, None));
+    h.run_steps(90);
+    h.state_mut().session.set_save_runner(Arc::new(Refuses));
+    let at = h.get_by_label("Start from last save").rect().center();
+    h.render().unwrap().save(folder.join("double-click-1-before.png")).unwrap();
+    press_at(&mut h, at);
+    h.run_steps(6);
+    press_at(&mut h, at);
+    h.run_steps(34);
+    h.render().unwrap().save(folder.join("double-click-2-after-both.png")).unwrap();
+    h.run_steps(60);
+    h.render().unwrap().save(folder.join("double-click-3-once-read.png")).unwrap();
+}
+
+/// The question with each set of answers, in a common and in a small window.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_recovery_question() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    for (size, at) in [((1000.0, 700.0), ""), ((640.0, 400.0), "small-"), ((320.0, 600.0), "narrow-")] {
+        for (state, name) in [("saved", "recovery"), ("broken", "recovery-broken"), ("missing", "recovery-missing"), ("never", "recovery-unsaved")] {
+            let dir = Scratch::new(&format!("picture-{at}{state}"));
+            crash(&dir, state != "never");
+            match state {
+                "broken" => std::fs::write(dir.project(), b"not a NodeCraft project").unwrap(),
+                "missing" => std::fs::remove_file(dir.project()).unwrap(),
+                _ => {}
+            }
+            let mut h = launch(&dir, None);
+            if state == "broken" {
+                h.get_by_label("Start from last save").click();
+                settle(&mut h);
+            }
+            let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).wgpu();
+            let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+            crate::app::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), &format!("{at}{name}"));
+        }
+    }
 }

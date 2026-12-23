@@ -200,7 +200,7 @@ fn instance_rect<'a>(session: &'a Session, node: &nodecraft_graph::Node, t: &Tok
 /// Includes the painted title/unsaved label, body and handles at ordinary zoom. Additional
 /// screen padding in fit accounts for minimum screen-sized text/handles at low zoom.
 pub fn decorated(rect: Rect, t: &Tokens) -> Rect {
-    rect.expand(t.handle_radius).union(Rect::from_min_max(rect.min - Vec2::new(0.0, t.label_size + t.label_gap + t.control_gap), rect.max))
+    rect.expand(t.handle_radius).union(Rect::from_min_max(rect.min - Vec2::new(0.0, t.caps_size + t.label_gap + t.control_gap), rect.max))
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Mapping {
@@ -285,13 +285,15 @@ pub fn toolbar_cells(toolbar: Rect, labels: &[f32]) -> Vec<Rect> {
 }
 pub struct Navigation {
     pub visible: bool,
+    /// An open panel has the room of the map and its row this frame, so neither is drawn.
+    pub covered: bool,
     pub geometry: Geometry,
     pub drag: Option<Mapping>,
     pub pointer_owned: bool,
 }
 impl Default for Navigation {
     fn default() -> Self {
-        Self { visible: true, geometry: Geometry::default(), drag: None, pointer_owned: false }
+        Self { visible: true, covered: false, geometry: Geometry::default(), drag: None, pointer_owned: false }
     }
 }
 pub struct OverlayInput<'a> {
@@ -320,8 +322,11 @@ impl Navigation {
     /// even when a key event precedes that press in the platform's event list.
     pub(crate) fn press_pending(&self, ctx: &egui::Context, viewport: Rect, pan_enabled: bool, t: &Tokens) -> bool {
         self.visible
+            && !self.covered
             && pan_enabled
             && self.drag.is_none()
+            // A question or a full-window editor lies over the map and takes the press itself.
+            && ctx.memory(|m| m.top_modal_layer()).is_none()
             && ctx.input(|i| {
                 // A batch may include movement after the press. The first primary
                 // press owns this frame; later presses cannot transfer that ownership.
@@ -383,13 +388,17 @@ impl Navigation {
             let (x, y) = mapping.world(pointer);
             actions.push(("canvas.pan_to", json!({"x":x,"y":y})));
         }
+        if self.covered {
+            return (self.pointer_owned, actions);
+        }
         let blocked = self.pointer_owned || (!canvas_gesture && pointer.is_some_and(|p| layout.overlay.contains(p)));
+        crate::theme::lift(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
         egui::Area::new(ui.id().with("navigation_overlay")).order(egui::Order::Foreground).movable(false).fixed_pos(layout.overlay.min).constrain(false).show(
             ui.ctx(),
             |ui| {
                 ui.set_min_size(layout.overlay.size());
                 let painter = ui.painter_at(layout.overlay.intersect(viewport));
-                painter.rect(layout.overlay, t.panel_radius, t.panel_fill, egui::Stroke::new(t.handle_stroke, t.panel_stroke), egui::StrokeKind::Inside);
+                crate::theme::paint_bar(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
                 if layout.map_shown {
                     let response =
                         ui.interact(layout.map, ui.id().with("minimap"), if pan_enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
@@ -447,11 +456,20 @@ impl Navigation {
                 .map(|(label, id, enabled)| (if id == "reset" { format!("{:.0}%", view.zoom * 100.0) } else { label.to_owned() }, id, enabled))
                 .collect();
                 let font = egui::TextStyle::Button.resolve(ui.style());
+                crate::stock::compact(ui, t);
                 let padding = ui.spacing().button_padding.x * 2.0;
                 let labels: Vec<f32> =
                     buttons.iter().map(|(label, _, _)| ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x + padding).collect();
                 for ((label, id, enabled), rect) in buttons.into_iter().zip(toolbar_cells(layout.toolbar, &labels)) {
-                    let response = ui.add_enabled_ui(enabled, |ui| ui.put(rect, egui::Button::new(label).frame(false))).inner;
+                    // Without a gesture, a menu or typing in the way, would it do anything?
+                    let useful = match id {
+                        "canvas.fit_all" => node_bounds.is_some(),
+                        "canvas.fit_selection" => !selection.is_empty(),
+                        _ => true,
+                    };
+                    let response = crate::stock::waiting(ui, useful && !toggle_enabled, |ui| {
+                        ui.add_enabled_ui(enabled, |ui| ui.put(rect, egui::Button::new(label).frame(false))).inner
+                    });
                     if response.clicked() {
                         actions.push((id, json!({})));
                     }

@@ -1,4 +1,5 @@
 //! Bulk view state. Mixed is presentation state, never a document Value or a schema default.
+use crate::controls::{self, Size};
 use nodecraft_engine::Session;
 use nodecraft_nodes::NodeDescriptor;
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
@@ -277,8 +278,9 @@ impl Panel {
         // Freeze ownership before controls process the click/blur. Otherwise a later control
         // could replace this frame's text commit and discard the user's draft on refresh.
         let text_owner = ui.ctx().memory(|memory| memory.focused()).filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some());
-        let viewport = ui.max_rect();
         let mut request = None;
+        // Above the settings, which take all the room that is left.
+        let said = self.problem().map(str::to_owned);
         // Pinned under the row; floating panels that open over it keep its header in view (#957).
         let down = t.control_row_height * place.rows_down + t.navigation_margin;
         let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), down, t)
@@ -287,6 +289,9 @@ impl Panel {
                     (1, noun) => format!("1 selected {noun}"),
                     (n, noun) => format!("{n} selected {noun}s"),
                 });
+                if let Some(message) = &said {
+                    crate::feedback::inline_error(ui, t, message);
+                }
                 if let Some(snapshot) = &self.snapshot {
                     ui.label(&snapshot.descriptor.label);
                     if snapshot.model_repair_only {
@@ -297,13 +302,17 @@ impl Panel {
                         });
                     }
                     if snapshot.fields.is_empty() { ui.label("No parameters are shared by this selection."); }
-                    egui::ScrollArea::vertical().max_height((viewport.height() - t.minimap_height - t.navigation_toolbar_height - t.control_row_height * 4.0).max(t.control_row_height))
+                    egui::ScrollArea::vertical().max_height(ui.available_height().max(t.control_row_height))
                         .show(ui, |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
+                                let mut first = true;
                                 for spec in &snapshot.descriptor.params.params {
                                     let Some(shared) = snapshot.fields.get(&spec.name) else { continue };
                                     // A workflow card's model is fixed: it runs the workflow it holds.
                                     if snapshot.descriptor.id == nodecraft_nodes::comfy_workflow::ID && spec.name == nodecraft_nodes::comfy_workflow::MODEL { continue; }
+                                    if !std::mem::take(&mut first) {
+                                        ui.separator();
+                                    }
                                     let row_enabled = snapshot.enabled.contains(&spec.name) && text_owner.is_none_or(|id| self.editor.field_owns_focus(&spec.name, id));
                                     ui.add_enabled_ui(row_enabled, |ui| { ui.push_id(&spec.name, |ui| {
                                         let label = ui.label(&spec.label);
@@ -336,7 +345,7 @@ impl Panel {
                                                     intent = crate::card::control_with_mode(ui, &spec.control, None, &spec.name, &mut self.editor, label.id, t, true);
                                                 }
                                                 _ => {
-                                                    if !self.editing_mixed.contains(&spec.name) && ui.button("Edit for all…").clicked() {
+                                                    if !self.editing_mixed.contains(&spec.name) && controls::button("Edit for all…").size(Size::Card).show(ui, t).clicked() {
                                                         self.editing_mixed.insert(spec.name.clone());
                                                         self.editor.begin_empty(&spec.name);
                                                     }
@@ -349,20 +358,25 @@ impl Panel {
                                             if value.is_none() { ui.label(if snapshot.defaults_mixed.contains(&spec.name) { "Mixed defaults" } else { "Default" }); }
                                             intent = crate::card::control_with_mode(ui, &spec.control, value.as_ref().or(spec.default.as_ref()), &spec.name, &mut self.editor, label.id, t, false);
                                         }
-                                        if ui.small_button("Reset all to default").clicked() { intent = Some(None); }
+                                        if controls::button("Reset all to default").size(Size::Card).show(ui, t).clicked() { intent = Some(None); }
                                         if let Some(value) = intent {
                                             request = Some(Intent::Parameters(serde_json::json!({"canvas":snapshot.canvas,"ids":snapshot.ids,"revision":snapshot.revision,"name":spec.name,"value":value})));
                                         }
-                                        ui.separator();
                                     }); });
                                 }
                             });
                         });
                 }
-                if let Some(message) = self.error.as_deref().or_else(|| self.editor.error()) { ui.colored_label(t.danger, message); }
             });
+        if self.problem() != said.as_deref() {
+            ui.ctx().request_repaint();
+        }
         let blocked = shown.is_some_and(|response| ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| response.response.rect.contains(pos)));
         (blocked, request)
+    }
+    /// What is wrong, to be said in the panel.
+    fn problem(&self) -> Option<&str> {
+        self.error.as_deref().or_else(|| self.editor.error())
     }
     pub(crate) fn has_uncommitted(&self) -> bool {
         self.editor.has_uncommitted()

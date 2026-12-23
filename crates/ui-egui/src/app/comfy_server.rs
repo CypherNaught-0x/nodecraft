@@ -6,6 +6,7 @@
 //! removing one drops only that server's adapter and what was read from it (the node list too
 //! when it was the default), then checks it again.
 use super::NodeCraftApp;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_engine::secrets::Account;
 use nodecraft_engine::settings::{ComfyServer, MAX_COMFY_SERVERS, MAX_SERVER_JOBS, ProviderSettings, check_server_name, server_name_for};
@@ -104,13 +105,13 @@ impl NodeCraftApp {
                     let is_default = default.as_deref() == Some(row.name.as_str());
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&row.name).strong());
+                        ui.label(crate::type_roles::Role::Name.text(&row.name, t.text));
                         if is_default {
                             ui.label(egui::RichText::new("default").color(t.text_muted));
-                        } else if ui.small_button("Make default").clicked() {
+                        } else if ui.low_button("Make default").clicked() {
                             asked = Some(Asked::Default(row.name.clone()));
                         }
-                        if ui.small_button("Remove").on_hover_text(format!("Remove {}", row.name)).clicked() {
+                        if ui.low_button("Remove").on_hover_text(format!("Remove {}", row.name)).clicked() {
                             asked = Some(Asked::Remove(row.name.clone()));
                         }
                     });
@@ -121,7 +122,8 @@ impl NodeCraftApp {
                     } else {
                         ui.horizontal(|ui| {
                             let label = ui.label("Address");
-                            let address = ui.add(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
+                            let address =
+                                ui.add_field(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
                             // What was allowed for one address isn't for another.
                             if address.changed() {
                                 row.allowed = Allowed::default();
@@ -132,7 +134,7 @@ impl NodeCraftApp {
                     }
                     ui.horizontal(|ui| {
                         let label = ui.label("Jobs at once");
-                        ui.add(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
+                        ui.add_field(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
                             .labelled_by(label.id)
                             .on_hover_text("How many jobs this server takes at once, over all your runs; one for a single GPU");
                         let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim() || row.allowed != kept.allowed;
@@ -164,12 +166,13 @@ impl NodeCraftApp {
                 if saved.len() < MAX_COMFY_SERVERS {
                     ui.horizontal(|ui| {
                         let label = ui.label("New server");
-                        ui.add(egui::TextEdit::singleline(&mut self.comfy_server.new_url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
+                        ui.add_field(egui::TextEdit::singleline(&mut self.comfy_server.new_url).hint_text(HINT).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
                     });
                     ui.horizontal(|ui| {
                         let label = ui.label("Name");
                         let hint = server_name_for(&self.comfy_server.new_url);
-                        ui.add(egui::TextEdit::singleline(&mut self.comfy_server.new_name).hint_text(hint).desired_width(t.comfy_name_width))
+                        ui.add_field(egui::TextEdit::singleline(&mut self.comfy_server.new_name).hint_text(hint).desired_width(t.comfy_name_width))
                             .labelled_by(label.id);
                         if ui.add_enabled(!self.comfy_server.new_url.trim().is_empty(), egui::Button::new("Add and check")).clicked() {
                             asked = Some(Asked::Add);
@@ -396,14 +399,14 @@ pub(super) fn card_menu(
         _ => None,
     };
     let mut chosen = None;
-    ui.menu_button("ComfyUI server", |ui| {
+    ui.menu("ComfyUI server", |ui| {
         let default = choices.default.as_deref().map_or_else(|| "Default server".to_owned(), |name| format!("Default ({name})"));
-        if ui.radio(picked.is_none(), default).on_hover_text("Run on whichever server is the default").clicked() {
+        if ui.field(|ui| ui.radio(picked.is_none(), default)).on_hover_text("Run on whichever server is the default").clicked() {
             chosen = Some(None);
             ui.close();
         }
         for name in &choices.names {
-            if ui.radio(picked == Some(name.as_str()), name).clicked() {
+            if ui.field(|ui| ui.radio(picked == Some(name.as_str()), name)).clicked() {
                 chosen = Some(Some(name.clone()));
                 ui.close();
             }
@@ -441,16 +444,16 @@ fn partner_nodes(ui: &mut egui::Ui, t: &Tokens, url: &str, allow: &mut bool) {
     if !comfy_workflow_cmds::may_have_comfy_key(url) {
         return;
     }
-    ui.checkbox(allow, "Send my Comfy key for partner nodes").on_hover_text(
+    ui.check(allow, "Send my Comfy key for partner nodes").on_hover_text(
         "Partner nodes run on paid services and need a Comfy account key. It's sent only with workflows that hold one, and whoever runs the server can read it",
     );
     if *allow {
-        ui.label(
-            egui::RichText::new(
-                "Partner nodes spend your comfy.org credits, at a price NodeCraft can't tell before a run. Whoever runs this server can read the key. \
-                 It's the comfy-cloud key in API keys.",
-            )
-            .color(t.stale),
+        crate::feedback::remark(
+            ui,
+            t,
+            crate::feedback::Tone::Warning,
+            "Partner nodes spend your comfy.org credits, at a price NodeCraft can't tell before a run. Whoever runs this server can read the key. \
+             It's the comfy-cloud key in API keys.",
         );
     }
 }

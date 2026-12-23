@@ -35,6 +35,7 @@ use nodecraft_engine::settings::KeySettings;
 use nodecraft_types::Error;
 use serde_json::{Value, json};
 
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 
 mod endpoints;
@@ -458,7 +459,7 @@ impl KeysPanel {
                         KeyStatus::Stored(masked) => (format!("Stored {masked}"), t.text),
                         KeyStatus::Missing => ("No key".to_owned(), t.text_muted),
                         KeyStatus::Testing => ("Asking the provider…".to_owned(), t.text_muted),
-                        KeyStatus::Verified(masked) => (format!("Stored {masked}, works: the provider accepted it"), t.accent_text),
+                        KeyStatus::Verified(masked) => (format!("Stored {masked}, works: the provider accepted it"), t.done),
                         KeyStatus::Unverifiable(masked, why) => (format!("Stored {masked}, can't verify: {why}"), t.text_muted),
                         KeyStatus::Failed(why) => (why.clone(), t.danger),
                         KeyStatus::Unknown(what) => (what.clone(), t.text),
@@ -498,6 +499,7 @@ impl KeysPanel {
             // The quick picks wrap at a fixed width, not the panel's, so widening the panel never
             // reflows them into fewer rows and shortens it under the pointer.
             ui.scope(|ui| {
+                crate::stock::compact(ui, t);
                 ui.set_max_width(ui.available_width().min(t.card_width * 1.25));
                 ui.horizontal_wrapped(|ui| {
                     let aws = self.account == "bedrock" || BEDROCK_AWS.contains(&self.account.as_str());
@@ -512,19 +514,21 @@ impl KeysPanel {
                 });
             });
             if self.account == "runway" {
-                ui.hyperlink_to("Powered by Runway", "https://runwayml.com");
+                ui.hyperlink_to(egui::RichText::new("Powered by Runway").underline(), "https://runwayml.com");
             }
             if let Some(hint) = account_hint(&self.account) {
                 ui.label(egui::RichText::new(hint).color(t.text_muted));
             }
+            // Beside its label and Save, inside a narrow window's panel.
+            let field = t.card_width.min(crate::floating::body_width(ui.ctx(), t) * 0.6);
             egui::Grid::new("nodecraft.keys.add").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
                 let label = ui.label(egui::RichText::new("Account").color(t.text_muted));
-                ui.add(egui::TextEdit::singleline(&mut self.account).hint_text("e.g. openai").desired_width(t.card_width)).labelled_by(label.id);
+                ui.add_field(egui::TextEdit::singleline(&mut self.account).hint_text("e.g. openai").desired_width(field)).labelled_by(label.id);
                 ui.end_row();
                 let label = ui.label(egui::RichText::new("Key").color(t.text_muted));
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.key).id(Self::key_field()).password(true).hint_text("paste the key").desired_width(t.card_width),
+                    ui.add_field(
+                        egui::TextEdit::singleline(&mut self.key).id(Self::key_field()).password(true).hint_text("paste the key").desired_width(field),
                     )
                     .labelled_by(label.id);
                     if ui.add_enabled(!self.key.trim().is_empty(), egui::Button::new("Save")).clicked() {

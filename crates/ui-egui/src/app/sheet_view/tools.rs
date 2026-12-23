@@ -44,7 +44,7 @@ impl NodeCraftApp {
             if settings.clicked() {
                 self.sheet.settings = !self.sheet.settings;
             }
-            ui.menu_button("References", |ui| {
+            ui.menu("References", |ui| {
                 let found = self.sheet_references(&targets);
                 if found.is_empty() {
                     ui.label("The sheet has no sources to wire in. Drop images onto the sheet to add them.");

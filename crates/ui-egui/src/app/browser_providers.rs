@@ -1,5 +1,6 @@
 //! Browser server settings, saved by engine commands. No provider token enters these fields.
 use super::NodeCraftApp;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_engine::browser_providers::OriginProviders;
 use nodecraft_engine::settings::ProviderSettings;
@@ -68,11 +69,11 @@ impl BrowserProviders {
             ui.label("Server addresses are kept in this browser for this site. Put tokens and virtual keys in API keys.");
             ui.label("Calls go directly from this page to the server. Allow this page's origin in ComfyUI and LiteLLM's CORS settings. HTTPS pages may block HTTP servers.");
             let label = ui.label("ComfyUI server");
-            let address = ui.add(egui::TextEdit::singleline(&mut self.comfyui).id(egui::Id::new("browser_comfyui_url")).char_limit(2048).hint_text("http://127.0.0.1:8188")).labelled_by(label.id);
+            let address = ui.add_field(egui::TextEdit::singleline(&mut self.comfyui).id(egui::Id::new("browser_comfyui_url")).char_limit(2048).hint_text("http://127.0.0.1:8188")).labelled_by(label.id);
             self.comfyui_insecure &= !address.changed();
             super::server_token::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
             let label = ui.label("LiteLLM server");
-            ui.add(egui::TextEdit::singleline(&mut self.litellm).id(egui::Id::new("browser_litellm_url")).char_limit(2048).hint_text("http://127.0.0.1:4000")).labelled_by(label.id);
+            ui.add_field(egui::TextEdit::singleline(&mut self.litellm).id(egui::Id::new("browser_litellm_url")).char_limit(2048).hint_text("http://127.0.0.1:4000")).labelled_by(label.id);
             ui.label("Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
             ui.label("LiteLLM models are not available yet. You can save this address for future use.");
             ui.separator();
@@ -85,7 +86,7 @@ impl BrowserProviders {
             for entry in nodecraft_engine::custom_endpoints::available() {
                 let label = ui.label(entry.label);
                 let text = self.base_urls.entry(entry.provider).or_default();
-                ui.add(egui::TextEdit::singleline(text).id(egui::Id::new(("browser_base_url", entry.provider))).char_limit(2048).hint_text(entry.default))
+                ui.add_field(egui::TextEdit::singleline(text).id(egui::Id::new(("browser_base_url", entry.provider))).char_limit(2048).hint_text(entry.default))
                     .labelled_by(label.id);
             }
             if ui.button("Save servers").clicked() {

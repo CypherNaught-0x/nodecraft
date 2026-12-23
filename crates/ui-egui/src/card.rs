@@ -1,4 +1,5 @@
 //! Graph-backed cards. Widgets keep only drafts; all accepted edits become engine commands.
+use crate::stock::{StockChoice as _, StockUi as _};
 use crate::{
     canvas::CanvasView,
     history::{self, HistoryIntent},
@@ -305,7 +306,7 @@ impl PortLinks<'_> {
 /// Positive distances outside the body, including the clipped title/UNSAVED notice and
 /// minimum screen-sized output handle. Called only with a validated canvas zoom.
 pub fn outer_insets(t: &Tokens, zoom: f32, output: bool) -> (f32, f32, f32, f32) {
-    let top = t.label_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap;
+    let top = t.caps_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap;
     let handle = if output { t.handle_radius.max(t.handle_min_screen_radius / zoom) + t.handle_stroke / (2.0 * zoom) } else { 0.0 };
     // The handle is centered on the right edge. Conservatively include its vertical extent.
     (0.0, top.max(handle), handle, handle)
@@ -379,7 +380,7 @@ pub fn show(
     parent.ctx().set_transform_layer(layer, transform);
     let label_rect = Rect::from_min_size(
         rect.left_top() - Vec2::new(0.0, outer_insets(t, view.zoom, false).1),
-        Vec2::new(rect.width(), t.label_size.max(t.title_min_screen_px / view.zoom) + t.control_gap),
+        Vec2::new(rect.width(), t.caps_size.max(t.title_min_screen_px / view.zoom) + t.control_gap),
     );
     let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(label_rect)));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
@@ -399,7 +400,11 @@ pub fn show(
     ui.style_mut().spacing.item_spacing = Vec2::splat(t.control_gap);
     // Match the pure row metrics rather than inheriting host-dependent widget heights.
     ui.style_mut().spacing.interact_size.y = t.body_size + t.control_gap;
-    ui.style_mut().spacing.button_padding.y = t.control_vertical_padding;
+    // A row is exactly that tall whatever the font's own line is: the card's height counts on it.
+    let around = ((ui.spacing().interact_size.y - ui.text_style_height(&egui::TextStyle::Button)) / 2.0).clamp(0.0, t.control_vertical_padding);
+    ui.style_mut().spacing.button_padding = Vec2::new(t.space_xs, around);
+    ui.style_mut().spacing.icon_width = t.icon_size;
+    ui.style_mut().spacing.icon_spacing = t.space_xs;
     let response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
     if response.clicked() {
@@ -430,19 +435,17 @@ pub fn show(
     crate::focus::ring_if_focused(&ui, ui.painter(), &response, rect, f32::from(t.card_radius), 1.0 / view.zoom, t);
 
     {
-        let px = (t.label_size * view.zoom).round().max(t.title_min_screen_px);
+        let px = (t.caps_size * view.zoom).round().max(t.title_min_screen_px);
         if editor.title.as_ref().is_some_and(|draft| draft.original != node.title && draft.text == draft.original) {
             editor.title = None;
         }
         if let Some(draft) = &mut editor.title {
-            let r = ui.put(
-                label_rect,
-                egui::TextEdit::singleline(&mut draft.text)
-                    .id(ui.id().with("title_edit"))
-                    .font(FontId::monospace(px / view.zoom))
-                    .char_limit(4096)
-                    .hint_text("Automatic title"),
-            );
+            let edit = egui::TextEdit::singleline(&mut draft.text)
+                .id(ui.id().with("title_edit"))
+                .font(FontId::monospace(px / view.zoom))
+                .char_limit(4096)
+                .hint_text("Automatic title");
+            let r = ui.field(|ui| ui.put(label_rect, edit));
             if draft.focus {
                 r.request_focus();
                 draft.focus = false;
@@ -490,12 +493,7 @@ pub fn show(
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(ui.max_rect()));
         let other_drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id()).is_some_and(|id| id != response.id);
         if view.zoom < edit_min_zoom(t) && !other_drag {
-            // `disable` fades by the alpha it finds now; restoring it keeps controls that are
-            // disabled for their own reasons dimmed as usual.
-            let alpha = ui.visuals().disabled_alpha;
-            ui.style_mut().visuals.disabled_alpha = 1.0;
-            ui.disable();
-            ui.style_mut().visuals.disabled_alpha = alpha;
+            crate::stock::inert(&mut ui);
         }
         let mut inner = rect.shrink(t.card_padding);
         let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);
@@ -785,11 +783,11 @@ fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, mut include_recipe: 
         }
     });
     ui.horizontal(|ui| {
-        if ui.checkbox(&mut include_recipe, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT).changed() {
+        if ui.check(&mut include_recipe, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT).changed() {
             intents.push(Intent::IncludeRecipe(include_recipe));
         }
         if ui
-            .add_enabled(folder.is_some(), egui::Button::new(crate::app::PREVIEW_RECIPE).small())
+            .add_enabled(folder.is_some(), egui::Button::new(crate::app::PREVIEW_RECIPE))
             .on_hover_text("Show what the exported images would hold")
             .on_disabled_hover_text("Choose a folder first")
             .clicked()
@@ -864,7 +862,7 @@ fn gallery(
         let more = format!("+{} more", count - shown);
         let at = area.right_bottom() - Vec2::splat(gap);
         let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        let text = painter.layout_no_wrap(more.clone(), FontId::proportional(t.label_size), t.text);
+        let text = painter.layout_no_wrap(more.clone(), FontId::proportional(t.caps_size), t.text);
         let backdrop = egui::Align2::RIGHT_BOTTOM.anchor_size(at, text.size()).expand(gap / 2.0);
         painter.rect_filled(backdrop, t.card_radius, t.card_fill);
         painter.galley(backdrop.min + Vec2::splat(gap / 2.0), text, t.text);
@@ -1112,7 +1110,7 @@ pub(crate) fn control_with_mode(
     match control {
         ParamControl::Toggle => {
             let mut checked = matches!(value, Some(Value::Bool(true)));
-            let response = ui.add(egui::Checkbox::without_text(&mut checked)).labelled_by(label);
+            let response = ui.tick(checked, |ui| ui.add(egui::Checkbox::without_text(&mut checked))).labelled_by(label);
             // An empty intrinsic checkbox label shadows its labelled-by relation.
             ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
             if response.changed() {
@@ -1131,7 +1129,7 @@ pub(crate) fn control_with_mode(
                 .height(t.card_preview_height)
                 .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
-                .show_ui(ui, |ui| {
+                .show_choice(ui, |ui| {
                     let row = ui.spacing().interact_size.y;
                     ui.set_width((width - ui.spacing().menu_margin.sum().x).max(row));
                     // ComboBox owns the popup's only vertical scroll area.
@@ -1211,7 +1209,7 @@ pub(crate) fn control_with_mode(
                 ),
             };
             ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(summary).truncate());
-            if value.is_some() && ui.small_button("Remove").clicked() {
+            if value.is_some() && ui.low_button("Remove").clicked() {
                 return Some(None);
             }
         }
@@ -1285,8 +1283,11 @@ pub(crate) fn control_with_mode(
                 egui::TextEdit::load_state(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new("value"))).and_then(|state| state.cursor.char_range())
             });
             let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| chips::layout(ui, text.as_str(), wrap, t);
-            let widget =
-                if multiline { egui::TextEdit::multiline(&mut draft.text).desired_rows(t.text_rows) } else { egui::TextEdit::singleline(&mut draft.text) };
+            let widget = if multiline {
+                egui::TextEdit::multiline(&mut draft.text).desired_rows(crate::stock::lines_in(ui, t.body_size * t.text_rows as f32))
+            } else {
+                egui::TextEdit::singleline(&mut draft.text)
+            };
             let widget = if chips { widget.layouter(&mut layouter) } else { widget };
             // TextEdit's desired_rows is a minimum, not a limit. Keep long drafts inside
             // their own bounded viewport, without changing the field's persistent identity
@@ -1298,11 +1299,11 @@ pub(crate) fn control_with_mode(
                     .id_salt("text_scroll")
                     .max_height(t.body_size * t.text_rows as f32)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| ui.add(widget));
+                    .show(ui, |ui| ui.add_field(widget));
                 crate::scroll_chain::take(ui, out.inner.contains_pointer(), &out, [false, true]);
                 out.inner
             } else {
-                ui.add_sized(Vec2::new(ui.available_width(), t.control_row_height / 2.0), widget)
+                ui.field(|ui| ui.add_sized(Vec2::new(ui.available_width(), t.control_row_height / 2.0), widget))
             }
             .labelled_by(label);
             if let Some(old) = old {
@@ -1498,7 +1499,7 @@ mod layout_metrics_tests {
         let painted = t.handle_radius.max(t.handle_min_screen_radius / zoom) + t.handle_stroke / (2.0 * zoom);
         assert_eq!(right, painted);
         assert_eq!(bottom, painted);
-        assert!(top >= t.label_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap);
+        assert!(top >= t.caps_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap);
         assert!(cull_margin(t, zoom) >= painted * zoom);
     }
 }

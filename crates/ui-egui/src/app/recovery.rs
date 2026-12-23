@@ -17,6 +17,7 @@
 //!
 //! [`Session::hold_for_recovery`]: nodecraft_engine::Session::hold_for_recovery
 use super::{NodeCraftApp, NoticeKind, storage};
+use crate::controls::{self, Look};
 use crate::theme::Tokens;
 use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel};
 use nodecraft_types::ErrorKind;
@@ -337,9 +338,8 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
     let since = if offer.earlier { "An older recovery copy is still here." } else { "NodeCraft ended with unsaved work last time." };
     ui.label(format!("{since} {what}"));
     if found.damaged {
-        ui.label(
-            egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.").color(t.danger),
-        );
+        let text = "Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.";
+        crate::feedback::inline_error(ui, t, text);
     }
     let date = |at: Option<SystemTime>| at.and_then(super::when::date).unwrap_or_else(|| "at an unknown time".to_owned());
     let change = offer.saved.as_ref().map(|saved| saved.change);
@@ -351,18 +351,12 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
                 ui.label(format!("{file}: last saved {}", date(saved.written)));
             }
             FileChange::Changed => {
-                ui.label(
-                    egui::RichText::new(format!("{file}: last saved {}, and it isn't the version this work was made from", date(saved.written)))
-                        .color(t.danger),
-                );
+                let text = format!("{file}: last saved {}, and it isn't the version this work was made from", date(saved.written));
+                crate::feedback::inline_error(ui, t, &text);
             }
             FileChange::Missing => {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{file}: not there now. If it's on a drive or server that is disconnected, connect it and this question updates."
-                    ))
-                    .color(t.danger),
-                );
+                let text = format!("{file}: not there now. If it's on a drive or server that is disconnected, connect it and this question updates.");
+                crate::feedback::inline_error(ui, t, &text);
             }
         },
         _ if offer.file_unknown => {
@@ -394,26 +388,104 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         explain.push_str(" Discard these changes deletes them for good and opens nothing.");
     }
     ui.label(egui::RichText::new(explain).color(t.text_muted));
-    ui.add_space(t.control_gap);
+    let wait = too_soon(ui, Shown::Work { last_save, discard, change });
     let mut choice = None;
-    ui.horizontal(|ui| {
-        if ui.add(crate::floating::primary_button("Recover", t)).clicked() {
+    crate::floating::answers(ui, t, |ui| {
+        if controls::button("Recover").look(Look::Primary).show(ui, t).clicked() {
             choice = Some(Choice::Recover);
         }
-        if last_save && ui.button("Start from last save").clicked() {
-            choice = Some(Choice::StartFromLastSave);
-        }
-        // At the far end: the answers change when the file comes or goes, and deleting the work must
-        // never appear under a pointer that was about to press another one.
-        if discard {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Discard these changes").clicked() {
-                    choice = Some(Choice::Discard);
-                }
-            });
+        // Without a file there is nothing to go back to, now or while the question is open.
+        if offer.saved.is_none() && crate::floating::apart(ui, t, controls::button(DISCARD).look(Look::Danger).enabled(wait)).clicked() {
+            choice = Some(Choice::Discard);
         }
     });
+    if offer.saved.is_some() {
+        choice = lose_the_work(ui, last_save, discard, wait, t).or(choice);
+    }
     choice
+}
+
+const DISCARD: &str = "Discard these changes";
+
+/// The answers that lose the work when it belongs to a file, on a line of their own below Recover.
+///
+/// They change while the question is open, when the file comes or goes, and deleting the work must
+/// never appear under a pointer that was about to press another answer. So each has a place of its
+/// own: discarding at the left, going back to the last save to the right of that place even while it is
+/// empty, and Recover further right than both. A window too narrow for that has them on two lines,
+/// where one can take the other's place; there only `wait` ([`too_soon`]) keeps them apart.
+fn lose_the_work(ui: &mut egui::Ui, last_save: bool, discard: bool, wait: Option<&'static str>, t: &Tokens) -> Option<Choice> {
+    let answer = |text: &'static str| controls::button(text).look(Look::Danger).enabled(wait);
+    let (go_back, delete) = (answer("Start from last save"), answer(DISCARD));
+    let place = delete.width(ui, t);
+    let beside = place + t.space_s + go_back.width(ui, t) <= ui.available_width();
+    let mut choice = None;
+    let add = |ui: &mut egui::Ui| {
+        if discard {
+            if delete.show(ui, t).clicked() {
+                choice = Some(Choice::Discard);
+            }
+        } else if beside {
+            let words = crate::type_roles::Role::Hint.text("Or lose the unsaved work:", t.text_muted);
+            ui.allocate_ui_with_layout(egui::vec2(place, t.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_width(place);
+                ui.add(egui::Label::new(words).truncate());
+            });
+        }
+        if last_save && go_back.show(ui, t).clicked() {
+            choice = Some(Choice::StartFromLastSave);
+        }
+    };
+    if beside {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            add(ui);
+        });
+    } else {
+        add(ui);
+    }
+    choice
+}
+
+/// What decides which answers the question has, and where they stand.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Work {
+        last_save: bool,
+        discard: bool,
+        change: Option<FileChange>,
+    },
+    /// A copy that can't be replayed.
+    Unreadable,
+}
+
+/// What the question showed, since when, and the last pass it did.
+type Answers = (Shown, f64, u64);
+
+/// Where the question remembers what it showed.
+fn answers_id() -> egui::Id {
+    egui::Id::new("nodecraft.recovery.answers")
+}
+
+/// Why no answer that loses the work can be pressed yet: the question has to stand there unchanged for a
+/// second first. This is the one rule for all of them, however the question came about: opened,
+/// asked again after an answer failed or was cancelled, or changed because the file came or went. A
+/// click meant for what was there before, or the second half of a double-click, then loses nothing.
+/// Recover never waits.
+fn too_soon(ui: &egui::Ui, shown: Shown) -> Option<&'static str> {
+    const SETTLE: f64 = 1.0;
+    let id = answers_id();
+    let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+    // Last shown before the previous pass, it was away in between.
+    let last = ui.data(|data| data.get_temp::<Answers>(id)).filter(|(before, _, at)| *before == shown && at.saturating_add(1) >= pass);
+    let since = last.map_or(now, |(_, since, _)| since);
+    ui.data_mut(|data| data.insert_temp::<Answers>(id, (shown, since, pass)));
+    let left = SETTLE - (now - since);
+    if left <= 0.0 {
+        return None;
+    }
+    ui.ctx().request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or_default());
+    Some("This question has just appeared or changed. Read it first")
 }
 
 impl NodeCraftApp {
@@ -480,38 +552,36 @@ impl NodeCraftApp {
         let mut choice = keys.enter.then_some(if offer.found.is_ok() { Choice::Recover } else { Choice::Keep });
         let mut reveal = false;
         const TITLE: &str = "Recover unsaved work?";
-        crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, t));
-            ui.heading(TITLE);
-            match &offer.found {
-                Ok(found) => {
-                    choice = offer_found(ui, offer, found, t).or(choice.take());
-                }
-                Err(why) => {
-                    ui.label(format!("NodeCraft ended with unsaved work last time, but its record of that work can't be replayed ({why})."));
-                    let what_next = if offer.unreadable {
-                        "Continue leaves it there; NodeCraft doesn't ask about it again, but tries it once more after an update. Delete removes it for good."
-                    } else {
-                        "Continue leaves it there, and NodeCraft tries it again next time."
-                    };
-                    ui.label(egui::RichText::new(format!("It was kept as {} in the recovery folder. {what_next}", offer.kept_name())).color(t.text_muted));
-                    ui.add_space(t.control_gap);
-                    ui.horizontal(|ui| {
-                        if ui.add(crate::floating::primary_button("Continue", t)).clicked() {
-                            choice = Some(Choice::Keep);
-                        }
-                        reveal = ui.button("Show in folder").clicked();
-                        if offer.unreadable && ui.button("Delete").clicked() {
-                            choice = Some(Choice::Delete);
-                        }
-                    });
-                }
+        crate::floating::ask(ctx, id, TITLE, t, |ui| match &offer.found {
+            Ok(found) => {
+                choice = offer_found(ui, offer, found, t).or(choice.take());
+            }
+            Err(why) => {
+                ui.label(format!("NodeCraft ended with unsaved work last time, but its record of that work can't be replayed ({why})."));
+                let what_next = if offer.unreadable {
+                    "Continue leaves it there; NodeCraft doesn't ask about it again, but tries it once more after an update. Delete removes it for good."
+                } else {
+                    "Continue leaves it there, and NodeCraft tries it again next time."
+                };
+                ui.label(egui::RichText::new(format!("It was kept as {} in the recovery folder. {what_next}", offer.kept_name())).color(t.text_muted));
+                let wait = too_soon(ui, Shown::Unreadable);
+                crate::floating::answers(ui, t, |ui| {
+                    if controls::button("Continue").look(Look::Primary).show(ui, t).clicked() {
+                        choice = Some(Choice::Keep);
+                    }
+                    reveal = controls::button("Show in folder").show(ui, t).clicked();
+                    if offer.unreadable && crate::floating::apart(ui, t, controls::button("Delete").look(Look::Danger).enabled(wait)).clicked() {
+                        choice = Some(Choice::Delete);
+                    }
+                });
             }
         });
         if reveal && let Err(error) = super::reveal::in_folder(&offer.kept) {
             self.notice = self.notices.error(format!("The recovery folder couldn't be opened ({error})."));
         }
         if let Some(choice) = choice {
+            // Asked again after this, even in the next pass, it is a new question.
+            ctx.data_mut(|data| data.remove::<Answers>(answers_id()));
             self.decide_recovery(choice);
         }
         {

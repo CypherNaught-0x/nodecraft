@@ -62,7 +62,7 @@ fn galley(painter: &egui::Painter, drift: Drift, t: &Tokens) -> Arc<egui::Galley
         Drift::Changed => "Image changed",
         Drift::Reshaped => "Image reshaped",
     };
-    painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.label_size), t.card_fill)
+    painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.caps_size), t.card_fill)
 }
 
 /// How wide the badge is, so that the run status beside it ends before it.

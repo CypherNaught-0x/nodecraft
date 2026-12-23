@@ -422,7 +422,7 @@ impl super::NodeCraftApp {
             .fixed_pos(egui::pos2(viewport.center().x, viewport.min.y + t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ui.ctx(), |ui| {
-                egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding).show(ui, |ui| {
+                crate::theme::bar_frame(t).show(ui, |ui| {
                     ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
                     let kind = if available.prerelease { "A pre-release, " } else { "" };
                     ui.label(format!("{kind}NodeCraft {} is available (this is {VERSION}).", available.version));

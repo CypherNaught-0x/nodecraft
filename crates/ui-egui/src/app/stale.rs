@@ -246,7 +246,7 @@ impl NodeCraftApp {
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding).show(ui, |ui| {
+                    crate::theme::bar_frame(t).show(ui, |ui| {
                         ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
                         if offer {
                             self.show_offer(ui, t);
@@ -267,7 +267,7 @@ impl NodeCraftApp {
                         }
                         if let Some(snapshot) = &self.stale_snapshot {
                             ui.add(egui::Label::new(snapshot.text.as_str()).wrap());
-                            dismiss_check = ui.small_button("Dismiss check").clicked();
+                            dismiss_check = ui.low_button("Dismiss check").clicked();
                         }
                     });
                 });

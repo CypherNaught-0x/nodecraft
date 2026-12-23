@@ -190,9 +190,7 @@ impl NodeCraftApp {
                     .order(egui::Order::Foreground)
                     .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding))
                     .show(ui.ctx(), |ui| {
-                        egui::Frame::NONE
-                            .fill(t.panel_fill)
-                            .inner_margin(t.card_padding)
+                        crate::theme::panel_frame(t)
                             .show(ui, |ui| {
                                 ui.label("Reading dropped files…");
                                 let button = ui.add_enabled(!other_owner, egui::Button::new("Cancel file reading"));

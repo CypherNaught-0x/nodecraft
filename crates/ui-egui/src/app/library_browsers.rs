@@ -403,7 +403,7 @@ pub(super) fn tick(
     let mut on = picked.contains_key(&key);
     // Each tab places and exports its own ticks, so each may hold the most one request takes.
     let room = on || picked.values().filter(|p| p.tab == pick.tab && p.mine == pick.mine).count() < MAX_ITEMS;
-    let response = ui.add_enabled(room, egui::Checkbox::new(&mut on, label));
+    let response = ui.tick(on, |ui| ui.add_enabled(room, egui::Checkbox::new(&mut on, label)));
     if response.on_disabled_hover_text("At most 32 entries can be ticked at once in a tab").changed() {
         ticks.push((key, on.then_some(pick)));
     }
@@ -771,7 +771,7 @@ pub(super) fn show(
                     }
                 }
             });
-            let search = ui.add(egui::TextEdit::singleline(&mut browsers.query).hint_text("Find an asset").desired_width(t.dialog_width));
+            let search = ui.add_field(egui::TextEdit::singleline(&mut browsers.query).hint_text("Find an asset").desired_width(t.dialog_width));
             if search.changed() {
                 *browsers.offset() = 0;
             }
@@ -781,7 +781,8 @@ pub(super) fn show(
             if selected.is_none() {
                 browsers.card_only = false;
             }
-            let toggle = ui.add_enabled(selected.is_some(), egui::Checkbox::new(&mut browsers.card_only, "Selected card only"));
+            let toggle =
+                ui.tick(browsers.card_only, |ui| ui.add_enabled(selected.is_some(), egui::Checkbox::new(&mut browsers.card_only, "Selected card only")));
             if toggle.on_disabled_hover_text("Select one card to see only its results").changed() {
                 *browsers.offset() = 0;
             }

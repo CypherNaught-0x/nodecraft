@@ -2,7 +2,9 @@
 //! what an image would carry, and the offer to rebuild the cards of a dropped image that says how
 //! it was made. The engine builds, reads and checks recipes; this only asks and shows.
 use super::NodeCraftApp;
-use crate::{app::notices::NoticeKind, floating, ids, theme::Tokens};
+use crate::controls::{self, Look, Size};
+use crate::type_roles::Role;
+use crate::{app::notices::NoticeKind, feedback, floating, ids, theme::Tokens};
 use egui::{Pos2, Rect, Vec2};
 use nodecraft_engine::comfy_workflow_cmds::NODES_UNREAD;
 use nodecraft_engine::recipe::{Offer, Rebuildable, SIDECAR};
@@ -220,38 +222,41 @@ impl NodeCraftApp {
         let (mut close, mut step, mut again, mut include) = (false, None, false, self.recipes.include);
         let keys = floating::answer_keys(ctx, egui::Id::new(QUESTION), None, floating::Keys::EnterAndEscape);
         close |= keys.enter || keys.escape;
-        let modal = floating::question(ctx, egui::Id::new(QUESTION), "Recipe", &t).show(ctx, |ui| {
-            ui.set_width(floating::question_width(ctx, &t));
-            ui.heading("Recipe");
+        // The heading, the steps and the two rows below stay on the screen while the recipe between them
+        // scrolls. A window too small for that scrolls the whole question instead.
+        let room = Some(floating::question_height(ctx, &t) - 5.0 * t.toolbar_height).filter(|room| *room >= 3.0 * t.toolbar_height);
+        let modal = floating::ask(ctx, egui::Id::new(QUESTION), "Recipe", &t, |ui| {
             if preview.images.len() > 1 {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(at > 0, egui::Button::new("Previous image")).clicked() {
+                    let first = (at == 0).then_some("This is the first image");
+                    if controls::button("Previous image").size(Size::Card).enabled(first).show(ui, &t).clicked() {
                         step = Some(at.saturating_sub(1));
                     }
-                    ui.label(format!("{} of {}", at.saturating_add(1), preview.images.len()));
-                    if ui.add_enabled(at.saturating_add(1) < preview.images.len(), egui::Button::new("Next image")).clicked() {
+                    ui.label(Role::Hint.text(format!("{} of {}", at.saturating_add(1), preview.images.len()), t.text_muted));
+                    let last = (at.saturating_add(1) >= preview.images.len()).then_some("This is the last image");
+                    if controls::button("Next image").size(Size::Card).enabled(last).show(ui, &t).clicked() {
                         step = Some(at.saturating_add(1));
                     }
                 });
             }
             match preview.shown.as_ref().map(|(_, shown)| shown) {
-                Some(Ok(shown)) => {
-                    // The heading, the steps and the two rows below stay on the screen.
-                    let room = (floating::question_height(ctx, &t) - 5.0 * t.toolbar_height).max(t.toolbar_height);
-                    egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
-                        // The scroll bar floats over the content's edge.
-                        ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
-                        again = contents(ui, name, shown, &t);
-                    });
-                }
+                Some(Ok(shown)) => match room {
+                    Some(room) => {
+                        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+                            // The scroll bar floats over the content's edge.
+                            ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
+                            again = contents(ui, name, shown, &t);
+                        });
+                    }
+                    None => again = contents(ui, name, shown, &t),
+                },
                 Some(Err(error)) => {
-                    ui.colored_label(t.danger, error);
+                    feedback::inline_error(ui, &t, error);
                 }
                 None => {}
             }
-            ui.separator();
-            ui.checkbox(&mut include, INCLUDE).on_hover_text(INCLUDE_HINT);
-            close |= ui.add(floating::primary_button("Done", &t)).clicked();
+            controls::checkbox(ui, &t, INCLUDE, &mut include).on_hover_text(INCLUDE_HINT);
+            floating::answers(ui, &t, |ui| close |= controls::button("Done").look(Look::Primary).show(ui, &t).clicked());
         });
         if include != self.recipes.include {
             self.set_include_recipe(include);
@@ -343,14 +348,14 @@ impl NodeCraftApp {
         let Some(offered) = self.recipes.offers.get(first) else { return };
         let (title, detail) = words(&offered.offer);
         let (mut rebuild, mut dismiss, mut dismiss_all) = (false, false, false);
-        let label = ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+        let label = ui.add(egui::Label::new(Role::Name.text(title, t.text)).wrap());
         ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        ui.add(egui::Label::new(egui::RichText::new(detail).color(t.text_muted)).wrap());
+        ui.add(egui::Label::new(Role::Hint.text(detail, t.text_muted)).wrap());
         ui.horizontal_wrapped(|ui| {
-            rebuild = ui.button("Rebuild as cards").clicked();
-            dismiss = ui.button("Not now").clicked();
+            rebuild = controls::button("Rebuild as cards").size(Size::Card).show(ui, t).clicked();
+            dismiss = controls::button("Not now").look(Look::Quiet).size(Size::Card).show(ui, t).clicked();
             if more > 0 {
-                dismiss_all = ui.button(format!("Skip all {}", more.saturating_add(1))).clicked();
+                dismiss_all = controls::button(format!("Skip all {}", more.saturating_add(1))).look(Look::Quiet).size(Size::Card).show(ui, t).clicked();
             }
         });
         if dismiss_all {
@@ -510,7 +515,7 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) -> bool {
             _ => "NodeCraft couldn\u{2019}t check what else this file holds. Every export keeps it, with or without a recipe.",
         };
         ui.add(egui::Label::new(already).wrap());
-        again |= busy && ui.button("Check again").clicked();
+        again |= busy && controls::button("Check again").size(Size::Card).show(ui, t).clicked();
         ui.add_space(t.control_gap);
     }
     if recipe.is_null() {

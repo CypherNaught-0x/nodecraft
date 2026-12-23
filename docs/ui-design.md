@@ -5,57 +5,116 @@
 
 ## The look
 
-A dark, quiet canvas that lets media carry the colour (plan §1.2): near-black background, a fine
-dot grid, dark cards with large radii and a hairline border, a small uppercase monospace label
-above each card, and one round `+` output handle on the card's right edge. Selection brightens the
-border instead of adding colour. Floating chrome (zoom badge, later the left rail, toolbars and
-menus) uses a slightly lighter panel surface with the same hairline border. A light theme uses the
-same structure with the values inverted.
+A dark, quiet canvas that lets media carry the colour. One warm near-white tone (near-black in the
+light theme) is the only accent, and it marks where making starts: the run button of the selected
+card, the main button of a dialog, focus and selection. Every other colour means a data type, a state
+or a person, never decoration. Surfaces step up from the canvas: fields, cards, then what floats
+(bars, menus, panels, dialogs), which has a hairline outline and a shadow. See-through is kept for
+bypassed cards. The light theme has the same structure. Why it looks this way:
+[decision](decisions/2026-12-22-one-warm-accent-and-filled-buttons.md).
 
 ## Tokens
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `canvas_bg` | `#080809` | `#f4f4f5` | infinite canvas |
-| `grid_dot` | `#2a2a2e` | `#cfcfd4` | grid dots (contrast with the canvas held between 1.2 and 3 by a test) |
-| `panel_fill` / `panel_stroke` | `#171719` / `#2c2c30` | `#ffffff` / `#dddde1` | floating chrome, menus, windows |
-| `card_fill` | `#121214` | `#ffffff` | node card body |
-| `card_stroke` / `_hover` / `_selected` | `#343439` / `#5a5a61` / `#e6e6ea` | `#d4d4d9` / `#a0a0a8` / `#18181b` | card border by state |
-| `text` / `text_muted` | `#e8e8ec` / `#96969f` | `#18181b` / `#5f5f68` | body text / labels and hints (`text_muted` ≥ 4.5:1 on panels, cards and a hovered widget's `panel_stroke`) |
+| `canvas_bg` | `#0b0b0d` | `#ececee` | infinite canvas |
+| `grid_dot` | `#2a2a30` | `#cacad0` | grid dots (contrast with the canvas held between 1.2 and 3 by a test) |
+| `card_fill` / `card_head` | `#202024` / `#19191c` | `#ffffff` / `#f7f7f8` | node card body and its title row |
+| `card_edge` | white 6 % | black 8 % | the fine line that gives a card its edge |
+| `card_stroke` / `_hover` / `_selected` | `#2d2d31` / `#7e7e89` / `#f4f0e7` | `#d9d9de` / `#82828c` / `#1d1c1a` | card border by state |
+| `prompt_fill` | `#161619` | `#f2f2f4` | fields: text boxes, a generation card's prompt, checkboxes |
+| `panel_fill` / `panel_stroke` | `#26262b` / `#3e3e46` | `#ffffff` / `#d9d9de` | what floats over the canvas: bars, menus, panels, dialogs |
+| `hairline` | `#33333a` | `#e2e2e6` | dividers and groups inside a surface |
+| `scrim` | black 52 % | `#1a1a1d` 28 % | the canvas behind a dialog, and only there |
+| `chip_fill` / `chip_text` | `#0c0c0e` 76 % / white | the same | a chip on a picture |
+| `control_fill` / `_hover` / `_pressed` | `#2d2d33` / `#393940` / `#45454d` | `#ededf0` / `#e2e2e6` / `#d5d5da` | a button, and the chosen one of several (`_pressed`) |
+| `button_stroke` | `#3e3e46` | `#d9d9de` | the soft edge of a button |
+| `control_stroke` | `#7e7e89` | `#82828c` | the outline of what takes a value: at least 3:1 on every surface |
+| `text` / `text_muted` | `#ededf0` / `#a5a5b0` | `#1a1a1d` / `#5b5b65` | text / labels and hints. Never `text_muted` on `control_fill_pressed`, where it is 3.9:1 in the dark theme |
+| `text_off` | `#6e6e78` | `#9a9aa3` | a control that is switched off, nothing else |
+| `accent` / `accent_ink` | `#f4f0e7` / `#1a1917` | `#1d1c1a` / `#fbf8f1` | the main button and what is written on it; focus; selection; box-select outline |
+| `accent_hover` / `accent_pressed` | `#ffffff` / `#d8d4cb` | `#38362f` / `#000000` | the main button under the pointer and held down |
+| `accent_text`, `selection_text` | as `text` | as `text` | status words, links, a highlighted row's text |
+| `selection_fill` | `#393940` | `#e2e2e6` | a highlighted row: the palette's, the top bar's open panel |
+| `done` | `#72cf8e` | `#15733c` | finished and in order: a success notice, a key the provider accepted |
+| `stale` | `#f5b34c` | `#8d5406` | needs attention: warnings, the badge on a card whose result no longer matches its inputs (its text is `card_fill`) |
+| `danger` | `#fd827b` | `#be2323` | errors and failed states; the **Can't check** badge (its text is `card_fill`) |
+| `danger_fill` / `_hover` / `_pressed` | `#cf3631` / `#d1403b` / `#b6302b` | `#be2323` / `#c12e2e` / `#a71f1f` | the last step of something that can't be undone; its text is `danger_ink`, white |
+| `current` | `#fffdf6` | `#0b3f63` | the light along a wire while its job runs |
 | `handle_fill` / `handle_glyph` | canvas / text | canvas / text | the `+` handle |
-| `accent` | `#4cc38a` | `#1f9d63` | focus and selection in chrome; box-select outline. Strokes and fills only (3:1 is enough); never text |
-| `accent_text` | `#4cc38a` | `#0f6b42` | the accent drawn as text: run status, **Running**, **Soul ID**, a verified key, links (≥ 4.5:1 on canvas, panel and card) |
-| `selection_fill` / `selection_text` | `#1d3a2c` / `#4cc38a` | `#d5eee1` / `#0f6b42` | a selected row or entry: `selectable_label`, the palette's highlighted row, the model picker, the top bar's open panel, and selected text (≥ 4.5:1) |
-| `marquee_fill` | `#4cc38a` at 14% | `#1f9d63` at 11% | box-select rectangle fill |
-| `mask_overlay` | `#4cc38a` at 60% | `#1f9d63` at 60% | the painted area in the mask editor, scaled by mask strength |
+| `marquee_fill` | `accent` at 10 % | `accent` at 10 % | box-select rectangle fill |
+| `mask_overlay` | `#4cc38a` at 60 % | `#1f9d63` at 60 % | the painted area in the mask editor, scaled by mask strength: a tool's colour over pictures, so it stays green |
+| `mention_fill` | `#2d2d33` | `#e2e2e6` | behind an `@` mention chip in a prompt being edited (text ≥ 7:1 against it) |
+| `wire_text` / `_image` / `_video` | `#d6bf7c` / `#5eb6f8` / `#c097f5` | `#7c6a2b` / `#1476b2` / `#8059b0` | data types, on wires, ports and icons: one lightness per theme |
+| `wire_audio` / `_mesh` / `_document` / `_style` | `#f68e69` / `#56c6a0` / `#aaadbd` / `#f087b4` | `#af4f2c` / `#007f60` / `#6a6c7a` / `#aa4a75` | |
+| `tile_tint` / `wire_rest` | 0.16 / 0.72 | 0.12 / 0.86 | how much of its type's colour an icon tile takes / a wire keeps beside a selection it doesn't touch |
+| `waveform` | `#6e6e78` | `#9a9aa3` | a sound card's waveform still to play (≥ 2:1 against the canvas); what has played is `wire_audio` |
+| `shadow_card` / `shadow_float` | 40 % and 45 % black | 10 % and 12 % black | two shadows each, a tight one and a wide one: (0,2) blur 3 and (0,10) blur 28 / (0,2) blur 6 and (0,16) blur 40 |
 | `duplicate_offset` | 40 world points | 40 world points | duplicate displacement on both axes, independent of zoom |
-| `danger` | `#f06a5f` | `#c4372b` | errors and failed states in chrome; the **Can't check** badge (its text is `card_fill`) |
-| `stale` | `#e0a83a` | `#8a5800` | the badge on a card whose result no longer matches its inputs; its text is `card_fill` |
-| `prompt_fill` | `#1a1a1d` | `#f4f4f5` | a generation card's prompt composer (text ≥ 7:1, labels ≥ 4.5:1 against it) |
-| `mention_fill` | `#23362d` | `#d5eee1` | behind an `@` mention chip in a prompt being edited (text ≥ 7:1 against it) |
-| `wire_text` / `_image` / `_video` | `#d9b45a` / `#5aa7e0` / `#c678dd` | `#9a7414` / `#1f6fb0` / `#8a3fb0` | noodles and port rings by modality |
-| `wire_audio` / `_mesh` / `_document` / `_style` | `#e07a5a` / `#8fc35a` / `#a0a0a8` / `#e06fa8` | `#b0482a` / `#4f8a1f` / `#6b6b74` / `#a82f6c` | (a test keeps each ≥ 3:1 against canvas and cards, and all distinct) |
-| `waveform` | `#5c5c66` | `#a8a8b2` | a sound card's waveform still to play (≥ 2:1 against the canvas); what has played is `wire_audio` |
 
-No egui default colour is left un-themed: `visuals()` sets egui's selection from `selection_fill` /
-`selection_text`, its hyperlink colour from `accent_text`, and its warning and error text from `stale` and
-`danger`, and the text cursor from `text`. `theme.rs` tests hold, in both themes, selection text on
-`selection_fill`, `accent_text` on canvas, panel and card, `text_muted` on panels, cards and
-`panel_stroke`, and warning and error text on panels and the canvas at 4.5:1 or more.
+A state's colour goes on its icon; the word beside it stays `text`. Colour is never the only sign.
+`the_contrast_table_holds_in_both_themes` in `theme.rs` checks every pair: text at least 7:1 on every
+surface, muted text and state colours 4.5:1, controls, wires and focus 3:1.
 
-Stroke widths, a few sizes and egui's small text are tokens too (#1124): `stroke_hairline` (1),
-`stroke_medium` (1.5) and `stroke_strong` (2) for outlines, playheads and chosen thumbnails or
-clips; `heading_size` (19.5) for the drop hint and `display_size` (24) for an empty deck slide's
-message; `inset` (2) between a thumbnail and its outline and for a swatch's corners; `dim` (0.6) for
-a fill drawn dimmed behind what is being edited; and `badge_text_ratio` (1.2) for the number in an
-input-order badge. `theme::apply` sets egui's `TextStyle::Small` to `label_size` (10.5), so
-`.small()` hints are never below a card label. `theme::panel_frame(t)` is the one framed-group
-recipe (`panel_fill`, hairline `panel_stroke`, `panel_radius`, `card_padding`). A `theme.rs` test
-fails on any literal `Stroke::new(<number>, …)` outside the theme and tests.
+**Shape and space.** Radii: 4 key caps and thumbnails (`key_radius`), 6 icon tiles and segments
+(`tile_radius`), 8 controls and pictures (`control_radius`), 12 floating surfaces (`panel_radius`), 16
+cards (`card_radius`); a shape inside another takes the outer radius less the margin. Spaces: 4, 8, 12,
+16, 24 (`space_xs` … `space_xl`), 20 inside a dialog. Heights: 24 for an icon button on a card, 28 for a
+card's rows, 32 for controls in panels and dialogs, 36 for toolbars, 44 for bars and panel headers.
+Lines: `stroke_hairline` (1), `stroke_medium` (1.5), `stroke_strong` (2). `inset` (2) lies between a
+thumbnail and its outline, `dim` (0.6) draws a shape behind what is being edited, `badge_text_ratio`
+(1.2) sizes the number in an input-order badge. A `theme.rs` test fails on any literal
+`Stroke::new(<number>, …)` outside the theme and tests.
+
+**Type.** Geist, with Geist Mono for section heads and code and Inter for the letters and key signs
+Geist lacks. Every size and weight comes from one of six roles in
+[`crates/ui-egui/src/type_roles.rs`](../crates/ui-egui/src/type_roles.rs), as in
+`Role::Name.text("Clear finished", t.text)`:
+
+| Role | Size / line | Weight | Use |
+|---|---|---|---|
+| `Title` | 15 / 20 | 600 | titles of panels, dialogs and their parts (`ui.title`) |
+| `Name` | 13 / 18 | 500 | buttons, names in lists, values |
+| `Body` | 13 / 18 | 400 | prompts, sentences |
+| `Label` | 12 / 16 | 500 | field labels, port names, words for a state: muted, `text` when active |
+| `Hint` | 12 / 16 | 400 | second lines, units, times: always muted |
+| `Caps` | mono 10.5 / 14, spaced 0.6 | 500 | heads of sections in a list, sample numbers; never a button or a card's title |
+
+A weight is a variation of the font (`Role::Name.weight(600.0)` for the few names that stand out),
+never a font family of its own: egui panics on a family nobody bound, and a test refuses one. Digits
+are equally wide, so a price or a time doesn't jump as it counts. Text a stock egui widget lays out
+itself (`ui.button("…")`) has the size and the plain weight. The fonts and why:
+[decision](decisions/2026-12-22-geist-for-the-interface.md).
+
+**Waiting is not disabled.** A menu, a question, a drag or typing elsewhere can stop the canvas and its
+bars from taking input for a moment. They keep their full strength then: `stock::inert` and
+`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own is dimmed:
+add it with `ui.add_when`, since `ui.add_enabled` dims nothing on a surface that already waits.
+
+**Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
+panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
+along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_repaint` proves that a
+still window asks for no frame.
+
+**Floating surfaces** have one recipe: `theme::panel_frame(t)`, or `theme::paint_panel` for one that
+lays out its own content. One row of controls over the canvas, and a notice, is `theme::bar_frame(t)`
+or `theme::paint_bar`, with the tight shadow only: the wide one is broader than such a bar is high,
+and `theme::wide_shadow` limits its blur to what fits. What lies over panels (the application row,
+the map, Search) paints the wide one on the canvas with `theme::lift`, below every panel, so that it
+never darkens a panel's header. Menus have the wide shadow, tooltips (one line high) the tight one. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
+
+**egui's own widgets** are styled in full by `theme::apply`, which the app's frame calls: colours,
+corners, the shadow of menus, text sizes (small 12, body and buttons 13, headings 15), 8 points
+between things, 12 beside a button's text, rows 32 high, thin scroll handles without a trough. What a
+style can't say is in [`crates/ui-egui/src/stock.rs`](../crates/ui-egui/src/stock.rs): egui draws
+buttons and fields with one outline and a menu's rows with a panel's spacing, so use `StockUi` for
+anything that takes a value (`add_field`, `check`, `field`, `ComboBox::show_choice`), for menus (`menu`,
+`stock::context_menu`, `stock::menu_popup`) and for links (`text_link`, underlined since a link has the
+text's colour). A test fails on a bare one.
 
 Keyboard focus on painted canvas widgets (cards and Note cards and their titles, field headers,
 stale and mask badges, the minimap) shows a ring (#1108): `accent`, `focus_ring_width` (2) wide,
-`focus_ring_gap` (1) outside the widget (inside the minimap, whose edge clips), in screen points at
+`focus_ring_gap` (2) outside the widget (inside the minimap, whose edge clips), in screen points at
 any zoom, clear of the selected border inside and a point short of the presence ring further out.
 It shows when focus arrived any way but a pointer press (Tab, the arrow keys, a screen reader),
 stays when Enter or Space activates the widget, and goes when a click elsewhere takes focus away. `focus::ring_if_focused`
@@ -75,9 +134,9 @@ result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rat
 `a11y_check::unnamed_controls` finds any clickable AccessKit node whose name is empty or only
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
-Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card radius 14,
-panel radius 12, card padding 16, label gap 6, label 10.5 pt monospace, body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
-points across; the generation toolbar is 32 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
+Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
+label gap 6, the label above a card 10.5 pt monospace (`caps_size`), labels and hints 12 pt (`label_size`), body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
+points across; the generation toolbar is 36 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
 120-wide model, aspect, references, result, status and button columns, the prompt taking the
 rest but never less than 240; Row settings opens at the right edge five control rows down; its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
@@ -110,20 +169,50 @@ card's overlay — its prompt, its variation counter and its submit arrow — ca
 clean board with `H`; that is view state, so the document, the card's size and its other
 parameters are untouched, and a text card's prompt is never hidden because there it is the editor.
 
-Tests in `theme.rs` keep body text ≥ 7:1 against cards, labels ≥ 4.5:1 against the canvas, and the
-selected border more visible than the resting one, in both themes.
+**Our own controls** (#1112). Use [`crates/ui-egui/src/controls.rs`](../crates/ui-egui/src/controls.rs)
+for anything new, and a stock egui widget only where none of these fits. Every one says its role, name,
+value and state to a screen reader, works with Tab, Space and Enter, shows the focus ring, and keeps its
+size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.md)):
 
-Control states (#1112):
-
-| State | egui widgets | Painted controls (badges, submit arrow, thumbnails, noodles) |
+| Control | For | Sizes |
 |---|---|---|
-| Rest | `control_fill`, a 1-point `control_stroke` outline (≥ 3:1 against `panel_fill`); hovered and pressed drop the outline so selectable rows keep a clean edge | their own colour |
-| Hovered | `control_fill_hover` | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
-| Pressed | `control_fill_pressed` | lifted further; the submit arrow's accent moves toward the text colour |
-| Open (menu) | `control_fill_hover` | — |
+| `button(text)` with a `Look` and a `Size` | actions. `.icon`, `.detail` (a quieter word after the text, such as a price), `.enabled(Some(why_not))` | 28 on cards, 32 in panels and dialogs, 36 in toolbars |
+| `icon_button` | an action that is only an icon; its name and keys are the tooltip | 24, 28, 36 |
+| `segmented` | one of two to four short choices; one stop for Tab, then the arrow keys | 32 |
+| `switch` / `checkbox` | a setting that acts at once / a choice that is sent or saved later | 32 × 20 / 18 |
+| `stepper` | a small count between two buttons | 24 |
+| `key_cap` | keys, in Geist Mono | 18 |
+| `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
+| `setting_row` | a setting on one line: its label left, its value right | 28 |
+| `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
+| `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / one of a list of choices, with a tick / something made or found, with a picture | 32 / 44 / 56 |
+| `tile` | the icon square that says what kind of thing a row is | any |
 
-Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by asking for it
-(`frame_when_inactive(false)`, egui's menu style) rather than being the default.
+| `Look` | Rest | Use |
+|---|---|---|
+| `Primary` | `accent` with `accent_ink` | the main action: at most one on a surface |
+| `Secondary` | `control_fill`, a soft `button_stroke` edge | an ordinary action |
+| `Quiet` | no fill, `text_muted` | Cancel, and an action beside a stronger one |
+| `Danger` | no fill, `danger` | takes something away, but asks first or can be undone |
+| `DangerFinal` | `danger_fill` with `danger_ink` | the last step of something that can't be undone |
+
+`pictures_of_the_controls` (an ignored test) draws all of them in every state in both themes:
+`NODECRAFT_SHOTS=/tmp/pics cargo test -p nodecraft-ui-egui pictures_of -- --ignored`.
+
+Control states:
+
+| State | Buttons | Fields, checkboxes, choices | Painted controls (badges, thumbnails, noodles) |
+|---|---|---|---|
+| Rest | as its `Look` | `prompt_fill`, a 1-point `control_stroke` outline (≥ 3:1) | their own colour |
+| Hovered | `control_fill_hover`; `accent_hover`; `danger_fill_hover` | the same outline | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
+| Pressed, or the chosen one | `control_fill_pressed`; `accent_pressed`; `danger_fill_pressed` | the same outline | lifted further |
+| With the keyboard | the 2-point focus ring, 2 points outside | a 2-point `accent` outline | the focus ring |
+| Off | the same shape, `text_off` words, and why on hover | the same | |
+| Wrong | | a `danger` outline and the reason below, announced with the field | |
+
+A resting button is told by its fill, so it never reads as a label; #1112's 3:1 outline stays on
+everything that takes a value, where an empty box has nothing else to show it. egui's own quiet buttons
+(the top bar, selectable rows) stay frameless at rest by asking for it (`frame_when_inactive(false)`).
 
 ## Canvas interaction
 
@@ -170,7 +259,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. In a small window the panel keeps inside it: the line wraps and the rows scroll sideways. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
+| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
@@ -180,7 +269,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 Shortcuts are spelled one way everywhere a person reads them (the palette, the Turn into menu,
 tooltips, menus, notices and accessible names): `shortcut::format_shortcut` turns the engine's
 `Command+Shift+Z` into `Shift+⌘Z` on macOS (Ctrl, Option, Shift, then ⌘; only ⌘ is a symbol,
-since egui's default fonts have no ⇧, ⌥ or ⌃) and `Ctrl+Shift+Z` on Windows, Linux and other
+the others are easier to read as words) and `Ctrl+Shift+Z` on Windows, Linux and other
 browsers, in that fixed order. This page writes `⌘/Ctrl` for short; the UI never
 shows that spelling (#1117).
 
@@ -371,7 +460,9 @@ of what is left. Below a canvas of `minimap_hide_width` × `minimap_hide_height`
 the map hides itself, leaving Fit all, Fit selected and the zoom badge; Hide map is left out then,
 since there is no map to hide. Shift+M still records the choice for when the window grows. At the
 desktop's smallest window (640×400) and at 800×520 the panel covers at most a quarter of the canvas
-(`small_windows1115_tests`).
+(`small_windows1115_tests`). In a window so short that floating panels get the whole panel area, map
+and toolbar go while an open panel reaches into their room: they are drawn over panels and would
+take the clicks meant for its last button. The shortcuts for zoom and Fit work meanwhile.
 
 Fit resolves actual instance geometry for every node, including offscreen nodes, and includes titles,
 unsaved labels and handles. Every instance hook and node payload is checked; identical borrowed descriptors share successful
@@ -644,7 +735,11 @@ spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entri
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
 the folder import, opening a recent project). An entry that can't run now stays listed, disabled,
 and says why on hover; without project storage the reason also heads the menu, with Focus the
-other window when another window owns storage. The menu is `file_menu_width` wide, it and its
+other window when another window owns storage. The menu opens 4 points below the row, in rows of
+`controls::MenuRow`: a column for the icon is always kept, so the words start in one line, and an entry
+without a sign of its own (Save as…) has none rather than another's. Open recent and Appearance are the
+same rows with a chevron (`stock::submenu`); Appearance is `choice_menu_width` wide and checks the
+theme and motion in use. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
 control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Project storage… and
@@ -802,6 +897,18 @@ are requested at `pixels_per_point`, so they stay sharp. At 200 % a 1280×720 wi
 points: the top bar overflows into More (#1115), floating panels are clamped to the panel area,
 and questions (#1116) fit, which a test checks at 150 % and 200 %.
 
+## Theme and motion
+
+`view.theme.set {theme}` draws the window in the `dark` (default) or `light` theme;
+`view.motion.set {motion}` picks `full` (default) or `less` motion. **File → Appearance** has the same
+four choices. Both are settings of this installation: `[appearance] theme` and `motion` in
+`config.toml`, this origin's `localStorage` (`nodecraft.theme`, `nodecraft.motion`) in the browser. A
+`motion` the file holds that is neither value reads as full and costs the section nothing else. With
+less motion every animation time is 0, and nothing moves by itself. In the browser the first value
+follows the page's `prefers-reduced-motion`; egui can't ask the system on the desktop, so there it
+starts at full. The commands work like the interface size's: live-only, no document change, no undo
+step, and each returns the new value and `previous`.
+
 ## Overlays and stacking
 
 One rule decides how every surface over the canvas moves, resizes and stacks (#957). It is
@@ -825,14 +932,21 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 **Floating panels** are built by `floating::panel` and behave the same everywhere:
 
-- **Header** (#1123): one style for every panel, drawn by `floating::panel` rather than egui's
-  title bar (which centres the title): the title on the left at `body_size` in the `text` colour,
-  the close button on the right, a `panel_stroke` divider below. egui's default fonts have no
-  semibold face, so size, colour and the divider set the title apart.
+- **Header** (#1123): one style for every panel, 44 points high (32 where the panel area is small),
+  drawn by `floating::panel` rather than egui's title bar: the title on the left as a `Title` (see
+  Type), a quiet word beside it where there is one (`.hint("2 running")`), a 28-point close button
+  on the right, a `hairline` divider below.
+- **Footer** (`Panel::show_with_footer`): the panel's main action and what it adds up to, laid out from
+  the right below a divider. A quiet button there is drawn with `floating::flush`, so that its words end
+  where the content does. It stays while the body scrolls, except in a small panel area, where it
+  ends the body so that the body has room.
+- **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar stands in that margin, so
+  words never run under it and the content is as wide with it as without.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
   panel area. Every panel is pivoted at its top-left corner, so the header and the top-left stay
-  where they are while resizing; the left and top edges are not handles.
+  where they are while resizing; the left and top edges are not handles. The pointer says so; there is
+  no drawn grip.
 - **Dismiss** with the header's close button (AccessKit: "Close window", focusable by Tab) or the
   control that opened it.
 - **Panel area**: the window below the application row, and below an open Search and left of
@@ -858,7 +972,30 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   it). With one of its buttons focused (Tab), Enter presses that button, so a focused Cancel
   cancels. A question whose only action loses work answers Enter with nothing (browser Unsaved
   changes: **Discard and open** takes a click). Clicking the dimmed backdrop cancels too. Screen
-  readers see it as a `Dialog` named by its title.
+  readers see it as a `Dialog` named by its title. It comes to the top while it is open, also when it
+  is asked in the first frame, before the row and the map exist; a menu or list opened from it stays
+  above it.
+- `floating::ask` lays a question out, and every question uses it: 440 points wide (`dialog_width`),
+  its title, one or two sentences, what it is about in a quiet box (`floating::facts`: a price, the
+  number of runs), then its `answers`. The main answer is at the far right, Cancel to its left as a
+  `Quiet` button, and an answer that loses something is `apart`, at the far left: Discard, Reload,
+  Close without a copy, Cancel export and quit. Three cases differ. Changed on disk has a second one,
+  Save anyway, which replaces the other version: it stands beyond Cancel, never beside the main
+  answer. Recover unsaved work has up to two, Discard these changes and Start from last save, which
+  come and go as the file does: they are on a line of their own below Recover, each in its own place
+  even while the other is away (one below the other in a narrow window). No answer there that loses the
+  work can be pressed until the question has stood unchanged for a second, whether it has just opened,
+  is asked again after an answer failed or was cancelled, or changed with the file; Recover never
+  waits. And where the question only confirms the one thing that was
+  asked for (Discard and open, Replace files, Delete tag), that thing is the main answer, in red
+  (`DangerFinal`). A way back to
+  the step before (Back to models) is `apart` as well. Answers are verbs ("Discard and open"), and one
+  that can't be given says why on hover. A question taller than the window scrolls, answers included.
+- What a run costs is a list in the box: each card and its model at the left, its price at the right,
+  and the total below when there are several. More than six cards, or a quote that doesn't list every
+  step, is one line with the number of them and the whole price.
+- A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
+  `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
   parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
   items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
@@ -960,7 +1097,7 @@ cue: each kind has its own icon and a coloured edge `notice_edge` wide.
 | Kind | Icon | Edge | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
 | Information | `Info` | `text_muted` | 6 s while visible | polite |
-| Success | `Success` | `accent` | 6 s while visible | polite |
+| Success | `Success` | `done` | 6 s while visible | polite |
 | Warning | `Warning` | `stale` | 6 s while visible | polite |
 | Error | `Error` | `danger` | until dismissed | assertive |
 
@@ -992,8 +1129,7 @@ kind is chosen beside the summary. Run events from the engine map to a kind in o
 success); several in one frame show the first message with the most severe kind.
 
 An error that belongs to one control (a card's parameter, the model picker's or model review's
-choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon beside the message in
-`danger`. A failed run's status under its card and its row in the queue panel lead with the
+choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `danger` beside the message. A failed run's status under its card and its row in the queue panel lead with the
 `Error` icon too.
 
 ## Keyboard shortcuts
@@ -1071,7 +1207,9 @@ Controls use Tabler outline SVGs through `icons::Icon`, prepared by the pinned C
 catalog and loaded by egui's SVG loader. The loader rasterizes at the requested display pixel
 size on desktop and WebAssembly. It loads only embedded bytes; no network or filesystem access
 is enabled. Source files stay unchanged under `assets/icons/tabler/`, with the MIT license beside
-them and one attribution row per file. See the [choice and comparison](decisions/2026-10-26-tabler-control-icons.md).
+them and one attribution row per file. Icons for the controls that this set lacks are our own
+drawings in `assets/icons/nodecraft/`, on the same 24-unit grid with the same round strokes, so either
+kind can stand in for the other. See the [choice and comparison](decisions/2026-10-26-tabler-control-icons.md).
 
 | Icon variant | SVG | Initial use |
 | --- | --- | --- |
@@ -1099,14 +1237,25 @@ them and one attribution row per file. See the [choice and comparison](decisions
 | `File` | `file.svg` | the top bar's File entry |
 | `Tag` | `tag.svg` | the top bar's Tag filter entry |
 
+Our own, in `assets/icons/nodecraft/`:
+
+| Icon variants | Use |
+| --- | --- |
+| `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
+| `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
+| `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
+| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
+| `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
+
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,
 keyboard behavior and disabled state. For an icon-only control use `Icon::icon_button`, which
 requires an action label and supplies both its screen-reader label and hover tooltip (an empty
 label falls back to the icon's action name). Standalone images also carry an alternative label.
 Buttons keep their existing enabled conditions, commands and action tooltips.
 
-The `icon_size` and `icon_large_size` tokens are 16 and 24 screen points. `icon_stroke` is `"2"`
-in the source SVG's 24-unit coordinates; it is textual because the shared SVG preparation API
+The `icon_size` and `icon_large_size` tokens are 16 and 24 screen points, `icon_rail_size` (18) is for
+toolbars and `icon_small_size` (14) for a mark beside a word. `icon_stroke` is `"2"`
+in the source SVG's 24-unit coordinates and drawn at 1.75; it is textual because the shared SVG preparation API
 substitutes that exact attribute. Both themes share this stroke. The intermediate white mask
 is tinted with the theme's `text` colour at draw time, including inside disabled controls.
 Never add a coloured icon asset or bake a fixed-resolution icon bitmap into a control.

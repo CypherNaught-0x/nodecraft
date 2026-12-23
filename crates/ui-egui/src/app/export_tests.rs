@@ -226,21 +226,21 @@ fn a_close_request_during_export_can_keep_exporting_or_wait_for_cancel_cleanup()
         }
         if baseline {
             assert!(!close_held);
-            assert!(h.query_by_label("An export is still running.").is_none());
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "An export is still running.").is_none());
             drop(runner.0.lock().unwrap().take());
             continue;
         }
         assert!(close_held);
-        assert!(h.query_by_label("An export is still running.").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "An export is still running.").is_some());
         h.get_by_label("Keep exporting").click();
         h.run_steps(3);
-        assert!(h.query_by_label("An export is still running.").is_none());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "An export is still running.").is_none());
         assert!(h.state().session.export_status().unwrap().cancellable);
         request_close(&mut h);
         h.get_by_label("Cancel export and quit").click();
         h.run_steps(2);
         assert!(!h.state().session.export_status().unwrap().cancellable);
-        assert!(h.query_by_label("Cancelling export before quitting…").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Cancelling export before quitting…").is_some());
         assert!(!close_commands(&h).contains(&egui::ViewportCommand::Close), "a blocked worker must finish cleanup first");
         // A replacement Session must not make the old receipt appear complete.
         let project = h.state().session.document().clone();
@@ -359,7 +359,7 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         h.run_steps(2);
         h.get_by_label("Save workflow results…").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Save workflow results").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "folder choice is only authority, never implicit execution");
         if let Some(root) = &evidence {
             h.render().unwrap().save(root.join(format!("after-results-preview-{shade}.png"))).unwrap();
@@ -374,10 +374,10 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         let revision = h.state().session.revision();
         h.get_by_label("Save files").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Saving workflow results…").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Saving workflow results…").is_some());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         assert!(request_close(&mut h));
-        assert!(h.query_by_label("An export is still running.").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "An export is still running.").is_some());
         h.get_by_label("Keep exporting").click();
         h.run_steps(2);
         h.get_by_label("Cancel save").click();
@@ -385,7 +385,7 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         assert!(!h.state().session.export_status().unwrap().cancellable);
         runner.0.lock().unwrap().take().unwrap().run();
         h.run_steps(3);
-        assert!(h.query_by_label("Workflow result save finished").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Workflow result save finished").is_some());
         h.get_by_label("Done").click();
         h.run_steps(2);
         assert_eq!(h.state().session.revision(), revision);
@@ -427,6 +427,7 @@ fn results966_replaced_session_cannot_abandon_the_old_export_on_quit() {
     h.step();
     assert!(old.status().result.is_none());
     assert!(request_close(&mut h), "the retained batch receipt still owns quit after Session replacement");
+    crate::app::panel_check::check_answers(&h, "Keep exporting", &[], "Cancel export and quit");
     h.get_by_label("Cancel export and quit").click();
     h.run_steps(2);
     assert!(!close_commands(&h).contains(&egui::ViewportCommand::Close));

@@ -1,5 +1,5 @@
 //! The Library's Assets, History and Styles tabs (#96), driven through real pointer events.
-use super::tests::harness;
+use super::tests::{click_nth_shown, harness};
 use super::*;
 use egui_kittest::{
     Harness,
@@ -115,8 +115,7 @@ fn the_history_tab_restores_an_older_result_and_places_one_as_a_card() {
     // The newest is in use; the older one's "Use this result" makes it active.
     let uses: Vec<_> = h.query_all_by_label("Use this result").collect();
     assert_eq!(uses.len(), 2);
-    uses[1].click();
-    h.run();
+    click_nth_shown(&mut h, "Use this result", 1);
     assert_eq!(canvas(&h).nodes().get(&TEXT).unwrap().active, Some(g(1)), "{:?}", h.state().notice);
 
     let before = canvas(&h).nodes().len();
@@ -188,8 +187,7 @@ fn the_styles_tab_marks_soul_ids_and_the_provider_and_uses_a_style_on_the_select
     assert!(!uses[1].accesskit_node().is_disabled(), "the card takes FLUX styles");
     assert!(uses[2].accesskit_node().is_disabled(), "SOUL 2 identities aren't wired into a FLUX card");
     let before = h.state().session.document().clone();
-    uses[1].click();
-    h.run();
+    click_nth_shown(&mut h, "Use on selected card", 1);
     let wired: Vec<NodeId> = canvas(&h).edges().values().filter(|e| e.to.node == card && e.to.port == "style").map(|e| e.from.node).collect();
     assert_eq!(wired, [NEON], "the neon style replaced the ink one: {:?}", h.state().notice);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
@@ -263,8 +261,7 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert!(h.get_by_label("Export…").accesskit_node().is_disabled(), "a card's own asset is not a result to export");
     let painted: Vec<_> = h.query_all_by_label("Painter").collect();
     assert_eq!(painted.len(), 2);
-    painted[0].click();
-    h.run();
+    click_nth_shown(&mut h, "Painter", 0);
     assert!(h.query_by_label("2 ticked").is_some());
     let count = canvas(&h).nodes().len();
     h.get_by_label("Place on canvas").click();
@@ -272,8 +269,7 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert_eq!(canvas(&h).nodes().len(), count + 2, "{:?}", h.state().notice);
     assert_eq!(holding(&h, &photo).len(), 2, "the photo again, from the project's stored bytes");
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
-    h.query_all_by_label("Painter").next().unwrap().click();
-    h.run();
+    click_nth_shown(&mut h, "Painter", 0);
     let no_folder = super::folder_saving_unavailable().is_some();
     assert_eq!(h.get_by_label("Export…").accesskit_node().is_disabled(), no_folder, "only where folders can't be saved to");
     h.get_by_label("Clear ticks").click();
@@ -296,7 +292,7 @@ fn ticked_results_export_through_the_workflow_result_save_after_a_folder_is_chos
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
     h.get_by_label("Export…").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Save workflow results").is_some(), "{:?}", h.state().notice);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some(), "{:?}", h.state().notice);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
     assert!(h.query_by_label("2 media files; 2 ready").is_some());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written before Save files");

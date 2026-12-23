@@ -105,17 +105,12 @@ impl NodeCraftApp {
             .constrain_to(viewport)
             .interactable(!blocked)
             .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.card_padding * 0.5)
-                    .show(ui, |ui| {
-                        add = ui
-                            .button("+ Add node")
-                            .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
-                            .clicked();
-                    });
+                crate::theme::bar_frame(t).inner_margin(t.card_padding * 0.5).show(ui, |ui| {
+                    add = ui
+                        .button("+ Add node")
+                        .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
+                        .clicked();
+                });
             });
         self.add_node_rect = Some(button.response.rect);
         if add {
@@ -134,21 +129,16 @@ impl NodeCraftApp {
             .constrain_to(viewport)
             .interactable(!blocked)
             .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.card_padding)
-                    .show(ui, |ui| {
-                        ui.set_max_width(t.dialog_width.min(viewport.width() - t.card_padding * 4.0).max(t.field_min_width));
-                        ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("This canvas is empty").color(t.text).strong());
-                            ui.label(egui::RichText::new("Double-click anywhere to add a node").color(t.text_muted));
-                            add = ui.button("Add a node").on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
-                            ui.label(egui::RichText::new("Drop images, video or a folder here").color(t.text_muted));
-                            techniques = ui.button("Open a Technique…").on_hover_text("Place a saved Technique or a starter template").clicked();
-                        });
+                crate::theme::panel_frame(t).show(ui, |ui| {
+                    ui.set_max_width(t.dialog_width.min(viewport.width() - t.card_padding * 4.0).max(t.field_min_width));
+                    ui.vertical_centered(|ui| {
+                        ui.label(crate::type_roles::Role::Name.text("This canvas is empty", t.text));
+                        ui.label(egui::RichText::new("Double-click anywhere to add a node").color(t.text_muted));
+                        add = ui.button("Add a node").on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
+                        ui.label(egui::RichText::new("Drop images, video or a folder here").color(t.text_muted));
+                        techniques = ui.button("Open a Technique…").on_hover_text("Place a saved Technique or a starter template").clicked();
                     });
+                });
             });
         if add {
             self.open_palette_in_middle(viewport);
@@ -171,17 +161,12 @@ impl NodeCraftApp {
             .fixed_pos(card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0))
             .constrain_to(viewport)
             .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.accent))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.control_gap * 2.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
-                            dismiss = crate::history::named(ui.small_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();
-                        });
+                crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
+                        dismiss = crate::history::named(ui.low_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();
                     });
+                });
             });
         if dismiss {
             ctx.data_mut(|data| data.insert_temp(callout_dismissed_id(), true));

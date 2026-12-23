@@ -12,6 +12,7 @@
 //! origin's key storage.
 use super::NodeCraftApp;
 use super::web_files::{PickFuture, poll};
+use crate::controls::{self, Look};
 use crate::theme::Tokens;
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_format::Snapshot;
@@ -586,9 +587,7 @@ impl NodeCraftApp {
         let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
         let mut choice = keys.enter.then_some(if offer.found.is_ok() { Choice::Recover } else { Choice::Later });
         const TITLE: &str = "Recover unsaved work?";
-        crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, t));
-            ui.heading(TITLE);
+        crate::floating::ask(ctx, id, TITLE, t, |ui| {
             let since = opened(&offer.slot).map_or_else(|| "An earlier tab".to_owned(), |at| format!("The tab opened {at}"));
             match &offer.found {
                 Ok(found) => {
@@ -600,21 +599,21 @@ impl NodeCraftApp {
                     };
                     ui.label(format!("{since} ended with unsaved work. {what}"));
                     if found.damaged {
-                        ui.label(
-                            egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.")
-                                .color(t.danger),
+                        crate::feedback::inline_error(
+                            ui,
+                            t,
+                            "Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.",
                         );
                     }
                     ui.label(
                         egui::RichText::new("Recover opens that work as an untitled, unsaved project. Discard these changes deletes them for good.")
                             .color(t.text_muted),
                     );
-                    ui.add_space(t.control_gap);
-                    ui.horizontal(|ui| {
-                        if ui.add(crate::floating::primary_button("Recover", t)).clicked() {
+                    crate::floating::answers(ui, t, |ui| {
+                        if controls::button("Recover").look(Look::Primary).show(ui, t).clicked() {
                             choice = Some(Choice::Recover);
                         }
-                        if ui.button("Discard these changes").clicked() {
+                        if crate::floating::apart(ui, t, controls::button("Discard these changes").look(Look::Danger)).clicked() {
                             choice = Some(Choice::Discard);
                         }
                     });
@@ -622,12 +621,11 @@ impl NodeCraftApp {
                 Err(why) => {
                     ui.label(format!("{since} ended with unsaved work, but its record of that work can't be replayed ({why})."));
                     ui.label(egui::RichText::new("Keep it to be asked again next time, or delete it for good.").color(t.text_muted));
-                    ui.add_space(t.control_gap);
-                    ui.horizontal(|ui| {
-                        if ui.add(crate::floating::primary_button("Keep", t)).clicked() {
+                    crate::floating::answers(ui, t, |ui| {
+                        if controls::button("Keep").look(Look::Primary).show(ui, t).clicked() {
                             choice = Some(Choice::Later);
                         }
-                        if ui.button("Delete").clicked() {
+                        if crate::floating::apart(ui, t, controls::button("Delete").look(Look::Danger)).clicked() {
                             choice = Some(Choice::Discard);
                         }
                     });

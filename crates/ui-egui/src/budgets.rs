@@ -6,7 +6,9 @@
 use nodecraft_engine::settings::BudgetSettings;
 use nodecraft_exec::cost::{Spent, format_money};
 
+use crate::controls::{self, Look};
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 
 /// Longest amount read from a field.
 const MAX_FIELD_CHARS: usize = 16;
@@ -15,8 +17,8 @@ const MAX_FIELD_CHARS: usize = 16;
 const CAPS: [(&str, &str); 4] = [
     ("Per call", "The most one provider job may cost."),
     ("This session", "The most runs may spend until NodeCraft closes."),
-    ("This project", "The most the open project's runs may spend together, in every session."),
-    ("In total", "The most every run NodeCraft has recorded may spend together, in every project and session."),
+    ("This project", "The most this project may spend, in every session."),
+    ("In total", "The most all projects may spend, in every session."),
 ];
 
 #[derive(Default)]
@@ -24,8 +26,10 @@ pub struct BudgetsPanel {
     pub open: bool,
     /// What the fields show, filled from the settings each time the panel opens.
     fields: Option<[String; 4]>,
-    /// Why the typed amounts weren't saved.
+    /// Why the typed amounts weren't saved, until the next edit.
     pub notice: Option<String>,
+    /// The field `notice` is about.
+    wrong: Option<usize>,
     /// Said after a save, until the next edit.
     pub status: Option<String>,
 }
@@ -50,71 +54,90 @@ impl BudgetsPanel {
         });
         let mut save = None;
         let mut open = self.open;
-        crate::floating::panel(ctx, "Budgets", egui::Id::new("nodecraft.budgets"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new("Runs that would go past a cap don't start. Leave a field empty for no cap. Amounts are in US dollars.")
-                    .color(t.text_muted),
-            );
-            ui.add_space(t.control_gap);
-            let mut edited = false;
-            egui::Grid::new("nodecraft.budgets.caps").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
-                for ((label, hint), field) in CAPS.iter().zip(fields.iter_mut()) {
-                    let name = ui.label(egui::RichText::new(*label).color(t.text)).on_hover_text(*hint);
-                    edited |= ui
-                        .add(egui::TextEdit::singleline(field).char_limit(MAX_FIELD_CHARS).hint_text("no cap").desired_width(t.card_width * 0.6))
-                        .labelled_by(name.id)
-                        .on_hover_text(*hint)
-                        .changed();
-                    ui.end_row();
-                }
-            });
-            if edited {
-                self.status = None;
+        let panel = crate::floating::panel(ctx, "Budgets", egui::Id::new("nodecraft.budgets"), crate::floating::Home::RightTop, t)
+            .open(&mut open)
+            .default_width(t.side_panel_width.min(crate::floating::body_width(ctx, t)));
+        let notice = self.notice.clone();
+        let wrong = self.wrong.filter(|_| notice.is_some());
+        let (mut edited, mut pressed) = (false, false);
+        let body = |ui: &mut egui::Ui| {
+            ui.label(Role::Hint.text("Runs that would go past a cap don't start. Leave a field empty for no cap. Amounts are in US dollars.", t.text_muted));
+            ui.add_space(t.space_xs);
+            ui.spacing_mut().item_spacing.y = t.space_m;
+            for (at, ((label, hint), value)) in CAPS.iter().zip(fields.iter_mut()).enumerate() {
+                let field = controls::Field {
+                    label,
+                    hint: Some(hint),
+                    error: notice.as_deref().filter(|_| wrong == Some(at)),
+                    unit: Some("USD"),
+                    empty: Some("No cap"),
+                    limit: Some(MAX_FIELD_CHARS),
+                    ..Default::default()
+                };
+                edited |= field.text(ui, t, value).changed();
+            }
+            if let Some(notice) = notice.as_ref().filter(|_| wrong.is_none()) {
+                ui.label(Role::Hint.text(notice, t.danger));
             }
             if let Some(spent) = spent {
-                let text = |amounts: &std::collections::BTreeMap<_, _>| {
-                    let listed: Vec<String> = amounts.values().copied().map(format_money).collect();
-                    if listed.is_empty() { "nothing".to_owned() } else { listed.join(", ") }
-                };
-                ui.label(
-                    egui::RichText::new(format!(
+                ui.label(Role::Hint.text(
+                    format!(
                         "Spent this session: {}. In this project: {}. In total: {}.",
-                        text(&spent.session),
-                        text(&spent.this_project),
-                        text(&spent.project)
-                    ))
-                    .color(t.text_muted),
-                );
+                        listed(&spent.session),
+                        listed(&spent.this_project),
+                        listed(&spent.project)
+                    ),
+                    t.text_muted,
+                ));
             }
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    match parse(fields) {
-                        Ok(caps) => {
-                            self.notice = None;
-                            self.status = Some("Runs are checked against these caps from now on.".into());
-                            save = Some(caps);
-                        }
-                        Err(why) => self.notice = Some(why),
-                    }
-                }
-            });
-            if let Some(notice) = &self.notice {
-                ui.label(egui::RichText::new(notice).color(t.danger));
-            }
-            if let Some(status) = &self.status {
-                ui.label(egui::RichText::new(status).color(t.text_muted));
+        };
+        let status = self.status.clone();
+        panel.show_with_footer(ctx, body, |ui| {
+            pressed = controls::button("Save").look(Look::Primary).show(ui, t).clicked();
+            if let Some(status) = status {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(Role::Hint.text(status, t.text_muted)).wrap());
+                });
             }
         });
+        if edited {
+            (self.status, self.notice, self.wrong) = (None, None, None);
+        }
+        if pressed {
+            match parse(fields) {
+                Ok(caps) => {
+                    (self.notice, self.wrong) = (None, None);
+                    self.status = Some("Runs are checked against these caps from now on.".into());
+                    save = Some(caps);
+                }
+                Err((at, why)) => (self.notice, self.wrong) = (Some(why), Some(at)),
+            }
+        }
         self.open = open;
         save
     }
 }
 
-/// The four fields as caps, or what is wrong with one of them.
-fn parse(fields: &[String; 4]) -> Result<BudgetSettings, String> {
+/// Amounts in each currency, or "nothing".
+fn listed(amounts: &std::collections::BTreeMap<nodecraft_types::Currency, nodecraft_types::Money>) -> String {
+    let listed: Vec<String> = amounts.values().copied().map(format_money).collect();
+    if listed.is_empty() { "nothing".to_owned() } else { listed.join(", ") }
+}
+
+/// What runs spent since NodeCraft opened, beside the cap on it when there is one.
+pub(crate) fn session_line(spent: &Spent, settings: &BudgetSettings) -> String {
+    let spent = listed(&spent.session);
+    match settings.session_usd_cents {
+        Some(cap) => format!("Spent this session: {spent} of {} USD", dollars(cap)),
+        None => format!("Spent this session: {spent}"),
+    }
+}
+
+/// The four fields as caps, or which of them is wrong and why.
+fn parse(fields: &[String; 4]) -> Result<BudgetSettings, (usize, String)> {
     let mut cents = [None; 4];
-    for ((slot, field), (label, _)) in cents.iter_mut().zip(fields).zip(CAPS) {
-        *slot = cents_of(field).map_err(|why| format!("{label}: {why}"))?;
+    for (at, ((slot, field), (label, _))) in cents.iter_mut().zip(fields).zip(CAPS).enumerate() {
+        *slot = cents_of(field).map_err(|why| (at, format!("{label}: {why}")))?;
     }
     let [per_call_usd_cents, session_usd_cents, project_usd_cents, total_usd_cents] = cents;
     Ok(BudgetSettings { per_call_usd_cents, session_usd_cents, project_usd_cents, total_usd_cents })
@@ -172,9 +195,9 @@ mod tests {
             assert_eq!(cents_of(&dollars(cents)), Ok(Some(cents)));
         }
         let fields = ["0.5".to_owned(), String::new(), "x".to_owned(), String::new()];
-        assert!(parse(&fields).is_err_and(|why| why.starts_with("This project:")));
+        assert!(parse(&fields).is_err_and(|(at, why)| at == 2 && why.starts_with("This project:")));
         let fields = ["0.5".to_owned(), String::new(), "3".to_owned(), "x".to_owned()];
-        assert!(parse(&fields).is_err_and(|why| why.starts_with("In total:")));
+        assert!(parse(&fields).is_err_and(|(at, why)| at == 3 && why.starts_with("In total:")));
         let fields = [String::new(), String::new(), "3".to_owned(), "10".to_owned()];
         assert_eq!(parse(&fields).map(|caps| (caps.project_usd_cents, caps.total_usd_cents)), Ok((Some(300), Some(1000))));
     }

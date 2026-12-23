@@ -1,4 +1,5 @@
 //! The shell owns view state; the engine owns all document data and mutations.
+use crate::stock::StockUi as _;
 use crate::{
     canvas::{self, CanvasView},
     card::{self, EditTarget, EditorState, Intent},
@@ -338,6 +339,7 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
 pub(crate) mod admission;
 
 mod app_mode;
+mod appearance;
 pub mod automation;
 mod batch_review;
 mod browser_providers;
@@ -502,6 +504,10 @@ pub struct NodeCraftApp {
     navigation_mailbox: Rc<RefCell<Option<serde_json::Value>>>,
     /// What `history.copy` last put on the clipboard, until the frame hands it to egui (#831).
     copied: Rc<RefCell<Option<nodecraft_engine::copy_cmds::Clip>>>,
+    /// The theme and motion, shared with the session's `view.theme.set` and `view.motion.set`.
+    look: appearance::Look,
+    /// The look the window last took over and saved.
+    look_applied: Option<(Theme, nodecraft_engine::settings::Motion)>,
     /// The interface size (#1107), shared with the session's `view.ui_scale.*` commands.
     ui_scale: ui_scale::UiScale,
     /// The size last applied to the window; `None` until the first frame applies one.
@@ -748,10 +754,15 @@ impl NodeCraftApp {
         let mut app = Self::headless()?;
         #[cfg(target_arch = "wasm32")]
         let (mut app, accounts) = Self::browser()?;
-        #[cfg(target_arch = "wasm32")]
-        crate::web_fonts::install(ctx);
+        // Before the first frame: in the browser egui has no fonts of its own to lay out text with.
+        crate::fonts::install(ctx);
         app.apply_settings(ctx, &NodeCraftSettings::default());
-        // The browser keeps the interface size for this origin (#1107).
+        // The browser keeps the look and the interface size for this origin (#1107).
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (theme, motion) = Self::browser_look();
+            app.apply_look(theme, motion);
+        }
         #[cfg(target_arch = "wasm32")]
         app.apply_interface_size(Self::browser_interface_size());
         // No settings file remembers the accounts in the browser: list the ones with a stored key.
@@ -968,10 +979,7 @@ impl NodeCraftApp {
 
     /// Takes the values the shell uses from `settings` and restyles `ctx` for the theme.
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
-        self.theme = match settings.appearance.theme {
-            Theme::Dark => ThemeKind::Dark,
-            Theme::Light => ThemeKind::Light,
-        };
+        self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
         self.recipes.include = settings.export.include_recipe;
         self.apply_interface_size(settings.appearance.interface_size);
@@ -985,6 +993,7 @@ impl NodeCraftApp {
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(settings.share.relay.clone());
         }
+        theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
     }
 
@@ -1234,6 +1243,8 @@ impl NodeCraftApp {
         metrics::install_clock(&mut session);
         let ui_scale = ui_scale::UiScale::default();
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
+        let look = appearance::Look::default();
+        nodecraft_engine::appearance_cmds::install(&mut session, look.clone())?;
         let navigation_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&navigation_mailbox);
         session.register_host_service(nodecraft_engine::navigation_cmds::SERVICE, move |request| {
@@ -1300,6 +1311,8 @@ impl NodeCraftApp {
             comments_mailbox,
             navigation_mailbox,
             copied,
+            look,
+            look_applied: Some(Default::default()),
             ui_scale,
             ui_scale_applied: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1444,7 +1457,9 @@ impl NodeCraftApp {
     /// Assigning the public session field directly is not a supported live-host replacement path.
     pub fn replace_session(&mut self, session: Session, canvas: CanvasId) -> Result<(), Error> {
         let mut next = Self::from_session(session, canvas)?;
+        next.apply_look(self.look.theme(), self.look.motion());
         next.theme = self.theme;
+        next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
         next.recipes.include = self.recipes.include;
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
@@ -1482,6 +1497,7 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
+        self.look_frame(ui);
         self.keep_canvas();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
@@ -1569,6 +1585,7 @@ impl NodeCraftApp {
         self.viewport = viewport;
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
+        self.cover_navigation(ui.ctx(), false);
         #[cfg(not(target_arch = "wasm32"))]
         let file_menu_owns_input = self.file_menu(ui, t);
         #[cfg(target_arch = "wasm32")]
@@ -2153,8 +2170,12 @@ impl NodeCraftApp {
                 // Cards use their parent's max_rect origin as the canvas origin. A layout
                 // scope would advance that origin between cards; an independent disabled
                 // child keeps the original viewport and leaves ordinary rendering untouched.
-                let mut disabled_ui =
-                    (file_owns_input || file_menu_owns_input).then(|| ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).disabled()));
+                // It isn't faded: a menu or a question over the canvas says enough by being there.
+                let mut disabled_ui = (file_owns_input || file_menu_owns_input).then(|| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    crate::stock::inert(&mut child);
+                    child
+                });
                 let card_ui = match &mut disabled_ui {
                     Some(child) => child,
                     None => &mut *ui,
@@ -2258,7 +2279,7 @@ impl NodeCraftApp {
                         let queue_panel::CardStatus { text: label, color, why, failed, live } = status;
                         let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
                         // A failure leads with the error icon, so colour isn't its only cue (#1110).
-                        let size = card::overview::text_size(t.label_size, self.view.zoom, t);
+                        let size = card::overview::text_size(t.caps_size, self.view.zoom, t);
                         let icon = failed.then(|| Rect::from_min_size(pos, Vec2::splat(size)));
                         if let Some(icon) = icon {
                             crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
@@ -2274,7 +2295,7 @@ impl NodeCraftApp {
                             None => 0.0,
                         };
                         let room = r.rect.right() - pos.x - badge;
-                        let room = if size > t.label_size { room } else { f32::INFINITY };
+                        let room = if size > t.caps_size { room } else { f32::INFINITY };
                         let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
                         let text = Rect::from_min_size(pos, galley.size());
                         tag_painter.galley(pos, galley, color);
@@ -2296,6 +2317,7 @@ impl NodeCraftApp {
                                 };
                                 let area = Rect::from_min_size(at, link.size());
                                 tag_painter.galley(at, link, t.accent_text);
+                                tag_painter.hline(area.x_range(), area.bottom(), egui::Stroke::new(t.stroke_hairline, t.accent_text));
                                 let link = ui.interact(self.view.rect_to_screen(viewport.min, area), ui.id().with(("run_details", node.id)), Sense::click());
                                 link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
                                 if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
@@ -2369,7 +2391,7 @@ impl NodeCraftApp {
                         && (!overlay_blocks || egui::Popup::is_any_open(ui.ctx()))
                         && (!self.text_focused && !canvas::text_input_focused(ui.ctx()) || egui::Popup::is_any_open(ui.ctx()))
                     {
-                        context.context_menu(|ui| {
+                        crate::stock::context_menu(&context, |ui| {
                             let owner = egui::Popup::context_menu(&context).get_id();
                             let owned = egui::Popup::is_id_open(ui.ctx(), owner);
                             let targets = crate::result_save::pinned(
@@ -2387,7 +2409,7 @@ impl NodeCraftApp {
                                 }
                             });
                             ui.separator();
-                            ui.label("Format selection");
+                            ui.menu_note(egui::RichText::new("Format selection").color(t.text_muted));
                             ui.add_enabled_ui(layout_context_ready && owned, |ui| {
                                 if ui.button("Grid").clicked() {
                                     layout_mode = Some(("grid", owner));
@@ -2429,7 +2451,7 @@ impl NodeCraftApp {
                                 && let Ok(entries) = nodecraft_engine::image_tool_cmds::menu(canvas, self.session.generation_catalog().ok(), &from)
                             {
                                 let has_image = nodecraft_engine::split::image_of(node).is_some();
-                                ui.menu_button("Image tools", |ui| {
+                                ui.menu("Image tools", |ui| {
                                     for entry in &entries {
                                         if entry.tool != nodecraft_engine::image_tool_cmds::Tool::SplitGrid {
                                             if let Some(request) = image_tools::button(ui, entry, node, &from, has_image) {
@@ -2442,11 +2464,11 @@ impl NodeCraftApp {
                                                 .on_disabled_hover_text(entry.reason.as_deref().unwrap_or("Run or load the image first"));
                                             continue;
                                         }
-                                        ui.menu_button(entry.tool.label(), |ui| {
+                                        ui.menu(entry.tool.label(), |ui| {
                                             let (rows, columns) = &mut self.split_size;
                                             let side = 1..=nodecraft_engine::split::MAX_SIDE;
-                                            ui.add(egui::DragValue::new(rows).range(side.clone()).prefix("Rows: "));
-                                            ui.add(egui::DragValue::new(columns).range(side).prefix("Columns: "));
+                                            ui.add_field(egui::DragValue::new(rows).range(side.clone()).prefix("Rows: "));
+                                            ui.add_field(egui::DragValue::new(columns).range(side).prefix("Columns: "));
                                             // The card draws these lines over its image while the menu is open.
                                             self.split_seen = Some((node.id, *rows, *columns));
                                             if self.split_shown != self.split_seen {
@@ -3107,6 +3129,7 @@ impl NodeCraftApp {
         self.comfy_mapping_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
+        self.cover_navigation(ui.ctx(), true);
         // Floating UI must lay out before final quick-add admission, including a Window's first
         // sizing pass. Keep Keys rendering/polling exactly once, in its existing place.
         // `minimap_press` is this frame's frozen minimap admission (#361): held minimap input owns

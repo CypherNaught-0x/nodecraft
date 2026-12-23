@@ -87,7 +87,7 @@ fn replacing_the_session_keeps_the_old_timeline_receipt_until_quit_cleanup() {
     h.run_steps(2);
     h.get_by_label("Cancel export and quit").click();
     h.run_steps(2);
-    assert!(h.query_by_label("Cancelling export before quitting…").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Cancelling export before quitting…").is_some());
     assert!(watch.status().result.is_none());
     held.0.lock().unwrap().take().unwrap().run();
     h.step();

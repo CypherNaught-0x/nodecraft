@@ -19,8 +19,7 @@ fn templates952_library_shows_descriptions_and_pointer_add_preserves_work_and_un
     let entry = nodecraft_engine::templates::entries().unwrap().into_iter().find(|e| e.id == "generate-text").unwrap();
     assert!(h.query_by_label(&entry.description).is_some());
     let before = h.state().session.document().clone();
-    h.get_by_label("Add template").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Add template");
     assert!(h.state().session.document().canvases().contains_key(&entry.canvas), "{:?}", h.state().notice);
     assert_eq!(h.state().canvas, entry.canvas);
     assert!(h.query_by_label("In project").is_some());

@@ -1,5 +1,6 @@
 //! The same exact-result save actions on previews, cards and toolbars (#967).
 //! This module only reports history intents; the app owns dialogs and background writers.
+use crate::stock::StockUi as _;
 use crate::{history::HistoryIntent, icons::Icon, theme::Tokens};
 use nodecraft_graph::Node;
 use nodecraft_types::{AssetRef, Error, GenerationId, Value};
@@ -133,7 +134,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
     if targets.is_empty() {
         ui.add_enabled(false, Icon::Save.button(ui, "Save as…", t));
         ui.add_enabled(false, Icon::Open.button(ui, "Save to folder…", t));
-        ui.label(checked.as_ref().err().map_or("No saved media result. Generate or select a media result first.", |error| error.message.as_str()));
+        let why = checked.as_ref().err().map_or("No saved media result. Generate or select a media result first.", |error| error.message.as_str());
+        ui.menu_note(egui::RichText::new(why).color(t.text_muted));
         return None;
     }
     let mut intent = None;
@@ -149,7 +151,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
         response.on_disabled_hover_text(no_folder.unwrap_or_default());
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
-        ui.menu_button("Save as", |ui| {
+        ui.menu("Save as", |ui| {
             for target in targets {
                 if ui.add(Icon::Save.button(ui, &target.label, t)).clicked() {
                     intent = Some(target.file());
@@ -160,7 +162,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
             }
         });
         ui.add_enabled_ui(no_folder.is_none(), |ui| {
-            ui.menu_button("Save to folder", |ui| {
+            ui.menu("Save to folder", |ui| {
                 for target in targets {
                     if ui.add(Icon::Open.button(ui, &target.label, t)).clicked() {
                         intent = Some(target.folder());
@@ -175,7 +177,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
         .on_disabled_hover_text(no_folder.unwrap_or_default());
     }
     if intent.is_none() && !cfg!(target_arch = "wasm32") {
-        intent = recipe_items(ui, targets, include_recipe);
+        intent = recipe_items(ui, targets, include_recipe, t);
     }
     if intent.is_some() {
         ui.close();
@@ -184,23 +186,28 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
 }
 
 /// The recipe choice and its preview, when one of `targets` is an image.
-fn recipe_items(ui: &mut egui::Ui, targets: &[Target], mut include: bool) -> Option<HistoryIntent> {
+fn recipe_items(ui: &mut egui::Ui, targets: &[Target], mut include: bool, t: &Tokens) -> Option<HistoryIntent> {
     let images: Vec<&Target> = targets.iter().filter(|target| target.image).collect();
     if images.is_empty() {
         return None;
     }
     let mut intent = None;
-    if ui.checkbox(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT).changed() {
+    // Its box stands under the signs of the rows around it.
+    let recipe = ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().button_padding.x);
+        ui.check(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT)
+    });
+    if recipe.inner.changed() {
         intent = Some(HistoryIntent::IncludeRecipe(include));
     }
     if let [target] = images.as_slice() {
-        if ui.button(crate::app::PREVIEW_RECIPE).clicked() {
+        if ui.add(Icon::Info.button(ui, crate::app::PREVIEW_RECIPE, t)).clicked() {
             intent = Some(target.recipe());
         }
     } else {
-        ui.menu_button("Preview recipe", |ui| {
+        ui.menu("Preview recipe", |ui| {
             for target in images {
-                if ui.button(&target.label).clicked() {
+                if ui.add(Icon::Info.button(ui, &target.label, t)).clicked() {
                     intent = Some(target.recipe());
                 }
             }

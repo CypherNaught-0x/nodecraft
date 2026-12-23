@@ -3,6 +3,7 @@
 //! This module never edits a node or authorizes a run. The controller retains the immutable
 //! catalog snapshot, supplies role-specific compatibility, and previews/commits a choice through
 //! the engine's shared model-swap transaction. Catalog rates are metadata, not launch consent.
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_catalog::{
     Catalog, ModelDescriptor, Wiring,
@@ -517,7 +518,7 @@ impl ModelPicker {
         // A tool the person works in, so a floating panel (#1116); its keys are read above.
         let id = egui::Id::new("model_picker157");
         let panel = crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t);
-        panel.open(&mut open).default_width(t.dialog_width).default_height(t.model_picker_height).show(ctx, |ui| {
+        panel.open(&mut open).default_width(t.dialog_width).default_height(t.model_picker_height).vscroll(false).show(ctx, |ui| {
             // The choice's own error: inline, with the error icon (#1110).
             // It stays above the list, scrolling by itself where the window has little room.
             if let Some(error) = error {
@@ -533,10 +534,11 @@ impl ModelPicker {
                     let text = egui::WidgetText::from(FILTER).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
                     let spacing = ui.spacing();
                     let filter = (spacing.icon_width + spacing.icon_spacing + text.size().x + spacing.item_spacing.x).ceil();
-                    let size = egui::vec2((ui.available_width() - filter).max(0.0), spacing.interact_size.y);
-                    let edit = egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS);
-                    let search = ui.add_sized(size, edit);
-                    (search, ui.checkbox(&mut self.selectable_only, FILTER).changed())
+                    let width = (ui.available_width() - filter).max(0.0);
+                    let edit =
+                        egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS).desired_width(width);
+                    let search = ui.add_field(edit);
+                    (search, ui.check(&mut self.selectable_only, FILTER).changed())
                 })
                 .inner;
             if self.focus {
@@ -562,7 +564,12 @@ impl ModelPicker {
             // The rest of the window scrolls: the notes with the list, so that a small window still
             // has room for it below the search. Rows are as tall as their content.
             let list = egui::ScrollArea::vertical().id_salt("models").auto_shrink([false, false]);
+            // In a very low window a row's name has to fit in what is left below the search.
+            let tight = ui.available_height() < t.control_height * 2.0;
             list.max_height(ui.available_height()).min_scrolled_height(0.0).show(ui, |ui| {
+                if tight {
+                    crate::stock::compact(ui, t);
+                }
                 if !ui.clip_rect().is_positive() {
                     // No room for any row: asking to scroll to one would never end.
                     self.reveal = None;
@@ -597,7 +604,7 @@ impl ModelPicker {
                                             return;
                                         };
                                         if matches!(row, Row::Provider(_)) {
-                                            ui.heading(&model.provider);
+                                            ui.title(&model.provider);
                                         } else if model_row(ui, model, choice.unavailable.as_deref(), self.highlighted == Some(index), t) {
                                             chosen = Some(index);
                                         }
@@ -615,9 +622,15 @@ impl ModelPicker {
                                 rect
                             };
                             if self.reveal == Some(at) {
-                                // A row taller than the list shows its top, where its name is.
-                                let align = if rect.height() < view.height() { egui::Align::Center } else { egui::Align::Min };
-                                ui.scroll_to_rect(rect, Some(align));
+                                // A row taller than the list shows its top, where its name is: right at
+                                // the edge, without the gap egui leaves above what it scrolls to.
+                                let gap = ui.spacing().item_spacing.y;
+                                let (to, align) = if rect.height() + gap * 2.0 < view.height() {
+                                    (rect, egui::Align::Center)
+                                } else {
+                                    (rect.with_min_y(rect.top() + gap), egui::Align::Min)
+                                };
+                                ui.scroll_to_rect(to, Some(align));
                                 // Asked again until the row itself is drawn: its place was an estimate.
                                 if skipped.is_none() {
                                     self.reveal = None;
@@ -699,7 +712,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: 
     let muted = |text: &str| egui::Label::new(egui::RichText::new(text).color(t.text_muted)).truncate();
     match row {
         Row::Server => {
-            ui.heading(server.heading());
+            ui.title(server.heading());
             if let Some(error) = &server.error {
                 // One line, so truncated; the icon keeps colour from being the only cue.
                 ui.horizontal(|ui| {
@@ -751,7 +764,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: 
             }
         }
         Row::Workflows => {
-            ui.heading("Imported ComfyUI workflows");
+            ui.title("Imported ComfyUI workflows");
             ui.add(muted("Choosing one places a copy of that workflow card, with its saved fields, beside this card."));
         }
         Row::Workflow(index) => {

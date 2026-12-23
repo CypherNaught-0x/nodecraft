@@ -424,6 +424,9 @@ fn migrate_comfy_servers(doc: &mut DocumentMut) -> Result<(), String> {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub theme: Theme,
+    /// How much moves; a value that is neither reads as full motion.
+    #[serde(deserialize_with = "lenient_motion")]
+    pub motion: Motion,
     /// How large panels, menus and dialogs are drawn (#1107), in percent; a damaged value reads
     /// as 100 % and says so.
     pub interface_size: InterfaceSize,
@@ -436,6 +439,23 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
+}
+
+/// How much the interface moves: fades, things opening and settling, the light along a wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    #[default]
+    Full,
+    /// Everything appears at once, and nothing moves by itself.
+    Less,
+}
+
+/// Anything but a known motion is full motion, rather than resetting the whole `[appearance]`
+/// section.
+fn lenient_motion<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Motion, D::Error> {
+    let value = <serde_json::Value as Deserialize>::deserialize(deserializer)?;
+    Ok(Motion::deserialize(value).unwrap_or_default())
 }
 
 /// What a plain scroll (mouse wheel, two-finger trackpad swipe) does on the canvas.
@@ -791,6 +811,25 @@ mod tests {
         let problems = describe_problems(&report);
         assert!(problems[0].contains("[appearance]"));
         assert!(!problems[0].contains('\n'), "one line per problem: {problems:?}");
+    }
+
+    #[test]
+    fn motion_is_kept_and_a_bad_value_costs_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "schema_version = 1\n[appearance]\ntheme = \"light\"\nmotion = \"less\"\n");
+        let (mut store, report) = open_in(dir.path());
+        assert_eq!(store.get().appearance.motion, Motion::Less);
+        assert!(report.section_errors.is_empty());
+        store.update(|settings| settings.appearance.motion = Motion::Full);
+        store.flush().unwrap();
+        assert_eq!(open_in(dir.path()).0.get().appearance.motion, Motion::Full);
+        for bad in ["\"none\"", "3", "true", "[]"] {
+            write_config(dir.path(), &format!("schema_version = 1\n[appearance]\ntheme = \"light\"\nmotion = {bad}\ninterface_size = 150\n"));
+            let (store, report) = open_in(dir.path());
+            let appearance = &store.get().appearance;
+            assert_eq!((appearance.motion, appearance.theme, appearance.interface_size.percent()), (Motion::Full, Theme::Light, 150), "{bad}");
+            assert!(report.section_errors.is_empty(), "{bad}");
+        }
     }
 
     #[test]

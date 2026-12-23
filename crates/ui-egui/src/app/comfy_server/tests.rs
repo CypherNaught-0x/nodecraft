@@ -400,6 +400,8 @@ fn panel_action_preserves_unsaved_draft_in_another_row() {
     h.run();
     edit_address(&mut h, 0, "http://a:8189");
     assert_eq!(h.state().comfy_server.rows[0].url, "http://a:8189");
+    h.query_all_by_role_and_label(Role::Button, "Remove").nth(1).unwrap().scroll_to_me();
+    h.run_steps(12);
     let pos = h.query_all_by_role_and_label(Role::Button, "Remove").nth(1).unwrap().rect().center();
     h.hover_at(pos);
     h.run();
@@ -571,10 +573,11 @@ fn the_comfy_key_goes_to_a_server_only_when_its_turned_on() {
 
 /// The panel with a server that gets the Comfy key.
 #[test]
-#[ignore = "manual panel evidence; set NODECRAFT_COMFY_KEY_SCREENSHOT"]
-fn capture_the_comfy_key_choice() {
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_comfy_key_choice() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::builder()
+        .with_pixels_per_point(2.0)
         .wgpu()
         .with_size(egui::vec2(1100.0, 760.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap());
@@ -588,7 +591,8 @@ fn capture_the_comfy_key_choice() {
     h.state_mut().comfy_server.open = true;
     h.state_mut().notice = None;
     h.run();
-    h.render().unwrap().save(std::env::var("NODECRAFT_COMFY_KEY_SCREENSHOT").unwrap()).unwrap();
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    crate::app::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), "comfyui-key");
 }
 
 /// The panel with a server whose token would cross the network unencrypted.

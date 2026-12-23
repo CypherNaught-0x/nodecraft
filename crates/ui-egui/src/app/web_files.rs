@@ -10,6 +10,7 @@
 use super::NodeCraftApp;
 use super::web_journal::{Journal, WebRecovery};
 use crate::card::EditorState;
+use crate::controls::{self, Look};
 use nodecraft_format::{AssetStore, MAX_ARCHIVE_BYTES, ProjectStorage, Snapshot, StorageLocation};
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
@@ -401,13 +402,14 @@ impl NodeCraftApp {
         let was_open = super::topbar::begin_file_menu(ui.ctx(), &mut self.web_files.menu_open, &mut self.web_files.menu_was_open);
         let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
         let entries = [
-            ("file.open", "Open…", shortcut("file.open"), crate::icons::Icon::Open),
-            ("file.save", "Save", shortcut("file.save"), crate::icons::Icon::Save),
-            ("file.save_as", "Save as…", shortcut("file.save_as"), crate::icons::Icon::Save),
+            ("file.open", "Open…", shortcut("file.open"), Some(crate::icons::Icon::Open)),
+            ("file.save", "Save", shortcut("file.save"), Some(crate::icons::Icon::Save)),
+            ("file.save_as", "Save as…", shortcut("file.save_as"), None),
         ];
         let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
         let mut chosen = None;
         let mut storage = false;
+        let mut appearance = None;
         let mut open = self.web_files.menu_open;
         let mut diagnostics = false;
         super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
@@ -417,13 +419,17 @@ impl NodeCraftApp {
                 }
             }
             ui.separator();
+            appearance = self.appearance_menu(ui);
             storage = super::topbar::storage_item(ui, t).clicked();
-            diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t).clicked();
+            diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
         });
-        self.web_files.menu_open = open && chosen.is_none() && !storage && !diagnostics;
-        let owns = was_open || self.web_files.menu_open || chosen.is_some() || storage || diagnostics;
+        self.web_files.menu_open = open && chosen.is_none() && !storage && appearance.is_none() && !diagnostics;
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || storage || appearance.is_some() || diagnostics;
         if storage {
             self.project_storage.open();
+        }
+        if let Some(choice) = appearance {
+            self.set_appearance(choice);
         }
         if diagnostics {
             self.open_diagnostics();
@@ -444,16 +450,13 @@ impl NodeCraftApp {
         // it takes a click, as on the desktop.
         let keys = crate::floating::answer_keys(ctx, egui::Id::new("nodecraft.web_files.confirm"), None, crate::floating::Keys::EscapeOnly);
         let mut choice = keys.escape.then_some(false);
-        let modal = crate::floating::question(ctx, egui::Id::new("nodecraft.web_files.confirm"), "Unsaved changes", &t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.heading("Unsaved changes");
+        let modal = crate::floating::ask(ctx, egui::Id::new("nodecraft.web_files.confirm"), "Unsaved changes", &t, |ui| {
             ui.label(egui::RichText::new(format!("Open {name}? This project's unsaved changes will be lost.")).color(t.text));
-            ui.add_space(t.control_gap);
-            ui.horizontal(|ui| {
-                if ui.button("Discard and open").clicked() {
+            crate::floating::answers(ui, &t, |ui| {
+                if controls::button("Discard and open").look(Look::DangerFinal).show(ui, &t).clicked() {
                     choice = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
                     choice = Some(false);
                 }
             });

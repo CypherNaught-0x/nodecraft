@@ -16,6 +16,7 @@ fn panic_hunt() {
     plugins::register(&mut session);
     // The window's interface size (#1107), so its commands reach their real checks.
     nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
+    nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
     // Likewise whether the app checks for updates at startup.
     nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(true)).unwrap();
     // The generic corpus also reaches actual result-service parameter/identity checks.
@@ -575,6 +576,9 @@ fn template(id: &str) -> (Session, Value) {
     if id.starts_with("view.ui_scale.") {
         nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
     }
+    if matches!(id, "view.theme.set" | "view.motion.set") {
+        nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
+    }
     if id.starts_with("app.update_checks_") {
         let on = id == "app.update_checks_off";
         nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
@@ -731,6 +735,9 @@ fn template(id: &str) -> (Session, Value) {
         // Interface size (#1107): the hunt's session has the frontend's scale installed.
         "view.ui_scale.increase" | "view.ui_scale.decrease" | "view.ui_scale.reset" => json!({}),
         "view.ui_scale.set" => json!({"percent": 150}),
+        // And the frontend's theme and motion.
+        "view.theme.set" => json!({"theme": "light"}),
+        "view.motion.set" => json!({"motion": "less"}),
         "edge.rewire" => {
             let moved = nodecraft_graph::Edge { id: nodecraft_types::EdgeId::from_bytes([9; 16]), ..edge() };
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})

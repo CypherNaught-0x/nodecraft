@@ -5,6 +5,8 @@
 //! each is one undo step and the canvas shows the same graph.
 use super::NodeCraftApp;
 use crate::card::{EditTarget, EditorState};
+use crate::controls::{self, Look};
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Rect, Sense, Vec2};
 use nodecraft_graph::Generation;
@@ -187,7 +189,7 @@ impl NodeCraftApp {
             ui.set_min_size(size);
             ui.set_max_size(size);
             ui.horizontal(|ui| {
-                ui.heading(&form.name);
+                ui.title(&form.name);
                 ui.label(egui::RichText::new(format!("v{} · {}", form.version, node.title)).color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.button("Done").on_hover_text("Back to the canvas").clicked();
@@ -197,11 +199,12 @@ impl NodeCraftApp {
                     if ui.button("Undo").clicked() {
                         asks.push(Ask::Command("edit.undo", json!({}), None));
                     }
-                    if let Some(notice) = &notice {
-                        ui.label(egui::RichText::new(notice).color(t.danger));
-                    }
                 });
             });
+            // On a line of its own: beside the buttons it would push the editor out of the window.
+            if let Some(notice) = &notice {
+                ui.label(egui::RichText::new(notice).color(t.danger));
+            }
             ui.separator();
             egui::ScrollArea::vertical().id_salt("app_form").auto_shrink([false, false]).show(ui, |ui| {
                 let width = t.app_form_width.min(ui.available_width());
@@ -428,14 +431,14 @@ impl View<'_> {
             ui.add_space(t.control_gap);
         }
         if !self.form.inputs.is_empty() {
-            ui.heading("Inputs");
+            ui.title("Inputs");
             for input in &self.form.inputs {
                 ui.push_id(("input", &input.port), |ui| self.input(ui, input, asks));
                 ui.add_space(t.control_gap);
             }
         }
         if !self.form.params.is_empty() {
-            ui.heading("Settings");
+            ui.title("Settings");
             for param in &self.form.params {
                 ui.push_id(("param", &param.spec.name), |ui| {
                     let mut label = ui.label(&param.spec.label);
@@ -448,7 +451,7 @@ impl View<'_> {
                         let intent = field(ui, width, t, |ui| {
                             crate::card::control_with_mode(ui, &param.spec.control, value, &param.spec.name, &mut self.app.editor, label.id, t, false)
                         });
-                        let reset = ui.small_button("Reset").on_hover_text("Back to the technique's own value").clicked();
+                        let reset = ui.low_button("Reset").on_hover_text("Back to the technique's own value").clicked();
                         if let Some(value) = intent.or(reset.then_some(None)) {
                             let params = json!({"canvas": self.app.canvas, "id": self.app.node, "name": param.spec.name, "value": value});
                             asks.push(Ask::Command("node.param_set", params, Some(EditTarget::Parameter(param.spec.name.clone()))));
@@ -460,17 +463,9 @@ impl View<'_> {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            let run = ui.add_enabled(
-                self.form.ready,
-                egui::Button::new(egui::RichText::new("Run").strong())
-                    .stroke(egui::Stroke::new(t.stroke_hairline, t.accent))
-                    .min_size(Vec2::new(t.app_thumbnail, 0.0)),
-            );
-            if run
-                .on_hover_text("Shows the price, then runs")
-                .on_disabled_hover_text(self.form.blocked.clone().unwrap_or_else(|| "Fill in the inputs this form needs first".to_owned()))
-                .clicked()
-            {
+            let missing = self.form.blocked.as_deref().unwrap_or("Fill in the inputs this form needs first");
+            let run = controls::button("Run").look(Look::Primary).at_least(t.app_thumbnail).enabled((!self.form.ready).then_some(missing)).show(ui, t);
+            if run.on_hover_text("Shows the price, then runs").clicked() {
                 asks.push(Ask::Run);
             }
             if let Some(price) = &self.form.price {
@@ -493,7 +488,7 @@ impl View<'_> {
             ui.colored_label(t.danger, error);
         }
         ui.add_space(t.control_gap);
-        ui.heading(format!("Results ({})", history.len()));
+        ui.title(format!("Results ({})", history.len()));
         if history.is_empty() {
             ui.label(egui::RichText::new("Run it to see results here.").color(t.text_muted));
         }
@@ -507,12 +502,12 @@ impl View<'_> {
                         if response.on_hover_text("Show this result on the node").clicked() {
                             asks.push(Ask::History(generation.id, false));
                         }
-                        if ui.small_button("Send to canvas").on_hover_text("Add this result to the canvas as its own node").clicked() {
+                        if ui.low_button("Send to canvas").on_hover_text("Add this result to the canvas as its own node").clicked() {
                             asks.push(Ask::History(generation.id, true));
                         }
                         match exportable(generation) {
                             Ok(Some((item, name))) => {
-                                if ui.small_button("Export…").on_hover_text("Save this result to a file").clicked() {
+                                if ui.low_button("Export…").on_hover_text("Save this result to a file").clicked() {
                                     asks.push(Ask::Export(generation.id, item, name));
                                 }
                             }
@@ -529,7 +524,7 @@ impl View<'_> {
 
     fn input(&mut self, ui: &mut egui::Ui, input: &Input, asks: &mut Vec<Ask>) {
         let t = self.t;
-        let label = ui.label(egui::RichText::new(&input.name).strong());
+        let label = ui.label(crate::type_roles::Role::Name.text(&input.name, t.text));
         if input.feed == "wired" {
             label.on_hover_text("Remove its wires on the canvas to fill it here");
             ui.label(egui::RichText::new("Wired on the canvas").color(t.text_muted));
@@ -560,7 +555,7 @@ impl View<'_> {
                         if let Some(Some(edited)) = edited {
                             asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, Some(n), edited), Some(key)));
                         }
-                        if many && !example && ui.small_button("Remove").clicked() {
+                        if many && !example && ui.low_button("Remove").clicked() {
                             asks.push(Ask::Fill(input.port.clone(), without(n), None));
                         }
                     });
@@ -573,7 +568,7 @@ impl View<'_> {
                         ui.vertical(|ui| {
                             ui.set_width(t.app_thumbnail);
                             self.thumbnail(ui, Some(value), false);
-                            if !example && ui.small_button("Remove").clicked() {
+                            if !example && ui.low_button("Remove").clicked() {
                                 asks.push(Ask::Fill(input.port.clone(), without(n), None));
                             }
                         });
@@ -592,10 +587,10 @@ impl View<'_> {
                         asks.push(Ask::Choose(input.port.clone(), None));
                     }
                 }
-            } else if many && ui.small_button("Add another").clicked() {
+            } else if many && ui.low_button("Add another").clicked() {
                 asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, None, Value::Text(String::new())), None));
             }
-            if !example && ui.small_button("Use the example").on_hover_text("Run with the technique's own value again").clicked() {
+            if !example && ui.low_button("Use the example").on_hover_text("Run with the technique's own value again").clicked() {
                 asks.push(Ask::Fill(input.port.clone(), Vec::new(), None));
             }
         });
@@ -637,8 +632,8 @@ impl View<'_> {
 fn field<R>(ui: &mut egui::Ui, width: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(t.prompt_fill)
-        .stroke(egui::Stroke::new(t.stroke_hairline, t.panel_stroke))
-        .corner_radius(t.card_radius / 2)
+        .stroke(egui::Stroke::new(t.stroke_hairline, t.control_stroke))
+        .corner_radius(t.control_radius)
         .inner_margin(t.control_gap)
         .show(ui, |ui| {
             let inner = Vec2::new((width - 2.0 * t.control_gap).max(0.0), t.control_row_height);

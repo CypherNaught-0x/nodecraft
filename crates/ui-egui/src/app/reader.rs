@@ -169,6 +169,7 @@ impl NodeCraftApp {
             .open(&mut open)
             .default_width(t.viewer_width)
             .default_height(t.viewer_width.min(ctx.content_rect().height() - top - t.navigation_margin * 4.0).max(t.reader_thumb_width))
+            .vscroll(false)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let page = i64::from(reader.page);

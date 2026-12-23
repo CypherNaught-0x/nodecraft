@@ -28,7 +28,7 @@ fn an_error_and_a_success_render_with_different_icons_and_edges() {
     // And its own edge colour, from the theme.
     let t = h.state().theme.tokens();
     assert_eq!(NoticeKind::Error.color(t), t.danger);
-    assert_eq!(NoticeKind::Success.color(t), t.accent);
+    assert_eq!(NoticeKind::Success.color(t), t.done);
     assert_ne!(NoticeKind::Error.color(t), NoticeKind::Success.color(t));
     assert_ne!(NoticeKind::Error.icon(), NoticeKind::Success.icon());
     // Both stay in the stack; the slot holds the latest.

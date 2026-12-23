@@ -14,7 +14,11 @@
 //! This module is the only place that builds an `egui::Window`.
 use egui::{Align2, Context, Id, Pos2, Rect, Vec2};
 
+use crate::controls;
+use crate::icons::Icon;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 
 /// The layer every floating panel draws in. Menus, popups, dialogs and notices use
 /// `Order::Foreground` (or above), so they always sit over panels; the canvas is below.
@@ -37,6 +41,9 @@ pub struct Bounds {
     /// The top-right corner of a panel opened at [`Home::RightTop`]: below the row and search,
     /// left of an open discussion panel, so it never covers the control that opened it.
     pub home: Pos2,
+    /// How tall a panel opens at most: down to the minimap, which is drawn over panels and would
+    /// take the clicks meant for what is under it. A person can still make a panel taller.
+    pub opens: f32,
 }
 
 fn bounds_id() -> Id {
@@ -56,7 +63,7 @@ pub fn set_bounds(ctx: &Context, bounds: Bounds) {
 pub fn bounds(ctx: &Context, t: &Tokens) -> Bounds {
     ctx.data(|data| data.get_temp::<Bounds>(bounds_id())).unwrap_or_else(|| {
         let area = ctx.content_rect();
-        Bounds { area, home: area.right_top() + Vec2::new(-t.navigation_margin, t.navigation_margin) }
+        Bounds { area, home: area.right_top() + Vec2::new(-t.navigation_margin, t.navigation_margin), opens: area.height() }
     })
 }
 
@@ -71,13 +78,19 @@ type Shown = Vec<(Id, u64)>;
 /// The panels drawn in this or the previous pass, with their rectangles (#959 tests).
 #[cfg(test)]
 pub fn shown(ctx: &Context) -> Vec<(Id, egui::Rect)> {
-    let pass = ctx.cumulative_pass_nr();
+    drawn_since(ctx, ctx.cumulative_pass_nr().saturating_sub(1))
+}
+
+fn drawn_since(ctx: &Context, pass: u64) -> Vec<(Id, egui::Rect)> {
     let shown: Shown = ctx.data(|data| data.get_temp::<Shown>(shown_id())).unwrap_or_default();
-    shown
-        .into_iter()
-        .filter(|(_, at)| at.saturating_add(1) >= pass)
-        .filter_map(|(id, _)| egui::AreaState::load(ctx, id).map(|state| (id, state.rect())))
-        .collect()
+    shown.into_iter().filter(|(_, at)| *at >= pass).filter_map(|(id, _)| egui::AreaState::load(ctx, id).map(|state| (id, state.rect()))).collect()
+}
+
+/// Whether a panel lies over or under `rect`. Ask after this pass drew its panels, or `before` it
+/// did, which asks about the pass before.
+pub fn reaches(ctx: &Context, rect: Rect, before: bool) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    drawn_since(ctx, if before { pass.saturating_sub(1) } else { pass }).iter().any(|(_, panel)| panel.intersect(rect).is_positive())
 }
 
 /// Records a fixed surface drawn in the panel layer this pass (the Shared parameters panel), so
@@ -95,6 +108,16 @@ fn header_id(id: Id) -> Id {
     id.with("nodecraft.floating.header")
 }
 
+fn footer_height_id(id: Id) -> Id {
+    id.with("nodecraft.floating.footer_height")
+}
+
+/// From top to bottom where the controls of panel `id`'s footer are, when it has one below its body.
+#[cfg(test)]
+pub fn footer_row(ctx: &Context, id: Id) -> Option<egui::Rangef> {
+    ctx.data(|data| data.get_temp::<(f32, f32)>(footer_height_id(id).with("row"))).map(|(top, bottom)| egui::Rangef::new(top, bottom))
+}
+
 fn header_height_id(id: Id) -> Id {
     id.with("nodecraft.floating.header_height")
 }
@@ -105,13 +128,41 @@ fn header_height_id(id: Id) -> Id {
 /// bottom padding and stroke). Never negative.
 pub fn body_room(ctx: &Context, id: Id, t: &Tokens) -> f32 {
     let above = ctx.data(|data| data.get_temp::<f32>(header_height_id(id))).filter(|height| height.is_finite()).unwrap_or(t.panel_cascade);
-    (bounds(ctx, t).area.height() - above - t.card_padding - t.handle_stroke).max(0.0)
+    let area = bounds(ctx, t).area;
+    (area.height() - above - padding(area, t) - t.stroke_hairline).max(0.0)
 }
 
 /// The widest a panel's body can be without the panel leaving the floating panel area: the area's
 /// width less the panel's padding and stroke on both sides. Never negative.
 pub fn body_width(ctx: &Context, t: &Tokens) -> f32 {
-    (bounds(ctx, t).area.width() - (t.card_padding + t.handle_stroke) * 2.0).max(0.0)
+    let area = bounds(ctx, t).area;
+    (area.width() - (padding(area, t) + t.stroke_hairline) * 2.0).max(0.0)
+}
+
+/// Whether a small window, or a much enlarged interface, leaves a panel so little height that its
+/// content needs the room of the margins and of a tall header.
+fn tight(area: Rect, t: &Tokens) -> bool {
+    area.height() < t.card_width
+}
+
+/// The margin inside a panel, left, right and below. Its header reaches up to the top edge.
+fn padding(area: Rect, t: &Tokens) -> f32 {
+    if tight(area, t) { t.space_s } else { t.card_padding }
+}
+
+/// How tall a panel's header is, without its divider.
+fn header_height(area: Rect, t: &Tokens) -> f32 {
+    if tight(area, t) { t.control_height } else { t.bar_height }
+}
+
+/// The frame of a panel in `area`. With a footer, that is what reaches down to the bottom edge.
+fn frame(area: Rect, footer: bool, t: &Tokens) -> egui::Frame {
+    let mut margin = egui::Margin::from(padding(area, t));
+    margin.top = 0;
+    if footer {
+        margin.bottom = 0;
+    }
+    crate::theme::panel_frame(t).inner_margin(margin)
 }
 
 fn moved_id(id: Id) -> Id {
@@ -125,6 +176,7 @@ pub struct Panel<'open> {
     window: egui::Window<'open>,
     id: Id,
     title: String,
+    hint: String,
     open: Option<&'open mut bool>,
     vscroll: bool,
     t: Tokens,
@@ -135,6 +187,12 @@ impl<'open> Panel<'open> {
     /// false isn't drawn.
     pub fn open(mut self, open: &'open mut bool) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// A few quiet words beside the title: how many, or what about.
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
         self
     }
 
@@ -156,21 +214,87 @@ impl<'open> Panel<'open> {
         self
     }
 
-    /// Scrolls the body, below the header, when it is taller than the room the panel has.
+    /// Whether the body, below the header, scrolls when it is taller than the room the panel has.
+    /// It does unless told: turn it off only for content that fits itself to that room.
     pub fn vscroll(mut self, vscroll: bool) -> Self {
         self.vscroll = vscroll;
         self
     }
 
     pub fn show<R>(self, ctx: &Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
-        let Panel { window, id, title, open, vscroll, t } = self;
+        self.draw(ctx, add_contents, None::<fn(&mut egui::Ui)>)
+    }
+
+    /// [`show`](Self::show) with a row that stays below the body while that scrolls, laid out from
+    /// the right: what is added first stands far right, where a main button does. In a window too
+    /// short for it, it is the last thing in the body instead.
+    pub fn show_with_footer<R>(
+        self,
+        ctx: &Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+        add_footer: impl FnOnce(&mut egui::Ui),
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        self.draw(ctx, add_contents, Some(add_footer))
+    }
+
+    fn draw<R>(
+        self,
+        ctx: &Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+        add_footer: Option<impl FnOnce(&mut egui::Ui)>,
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        let Panel { mut window, id, title, hint, open, vscroll, t } = self;
         if open.as_deref() == Some(&false) {
             return None;
         }
+        let area = bounds(ctx, &t).area;
+        let (below, inside) = if tight(area, &t) { (None, add_footer) } else { (add_footer, None) };
+        if below.is_some() {
+            window = window.frame(frame(area, true, &t));
+        }
         let mut close = false;
         let shown = window.show(ctx, |ui| {
-            close = panel_header(ui, id, &title, open.is_some(), &t);
-            if vscroll { egui::ScrollArea::vertical().show(ui, add_contents).inner } else { add_contents(ui) }
+            close = panel_header(ui, id, &title, &hint, open.is_some(), &t);
+            let add_all = |ui: &mut egui::Ui| {
+                let added = add_contents(ui);
+                if let Some(add_footer) = inside {
+                    ui.add_space(t.space_m);
+                    from_the_right(ui, &t, add_footer);
+                }
+                added
+            };
+            let Some(add_footer) = below else {
+                if vscroll {
+                    return scrolled(ui, f32::INFINITY, &t, add_all);
+                }
+                // Words that end at the content's edge don't touch the bar of a list in it.
+                ui.spacing_mut().scroll.floating_allocated_width = t.space_m;
+                return add_all(ui);
+            };
+            // Until it is measured, as tall as with two lines of words: egui keeps a panel as tall as
+            // its content once was, so with too little it would stay lower than where it may open to.
+            let footer = ui.ctx().data(|data| data.get_temp::<f32>(footer_height_id(id))).unwrap_or(t.bar_height * 2.0);
+            let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+            let room = (ui.available_height() - footer - t.space_m).max(t.control_height);
+            let added = scrolled(ui, room, &t, |ui| {
+                ui.spacing_mut().item_spacing.y = gap;
+                add_all(ui)
+            });
+            ui.add_space(t.space_m);
+            let edge = ui.cursor().top();
+            divider(ui, edge, &t);
+            ui.add_space(t.stroke_hairline + t.space_s);
+            #[cfg(test)]
+            let top = ui.cursor().top();
+            from_the_right(ui, &t, add_footer);
+            ui.add_space(t.space_s);
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id).with("row"), (top, ui.cursor().top() - t.space_s)));
+            let height = ui.cursor().top() - edge;
+            if height.is_finite() {
+                ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id), height));
+            }
+            added
         });
         if close && let Some(open) = open {
             *open = false;
@@ -180,42 +304,91 @@ impl<'open> Panel<'open> {
     }
 }
 
-/// Every panel's header (#1123): the title on the left in the body size and the theme's text
-/// colour, the close button (AccessKit "Close window") on the right, and a divider below. The
-/// title is painted, not a label: the window's own AccessKit node already carries it. Returns
-/// whether the close button was pressed.
-fn panel_header(ui: &mut egui::Ui, id: Id, title: &str, closable: bool, t: &Tokens) -> bool {
-    let button = t.icon_size;
-    let width = ui.available_width().max(button);
-    let room = if closable { width - button - t.control_gap } else { width };
-    let galley = egui::WidgetText::from(egui::RichText::new(title).size(t.body_size).color(t.text)).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        room.max(0.0),
-        egui::TextStyle::Body,
-    );
-    let height = galley.size().y.max(button);
-    let (_, row) = ui.allocate_space(Vec2::new(width, height));
-    ui.painter().galley(Pos2::new(row.left(), row.center().y - galley.size().y / 2.0), galley, t.text);
+/// A panel's body, scrolling when it is taller than `height`. It reaches to the panel's edge, so that
+/// the bar has the margin beside the content for itself: the content is as wide with it as without,
+/// and ends where the header and the footer do.
+fn scrolled<R>(ui: &mut egui::Ui, height: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let margin = padding(bounds(ui.ctx(), t).area, t);
+    let mut room = ui.available_rect_before_wrap();
+    room.max.x += margin;
+    let mut beside = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()));
+    let inside = ui.spacing().scroll;
+    let scroll = &mut beside.spacing_mut().scroll;
+    scroll.floating_allocated_width = 0.0;
+    // Under the pointer it widens as far as the margin has room.
+    scroll.bar_width = scroll.bar_width.min(margin - scroll.bar_inner_margin - scroll.bar_outer_margin).max(scroll.floating_width);
+    let shown =
+        egui::ScrollArea::vertical().max_height(height).content_margin(egui::Margin { right: margin as i8, ..egui::Margin::ZERO }).show(&mut beside, |ui| {
+            // A list with a bar of its own keeps its words off it.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { floating_allocated_width: t.space_m, ..inside };
+            add(ui)
+        });
+    let taken = beside.min_rect();
+    ui.allocate_rect(Rect::from_min_max(taken.min, Pos2::new((taken.right() - margin).max(taken.left()), taken.bottom())), egui::Sense::hover());
+    shown.inner
+}
+
+/// A row of controls, the first far right.
+fn from_the_right(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    let size = Vec2::new(ui.available_width(), t.control_height);
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
+        add(ui);
+    });
+}
+
+/// A line across the whole panel, its margins included.
+fn divider(ui: &egui::Ui, y: f32, t: &Tokens) {
+    let margin = padding(bounds(ui.ctx(), t).area, t);
+    let span = ui.max_rect().expand2(Vec2::new(margin, 0.0));
+    ui.painter().hline(span.x_range(), y, egui::Stroke::new(t.stroke_hairline, t.hairline));
+}
+
+/// Every panel's header (#1123): the title in its type role on the left with a quiet `hint` beside
+/// it, the close button (AccessKit "Close window") on the right, and a divider below. The title is
+/// painted, not a label: the window's own AccessKit node already carries it. Returns whether the
+/// close button was pressed.
+fn panel_header(ui: &mut egui::Ui, id: Id, title: &str, hint: &str, closable: bool, t: &Tokens) -> bool {
+    let row = header_row(ui, title, hint, closable, t);
     let mut closed = false;
-    let close = closable.then(|| Rect::from_center_size(Pos2::new(row.right() - button / 2.0, row.center().y), Vec2::splat(button)));
-    if let Some(rect) = close {
-        let response = ui.interact(rect, id.with("nodecraft.floating.close"), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close window"));
-        let visuals = ui.style().interact(&response);
-        let cross = rect.shrink(t.icon_size / 4.0).expand(visuals.expansion);
-        let painter = ui.painter();
-        painter.line_segment([cross.left_top(), cross.right_bottom()], visuals.fg_stroke);
-        painter.line_segment([cross.right_top(), cross.left_bottom()], visuals.fg_stroke);
-        closed = response.clicked();
+    let mut right = row.right();
+    if closable {
+        // Its sign lines up with the content's edge; the button around it reaches into the margin.
+        let side = t.card_row_height;
+        let centre = Pos2::new(row.right() - t.icon_size / 2.0, row.center().y);
+        let rect = Rect::from_center_size(centre, Vec2::splat(side));
+        let mut button = ui.new_child(egui::UiBuilder::new().id(id.with("nodecraft.floating.close")).max_rect(rect));
+        closed = controls::icon_button(&mut button, t, Icon::Close, "Close window", None, controls::Size::Panel, false).clicked();
+        right = rect.left();
     }
-    // The divider spans the panel, frame padding included.
-    let divider = ui.cursor().top() + t.control_gap / 2.0;
-    let span = ui.max_rect().expand2(Vec2::new(t.card_padding, 0.0));
-    ui.painter().hline(span.x_range(), divider, egui::Stroke::new(t.handle_stroke, t.panel_stroke));
-    ui.add_space(t.control_gap);
-    header_drag(ui, id, ui.cursor().top(), close.map_or(row.right(), |rect| rect.left()));
+    header_drag(ui, id, ui.cursor().top(), right);
     closed
+}
+
+/// The words of a header and the line below it, with the room the body keeps from that line.
+/// Returns the row they are in.
+fn header_row(ui: &mut egui::Ui, title: &str, hint: &str, closable: bool, t: &Tokens) -> Rect {
+    let area = bounds(ui.ctx(), t).area;
+    let width = ui.available_width().max(t.card_row_height);
+    let (_, row) = ui.allocate_space(Vec2::new(width, header_height(area, t)));
+    let room = if closable { width - t.card_row_height } else { width };
+    let words = |text: egui::RichText, room: f32| {
+        egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(0.0), egui::TextStyle::Body)
+    };
+    let name = words(Role::Title.text(title, t.text), room);
+    let left = row.left() + name.size().x + t.space_s;
+    ui.painter().galley(Pos2::new(row.left(), row.center().y - name.size().y / 2.0), name, t.text);
+    // Cut to a letter or two it would say nothing.
+    let room = row.left() + room - left;
+    if !hint.is_empty() && room >= t.control_row_height {
+        let rect = Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(left + room, row.bottom()));
+        let mut beside = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        beside.add(egui::Label::new(Role::Hint.text(hint, t.text_muted)).truncate());
+    }
+    divider(ui, row.bottom(), t);
+    // What the layout already keeps below the row counts.
+    ui.add_space((padding(area, t).min(t.space_m) - ui.spacing().item_spacing.y).max(0.0));
+    row
 }
 
 /// The header's move handle: the title strip above the content (from the panel's top edge down
@@ -289,26 +462,100 @@ pub fn question(ctx: &Context, id: Id, title: &str, t: &Tokens) -> egui::Modal {
             node.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
         }
     });
+    // Asked at start-up it is drawn before the bar and the map are for the first time, and egui
+    // puts what is new on top. What the question itself opens, a menu or a list, stays above it.
+    if !egui::Popup::is_any_open(ctx) {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
+    }
     let screen = ctx.content_rect();
     let room = Vec2::new(screen.width() - t.navigation_margin * 2.0, screen.height() - t.navigation_margin * 2.0).max(Vec2::splat(t.navigation_margin));
     let area = egui::Modal::default_area(id).constrain_to(screen).default_width(t.dialog_width.min(room.x));
-    egui::Modal::new(id).area(area).frame(crate::theme::panel_frame(t))
+    egui::Modal::new(id).area(area).frame(crate::theme::panel_frame(t).inner_margin(t.dialog_padding)).backdrop_color(t.scrim)
 }
 
-/// A [`question`]'s primary answer, the one Enter takes.
-pub fn primary_button<'a>(label: &'a str, t: &Tokens) -> egui::Button<'a> {
-    egui::Button::new(egui::RichText::new(label).color(t.selection_text)).fill(t.selection_fill)
+/// Asks a [`question`]: `title` as its heading, then `add`, which ends with [`answers`]. It is
+/// always `dialog_width` wide, less in a narrow window, and scrolls when the window is too short.
+pub fn ask<R>(ctx: &Context, id: Id, title: &str, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
+    use egui::scroll_area::ScrollBarVisibility::{AlwaysHidden, VisibleWhenNeeded};
+    let height_id = id.with("nodecraft.question.height");
+    let room = question_height(ctx, t);
+    // Its first pass measures it. A bar shown for that pass would push the answers aside.
+    let tall = ctx.data(|data| data.get_temp::<f32>(height_id)).is_some_and(|height| height > room + 0.5);
+    question(ctx, id, title, t).show(ctx, |ui| {
+        ui.set_width(question_width(ctx, t));
+        let shown = egui::ScrollArea::vertical()
+            .max_height(room)
+            .min_scrolled_height(room)
+            .scroll_bar_visibility(if tall { VisibleWhenNeeded } else { AlwaysHidden })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = t.space_s;
+                ui.title(title);
+                add(ui)
+            });
+        ctx.data_mut(|data| data.insert_temp(height_id, shown.content_size.y));
+        shown.inner
+    })
 }
 
-/// The widest a [`question`]'s content may be: `dialog_width`, or less in a narrow window.
+/// What a question is about, on the darker ground of a field: the price and what it is for.
+pub fn facts<R>(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let added = egui::Frame::NONE.fill(t.prompt_fill).corner_radius(t.control_radius).inner_margin(t.space_m).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = t.space_xs;
+        add(ui)
+    });
+    added.inner
+}
+
+/// The answers to a question, at the right below everything else. The first one `add` draws is the
+/// main one: far right, and first for the Tab key. The others follow to its left, and in a narrow
+/// window on lines below.
+pub fn answers<R>(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(t.space_m);
+    let size = Vec2::new(ui.available_width(), t.control_height);
+    let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
+        add(ui)
+    })
+    .inner
+}
+
+/// An answer that loses something, at the far left of [`answers`], where it can't be hit in place of
+/// another one; also a way back to the step before, which is no answer. Draw it last. In a narrow
+/// window it stands below the others instead.
+pub fn apart(ui: &mut egui::Ui, t: &Tokens, answer: controls::Button<'_>) -> egui::Response {
+    let room = ui.available_rect_before_wrap();
+    if room.width() < answer.width(ui, t) {
+        return answer.show(ui, t);
+    }
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    answer.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout)), t)
+}
+
+/// A quiet button at the right end of a panel's footer: its words end where the content above does, and
+/// the room around them reaches into the margin.
+pub fn flush(ui: &mut egui::Ui, t: &Tokens, button: controls::Button<'_>) -> egui::Response {
+    let [_, around, _] = t.button_padding_x;
+    let around = around.min(padding(bounds(ui.ctx(), t).area, t));
+    let width = button.width(ui, t) - around;
+    let mut room = ui.available_rect_before_wrap();
+    room.max.x += around;
+    let response = button.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout())), t);
+    ui.allocate_space(Vec2::new(width, response.rect.height()));
+    response
+}
+
+/// How wide a [`question`]'s content is: `dialog_width` less its margins, or less in a narrow window.
 pub fn question_width(ctx: &Context, t: &Tokens) -> f32 {
-    let room = ctx.content_rect().width() - t.navigation_margin * 2.0 - t.card_padding * 2.0;
-    t.dialog_width.min(room).max(t.navigation_margin)
+    let room = t.dialog_width.min(ctx.content_rect().width() - t.navigation_margin * 2.0);
+    (room - (t.dialog_padding + t.stroke_hairline) * 2.0).max(t.navigation_margin)
 }
 
 /// The tallest a [`question`]'s content may be, so its buttons stay on the screen.
 pub fn question_height(ctx: &Context, t: &Tokens) -> f32 {
-    let room = ctx.content_rect().height() - t.navigation_margin * 2.0 - t.card_padding * 2.0;
+    let room = ctx.content_rect().height() - t.navigation_margin * 2.0 - t.dialog_padding * 2.0;
     room.max(t.navigation_margin)
 }
 
@@ -383,27 +630,53 @@ pub fn answer_keys(ctx: &Context, id: Id, field: Option<Id>, keys: Keys) -> Answ
     })
 }
 
+/// A tool that stays where it is, drawn by [`pinned`].
+#[must_use = "a panel is drawn by `show`"]
+pub struct Pinned {
+    window: egui::Window<'static>,
+    title: String,
+    t: Tokens,
+}
+
+impl Pinned {
+    pub fn show<R>(self, ctx: &Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
+        let Pinned { window, title, t } = self;
+        window.show(ctx, |ui| {
+            header_row(ui, &title, "", false, &t);
+            add_contents(ui)
+        })
+    }
+}
+
 /// A fixed tool pinned to the panel area's right edge, `down` points below its top (the Shared
 /// parameters and Row settings panels): it neither moves nor resizes, draws in [`PANEL_ORDER`],
 /// is no wider than the window less its margins, and panels opening over it step below its
 /// header ([`occupy`]). It is dismissed by changing the selection, not by a close button.
-pub fn pinned<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, down: f32, t: &Tokens) -> egui::Window<'open> {
+pub fn pinned(ctx: &Context, title: impl Into<String>, id: Id, down: f32, t: &Tokens) -> Pinned {
     occupy(ctx, id);
+    let bounds = bounds(ctx, t);
     let screen = ctx.content_rect();
     let room = (screen.width() - t.navigation_margin * 2.0).max(t.navigation_margin);
-    let frame =
-        egui::Frame::window(&ctx.global_style()).fill(t.panel_fill).stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke)).corner_radius(t.panel_radius);
-    egui::Window::new(title)
+    let title = title.into();
+    // As tall as its content, down to the minimap: egui would stop at 420 points and clip. It keeps
+    // its tallest content so far as its size, so the limit is given as one too.
+    let height = (bounds.area.top() + bounds.opens - screen.top() - down).max(t.control_height);
+    let window = egui::Window::new(title.clone())
         .id(id)
+        // The header is the panel's own, as in `panel`.
+        .title_bar(false)
         .order(PANEL_ORDER)
         .constrain_to(screen)
         .max_width(room)
         .default_width(t.card_width.min(room))
+        .default_height(height)
+        .max_height(height)
         .anchor(Align2::RIGHT_TOP, [-t.navigation_margin, down])
         .resizable(false)
         .collapsible(false)
         .movable(false)
-        .frame(frame)
+        .frame(frame(bounds.area, false, t));
+    Pinned { window, title, t: *t }
 }
 
 /// A floating panel's window. Every panel behaves the same: see the module documentation.
@@ -433,11 +706,6 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
     // A header drag in progress, applied before the window lays out (and is clamped).
     let moved = ctx.data(|data| data.get_temp::<Drag>(moved_id(id))).map(|drag| drag.to).filter(|to| to.is_finite());
 
-    let frame = egui::Frame::NONE
-        .inner_margin(t.card_padding)
-        .fill(t.panel_fill)
-        .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-        .corner_radius(t.panel_radius);
     // egui's own window move is off: it would also claim drags that start in the body. The pivot
     // is the top-left corner, so a non-movable window resizes from its right and bottom edges.
     let title: egui::WidgetText = title.into();
@@ -450,9 +718,11 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
         .collapsible(false)
         .movable(false)
         .resizable(true)
+        // As tall as its content, down to the minimap: egui would stop at 420 points and scroll.
+        .default_height(bounds.opens)
         .constrain_to(bounds.area)
         .pivot(Align2::LEFT_TOP)
-        .frame(frame);
+        .frame(frame(bounds.area, false, t));
     let remembered = egui::AreaState::load(ctx, id);
     let size = remembered.and_then(|state| state.size).filter(|size| size.is_finite() && size.x > 0.0 && size.y > 0.0);
     let placing = ctx.data(|data| data.get_temp::<Placing>(placing_id(id)));
@@ -460,24 +730,32 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
         // Its first pass has no size yet: egui measures it unseen, and the next pass places it.
         (true, _, None) => {
             let from = remembered.and_then(|state| state.pivot_pos).filter(|pos| pos.is_finite());
-            ctx.data_mut(|data| data.insert_temp(placing_id(id), Placing(from)));
+            ctx.data_mut(|data| data.insert_temp(placing_id(id), Placing { from, size: Vec2::ZERO }));
             let estimate = Vec2::new(t.search_width, t.panel_cascade);
             return Panel {
                 window: window.default_pos(from.unwrap_or_else(|| home_corner(home, &bounds, estimate))),
                 id,
                 title,
+                hint: String::new(),
                 open: None,
-                vscroll: false,
+                vscroll: true,
                 t: *t,
             };
         }
         (true, _, Some(_)) => remembered.map(|state| state.rect().min),
-        (false, Some(Placing(from)), Some(size)) => Some(from.unwrap_or_else(|| home_corner(home, &bounds, size))),
+        (false, Some(Placing { from, .. }), Some(size)) => Some(from.unwrap_or_else(|| home_corner(home, &bounds, size))),
         (false, _, _) => None,
     };
     let pos = match (start, size) {
         (Some(start), Some(size)) => {
-            ctx.data_mut(|data| data.remove::<Placing>(placing_id(id)));
+            // Its scroll bar can widen it in the pass after: placed again until it keeps its size.
+            match placing {
+                Some(Placing { from, size: last }) if size != last => {
+                    ctx.data_mut(|data| data.insert_temp(placing_id(id), Placing { from, size }));
+                    ctx.request_repaint();
+                }
+                _ => ctx.data_mut(|data| data.remove::<Placing>(placing_id(id))),
+            }
             // Step down past any open panel's header it would cover, so every open panel keeps
             // its title and close button in view.
             Some(cascade(start, Align2::LEFT_TOP, size, &others, bounds.area, step))
@@ -488,7 +766,7 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
         Some(pos) => window.current_pos(pos),
         None => window,
     };
-    Panel { window, id, title, open: None, vscroll: false, t: *t }
+    Panel { window, id, title, hint: String::new(), open: None, vscroll: true, t: *t }
 }
 
 /// A panel's top-left corner at its home, for a panel of `size`.
@@ -499,10 +777,14 @@ fn home_corner(home: Home, bounds: &Bounds, size: Vec2) -> Pos2 {
     }
 }
 
-/// A panel that opened without a size, waiting for egui's measuring pass: where it was left, or
-/// `None` to open at home.
+/// A panel that opened without a size, until it has settled at one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Placing(Option<Pos2>);
+struct Placing {
+    /// Where it was left, or `None` to open at home.
+    from: Option<Pos2>,
+    /// The size it was last placed with.
+    size: Vec2,
+}
 
 fn placing_id(id: Id) -> Id {
     id.with("nodecraft.floating.placing")
@@ -533,6 +815,10 @@ pub fn cascade(start: Pos2, pivot: Align2, size: Vec2, others: &[Rect], area: Re
 fn header(rect: Rect, step: f32) -> Rect {
     Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + step).min(rect.max.y)))
 }
+
+#[cfg(test)]
+#[path = "floating_tests.rs"]
+mod floating_tests;
 
 #[cfg(test)]
 mod tests {
@@ -726,10 +1012,11 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| sizes.push((question_width(ui.ctx(), &t), question_height(ui.ctx(), &t))));
             output.textures_delta.clear();
             let (width, height) = sizes.last().copied().unwrap();
-            assert!(width <= t.dialog_width && width <= size.x, "{size:?}: {width}");
+            assert!(width < t.dialog_width && width < size.x, "{size:?}: {width}");
             assert!(height <= size.y && height > 0.0, "{size:?}: {height}");
         }
-        assert_eq!(sizes.last().map(|s| s.0), Some(t.dialog_width), "a large window keeps the full width");
+        let margins = 2.0 * (t.dialog_padding + t.stroke_hairline);
+        assert_eq!(sizes.last().map(|s| s.0 + margins), Some(t.dialog_width), "in a large window the box is as wide as a dialog is");
     }
 
     #[test]
