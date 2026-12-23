@@ -561,6 +561,10 @@ pub fn show(
         if view.zoom < edit_min_zoom(t) && !other_drag {
             crate::stock::inert(&mut ui);
         }
+        if settings.held.is_some() && port_row.is_none() {
+            // The button there counts as one, or what follows would become another control.
+            ui.skip_ahead_auto_ids(1);
+        }
         if let Some((spec, room)) = settings.held.zip(port_row) {
             let y = noodle::anchor(rect, Side::Input, 0, 1).y;
             let editable = enabled.is_none_or(|names| names.contains(&spec.name));
