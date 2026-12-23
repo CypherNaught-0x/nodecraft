@@ -44,7 +44,10 @@
   a run would have. The command doesn't know them: until the session has set up every provider
   that is needed, its `price` isn't `complete`.
 - **What a person typed is never replaced unasked.** Choosing another row under **Publish as** drafts
-  again and takes over what was changed by hand, matched by card and port or parameter. While the
+  again and takes over what was changed by hand, matched by card and port or parameter. The window keeps
+  what was drafted apart from what a person did (a row added or taken out, a name typed, a description
+  typed), and shows the second over the first. Another draft, or a card that goes and comes back, changes only
+  the first, so nothing a person did has to be carried over row by row. While the
   window holds such changes, asking for it again brings it to the front.
 - **Publishing never touches the cards that use it.** They are upgraded on request, one by one
   (`technique.upgrade`) or all at once (`technique.upgrade_all`), which is one undo step for up to

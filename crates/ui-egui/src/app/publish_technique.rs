@@ -24,6 +24,7 @@ use nodecraft_engine::technique_node_cmds::{MAX_UPGRADES, behind};
 use nodecraft_graph::{Canvas, MAX_TECHNIQUE_NAME_BYTES, Node, Project};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, NodeId, PortType, TechniqueId, Value};
 use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
 
 /// What the command is called wherever it can be chosen.
 pub(super) const LABEL: &str = "Publish as Technique…";
@@ -33,6 +34,8 @@ pub(super) const COMMAND: &str = "technique.draft";
 const MAX_OFFERED: usize = 5;
 /// Longest description, in characters: it is a line or two, not a manual.
 const MAX_DESCRIPTION: usize = 1000;
+/// The parts of a draft that are lists.
+const LISTS: [TechniquePart; 3] = [TechniquePart::Inputs, TechniquePart::Outputs, TechniquePart::Params];
 
 /// The panel, while it is open.
 pub(super) struct Publishing {
@@ -86,48 +89,65 @@ struct Form {
     error: Option<String>,
 }
 
-/// The inputs, the outputs or the settings.
+/// The inputs, the outputs or the settings: what the draft has by itself, and what a person did about it.
+/// These are kept apart and put together to be shown ([`Section::rows`]). So another draft can take the
+/// place of this one, or a card can go and come back, and nothing a person did has to be found again.
 #[derive(Default)]
 struct Section {
-    rows: Vec<Line>,
-    /// What isn't in it now, each with the reason, to be put back as it was.
-    out: Vec<Line>,
+    /// What was drafted.
+    own: Vec<Line>,
+    /// In the order its rows are shown in.
+    did: Vec<Did>,
     choices: Vec<Choice>,
+    /// The cards of any of these that aren't on the canvas now. Their rows are back when they are.
+    gone: BTreeSet<NodeId>,
+    /// What an earlier draft had by itself of a card that was gone when this one was filled in.
+    away: Vec<At>,
 }
 
-/// One input, output or setting: `of` names the port or the parameter of its card.
-#[derive(Clone)]
-struct Line {
+/// A port or a parameter of a card.
+#[derive(Clone, Debug, PartialEq)]
+struct At {
     node: NodeId,
     of: String,
+}
+
+/// One input, output or setting.
+#[derive(Clone)]
+struct Line {
+    at: At,
     name: String,
     description: String,
     key: Option<String>,
-    /// Its name and description as they were drafted; none once a person typed others.
-    drafted: Option<(String, String)>,
-    /// Whether a person put it there: it isn't in what was drafted.
-    added: bool,
-    /// Why it isn't one of the rows, while it is in [`Section::out`].
-    out: Option<Out>,
 }
 
-/// Why a row is out of its section. Only a person takes one out for good: the others are back once
-/// what kept them out has passed.
-#[derive(Clone, Copy, PartialEq)]
-enum Out {
-    /// A person took it out.
-    Taken,
-    /// Its card was deleted, and it stood `at`. `elsewhere` when that was in the draft of something
-    /// else to publish, of which this one may have no such row.
-    CardGone { at: usize, elsewhere: bool },
-    /// What is published now doesn't have it to offer, but a person typed something about it.
-    NotOffered,
+/// What a person did about one port or parameter, in this draft or in one before.
+#[derive(Clone)]
+struct Did {
+    at: At,
+    name: Typed,
+    description: Typed,
+    /// Put into a draft that doesn't have it by itself.
+    added: bool,
+    /// Taken out. Only a person takes a row out for good.
+    taken: bool,
+    /// Whether this draft has it or has offered it. If not, what was done about it waits for one that does.
+    here: bool,
+    /// The name of its row in a draft that doesn't have it by itself.
+    given: String,
+}
+
+/// A name or a description, as far as a person typed it. Else the words are those of the draft it is in.
+#[derive(Clone, Default)]
+struct Typed {
+    text: Option<String>,
+    /// It was typed in a draft before this one, so to write what this one says is a choice as well.
+    before: bool,
 }
 
 /// Something that could be one.
 struct Choice {
-    node: NodeId,
-    of: String,
+    at: At,
     /// The name it would get, and what its card is called.
     name: String,
     card: String,
@@ -231,40 +251,26 @@ fn still_there(nodes: &[NodeId], source: &Canvas) -> Option<Vec<NodeId>> {
     (nodes.is_empty() || !there.is_empty()).then_some(there)
 }
 
-impl Line {
-    fn drafted(node: NodeId, of: String, name: String, description: String, key: Option<String>) -> Self {
-        Self { node, of, drafted: Some((name.clone(), description.clone())), name, description, key, added: false, out: None }
+impl Typed {
+    fn write(&mut self, text: &str, own: &str) {
+        self.text = (self.before || text != own).then(|| text.to_owned());
+    }
+}
+
+impl Did {
+    fn new(at: &At) -> Self {
+        let (name, description) = Default::default();
+        Self { at: at.clone(), name, description, added: false, taken: false, here: true, given: String::new() }
     }
 
-    fn same(&self, other: &Self) -> bool {
-        self.node == other.node && self.of == other.of
-    }
-
-    /// Whether a person typed its name or its description.
     fn typed(&self) -> bool {
-        self.drafted.as_ref().is_none_or(|(name, description)| (name, description) != (&self.name, &self.description))
-    }
-
-    /// Whether it is there, or says something, because of a person.
-    fn edited(&self) -> bool {
-        self.added || self.typed()
-    }
-
-    /// This row in the draft that has it as `own`: with the words of that draft, unless a person typed
-    /// others. What another draft calls it by itself is nobody's choice.
-    fn of_draft(self, own: Self) -> Self {
-        let (name, description, drafted) = if self.typed() { (self.name, self.description, None) } else { (own.name, own.description, own.drafted) };
-        Self { name, description, drafted, key: self.key.or(own.key), added: false, out: self.out, ..own }
-    }
-
-    fn out(self, out: Option<Out>) -> Self {
-        Self { out, ..self }
+        self.name.text.is_some() || self.description.text.is_some()
     }
 }
 
 impl Section {
     fn ports(rows: Vec<TechniqueDraftPort>, choices: Vec<TechniquePortChoice>, input: bool) -> Self {
-        let rows = rows.into_iter().map(|row| Line::drafted(row.node, row.port, row.name, row.description, row.key)).collect();
+        let row = |row: TechniqueDraftPort| Line { at: At { node: row.node, of: row.port }, name: row.name, description: row.description, key: row.key };
         let choice = |choice: TechniquePortChoice| {
             let now = match choice.example {
                 _ if !input => String::new(),
@@ -272,127 +278,177 @@ impl Section {
                 Some(example) => format!("for example “{example}”"),
                 None => String::new(),
             };
-            let what = kind_words(choice.port_type).to_owned();
-            Choice { node: choice.node, of: choice.port, name: choice.name, card: choice.card, what, now, port_type: Some(choice.port_type) }
+            let (at, what) = (At { node: choice.node, of: choice.port }, kind_words(choice.port_type).to_owned());
+            Choice { at, name: choice.name, card: choice.card, what, now, port_type: Some(choice.port_type) }
         };
-        Self { rows, out: Vec::new(), choices: choices.into_iter().map(choice).collect() }
+        Self { own: rows.into_iter().map(row).collect(), choices: choices.into_iter().map(choice).collect(), ..Self::default() }
     }
 
     fn settings(rows: Vec<TechniqueDraftParam>, choices: Vec<TechniqueParamChoice>) -> Self {
-        let rows = rows.into_iter().map(|row| Line::drafted(row.node, row.param, row.name, row.description, row.key)).collect();
+        let row = |row: TechniqueDraftParam| Line { at: At { node: row.node, of: row.param }, name: row.name, description: row.description, key: row.key };
         let choice = |choice: TechniqueParamChoice| {
             let now = match choice.problem {
                 Some(_) => "on a choice its provider switched off".to_owned(),
                 None => choice.example.map(|now| format!("now “{now}”")).unwrap_or_default(),
             };
-            Choice { node: choice.node, of: choice.param, name: choice.name, card: choice.card, what: choice.label, now, port_type: None }
+            let at = At { node: choice.node, of: choice.param };
+            Choice { at, name: choice.name, card: choice.card, what: choice.label, now, port_type: None }
         };
-        Self { rows, out: Vec::new(), choices: choices.into_iter().map(choice).collect() }
+        Self { own: rows.into_iter().map(row).collect(), choices: choices.into_iter().map(choice).collect(), ..Self::default() }
+    }
+
+    /// What this draft has by itself there.
+    fn own(&self, at: &At) -> Option<&Line> {
+        self.own.iter().find(|own| own.at == *at)
+    }
+
+    /// The rows as they are shown and published: the draft's own, then those there because of a person.
+    fn rows(&self) -> Vec<Line> {
+        let more = self.did.iter().filter(|did| did.here && (did.added || did.typed()) && self.own(&did.at).is_none());
+        let more = more.map(|did| Line { at: did.at.clone(), name: did.given.clone(), description: String::new(), key: None });
+        let there = self.own.iter().cloned().chain(more).filter(|row| !self.gone.contains(&row.at.node));
+        let done = |mut row: Line| {
+            let Some(did) = self.did.iter().find(|did| did.at == row.at) else { return Some(row) };
+            for (words, typed) in [(&mut row.name, &did.name), (&mut row.description, &did.description)] {
+                if let Some(text) = &typed.text {
+                    words.clone_from(text);
+                }
+            }
+            (!did.taken).then_some(row)
+        };
+        there.filter_map(done).collect()
     }
 
     fn draft(&self) -> Vec<TechniqueDraftPort> {
-        let port = |row: &Line| TechniqueDraftPort {
-            node: row.node,
-            port: row.of.clone(),
+        let port = |row: Line| TechniqueDraftPort {
+            node: row.at.node,
+            port: row.at.of,
             name: row.name.trim().to_owned(),
             description: row.description.trim().to_owned(),
-            key: row.key.clone(),
+            key: row.key,
         };
-        self.rows.iter().map(port).collect()
+        self.rows().into_iter().map(port).collect()
     }
 
-    /// Whether a person changed something about it.
+    /// Whether a person made it other than it is by itself. What waits for another draft is no change of
+    /// this one, nor is it to have added there what this one has anyway.
     fn edited(&self) -> bool {
-        self.rows.iter().any(Line::edited) || self.out.iter().any(|row| row.out == Some(Out::Taken))
+        self.did.iter().any(|did| {
+            let own = self.own(&did.at).is_some();
+            did.here && (did.typed() || if did.taken { own } else { did.added && !own })
+        })
     }
 
-    /// Goes along with a change of the document, which `now` was drafted from. A row goes with its
-    /// card, and is back where it was once that is.
-    fn follow(&mut self, source: &Canvas, now: Option<Self>, again: bool) {
-        let there = |node: NodeId| source.nodes().contains_key(&node);
-        let (back, out): (Vec<Line>, Vec<Line>) =
-            std::mem::take(&mut self.out).into_iter().partition(|row| matches!(row.out, Some(Out::CardGone { .. })) && there(row.node));
-        self.out = out;
-        for (at, mut row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
-            if there(row.node) {
-                self.rows.push(row);
-            } else {
-                row.out = Some(Out::CardGone { at, elsewhere: false });
-                self.out.push(row);
+    /// Notes what a person does there, given what the draft has by itself.
+    fn act(&mut self, at: &At, act: impl FnOnce(&mut Did, Option<&Line>)) {
+        let own = self.own.iter().find(|own| own.at == *at);
+        if let Some(did) = self.did.iter_mut().find(|did| did.at == *at) {
+            return act(did, own);
+        }
+        let mut did = Did::new(at);
+        act(&mut did, own);
+        self.did.push(did);
+    }
+
+    /// A person made `row` say this.
+    fn write(&mut self, row: &Line, name: &str, description: &str) {
+        self.act(&row.at, |did, own| {
+            let words = own.map_or((did.given.as_str(), ""), |own| (&own.name, &own.description));
+            if name != row.name {
+                did.name.write(name, words.0);
             }
+            if description != row.description {
+                did.description.write(description, words.1);
+            }
+        });
+    }
+
+    fn take_out(&mut self, at: &At) {
+        self.act(at, |did, own| (did.taken, did.added) = (true, did.added && own.is_some()));
+    }
+
+    /// Puts a row in, or back as it was; `name` is for one that never had any. It comes last, unless it has
+    /// a place in the draft.
+    fn put(&mut self, at: &At, name: String) {
+        if self.own(at).is_none()
+            && let Some(before) = self.did.iter().position(|did| did.at == *at)
+        {
+            let did = self.did.remove(before);
+            self.did.push(did);
         }
-        for mut row in back {
-            let Some(Out::CardGone { at, elsewhere }) = row.out.take() else { continue };
-            let edited = row.edited();
-            let own = now.as_ref().and_then(|now| now.rows.iter().find(|new| new.same(&row)).cloned());
-            // One of another draft is only a row here if this has it too, or offers what a person did something about.
-            let row = match own {
-                _ if !elsewhere => row,
-                Some(own) => row.of_draft(own),
-                None if edited && now.as_ref().is_some_and(|now| now.offers(&row)) => Line { added: true, ..row },
-                None if edited => {
-                    self.out.push(row.out(Some(Out::NotOffered)));
-                    continue;
-                }
-                None => continue,
-            };
-            self.rows.insert(at.min(self.rows.len()), row);
-        }
+        self.act(at, |did, own| {
+            (did.taken, did.here) = (false, true);
+            did.added |= own.is_none();
+            if did.given.is_empty() {
+                did.given = name;
+            }
+        });
+    }
+
+    /// Goes along with a change of the document, which `now` was drafted from. The rows stay as they are,
+    /// and one whose card was away since before this draft comes in where it is drafted now.
+    /// `again` is for the next version, which also takes in what the last one had and is only found now.
+    fn follow(&mut self, source: &Canvas, now: Option<Self>, again: bool) {
+        let there = |node: &NodeId| source.nodes().contains_key(node);
+        let all = self.own.iter().map(|own| &own.at).chain(self.did.iter().map(|did| &did.at)).chain(&self.away);
+        self.gone = all.map(|at| at.node).filter(|node| !there(node)).collect();
         let Some(now) = now else {
-            self.choices.retain(|choice| there(choice.node));
+            self.choices.retain(|choice| there(&choice.at.node));
             return;
         };
         self.choices = now.choices;
-        for row in now.rows {
-            // One taken out in another draft, while its card was gone here, is put back as this one has it.
-            if let Some(mine) = self.out.iter_mut().find(|mine| mine.same(&row) && mine.out == Some(Out::Taken)) {
-                *mine = mine.clone().of_draft(row);
-                continue;
-            }
-            // What the last version had and couldn't be found when this was filled in may be back too.
-            if !again {
-                continue;
-            }
-            if let Some(at) = self.out.iter().position(|mine| mine.same(&row) && mine.out == Some(Out::NotOffered)) {
-                let mine = self.out.remove(at);
-                self.rows.push(mine.of_draft(row).out(None));
-                continue;
-            }
-            match self.rows.iter_mut().chain(&mut self.out).find(|mine| mine.same(&row)) {
-                Some(mine) if mine.key.is_none() => *mine = mine.clone().of_draft(row),
-                Some(_) => {}
-                None => self.rows.push(row),
+        let mut place = 0;
+        for row in now.own {
+            match self.own.iter_mut().zip(1..).find(|(mine, _)| mine.at == row.at) {
+                Some((mine, next)) => {
+                    place = next;
+                    if again && mine.key.is_none() {
+                        *mine = row;
+                    }
+                }
+                None if again || self.away.contains(&row.at) => {
+                    self.own.insert(place.min(self.own.len()), row);
+                    place += 1;
+                }
+                None => {}
             }
         }
+        self.away.retain(|at| !there(&at.node));
+        self.look_for_done();
     }
 
     /// Takes over what a person did in `from`, which was filled in for something else.
     fn carry(&mut self, from: Self) {
-        for row in from.rows.into_iter().filter(Line::edited).chain(from.out) {
-            // The key is the other one's: what this one calls it is on its own row.
-            let row = Line { key: None, ..row };
-            let mine = self.rows.iter().position(|mine| mine.same(&row));
-            match (row.out, mine) {
-                (Some(Out::Taken), Some(at)) => {
-                    let mine = self.rows.remove(at);
-                    self.out.push(row.of_draft(mine));
-                }
-                // Put back here, it is something a person added.
-                (Some(Out::Taken), None) => self.out.push(Line { added: true, ..row }),
-                (Some(Out::CardGone { at, .. }), None) => self.out.push(row.out(Some(Out::CardGone { at, elsewhere: true }))),
-                (_, Some(at)) => {
-                    if let Some(mine) = self.rows.get_mut(at) {
-                        *mine = row.out(None).of_draft(mine.clone());
-                    }
-                }
-                (_, None) if self.offers(&row) => self.rows.push(Line { added: true, out: None, ..row }),
-                (_, None) => self.out.push(Line { added: true, out: Some(Out::NotOffered), ..row }),
+        let lost = from.own.into_iter().map(|own| own.at).filter(|at| from.gone.contains(&at.node));
+        self.away = from.away.into_iter().chain(lost).filter(|at| self.own(at).is_none()).collect();
+        (self.gone, self.did) = (from.gone, from.did);
+        for did in &mut self.did {
+            did.here = false;
+            for typed in [&mut did.name, &mut did.description] {
+                typed.before = typed.text.is_some();
             }
+        }
+        self.look_for_done();
+    }
+
+    /// Notes which of the things a person did something about are here, or are now.
+    fn look_for_done(&mut self) {
+        let Self { own, did, choices, .. } = self;
+        for did in did.iter_mut().filter(|did| !did.here) {
+            did.here = own.iter().any(|own| own.at == did.at) || choices.iter().any(|choice| choice.at == did.at);
         }
     }
 
-    fn offers(&self, row: &Line) -> bool {
-        self.choices.iter().any(|choice| choice.is(row))
+    /// Names the rows that are here for what a person did in another draft, as none was added by that
+    /// name. No two are called the same, nor like one of `taken`.
+    fn name_rows(&mut self, mut taken: Vec<String>) {
+        let Self { own, did, choices, .. } = self;
+        for did in did.iter_mut().filter(|did| did.here && did.given.is_empty() && !own.iter().any(|own| own.at == did.at)) {
+            if let Some(choice) = choices.iter().find(|choice| choice.at == did.at) {
+                did.given = free_name(&choice.name, &taken);
+                taken.push(did.given.clone());
+            }
+        }
     }
 }
 
@@ -455,6 +511,20 @@ impl Form {
         for (mine, theirs) in self.sections().into_iter().zip(from.sections()) {
             mine.carry(std::mem::take(theirs));
         }
+        self.name_rows();
+    }
+
+    /// The names in `part`, and for a port those of the inputs and the outputs together.
+    fn names(&self, part: TechniquePart) -> Vec<String> {
+        let sections = if part == TechniquePart::Params { vec![&self.settings] } else { vec![&self.inputs, &self.outputs] };
+        sections.into_iter().flat_map(Section::rows).map(|row| row.name).collect()
+    }
+
+    fn name_rows(&mut self) {
+        for part in LISTS {
+            let taken = self.names(part);
+            self.section_mut(part).name_rows(taken);
+        }
     }
 
     /// Everything as it is filled in now.
@@ -497,7 +567,7 @@ impl Form {
             if self.of.technique.is_some_and(|technique| !self.before.iter().any(|before| before.technique == technique)) {
                 self.of.technique = None;
                 self.missing.clear();
-                self.sections().into_iter().flat_map(|section| section.rows.iter_mut().chain(&mut section.out)).for_each(|row| row.key = None);
+                self.sections().into_iter().flat_map(|section| &mut section.own).for_each(|row| row.key = None);
             }
             let again = self.of.technique.is_some();
             let now = Self::anew(session, canvas, nodes, self.of.technique).ok().map(|mut now| {
@@ -508,16 +578,18 @@ impl Form {
             for section in self.sections() {
                 section.follow(source, now.next(), again);
             }
+            self.name_rows();
             all = self.draft();
         }
         let made_from = nodecraft_graph::upstream_of(source, all.outputs.iter().map(|output| output.node));
-        let used =
-            |section: &Section| -> Vec<usize> { section.rows.iter().enumerate().filter(|(_, row)| made_from.contains(&row.node)).map(|(at, _)| at).collect() };
+        let used = |rows: &[NodeId]| -> Vec<usize> { rows.iter().enumerate().filter(|(_, node)| made_from.contains(node)).map(|(at, _)| at).collect() };
+        let inputs = used(&all.inputs.iter().map(|row| row.node).collect::<Vec<_>>());
+        let settings_used = used(&all.params.iter().map(|row| row.node).collect::<Vec<_>>());
         let mut sent = all.clone();
         sent.inputs.retain(|row| made_from.contains(&row.node));
         sent.params.retain(|row| made_from.contains(&row.node));
         let found = technique_cmds::check(session, &sent, &settings()).map_err(|error| crate::palette::sentence(&error.message));
-        self.checked = Some(Checked { basis, all, sent, inputs: used(&self.inputs), settings: used(&self.settings), found });
+        self.checked = Some(Checked { basis, all, sent, inputs, settings: settings_used, found });
     }
 
     fn found(&self) -> Option<&TechniqueCheck> {
@@ -555,7 +627,15 @@ impl Form {
         })
     }
 
-    fn section(&mut self, part: TechniquePart) -> &mut Section {
+    fn section(&self, part: TechniquePart) -> &Section {
+        match part {
+            TechniquePart::Inputs => &self.inputs,
+            TechniquePart::Outputs => &self.outputs,
+            _ => &self.settings,
+        }
+    }
+
+    fn section_mut(&mut self, part: TechniquePart) -> &mut Section {
         match part {
             TechniquePart::Inputs => &mut self.inputs,
             TechniquePart::Outputs => &mut self.outputs,
@@ -597,10 +677,6 @@ impl Choice {
             words.push_str(part);
         }
         words
-    }
-
-    fn is(&self, row: &Line) -> bool {
-        self.node == row.node && self.of == row.of
     }
 }
 
@@ -722,10 +798,10 @@ fn field(ui: &mut Ui, t: &Tokens, value: &mut String, name: &str, empty: &str, l
     response
 }
 
-fn free_name(name: &str, taken: &[&str]) -> String {
+fn free_name(name: &str, taken: &[String]) -> String {
     let mut own = name.to_owned();
     let mut n = 1u32;
-    while taken.contains(&own.as_str()) {
+    while taken.contains(&own) {
         n = n.saturating_add(1);
         own = format!("{name} {n}");
     }
@@ -756,32 +832,37 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
             "These cards have no other setting",
         ),
     };
-    // Taken out of the form for as long as it is edited.
-    let Section { mut rows, mut out, choices } = std::mem::take(form.section(part));
+    let choices = &form.section(part).choices;
+    let rows = form.section(part).rows();
     controls::section_head(ui, t, title, &if rows.is_empty() { String::new() } else { rows.len().to_string() });
     controls::note(ui, t, if rows.is_empty() { none } else { about });
     ui.add_space(t.space_xs);
-    let (mut taken_out, mut ask) = (None, None);
-    for (at, line) in rows.iter_mut().enumerate() {
-        let choice = choices.iter().find(|choice| choice.is(line));
+    let (mut written, mut taken_out, mut ask) = (Vec::new(), None, None);
+    for (at, line) in rows.iter().enumerate() {
+        let node = line.at.node;
+        let choice = choices.iter().find(|choice| choice.at == line.at);
         let picture = match choice.and_then(|choice| choice.port_type) {
-            Some(port_type) => picture(ui, t, previews, session, source.nodes().get(&line.node), &line.of, port_type),
+            Some(port_type) => picture(ui, t, previews, session, source.nodes().get(&node), &line.at.of, port_type),
             None => (Tile::Kind(Icon::Sliders, t.text_muted), what.to_owned()),
         };
         let row = Row {
-            salt: egui::Id::new((what, line.node, &line.of)),
+            salt: egui::Id::new((what, node, &line.at.of)),
             what,
             picture,
             words: choice.map(|choice| choice.words(&line.name)).unwrap_or_default(),
             error: form.issue(part, Some(at)),
             used: form.used(part, at),
         };
-        let (out, show_card) = row.show(ui, t, &mut line.name, &mut line.description);
-        if out {
-            taken_out = Some(at);
+        let (mut name, mut description) = (line.name.clone(), line.description.clone());
+        let (out, show_card) = row.show(ui, t, &mut name, &mut description);
+        if name != line.name || description != line.description {
+            written.push((line, name, description));
         }
-        if show_card && source.nodes().contains_key(&line.node) {
-            ask = Some(Ask::Show(line.node));
+        if out {
+            taken_out = Some(&line.at);
+        }
+        if show_card && source.nodes().contains_key(&node) {
+            ask = Some(Ask::Show(node));
         }
     }
     if let Some(issue) = form.issue(part, None) {
@@ -791,17 +872,13 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
     for change in form.found().into_iter().flat_map(|found| &found.changes).filter(|change| change.part == part && change.affected > 0) {
         remark(ui, t, Tone::Warning, &change.message);
     }
-    if let Some(at) = taken_out.filter(|at| *at < rows.len()) {
-        let row = rows.remove(at);
-        out.push(Line { out: Some(Out::Taken), ..row });
-    }
     let inside = form.found().map(|found| &found.nodes);
-    let made_from = nodecraft_graph::upstream_of(source, form.outputs.rows.iter().map(|output| output.node));
-    let listed = |section: &Section, node: NodeId| section.rows.iter().any(|row| row.node == node);
+    let made_from = nodecraft_graph::upstream_of(source, form.outputs.rows().iter().map(|output| output.at.node));
+    let [inputs, outputs] = [&form.inputs, &form.outputs].map(|section| section.rows().iter().map(|row| row.at.node).collect::<BTreeSet<_>>());
     let others: Vec<&Choice> = choices
         .iter()
-        .filter(|choice| choice.port_type.is_some() || inside.is_some_and(|inside| inside.contains(&choice.node)))
-        .filter(|choice| !rows.iter().any(|row| choice.is(row)))
+        .filter(|choice| choice.port_type.is_some() || inside.is_some_and(|inside| inside.contains(&choice.at.node)))
+        .filter(|choice| !rows.iter().any(|row| choice.at == row.at))
         .collect();
     let button = controls::button(add).look(Look::Quiet).size(Size::Card).icon(Icon::Plus).enabled(others.is_empty().then_some(all_listed)).show(ui, t);
     let mut chosen = None;
@@ -813,19 +890,19 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
             let mut card = None;
             for choice in others {
                 let why_not = match part {
-                    TechniquePart::Inputs if listed(&form.outputs, choice.node) => Some("It is an output already"),
-                    TechniquePart::Inputs if !made_from.contains(&choice.node) => Some("None of the outputs is made from it"),
-                    TechniquePart::Outputs if listed(&form.inputs, choice.node) => Some("It is an input already"),
+                    TechniquePart::Inputs if outputs.contains(&choice.at.node) => Some("It is an output already"),
+                    TechniquePart::Inputs if !made_from.contains(&choice.at.node) => Some("None of the outputs is made from it"),
+                    TechniquePart::Outputs if inputs.contains(&choice.at.node) => Some("It is an input already"),
                     _ => None,
                 };
                 // A card's settings stand under its name; most cards have one result, which goes by it.
                 let (icon, name) = match choice.port_type {
                     Some(port_type) => {
-                        let several = choices.iter().filter(|other| other.node == choice.node).count() > 1;
+                        let several = choices.iter().filter(|other| other.at.node == choice.at.node).count() > 1;
                         (Icon::of(port_type.modality), if several { format!("{}: {}", choice.card, choice.name) } else { choice.card.clone() })
                     }
                     None => {
-                        if card.replace(choice.node) != Some(choice.node) {
+                        if card.replace(choice.at.node) != Some(choice.at.node) {
                             ui.menu_head(&super::sheet_view::line(&choice.card));
                         }
                         (Icon::Sliders, choice.what.clone())
@@ -837,16 +914,17 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
             }
         });
     });
-    if let Some(choice) = chosen {
-        // Back as it was when it was taken out, else under a name no other has.
-        let back = out.iter().position(|row| choice.is(row)).map(|at| out.remove(at));
-        let ports = [&form.inputs, &form.outputs].into_iter().filter(|_| choice.port_type.is_some()).flat_map(|section| &section.rows);
-        let taken: Vec<&str> = rows.iter().chain(ports).map(|row| row.name.as_str()).collect();
-        let name = free_name(&choice.name, &taken);
-        let new = || Line { added: true, ..Line::drafted(choice.node, choice.of.clone(), name, String::new(), None) };
-        rows.push(Line { out: None, ..back.unwrap_or_else(new) });
+    let chosen = chosen.map(|choice| (choice.at.clone(), free_name(&choice.name, &form.names(part))));
+    let section = form.section_mut(part);
+    for (line, name, description) in written {
+        section.write(line, &name, &description);
     }
-    *form.section(part) = Section { rows, out, choices };
+    if let Some(at) = taken_out {
+        section.take_out(at);
+    }
+    if let Some((at, name)) = chosen {
+        section.put(&at, name);
+    }
     ask
 }
 
@@ -949,7 +1027,7 @@ impl Form {
                 }
             }
         }
-        for part in [TechniquePart::Inputs, TechniquePart::Outputs, TechniquePart::Params] {
+        for part in LISTS {
             ask = section(ui, t, self, part, source, session, previews).or(ask);
         }
         if let Some(Checked { found: Ok(found), .. }) = &self.checked {

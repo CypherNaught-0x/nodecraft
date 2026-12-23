@@ -1047,8 +1047,9 @@ undo step).
 beside its last version in the Techniques panel. It starts from the last version, says under **Since
 version N** what is different, and warns in the section concerned when cards that use it would lose a wire or
 a value, or hold one the setting no longer takes, with what an upgrade sets it to. **Publish as** switches between the next version and a new Technique, and keeps what was changed
-by hand: a changed row the other draft doesn't have waits until it is back in one that does, and only a row a
-person took out stays out. A row nobody typed in has the name and the description of the draft it is in, also
+by hand: a row someone added is there again in the draft they added it to, a changed row the other draft
+doesn't have waits until it is back in one that does, and only a row a person took out stays out. A name or
+a description nobody typed, each for itself, is that of the draft the row is in, also
 when it is put back or its card is back. The menu names five Techniques at most, the panel all of them. A row whose card is deleted goes with
 it and is back when that is undone. While the panel holds changes, asking to publish again brings it
 to the front instead of filling in another. **Add to library** is off, with the reason below it, for a version the

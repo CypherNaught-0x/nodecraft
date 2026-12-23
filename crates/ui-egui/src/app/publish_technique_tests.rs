@@ -2,7 +2,7 @@
 //! and the Techniques panel, to using it and publishing the next version.
 use super::super::appearance::look_tests::{self, Shell};
 use super::super::*;
-use super::{LABEL, Stage};
+use super::{LABEL, LISTS, Stage};
 use egui::accesskit::Role;
 use egui_kittest::{
     Harness,
@@ -799,6 +799,321 @@ fn a_row_added_to_one_draft_goes_by_what_another_calls_it() {
     choose_as(&mut h, NEXT);
     choose_as(&mut h, NEW);
     assert_eq!(rows(&h, "Input"), ["Town"]);
+}
+
+/// Takes a card away for as long as `meanwhile` takes.
+fn without(h: &mut App, card: NodeId, meanwhile: impl FnOnce(&mut App)) {
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": card})).unwrap();
+    h.run_steps(8);
+    meanwhile(h);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(8);
+}
+
+#[test]
+fn a_row_added_to_one_draft_is_there_again_after_a_draft_that_has_it_anyway() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    choose_as(&mut h, NEW);
+    click(&mut h, "Add a setting");
+    click(&mut h, "Template");
+    for _ in 0..2 {
+        choose_as(&mut h, NEXT);
+        its_own_words(&h);
+        assert!(says(&h, "Nothing has changed."), "the next version has it once, as before");
+        choose_as(&mut h, NEW);
+        assert_eq!(rows(&h, "Setting"), ["Template"]);
+    }
+    // Its card is deleted and restored while the other draft is shown.
+    choose_as(&mut h, NEXT);
+    without(&mut h, LINE, |_| {});
+    its_own_words(&h);
+    choose_as(&mut h, NEW);
+    assert_eq!(rows(&h, "Setting"), ["Template"]);
+    // Or it is away when they switch.
+    without(&mut h, LINE, |h| choose_as(h, NEXT));
+    its_own_words(&h);
+    choose_as(&mut h, NEW);
+    assert_eq!(rows(&h, "Setting"), ["Template"]);
+}
+
+#[test]
+fn a_description_typed_alone_leaves_each_draft_its_name() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    choose_as(&mut h, NEW);
+    if !has(&h, Role::TextInput, "What Place is for") {
+        click(&mut h, "Say what Place is for");
+    }
+    retype(&mut h, "What Place is for", "Any town");
+    choose_as(&mut h, NEXT);
+    assert_eq!(rows(&h, "Input"), ["Town"]);
+    assert_eq!(value(&h, "What Town is for"), "Any town");
+    choose_as(&mut h, NEW);
+    assert_eq!(rows(&h, "Input"), ["Place"]);
+    assert_eq!(value(&h, "What Place is for"), "Any town");
+}
+
+#[test]
+fn a_name_typed_alone_leaves_each_draft_its_description() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    choose_as(&mut h, NEW);
+    retype(&mut h, "Input name", "City");
+    choose_as(&mut h, NEXT);
+    assert_eq!(rows(&h, "Input"), ["City"]);
+    assert!(says(&h, "Where it is sent from"), "the description is still there");
+    choose_as(&mut h, NEW);
+    assert_eq!(rows(&h, "Input"), ["City"]);
+    assert!(!says(&h, "Where it is sent from"), "it is the other one's");
+}
+
+/// Three drafts of one canvas, without the window: the next version of each of two Techniques, and a new one.
+struct Drafts {
+    app: NodeCraftApp,
+    cards: Vec<NodeId>,
+    of: Option<TechniqueId>,
+    form: super::Form,
+}
+
+impl Drafts {
+    fn new(cards: Vec<NodeId>) -> (Self, [Option<TechniqueId>; 3]) {
+        let mut app = postcard();
+        let mut publish = |cards: [NodeId; 2], setting: &str, words: [&str; 3]| {
+            let mut form = super::Form::new(&app.session, C, &cards, None).unwrap();
+            form.of.name = words[0].into();
+            let input = form.inputs.rows().remove(0);
+            form.inputs.write(&input, words[1], "From the last version");
+            form.settings.put(&super::At { node: cards[1], of: setting.into() }, words[2].into());
+            form.check(&app.session, C, &cards, Default::default);
+            app.publish_form(&form).unwrap().technique
+        };
+        let next = [publish([PLACE, LINE], "template", ["Card", "Town", "Wording"]), publish([PHOTO, SOFT], "sigma", ["Haze", "View", "Softness"])];
+        let form = super::Form::new(&app.session, C, &cards, None).unwrap();
+        (Self { app, cards, of: None, form }, [Some(next[0]), Some(next[1]), None])
+    }
+
+    /// Fills it in for something else, as **Publish as** does; whether it could.
+    fn choose(&mut self, of: Option<TechniqueId>) -> bool {
+        let Ok(new) = super::Form::anew(&self.app.session, C, &self.cards, of) else { return false };
+        let old = std::mem::replace(&mut self.form, new);
+        self.form.carry(old);
+        self.of = of;
+        self.look();
+        true
+    }
+
+    fn look(&mut self) {
+        self.form.check(&self.app.session, C, &self.cards, Default::default);
+    }
+
+    fn dispatch(&mut self, command: &str, params: serde_json::Value) {
+        self.app.session.dispatch(command, &params).unwrap();
+        self.look();
+    }
+
+    /// The rows of all three sections.
+    fn rows(&self) -> Vec<Shown> {
+        LISTS.into_iter().enumerate().flat_map(|(n, part)| said(n, self.form.section(part).rows())).collect()
+    }
+
+    /// The rows this draft has by itself, of cards that are there.
+    fn own(&self) -> Vec<Shown> {
+        let own = LISTS.into_iter().enumerate().flat_map(|(n, part)| said(n, self.form.section(part).own.clone()));
+        own.filter(|row| self.has(row.0.1)).collect()
+    }
+
+    /// Whether this draft has it by itself or in a list to add from. What was only possible while another
+    /// card was away waits for that: a text that has its wire again is no input.
+    fn offers(&self, (n, node, of): &Place) -> bool {
+        let (section, at) = (self.form.section(LISTS[*n]), super::At { node: *node, of: of.clone() });
+        section.own(&at).is_some() || section.choices.iter().any(|choice| choice.at == at)
+    }
+
+    fn has(&self, card: NodeId) -> bool {
+        self.app.session.document().canvases()[&C].nodes().contains_key(&card)
+    }
+}
+
+/// A row's section, card and port or parameter, and then its name and description.
+type Place = (usize, NodeId, String);
+type Shown = (Place, [String; 2]);
+
+fn said(section: usize, rows: Vec<super::Line>) -> impl Iterator<Item = Shown> {
+    rows.into_iter().map(move |row| ((section, row.at.node, row.at.of), [row.name, row.description]))
+}
+
+/// What a person did, as the test remembers it.
+#[derive(Default)]
+struct Done {
+    typed: BTreeMap<Place, [Option<String>; 2]>,
+    added: BTreeSet<Place>,
+    taken: BTreeSet<Place>,
+    /// The drafts in which something was typed about a row, or it was added.
+    at: BTreeSet<(Place, Option<TechniqueId>)>,
+    count: usize,
+}
+
+/// The rules for the rows of a draft, whatever a person did, in whichever draft, and whichever card was
+/// away in the meantime.
+fn keeps_the_rules(drafts: &Drafts, done: &Done, whole: bool, own: &[Shown], step: &str) {
+    let rows = drafts.rows();
+    let places: BTreeSet<&Place> = rows.iter().map(|(place, _)| place).collect();
+    assert_eq!(places.len(), rows.len(), "{step}: every row is there once");
+    let has: BTreeMap<Place, [String; 2]> = drafts.own().into_iter().collect();
+    for (place, words) in &rows {
+        let typed = done.typed.get(place);
+        for n in [0, 1] {
+            match typed.and_then(|typed| typed[n].as_ref()) {
+                Some(typed) => assert_eq!(&words[n], typed, "{step}: what was typed is there"),
+                None if has.contains_key(place) => assert_eq!(words[n], has[place][n], "{step}: the other words are this draft's"),
+                None => assert_eq!(words[n].is_empty(), n == 1, "{step}: it has a name"),
+            }
+        }
+        assert!(drafts.has(place.1), "{step}: a row goes with its card");
+        assert!(!done.taken.contains(place), "{step}: what was taken out stays out");
+        assert!(has.contains_key(place) || typed.is_some() || done.added.contains(place), "{step}: nobody asked for {place:?}");
+    }
+    for (place, of) in &done.at {
+        let gone =
+            !drafts.offers(place) || !drafts.has(place.1) || done.taken.contains(place) || !(done.added.contains(place) || done.typed.contains_key(place));
+        assert!(*of != drafts.of || gone || places.contains(place), "{step}: {place:?} is back in the draft it was added to or typed in");
+    }
+    // A new Technique has the rows of the cards there were when it was filled in.
+    if whole || drafts.of.is_some() {
+        for (place, _) in own.iter().filter(|(place, _)| drafts.has(place.1) && !done.taken.contains(place)) {
+            assert!(places.contains(place), "{step}: {place:?} is the draft's own");
+        }
+    }
+    let same = rows == drafts.own();
+    assert!(same || drafts.form.edited(), "{step}: it is said to be changed");
+    let about = |place: &Place| done.typed.contains_key(place) || done.taken.contains(place) || (done.added.contains(place) && !has.contains_key(place));
+    if same && !done.typed.keys().chain(&done.added).chain(&done.taken).any(about) {
+        assert!(!drafts.form.edited(), "{step}: nothing of this draft was changed");
+    }
+}
+
+/// Switches between the drafts in any order, with rows added, taken out and typed in, and cards deleted
+/// and restored at any time.
+#[test]
+fn what_a_person_did_is_there_whenever_they_come_back_to_the_draft_they_did_it_in() {
+    let mut returns = 0;
+    for seed in 0..80u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1);
+        let mut pick = |n: usize| {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            usize::try_from((state >> 33) % u64::try_from(n.max(1)).unwrap()).unwrap()
+        };
+        let (mut drafts, all) = Drafts::new(if seed % 2 == 0 { Vec::new() } else { vec![SOFT] });
+        let own = all.map(|of| {
+            assert!(drafts.choose(of));
+            assert!(!drafts.form.edited(), "nobody did anything yet");
+            drafts.rows()
+        });
+        let (mut done, mut gone, mut whole) = (Done::default(), 0, true);
+        // As each was left, after so many things done, with every card there.
+        let mut left: BTreeMap<Option<TechniqueId>, (usize, Vec<Shown>)> = BTreeMap::new();
+        for step in 0..40 {
+            let n = pick(3);
+            let (rows, part) = (drafts.form.section(LISTS[n]).rows(), LISTS[n]);
+            let of = drafts.of;
+            let what = match pick(12) {
+                0..=3 => {
+                    if gone == 0 && whole && drafts.rows().iter().all(|(place, _)| drafts.offers(place)) {
+                        left.insert(of, (done.count, drafts.rows()));
+                    }
+                    if drafts.choose(all[pick(3)]) {
+                        whole = gone == 0;
+                    }
+                    if let Some((_, before)) = left.get(&drafts.of).filter(|(count, _)| whole && gone == 0 && *count == done.count) {
+                        assert_eq!(&drafts.rows(), before, "seed {seed}, step {step}: as it was left");
+                        returns += 1;
+                    }
+                    "chose another draft"
+                }
+                4..=6 if !rows.is_empty() => {
+                    let row = &rows[pick(rows.len())];
+                    let (which, word) = (pick(3), format!("Word {step}"));
+                    let words = [if which != 1 { &word } else { &row.name }, if which != 0 { &word } else { &row.description }];
+                    drafts.form.section_mut(part).write(row, words[0], words[1]);
+                    let place = (n, row.at.node, row.at.of.clone());
+                    let typed = done.typed.entry(place.clone()).or_default();
+                    for field in [0, 1].into_iter().filter(|field| *field == which || which == 2) {
+                        typed[field] = Some(word.clone());
+                    }
+                    done.at.insert((place, of));
+                    done.count += 1;
+                    "typed"
+                }
+                7 | 8 if !rows.is_empty() => {
+                    let at = rows[pick(rows.len())].at.clone();
+                    let has = drafts.form.section(part).own(&at).is_some();
+                    drafts.form.section_mut(part).take_out(&at);
+                    let place = (n, at.node, at.of);
+                    if !has {
+                        done.added.remove(&place);
+                    }
+                    done.taken.insert(place);
+                    done.count += 1;
+                    "took a row out"
+                }
+                9 | 10 => {
+                    let choices: Vec<_> = drafts.form.section(part).choices.iter().filter(|choice| rows.iter().all(|row| row.at != choice.at)).collect();
+                    let Some(choice) = choices.get(pick(choices.len())) else { continue };
+                    let (at, name) = (choice.at.clone(), choice.name.clone());
+                    let has = drafts.form.section(part).own(&at).is_some();
+                    drafts.form.section_mut(part).put(&at, name);
+                    let place = (n, at.node, at.of);
+                    done.taken.remove(&place);
+                    if !has {
+                        done.added.insert(place.clone());
+                        done.at.insert((place, of));
+                    }
+                    done.count += 1;
+                    "added a row"
+                }
+                _ if gone > 0 && pick(2) == 0 => {
+                    gone -= 1;
+                    drafts.dispatch("edit.undo", json!({}));
+                    "restored a card"
+                }
+                _ => {
+                    let card = [PLACE, LINE, PHOTO, SOFT][pick(4)];
+                    if !drafts.has(card) {
+                        continue;
+                    }
+                    gone += 1;
+                    drafts.dispatch("node.remove", json!({"canvas": C, "id": card}));
+                    "deleted a card"
+                }
+            };
+            let at = all.iter().position(|of| *of == drafts.of).unwrap();
+            keeps_the_rules(&drafts, &done, whole, &own[at], &format!("seed {seed}, step {step}, {what}"));
+        }
+    }
+    assert!(returns > 50, "{returns}: drafts were left and come back to");
+}
+
+/// Words are a person's when they aren't the draft's. Once they went along, they stay theirs.
+#[test]
+fn writing_what_a_draft_says_anyway_leaves_the_name_to_each_draft() {
+    let (mut drafts, [card, ..]) = Drafts::new(vec![PLACE, LINE]);
+    let write = |drafts: &mut Drafts, name: &str| {
+        let row = drafts.form.inputs.rows().remove(0);
+        drafts.form.inputs.write(&row, name, &row.description);
+    };
+    let name = |drafts: &Drafts| drafts.form.inputs.rows().remove(0).name;
+    for word in ["City", "Place"] {
+        write(&mut drafts, word);
+    }
+    assert!(!drafts.form.edited(), "it is as it was");
+    drafts.choose(card);
+    assert_eq!(name(&drafts), "Town");
+    write(&mut drafts, "City");
+    drafts.choose(None);
+    write(&mut drafts, "Place");
+    drafts.choose(card);
+    assert_eq!(name(&drafts), "Place", "it was City, so Place was typed");
 }
 
 /// A project version from before the Technique, or before its second version, is a project without it.
