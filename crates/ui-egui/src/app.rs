@@ -1587,6 +1587,7 @@ impl NodeCraftApp {
         self.viewport = viewport;
         self.hand_in_text(ui.ctx());
         self.arrange_dock(ui.ctx());
+        self.keep_middle(ui.ctx());
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
         self.cover_navigation(ui.ctx(), false);

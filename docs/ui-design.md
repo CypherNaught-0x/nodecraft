@@ -994,7 +994,7 @@ to 200 % (default 100 %). It is a setting of this installation, not of a project
 `[appearance] interface_size = 150` in `config.toml` on the desktop, this origin's
 `localStorage` (`nodecraft.interface_size`) in the browser. The shell applies it as egui's zoom
 factor (`Context::set_zoom_factor`), so every token in points (text, spacing, radii, panel widths)
-grows together and nothing needs its own scaled size. A value the file holds that isn't a number
+grows together and nothing needs its own scaled size. What was in the middle of the free canvas stays there. A value the file holds that isn't a number
 from 80 to 200 reads as 100 %, is written back as 100 %, and the startup notice says so; the rest
 of `[appearance]` keeps its values.
 

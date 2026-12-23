@@ -216,6 +216,8 @@ pub(super) struct Shell {
     pub price: changed_price::ChangedPrice,
     /// What may have been billed and nobody has settled.
     pub charges: open_charges::OpenCharges,
+    /// The point of the canvas that stays in the middle while the interface size changes.
+    pub middle: Option<Pos2>,
     /// Run changed was pressed: how many frames it has waited for an editor to hand in its text.
     run_asked: Option<u8>,
     /// Whether the host's agent is open, and `None` for a host without one.

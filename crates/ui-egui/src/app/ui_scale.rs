@@ -88,12 +88,34 @@ impl NodeCraftApp {
             return;
         }
         ctx.set_zoom_factor(size.zoom_factor());
+        if self.ui_scale_applied.is_some() && self.centred {
+            let middle = self.free_middle();
+            self.shell.middle = Some(self.view.to_world(self.viewport.min, middle));
+        }
         let clean = self.save_interface_size(size);
         // Once the clean value is saved, a damaged one is repaired: reset has nothing left to do.
         if clean != size {
             self.ui_scale.set(clean);
         }
         self.ui_scale_applied = Some(clean);
+    }
+
+    fn free_middle(&self) -> Pos2 {
+        let free = self.usable_canvas(self.theme.tokens());
+        if free.is_positive() { free.center() } else { self.viewport.center() }
+    }
+
+    /// Once the window is as large as the new size makes it: what was in the middle of the free canvas
+    /// is there again, not at a corner. Call it when this frame's pieces are laid out.
+    pub(super) fn keep_middle(&mut self, ctx: &egui::Context) {
+        if (ctx.zoom_factor() - self.ui_scale.get().zoom_factor()).abs() < 1e-3
+            && let Some(world) = self.shell.middle.take()
+        {
+            let pan = self.view.pan + (self.free_middle() - self.view.to_screen(self.viewport.min, world));
+            if pan.x.is_finite() && pan.y.is_finite() {
+                self.view.pan = pan;
+            }
+        }
     }
 
     /// Keeps `size` with the app settings, as a clean value: a damaged one is written as 100 %.

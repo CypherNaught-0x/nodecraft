@@ -37,6 +37,27 @@ fn set_size(h: &mut Harness<'static, NodeCraftApp>, percent: u16) {
     assert!((screen.width() - WINDOW.x / zoom).abs() < 1.0 && (screen.height() - WINDOW.y / zoom).abs() < 1.0, "{percent} %: {screen:?}");
 }
 
+/// What a person looks at stays in the middle of the free canvas, with or without a panel beside it.
+#[test]
+fn a_new_size_keeps_the_middle_of_the_canvas() {
+    for docked in [false, true] {
+        let mut h = harness_with(app());
+        h.state_mut().shortcuts_open = docked;
+        h.run();
+        let middle = |h: &Harness<'static, NodeCraftApp>| {
+            let app = h.state();
+            app.view.to_world(app.viewport.min, app.usable_canvas(app.theme.tokens()).center())
+        };
+        h.state_mut().view.pan += Vec2::new(-130.0, 45.0);
+        h.run();
+        let before = middle(&h);
+        for percent in [125, 200, 80, 100] {
+            set_size(&mut h, percent);
+            assert!((middle(&h) - before).length() < 12.0, "{percent} %, {docked}: {before:?} became {:?}", middle(&h));
+        }
+    }
+}
+
 #[test]
 fn at_150_and_200_percent_the_palette_file_menu_and_a_question_fit_the_window() {
     for percent in [150, 200] {
