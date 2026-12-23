@@ -186,7 +186,7 @@ pub fn arrange_all(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Opt
     let wired: BTreeSet<FieldId> =
         canvas.edges().values().filter_map(|edge| group(&edge.from.node).filter(|from| group(&edge.to.node) == Some(*from))).collect();
     // Where the cards of each group go in its frame, and how large that is.
-    let mut inside: BTreeMap<FieldId, (Vec<(NodeId, f64, f64)>, [f64; 2])> = BTreeMap::new();
+    let mut inside: BTreeMap<FieldId, Contents> = BTreeMap::new();
     for (id, members) in members {
         let field = canvas.fields().get(&id).ok_or_else(|| invalid("layout group is unavailable"))?;
         let mode = if wired.contains(&id) { mode } else { Mode::Grid };
@@ -240,6 +240,8 @@ pub fn arrange_all(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Opt
     }
     Ok(result)
 }
+/// Where the cards of a group go in its frame, and the size of the frame.
+type Contents = (Vec<(NodeId, f64, f64)>, [f64; 2]);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Block {
     Card(NodeId),

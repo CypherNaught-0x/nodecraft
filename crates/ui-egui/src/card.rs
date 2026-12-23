@@ -142,7 +142,7 @@ pub enum Intent {
 
 impl Intent {
     /// Whether it may come from what a card opens over itself, which reaches past the card.
-    pub(crate) fn from_popup(&self) -> bool {
+    pub(crate) fn is_from_popup(&self) -> bool {
         matches!(self, Self::History(_) | Self::Variations(_) | Self::VariationCards(_) | Self::Cache(_))
     }
 }

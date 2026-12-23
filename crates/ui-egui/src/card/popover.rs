@@ -115,8 +115,8 @@ mod tests {
     fn nothing_a_window_can_be_breaks_it() {
         for free in [Rect::NOTHING, Rect::ZERO, Rect::EVERYTHING, Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(5.0, 5.0))] {
             let place = Around { free, card: Rect::ZERO, row: Rect::ZERO, left: 0.0 }.place(300.0, Some(Vec2::splat(300.0)), &DARK);
-            assert!(!(place.height < 0.0), "{free:?}: {place:?}");
-            assert!(!(Around { free, card: Rect::ZERO, row: Rect::ZERO, left: 0.0 }.place(300.0, None, &DARK).height < 0.0));
+            assert!(place.height >= 0.0, "{free:?}: {place:?}");
+            assert!(Around { free, card: Rect::ZERO, row: Rect::ZERO, left: 0.0 }.place(300.0, None, &DARK).height >= 0.0);
         }
     }
 }

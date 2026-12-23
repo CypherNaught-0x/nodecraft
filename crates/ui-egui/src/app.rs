@@ -2456,7 +2456,7 @@ impl NodeCraftApp {
                                         || self.text_focused
                                         || (popup_owned && matches!(intent, Intent::Parameter { .. }))
                                         // What a card opens can lie over the zoom bar, which isn't what was clicked then.
-                                        || (!panel_blocks && intent.from_popup()))
+                                        || (!panel_blocks && intent.is_from_popup()))
                                     && (!canvas_blocks || !matches!(intent, Intent::Move(_)))
                             })
                             .map(|intent| (node.id, intent)),
