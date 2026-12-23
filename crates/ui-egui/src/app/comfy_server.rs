@@ -6,6 +6,8 @@
 //! removing one drops only that server's adapter and what was read from it (the node list too
 //! when it was the default), then checks it again.
 use super::NodeCraftApp;
+use crate::controls::MenuRow;
+use crate::icons::Icon;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_engine::secrets::Account;
@@ -390,6 +392,7 @@ pub(super) fn card_menu(
     node: &nodecraft_graph::Node,
     catalog: Option<&nodecraft_engine::generation_catalog::GenerationCatalog>,
     choices: &ServerChoices,
+    t: &Tokens,
 ) -> Option<Option<String>> {
     if choices.names.is_empty() || !catalog.is_some_and(|catalog| comfy_server_cmds::runs_on_comfy(catalog, node)) {
         return None;
@@ -399,17 +402,19 @@ pub(super) fn card_menu(
         _ => None,
     };
     let mut chosen = None;
-    ui.menu("ComfyUI server", |ui| {
+    ui.submenu(Icon::Server, "ComfyUI server", t.file_menu_width, |ui| {
         let default = choices.default.as_deref().map_or_else(|| "Default server".to_owned(), |name| format!("Default ({name})"));
-        if ui.field(|ui| ui.radio(picked.is_none(), default)).on_hover_text("Run on whichever server is the default").clicked() {
+        let row = |name, chosen| MenuRow { name, chosen: Some(chosen), ..Default::default() };
+        if row(&default, picked.is_none()).show(ui, t).on_hover_text("Run on whichever server is the default").clicked() {
             chosen = Some(None);
-            ui.close();
         }
         for name in &choices.names {
-            if ui.field(|ui| ui.radio(picked == Some(name.as_str()), name)).clicked() {
+            if row(name, picked == Some(name.as_str())).show(ui, t).clicked() {
                 chosen = Some(Some(name.clone()));
-                ui.close();
             }
+        }
+        if chosen.is_some() {
+            ui.close();
         }
     });
     chosen

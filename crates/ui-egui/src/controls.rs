@@ -367,18 +367,24 @@ pub fn checkbox(ui: &mut Ui, t: &Tokens, label: &str, on: &mut bool) -> Response
     if ui.is_rect_visible(rect) {
         // Beside the first line of what may be several.
         let first = rect.top() + (rect.height() - words.size().y) / 2.0 + Role::Body.line_height() / 2.0;
-        let tick = Rect::from_center_size(pos2(rect.left() + t.check_size / 2.0, first), Vec2::splat(t.check_size));
-        if *on {
-            ui.painter().rect_filled(tick, t.check_radius, fill(ui, &response, t.accent, t.accent_hover, t.accent_pressed));
-            Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(tick.center(), Vec2::splat(t.icon_small_size)), t.accent_ink, t);
-        } else {
-            ui.painter().rect_filled(tick, t.check_radius, fill(ui, &response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
-            ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
-        }
+        let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), *on, t);
         ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, t.text);
         ring(ui, &response, tick, f32::from(t.check_radius), t);
     }
     response
+}
+
+/// The box of a checkbox round `middle`; where it stands.
+fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: bool, t: &Tokens) -> Rect {
+    let tick = Rect::from_center_size(middle, Vec2::splat(t.check_size));
+    if on {
+        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.accent, t.accent_hover, t.accent_pressed));
+        Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(middle, Vec2::splat(t.icon_small_size)), t.accent_ink, t);
+    } else {
+        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
+        ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
+    }
+    tick
 }
 
 /// How many: a number between a minus and a plus, named by `names` ("Fewer variations", "More
@@ -468,7 +474,7 @@ fn outline(ui: &Ui, rect: Rect, color: Color32, t: &Tokens) {
 }
 
 /// The focus ring round `rect`, when the keyboard brought the focus here.
-fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
+pub(crate) fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
     crate::focus::ring_if_focused(ui, ui.painter(), response, rect, radius, 1.0, t);
     #[cfg(test)]
     if controls_tests::forced_focus(ui) {

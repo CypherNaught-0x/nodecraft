@@ -221,3 +221,63 @@ fn pictures_of_the_questions_and_the_picker() {
         },
     );
 }
+
+/// Four cards, two of them tagged, one tag used twice and one name shared by two tags.
+fn tagged() -> NodeCraftApp {
+    with_tags(bulk71_app())
+}
+
+fn with_tags(mut app: NodeCraftApp) -> NodeCraftApp {
+    let canvas = app.canvas;
+    let nodes: Vec<_> = app.session.document().canvases().get(&canvas).unwrap().nodes().keys().copied().collect();
+    let tag = |n: u8, title: &str, color: &str| serde_json::json!({"id": nodecraft_types::TagId::from_bytes([n; 16]), "title": title, "color": color});
+    for (n, title, color) in [(17, "Hero shots", "blue"), (18, "To review", "yellow"), (19, "To review", "pink"), (20, "Rejected", "red")] {
+        app.session.dispatch("tag.put", &serde_json::json!({"canvas": canvas, "tag": tag(n, title, color)})).unwrap();
+    }
+    for (node, n) in nodes.iter().zip([17u8, 18]) {
+        let tag = nodecraft_types::TagId::from_bytes([n; 16]);
+        app.session.dispatch("node.tag_set", &serde_json::json!({"canvas": canvas, "nodes": [node], "tag": tag})).unwrap();
+    }
+    app
+}
+
+fn card_menu(h: &mut Shell) {
+    let app = h.state();
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap().id;
+    let at = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&node]).min + Vec2::splat(8.0);
+    secondary(h, at);
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_card_menu_and_the_tags() {
+    let open = |row: &'static str| {
+        move |h: &mut Shell| {
+            card_menu(h);
+            h.get_by_label(row).click();
+            h.run_steps(20);
+        }
+    };
+    for_both("card-menu-model", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Comment on this node"), card_menu);
+    for_both("card-menu-tags", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Hero shots"), open("Tag selected nodes"));
+    for_both("card-menu-tools", Vec2::new(1200.0, 900.0), ui_scale_tests::app, (Role::Button, "Inpaint…"), open("Image tools"));
+    for_both("card-menu-small", SMALL, || with_tags(plain()), (Role::Button, "Hero shots"), open("Tag selected nodes"));
+    let filter = |h: &mut Shell| {
+        let ctx = h.ctx.clone();
+        h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_open", &serde_json::json!({})).unwrap();
+        h.run_steps(8);
+    };
+    for_both(
+        "tags",
+        WINDOW,
+        || with_tags(plain()),
+        (Role::CheckBox, "Hero shots"),
+        |h| {
+            filter(h);
+            h.get_by_label(&format!("{}\nHero shots", nodecraft_types::TagId::from_bytes([17; 16]))).click();
+            h.run_steps(20);
+        },
+    );
+    for_both("tags-none", WINDOW, plain, (Role::Button, "Close tags"), filter);
+    for_both("tags-small", SMALL, || with_tags(plain()), (Role::CheckBox, "Hero shots"), filter);
+}

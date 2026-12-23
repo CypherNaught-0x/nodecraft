@@ -82,7 +82,11 @@ fn ground(ui: &mut Ui, height: f32, lit: bool, t: &Tokens) -> (Rect, Response) {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MenuRow<'a> {
     pub icon: Option<Icon>,
+    /// A colour it stands for, as a dot in the icon's place.
+    pub dot: Option<Color32>,
     pub name: &'a str,
+    /// The name a screen reader hears, when it says more. It has to contain `name`.
+    pub say: Option<&'a str>,
     /// Something to know first, such as a price.
     pub detail: Option<&'a str>,
     /// The shortcut, as a person reads it.
@@ -94,6 +98,8 @@ pub struct MenuRow<'a> {
     /// It is one of several choices, and whether it is the one in use: that has a check where the
     /// others have no icon.
     pub chosen: Option<bool>,
+    /// It is a checkbox, and whether it is on: the box stands in the icon's place, before the dot.
+    pub ticked: Option<bool>,
     /// Why it can't be chosen now, said on hover.
     pub why_not: Option<&'a str>,
 }
@@ -105,9 +111,11 @@ impl MenuRow<'_> {
 
     fn paint(self, ui: &mut Ui, t: &Tokens) -> Response {
         let (rect, response) = ground(ui, t.control_height, self.open, t);
-        response.widget_info(|| match self.chosen {
-            Some(chosen) => WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), chosen, self.name),
-            None => info(WidgetType::Button, ui.is_enabled(), self.name, self.detail),
+        let said = self.say.unwrap_or(self.name);
+        response.widget_info(|| match (self.chosen, self.ticked) {
+            (_, Some(on)) => WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, said),
+            (Some(chosen), _) => WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), chosen, said),
+            (None, None) => info(WidgetType::Button, ui.is_enabled(), said, self.detail),
         });
         if !ui.is_rect_visible(rect) {
             return response;
@@ -121,8 +129,19 @@ impl MenuRow<'_> {
         let inner = rect.shrink2(vec2(t.space_s, 0.0));
         let icon =
             |icon: Icon, x: f32| icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(t.icon_size)), quiet, t);
-        if let Some(shown) = self.chosen.map_or(self.icon, |chosen| chosen.then_some(Icon::Check)) {
-            icon(shown, inner.left() + t.icon_size / 2.0);
+        let mut left = inner.left() + t.icon_size + t.space_s;
+        let column = pos2(inner.left() + t.icon_size / 2.0, rect.center().y);
+        let dot = |at| ui.painter().circle_filled(at, t.tag_marker_width, self.dot.filter(|_| !off).unwrap_or(t.text_off));
+        if let Some(on) = self.ticked {
+            super::tick_box(ui, &response, column, on, t);
+            if self.dot.is_some() {
+                dot(pos2(left + t.tag_marker_width, column.y));
+                left += t.tag_marker_width * 2.0 + t.space_s;
+            }
+        } else if let Some(shown) = self.chosen.map_or(self.icon, |chosen| chosen.then_some(Icon::Check)) {
+            icon(shown, column.x);
+        } else if self.dot.is_some() {
+            dot(column);
         }
         let mut right = inner.right();
         if self.submenu {
@@ -134,7 +153,6 @@ impl MenuRow<'_> {
             ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, quiet);
             right -= t.space_m;
         }
-        let left = inner.left() + t.icon_size + t.space_s;
         let name = cut(ui, self.name, Role::Name.weight(500.0), (right - left).max(0.0));
         ui.painter().galley(pos2(left, rect.center().y - name.size().y / 2.0), name, if off { t.text_off } else { t.text });
         response

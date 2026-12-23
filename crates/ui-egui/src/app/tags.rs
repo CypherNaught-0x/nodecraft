@@ -1,8 +1,11 @@
 //! Tagging menus and scoped view-only filter host.
 use super::*;
+use crate::controls::{self, Look, MenuRow, Size};
+use crate::icons::Icon;
 use crate::tags::PALETTE;
 #[cfg(test)]
 use crate::tags::label;
+use crate::type_roles::Role as Type;
 use nodecraft_engine::tag_filter_cmds::TagFilterContext;
 use nodecraft_types::TagId;
 use serde_json::Value as Json;
@@ -16,24 +19,22 @@ pub(super) fn is_command(id: &str) -> bool {
     matches!(id, "canvas.tag_filter_open" | "canvas.tag_filter_close" | "canvas.tag_filter_set" | "canvas.tag_filter_next" | "canvas.tag_filter_previous")
 }
 pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection, t: &theme::Tokens, order: &[TagId]) -> Option<TagAction> {
-    let mut action = None;
-    ui.menu("Tag selected nodes", |ui| {
-        if ui.add_enabled(!selection.is_empty(), egui::Button::new("Clear tag")).clicked() {
+    ui.submenu(Icon::Tag, "Tag selected nodes", t.file_menu_width, |ui| {
+        let mut action = None;
+        let why_not = selection.is_empty().then_some("Select a card first");
+        if ui.menu_row(Icon::Close, "Clear tag", why_not).clicked() {
             action = Some(TagAction::Clear);
-            ui.close();
         }
-        ui.menu_note(egui::RichText::new("Standard colors").color(t.text_muted));
+        ui.menu_head("Standard colors");
         for (index, (_, name)) in PALETTE.iter().enumerate() {
-            if ui
-                .add_enabled(!selection.is_empty(), egui::Button::new(egui::RichText::new(*name).color(t.tag_colors.get(index).copied().unwrap_or(t.text))))
-                .clicked()
-            {
+            let row = MenuRow { dot: t.tag_colors.get(index).copied(), name, why_not, ..Default::default() };
+            if row.show(ui, t).clicked() {
                 action = Some(TagAction::Palette(index));
-                ui.close();
             }
         }
-        ui.separator();
-        ui.menu_note(egui::RichText::new("Existing tags").color(t.text_muted));
+        if !order.is_empty() {
+            ui.menu_head("Existing tags");
+        }
         let mut counts: BTreeMap<TagId, usize> = BTreeMap::new();
         for id in selection.nodes() {
             if let Some(tag) = canvas.nodes().get(id).and_then(|n| n.tag) {
@@ -41,35 +42,26 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection
             }
         }
         // Sorted presentation retains IDs and at most 128 characters of each displayed title.
-
-        egui::ScrollArea::vertical().id_salt("assign_tags").max_height(t.tag_panel_height).show_rows(
-            ui,
-            t.tag_definition_row_height,
-            order.len(),
-            |ui, range| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                for id in order.get(range.clone()).unwrap_or(&[]) {
-                    let Some(tag) = canvas.tags().get(id) else {
-                        continue;
-                    };
-                    let count = counts.get(&tag.id).copied().unwrap_or(0);
-                    let state = if count == 0 {
-                        ""
-                    } else if count == selection.len() {
-                        " ✓"
-                    } else {
-                        " (mixed)"
-                    };
-                    let text = tag_definitions::row_text(ui, tag, state, t);
-                    if tag_definitions::row(ui, !selection.is_empty(), egui::Button::new(text).truncate(), t).clicked() {
-                        action = Some(TagAction::Existing(tag.id));
-                        ui.close();
-                    }
+        egui::ScrollArea::vertical().id_salt("assign_tags").max_height(t.tag_panel_height).show_rows(ui, t.control_height, order.len(), |ui, range| {
+            for at in range {
+                let Some(tag) = order.get(at).and_then(|id| canvas.tags().get(id)) else { continue };
+                let state = match counts.get(&tag.id) {
+                    Some(count) if *count == selection.len() => "On all",
+                    Some(_) => "On some",
+                    None => "",
+                };
+                let words = tag_definitions::Words::of(canvas, order, at, tag, state);
+                if (MenuRow { why_not, ..words.row(t, tag) }).show(ui, t).clicked() {
+                    action = Some(TagAction::Existing(tag.id));
                 }
-            },
-        );
-    });
-    action
+            }
+        });
+        if action.is_some() {
+            ui.close();
+        }
+        action
+    })
+    .flatten()
 }
 impl NodeCraftApp {
     fn sync_tag_session(&mut self) {
@@ -286,75 +278,98 @@ impl NodeCraftApp {
                 }
             });
         }
-        let area =
-            egui::Area::new(ui.id().with("tag_filter_overlay")).order(egui::Order::Foreground).fixed_pos(rect.min).movable(false).constrain(false).show(
-                &ctx,
-                |ui| {
-                    ui.set_min_size(rect.size());
-                    ui.set_max_size(rect.size());
-                    crate::theme::paint_panel(ui.painter(), rect, t);
-                    ui.set_clip_rect(rect);
-                    ui.add_space(t.navigation_gap);
-                    let header = ui.add_enabled(allowed, egui::Button::new("Tag filter · highlight matches"));
-                    focus_ids.push(header.id);
-                    control_rects.push(header.rect);
-                    if allowed && (self.tag_focus_pending || header.clicked()) {
-                        header.request_focus();
-                        self.tag_focus_pending = false;
-                    }
-                    ui.horizontal(|ui| {
-                        for (label, id, enabled) in [
-                            ("Previous tag", "canvas.tag_filter_previous", steps),
-                            ("Next tag", "canvas.tag_filter_next", steps),
-                            ("Close tags", "canvas.tag_filter_close", allowed),
-                        ] {
-                            let r = ui.add_enabled(enabled, egui::Button::new(label));
+        let area = egui::Area::new(ui.id().with("tag_filter_overlay")).order(egui::Order::Foreground).fixed_pos(rect.min).movable(false).constrain(false).show(
+            &ctx,
+            |ui| {
+                ui.set_min_size(rect.size());
+                ui.set_max_size(rect.size());
+                crate::theme::paint_panel(ui.painter(), rect, t);
+                ui.set_clip_rect(rect);
+                egui::Frame::NONE.inner_margin(t.space_s).show(ui, |ui| {
+                    crate::stock::live_ui(ui, allowed, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
+                        let mut keep = |r: &egui::Response| {
                             focus_ids.push(r.id);
                             control_rects.push(r.rect);
-                            if r.clicked() {
-                                action = Some(id);
+                        };
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(t.icon_button_height);
+                            ui.add_space(t.space_s);
+                            let title = egui::WidgetText::from(Type::Title.text("Tag filter", t.text));
+                            let title = title.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body);
+                            let (at, header) = ui.allocate_exact_size(title.size(), Sense::click());
+                            ui.painter().galley(at.min, title, t.text);
+                            let say = "Tag filter · highlight matches";
+                            header.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), say));
+                            controls::ring(ui, &header, header.rect.expand2(Vec2::new(t.space_xs, 0.0)), f32::from(t.check_radius), t);
+                            keep(&header);
+                            if allowed && (self.tag_focus_pending || header.clicked()) {
+                                header.request_focus();
+                                self.tag_focus_pending = false;
                             }
+                            ui.add_space((ui.available_width() - 3.0 * t.icon_button_height - 3.0 * t.space_xs).max(0.0));
+                            for (icon, label, id, enabled) in [
+                                (Icon::Up, "Previous tag", "canvas.tag_filter_previous", steps),
+                                (Icon::Down, "Next tag", "canvas.tag_filter_next", steps),
+                                (Icon::Close, "Close tags", "canvas.tag_filter_close", allowed),
+                            ] {
+                                let r = ui.add_enabled_ui(enabled, |ui| controls::icon_button(ui, t, icon, label, None, Size::Card, false)).inner;
+                                keep(&r);
+                                if r.clicked() {
+                                    action = Some(id);
+                                }
+                            }
+                        });
+                        let mut untagged = self.tag_filter.untagged;
+                        ui.horizontal(|ui| {
+                            ui.add_space(t.space_s);
+                            let found = self.tag_filter.results.len();
+                            let status = match (self.tag_filter.scanning, self.tag_filter.active()) {
+                                (true, _) => format!("Scanning… {found} matches"),
+                                (false, true) => format!("{found} tag matches"),
+                                (false, false) => "Choose what to highlight".to_owned(),
+                            };
+                            ui.label(Type::Hint.text(status, t.text_muted));
+                            let clear = controls::button("Clear tag filter").look(Look::Quiet).size(Size::Card);
+                            let wide = clear.width(ui, t);
+                            ui.add_space((ui.available_width() - wide).max(0.0));
+                            let r = clear.show(ui, t);
+                            keep(&r);
+                            if r.clicked() {
+                                filter = Some((BTreeSet::new(), false));
+                            }
+                        });
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let r = MenuRow { name: "Untagged", ticked: Some(untagged), ..Default::default() }.show(ui, t);
+                        keep(&r);
+                        if r.clicked() {
+                            untagged = !untagged;
+                            filter = Some((self.tag_filter.tags.clone(), untagged));
                         }
-                    });
-                    let r = ui.add_enabled(allowed, egui::Button::new("Clear tag filter"));
-                    focus_ids.push(r.id);
-                    control_rects.push(r.rect);
-                    if r.clicked() {
-                        filter = Some((BTreeSet::new(), false));
-                    }
-                    let mut untagged = self.tag_filter.untagged;
-                    let r = ui.tick(untagged, |ui| ui.add_enabled(allowed, egui::Checkbox::new(&mut untagged, "Untagged")));
-                    focus_ids.push(r.id);
-                    control_rects.push(r.rect);
-                    if r.changed() {
-                        filter = Some((self.tag_filter.tags.clone(), untagged));
-                    }
-                    let status = if self.tag_filter.scanning {
-                        format!("Scanning… {} matches", self.tag_filter.results.len())
-                    } else {
-                        format!("{} tag matches", self.tag_filter.results.len())
-                    };
-                    ui.label(status);
-                    ui.label(egui::RichText::new("Right-click or Shift+F10: rename or delete").small().color(t.text_muted));
-                    if let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
-                        egui::ScrollArea::vertical()
-                            .id_salt("filter_tags")
-                            .max_height((rect.bottom() - ui.cursor().min.y - t.navigation_gap).max(1.0))
-                            .show_rows(ui, t.tag_definition_row_height, self.tag_filter.presentation.len(), |ui, range| {
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                for id in self.tag_filter.presentation.get(range.clone()).unwrap_or(&[]) {
-                                    let Some(tag) = canvas.tags().get(id) else {
-                                        continue;
-                                    };
-                                    let mut selected = self.tag_filter.tags.contains(&tag.id);
-                                    let text = tag_definitions::row_text(ui, tag, "", t);
-                                    let r = ui.tick(selected, |ui| tag_definitions::row(ui, allowed, egui::Checkbox::new(&mut selected, text), t));
+                        let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
+                        let order = &self.tag_filter.presentation;
+                        if order.is_empty() && !self.tag_filter.indexing {
+                            controls::empty(ui, t, Icon::Tag, "No tags here yet", "Right-click a card and choose Tag selected nodes.", None);
+                            return;
+                        }
+                        let hint = Type::Hint.line_height() + t.space_xs;
+                        let room = (rect.bottom() - ui.cursor().min.y - t.space_s - hint).max(1.0);
+                        egui::ScrollArea::vertical().id_salt("filter_tags").min_scrolled_height(room).max_height(room).auto_shrink([false; 2]).show_rows(
+                            ui,
+                            t.control_height,
+                            order.len(),
+                            |ui, range| {
+                                for at in range {
+                                    let Some(tag) = order.get(at).and_then(|id| canvas.tags().get(id)) else { continue };
+                                    let selected = self.tag_filter.tags.contains(&tag.id);
+                                    let words = tag_definitions::Words::of(canvas, order, at, tag, "");
+                                    let r = MenuRow { ticked: Some(selected), ..words.row(t, tag) }.show(ui, t);
                                     let keyboard_menu = allowed && r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
                                     if keyboard_menu {
                                         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
                                     }
                                     crate::stock::menu_popup(egui::Popup::context_menu(&r).anchor(&r)).show(|ui| {
-                                        let rename = ui.button("Rename tag…");
+                                        let rename = ui.menu_row(Icon::Text, "Rename tag…", None);
                                         if keyboard_menu {
                                             rename.request_focus();
                                         }
@@ -362,27 +377,29 @@ impl NodeCraftApp {
                                             definition = Some((tag.clone(), false));
                                             ui.close();
                                         }
-                                        if ui.button("Delete tag…").clicked() {
+                                        if ui.menu_row(Icon::Trash, "Delete tag…", None).clicked() {
                                             definition = Some((tag.clone(), true));
                                             ui.close();
                                         }
                                     });
-                                    focus_ids.push(r.id);
-                                    control_rects.push(r.rect);
-                                    if r.changed() {
+                                    keep(&r);
+                                    if r.clicked() {
                                         let mut tags = self.tag_filter.tags.clone();
-                                        if selected {
+                                        if !tags.remove(&tag.id) {
                                             tags.insert(tag.id);
-                                        } else {
-                                            tags.remove(&tag.id);
                                         }
                                         filter = Some((tags, untagged));
                                     }
                                 }
-                            });
-                    }
-                },
-            );
+                            },
+                        );
+                        ui.add_space(t.space_xs);
+                        let aside = egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, 0.0));
+                        aside.show(ui, |ui| ui.label(Type::Hint.text("Right-click or Shift+F10: rename or delete", t.text_muted)));
+                    });
+                });
+            },
+        );
         if !allowed
             && self.text_focused
             && !egui::Popup::is_any_open(&ctx)
@@ -609,7 +626,7 @@ mod tests {
         let point = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&NodeId::from_bytes([3; 16])]).left_center() + Vec2::new(4.0, 0.0);
         press_at(&mut h, point, egui::PointerButton::Secondary);
         assert_eq!(h.state().selection.nodes(), &ids);
-        h.get_by_label("Tag selected nodes ⏵").click();
+        h.get_by_label("Tag selected nodes").click();
         h.run();
         h.get_by_label("Blue").click();
         h.run();
@@ -706,7 +723,7 @@ mod tests {
         let prefix = label(&"Long\nTitle ".repeat(300));
         let first = h.get_by_label(&format!("{}\n{prefix}", TagId::from_bytes(1u128.to_be_bytes()))).rect();
         let second = h.get_by_label(&format!("{}\n{prefix}", TagId::from_bytes(2u128.to_be_bytes()))).rect();
-        let row_height = h.state().theme.tokens().tag_row_height * 2.0;
+        let row_height = h.state().theme.tokens().control_height;
         assert!((first.height() - row_height).abs() < 0.1);
         assert!(second.top() - first.top() >= row_height);
         let last_id = TagId::from_bytes(100u128.to_be_bytes());

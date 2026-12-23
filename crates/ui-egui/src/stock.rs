@@ -34,6 +34,10 @@ pub trait StockUi {
     fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
     /// A row of a menu that opens another one, `width` wide.
     fn submenu<R>(&mut self, icon: Icon, name: &str, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> Option<R>;
+    /// A row of a menu: what it does. `why_not` switches it off and is said on hover.
+    fn menu_row(&mut self, icon: Icon, name: &str, why_not: Option<&str>) -> Response;
+    /// The head of a group of a menu's rows.
+    fn menu_head(&mut self, title: &str);
     /// A line of text in a menu, in line with the words of its rows.
     fn menu_note(&mut self, text: impl Into<RichText>);
     /// What is wrong, in a menu.
@@ -142,10 +146,21 @@ impl StockUi for Ui {
         let shown = SubMenu::new().config(config).show(self, &row, |ui| {
             ui.set_min_width(width.min(room));
             ui.set_max_width(width.min(room));
-            contents(ui)
+            // As tall as the window at most, as `context_menu`.
+            let tall = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, contents).inner
         });
         over_parent(self, shown.as_ref());
         shown.map(|shown| shown.inner)
+    }
+
+    fn menu_row(&mut self, icon: Icon, name: &str, why_not: Option<&str>) -> Response {
+        MenuRow { icon: Some(icon), name, why_not, ..Default::default() }.show(self, tokens(self))
+    }
+
+    fn menu_head(&mut self, title: &str) {
+        let t = tokens(self);
+        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, 0.0)).show(self, |ui| crate::controls::section_head(ui, t, title, ""));
     }
 
     fn menu_note(&mut self, text: impl Into<RichText>) {

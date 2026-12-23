@@ -3,6 +3,7 @@
 //! renames, shares, exports or removes it, and imports one someone sent (#765). The list is read
 //! when the panel opens and after every change.
 use super::*;
+use crate::icons::Icon;
 use nodecraft_engine::element_bundle::BUNDLE_EXTENSION;
 use nodecraft_engine::element_library_cmds::ENTRY_CONFIG;
 use serde::Deserialize;
@@ -144,12 +145,15 @@ pub(super) fn menu(ui: &mut egui::Ui, view: &ElementLibraryView, node: &Node) ->
     } else {
         ("Save to Elements library", "Keep its settings and images for every project")
     };
-    if ui.button(label).on_hover_text(hint).clicked() {
+    if ui.menu_row(Icon::Save, label, None).on_hover_text(hint).clicked() {
         action = Some(CardAction::Save { id: node.id, replace: kept });
         ui.close();
     }
     if let Some(source) = view.source(node)
-        && ui.button("Update from Elements library").on_hover_text(format!("Take the images, category and guidelines of the library's {source}")).clicked()
+        && ui
+            .menu_row(Icon::Download, "Update from Elements library", None)
+            .on_hover_text(format!("Take the images, category and guidelines of the library's {source}"))
+            .clicked()
     {
         action = Some(CardAction::Update(node.id));
         ui.close();
