@@ -335,6 +335,42 @@ fn a_by_usage_card_is_priced_by_its_providers_quote_before_it_runs() {
     assert_eq!(mock.requests().len(), 1);
 }
 
+/// A catalogue price needs no provider: it is there before the first run has set one up.
+#[test]
+fn a_card_says_its_price_before_its_provider_is_set_up() {
+    let mock = image(MockModel::new(MockOutput::Image));
+    let mut h = scene(making(mock.clone()));
+    (0..12).for_each(|_| h.step());
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Generate").accesskit_node().value().as_deref(), Some("0.04 USD"));
+    assert!(!h.state().runs.as_ref().unwrap().has_cached_adapters(), "and none was set up for it");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Generate for 0.04 USD");
+    assert!(mock.requests().is_empty());
+}
+
+/// The card says that its price isn't known rather than asking for it: asking sends the inputs.
+#[test]
+fn a_price_on_a_card_never_asks_a_provider() {
+    let (mut h, mock) = metered();
+    let key = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, "Generate").accesskit_node().value();
+    let settle = |h: &mut Harness<'static, NodeCraftApp>| (0..12).for_each(|_| h.step());
+    settle(&mut h);
+    assert_eq!(key(&h).as_deref(), Some("Price not known"));
+    assert!(mock.quoted().is_empty() && mock.requests().is_empty(), "nothing left this computer");
+    // Once the question has asked, the card knows too.
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.as_ref().is_some_and(|confirm| !confirm.estimating()));
+    assert_eq!(mock.quoted().len(), 1);
+    h.run();
+    h.run();
+    click(&mut h, "Cancel");
+    settle(&mut h);
+    assert_eq!(key(&h).as_deref(), Some("0.3 USD"));
+    assert_eq!(mock.quoted().len(), 1, "and didn't ask again");
+}
+
 #[test]
 fn a_budget_refusing_an_unknown_price_is_checked_again_with_the_providers_quote() {
     let (mut h, mock) = metered();

@@ -139,6 +139,8 @@ pub struct CardResponse {
     pub intents: Vec<Intent>,
     /// Where the card shows what it made or holds, in its own coordinates.
     pub(crate) slot: Option<Rect>,
+    /// It has a run button, which shows a price.
+    pub(crate) runs: bool,
     /// Port handles by side and port name, for starting and rerouting noodles.
     pub ports: Vec<(Side, String, egui::Response)>,
 }
@@ -362,6 +364,7 @@ pub fn show(
     let mut context = response.clone();
     let mut save_hit = None;
     let mut slot_area = None;
+    let mut runs = false;
     // This is geometry for an already-owned context click, not a hover affordance. A popup's
     // sizing pass can already cover the card, making rect_contains_pointer return false.
     let save_pointer = ui.ctx().pointer_interact_pos().map(|point| transform.inverse() * point);
@@ -478,6 +481,7 @@ pub fn show(
                 price,
                 selected,
             };
+            runs = true;
             composer::show(&mut ui, area, composer, editor, &mut intents, t);
         }
         // Where hovering at overview zoom gives the hint.
@@ -498,7 +502,7 @@ pub fn show(
         editor.mark_hidden();
     }
     let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, solid);
-    Some(CardResponse { response, context, save_hit, intents, slot: slot_area, ports })
+    Some(CardResponse { response, context, save_hit, intents, slot: slot_area, runs, ports })
 }
 
 impl EditorState {

@@ -1,0 +1,224 @@
+//! What a run of each card in sight costs, for its run button. The price is that of the request the
+//! button makes, from the local, read-only quote behind `run.quote` ([`quote_ahead`]); never from
+//! `run.estimate`, which sends inputs to providers. The confirmation quotes again and decides: nothing is spent on what is shown here.
+//!
+//! A quote reads the whole document, so at most one is made per frame, none until the document has
+//! been left alone for [`QUIET`], for the selected cards first and then for the others in sight. Once
+//! they are known nothing is asked and nothing repaints until the document changes.
+use super::generate::{Quote, RunKind};
+use super::*;
+use crate::controls::Price;
+use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp, run_cmds::quote_ahead};
+use std::{
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    time::Duration,
+};
+
+/// How long the document is left alone before anything is quoted, in seconds.
+const QUIET: f64 = 0.25;
+/// Between two quotes: the next frame, asked for in a way that lets the shell rest in between.
+const NEXT: Duration = Duration::from_millis(1);
+
+/// What a price was worked out for.
+struct Key {
+    session: Arc<()>,
+    canvas: CanvasId,
+    revision: u64,
+    catalog: Option<GenerationCatalogStamp>,
+    /// Changes when a key, a server or an address does.
+    routing: RoutingStamp,
+}
+
+/// A price as the run button shows it.
+#[derive(Clone, Debug, PartialEq)]
+enum Known {
+    Free,
+    Unknown,
+    /// In the words of the confirmation.
+    Said(String),
+}
+
+impl Known {
+    /// The confirmation's words for `quote`, within a sentence.
+    fn of(quote: &Quote) -> Self {
+        match quote.price().as_str() {
+            "No charge" => Self::Free,
+            "Unknown price" => Self::Unknown,
+            price => Self::Said(price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}"))),
+        }
+    }
+}
+
+struct Entry {
+    price: Known,
+    /// What of the document the price depends on, where that is cheap to tell.
+    basis: Option<u64>,
+    /// It is from before the last change of the document, which it doesn't depend on, or from before
+    /// a question about a run closed.
+    old: bool,
+}
+
+#[derive(Default)]
+pub(super) struct PriceCache {
+    key: Option<Key>,
+    /// When the document last changed, in the frame clock's seconds.
+    since: f64,
+    entries: BTreeMap<NodeId, Entry>,
+    /// The confirmation was open last frame: while it is, providers may say their prices.
+    asked: bool,
+    #[cfg(test)]
+    pub(super) quoted: Vec<NodeId>,
+}
+
+impl PriceCache {
+    /// What `node`'s run button says.
+    pub(super) fn shown(&self, node: NodeId) -> Price<'_> {
+        match self.entries.get(&node).map(|entry| &entry.price) {
+            None => Price::Pending,
+            Some(Known::Free) => Price::Free,
+            Some(Known::Unknown) => Price::Unknown,
+            Some(Known::Said(words)) => Price::Said(words),
+        }
+    }
+}
+
+impl NodeCraftApp {
+    /// Lets go of the prices the document has moved on from. Call before the cards are drawn.
+    pub(super) fn refresh_prices(&mut self, now: f64) {
+        let (session, revision) = (self.session.view_identity(), self.session.revision());
+        let catalog = self.session.generation_catalog_stamp().ok();
+        let routing = self.session.provider_routing_stamp();
+        let prices = &mut self.prices;
+        let same_place = prices.key.as_ref().is_some_and(|key| Arc::ptr_eq(&key.session, &session) && key.canvas == self.canvas && key.catalog == catalog);
+        if !same_place {
+            prices.entries.clear();
+        } else if prices.key.as_ref().is_some_and(|key| key.revision == revision) {
+            if prices.key.as_ref().is_some_and(|key| key.routing == routing) {
+                return;
+            }
+            for entry in prices.entries.values_mut() {
+                entry.old = true;
+            }
+        } else if let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
+            // A card that only moved, or was renamed, keeps its price while it is worked out again.
+            let basis = Basis::of(canvas, &self.session);
+            prices.entries.retain(|id, entry| entry.basis.is_some() && basis.for_card(*id) == entry.basis);
+            for entry in prices.entries.values_mut() {
+                entry.old = true;
+            }
+        }
+        prices.key = Some(Key { session, canvas: self.canvas, revision, catalog, routing });
+        prices.since = now;
+    }
+
+    /// Works out the price of one of `cards`, the ones in sight with a run button, that has none yet.
+    pub(super) fn quote_one(&mut self, ctx: &egui::Context, cards: &[NodeId]) {
+        let asking = self.run_confirm.is_some();
+        if std::mem::replace(&mut self.prices.asked, asking) && !asking {
+            for entry in self.prices.entries.values_mut() {
+                entry.old = true;
+            }
+        }
+        let due = |id: &&NodeId| self.prices.entries.get(*id).is_none_or(|entry| entry.old);
+        let selected = cards.iter().filter(due).find(|id| self.selection.contains(**id));
+        let Some(id) = selected.or_else(|| cards.iter().find(due)).copied() else { return };
+        // The end of a gesture, and closing the question, bring a frame of their own.
+        if asking || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let wait = QUIET - (ctx.input(|i| i.time) - self.prices.since);
+        if wait > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait.min(QUIET)).max(NEXT));
+            return;
+        }
+        // The request the run button makes, as if its provider were set up: that is only done when a
+        // run is asked for.
+        let request = json!({"canvas": self.canvas, "mode": RunKind::Generate.mode(), "nodes": [id]});
+        let quote = quote_ahead(&self.session, &request, &self.provider_settings()).ok();
+        let price = quote.as_ref().and_then(Quote::read).map_or(Known::Unknown, |quote| Known::of(&quote));
+        let basis = self.session.document().canvases().get(&self.canvas).and_then(|canvas| Basis::of(canvas, &self.session).for_card(id));
+        self.prices.entries.insert(id, Entry { price, basis, old: false });
+        #[cfg(test)]
+        self.prices.quoted.push(id);
+        // To show it, and for the next one.
+        ctx.request_repaint_after(NEXT);
+    }
+}
+
+/// What the price of a card depends on in its document.
+struct Basis<'a> {
+    canvas: &'a Canvas,
+    session: &'a Session,
+    feeds: BTreeMap<NodeId, Vec<&'a nodecraft_graph::Edge>>,
+    known: std::cell::RefCell<BTreeMap<NodeId, u64>>,
+}
+
+impl<'a> Basis<'a> {
+    fn of(canvas: &'a Canvas, session: &'a Session) -> Self {
+        let mut feeds: BTreeMap<NodeId, Vec<&nodecraft_graph::Edge>> = BTreeMap::new();
+        for edge in canvas.edges().values() {
+            feeds.entry(edge.to.node).or_default().push(edge);
+        }
+        Self { canvas, session, feeds, known: Default::default() }
+    }
+
+    /// A number that changes with anything the price of `id` depends on; `None` where that may be
+    /// anything in the document.
+    fn for_card(&self, id: NodeId) -> Option<u64> {
+        let card = self.canvas.nodes().get(&id)?;
+        // A result made anywhere may be reused for free, and an Element is mentioned by its name.
+        if nodecraft_engine::cache::enabled(card, self.session.kinds()) || prompt(card).is_some_and(|prompt| prompt.contains('#')) {
+            return None;
+        }
+        let mut seen = BTreeSet::from([id]);
+        let mut next = vec![id];
+        while let Some(at) = next.pop() {
+            let Some(node) = self.canvas.nodes().get(&at) else { continue };
+            let wired = self.feeds.get(&at).into_iter().flatten().map(|edge| edge.from.node);
+            let mentioned = prompt(node).map(nodecraft_nodes::mention::ids).unwrap_or_default();
+            next.extend(wired.chain(mentioned).filter(|from| seen.insert(*from)));
+        }
+        let mut hasher = DefaultHasher::new();
+        for id in seen {
+            self.node(id)?.hash(&mut hasher);
+        }
+        Some(hasher.finish())
+    }
+
+    /// The same for one card and the wires into it.
+    fn node(&self, id: NodeId) -> Option<u64> {
+        if let Some(known) = self.known.borrow().get(&id) {
+            return Some(*known);
+        }
+        // A mention may name a card that is gone.
+        let node = self.canvas.nodes().get(&id);
+        let wires: Vec<_> = self.feeds.get(&id).into_iter().flatten().map(|edge| (&edge.from, &edge.to.port, edge.order)).collect();
+        let holds = node.map(|node| (&node.kind, &node.params, &node.config, &node.inputs, &node.outputs, node.active, node.history.len()));
+        let mut hasher = Written(DefaultHasher::new());
+        serde_json::to_writer(&mut hasher, &(id, holds, wires)).ok()?;
+        let hash = hasher.0.finish();
+        self.known.borrow_mut().insert(id, hash);
+        Some(hash)
+    }
+}
+
+fn prompt(node: &nodecraft_graph::Node) -> Option<&str> {
+    match node.params.get(nodecraft_nodes::generation::PROMPT) {
+        Some(nodecraft_types::Value::Text(prompt)) => Some(prompt),
+        _ => None,
+    }
+}
+
+/// Hashes what is written to it.
+struct Written(DefaultHasher);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

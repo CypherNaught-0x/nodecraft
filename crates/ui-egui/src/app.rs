@@ -406,6 +406,7 @@ mod models;
 mod navigation;
 mod notice_actions;
 mod notices;
+mod price_cache;
 mod project_storage;
 mod recipe;
 use notices::NoticeKind;
@@ -531,6 +532,7 @@ pub struct NodeCraftApp {
     stale_snapshot: Option<stale::StaleSnapshot>,
     /// Which cards show a stale badge, as of a revision (#211).
     stale_badges: Option<stale_badges::StaleBadges>,
+    prices: price_cache::PriceCache,
     mask_badges: Option<mask_badges::MaskBadges>,
     #[cfg(not(target_arch = "wasm32"))]
     drop_acquisition: drop::Acquisition,
@@ -1332,6 +1334,7 @@ impl NodeCraftApp {
             recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,
+            prices: Default::default(),
             mask_badges: None,
             #[cfg(not(target_arch = "wasm32"))]
             drop_acquisition: drop::Acquisition::new(),
@@ -1994,6 +1997,9 @@ impl NodeCraftApp {
         let mut stop = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
+        self.refresh_prices(ui.input(|i| i.time));
+        // The cards in sight with a run button, whose price is wanted.
+        let mut priced = Vec::new();
         let tag_menu_allowed = !self.text_focused
             && !canvas::text_input_focused(ui.ctx())
             && self.drag.is_none()
@@ -2227,7 +2233,7 @@ impl NodeCraftApp {
                             nodecraft_types::Value::Text(id) => models.get(id).map(|model| model.label.as_str()),
                             _ => None,
                         }),
-                        price: crate::controls::Price::Pending,
+                        price: self.prices.shown(node.id),
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
                             alike: nodecraft_exec::variations::requested(node) > 1
@@ -2252,6 +2258,9 @@ impl NodeCraftApp {
                         ui.ctx().move_to_top(r.layer_id);
                     }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
+                    if result.runs && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
+                        priced.push(node.id);
+                    }
                     if node.kind == nodecraft_nodes::deck::ID
                         && let Some(area) = result.slot
                     {
@@ -3082,6 +3091,7 @@ impl NodeCraftApp {
         if self.drag.is_some() || self.marquee.is_some() || self.wiring.is_some() || self.reordering.is_some() || self.view != view_before {
             self.palette = None;
         }
+        self.quote_one(ui.ctx(), &priced);
         // First-run guidance on an empty canvas or beside the sample card (#1119).
         self.empty_canvas(ui, viewport, canvas_blocks, t);
         if !self.model_frame_owned {

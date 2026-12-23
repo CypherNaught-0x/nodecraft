@@ -443,6 +443,13 @@ only the body with a thin border, and the title stands above it on the canvas. S
     row and the variations go into **Run settings**; the price is never cut. What a run does that isn't seen
     there is said above the row: several images for each request, reused results, one seed for all variations,
     Elements and mentions.
+- **The price** on the run button is the one the confirmation will ask for, in its words: **0.04 USD**, **up
+  to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**. It comes from the local quote behind
+  `run.quote`, for what the button would run and as if its provider were set up already, never from
+  `run.estimate`, which sends inputs to a provider. Nothing stands there
+  until it is known. Only cards in sight at 55 % and more are priced, the selected one first, one a frame,
+  once the project has been left alone for 250 ms. Pressing the button still quotes again and asks. See
+  [the decision](decisions/2026-12-22-the-price-on-a-card.md).
 - **Bypassed.** The only card that is see-through: a dashed outline (`bypass_dash`), no fill and no shadow, an
   outlined tile, muted words, a picture at 40 % (`bypass_picture`), and dots (`bypass_dots`) in the type's
   colour from the first input to the first output of the same type, along the margin. Ports and controls keep
