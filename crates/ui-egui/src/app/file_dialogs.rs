@@ -910,7 +910,7 @@ impl NodeCraftApp {
                 appearance = self.appearance_menu(ui);
                 storage = super::topbar::storage_item(ui, t).clicked();
                 diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
-                log_folder = item(ui, Some(Icon::Text), "Open log folder", None, log_blocked.as_deref(), t).clicked();
+                log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
             });
             if !open {
                 self.files.menu_open = false;
