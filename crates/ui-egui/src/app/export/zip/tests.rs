@@ -393,3 +393,14 @@ fn a_selection_is_all_a_zip_holds() {
     let report = manifest(&saved);
     assert!(report["entries"].as_array().unwrap().iter().all(|entry| entry["result"]["node"] == json!(MANY)), "{report}");
 }
+
+#[test]
+fn an_export_cards_buttons_stand_in_two_columns() {
+    let h = show(app(&png(), "image/png", true));
+    let at = |name: &str| h.get_by_label(name).rect();
+    let (export, choose, zip, preview) = (at("Export"), at("Choose folder…"), at("Save as ZIP…"), at(crate::app::PREVIEW_RECIPE));
+    for (above, below) in [(export, zip), (choose, preview)] {
+        assert!((above.left() - below.left()).abs() < 1.0 && (above.width() - below.width()).abs() < 1.0, "{above:?} over {below:?}");
+    }
+    assert!(export.right() < choose.left() && (export.width() - choose.width()).abs() < 1.0);
+}

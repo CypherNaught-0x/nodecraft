@@ -309,13 +309,14 @@ fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, mut include_recipe: 
     if crate::app::folder_saving_unavailable().is_none() {
         folder_controls(ui, folder, intents, t);
     }
+    let half = half_row(ui, t);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_xs;
-        let zip = button(crate::app::zip_button_label()).show(ui, t);
+        let zip = button(crate::app::zip_button_label()).at_least(half).show(ui, t);
         if zip.on_hover_text("Save the wired results as one ZIP, named as they would be in a folder").clicked() {
             intents.push(Intent::ExportZip);
         }
-        let preview = button(crate::app::PREVIEW_RECIPE).look(controls::Look::Quiet).show(ui, t);
+        let preview = button(crate::app::PREVIEW_RECIPE).look(controls::Look::Quiet).at_least(half).show(ui, t);
         if preview.on_hover_text("Show what the exported images would hold").clicked() {
             intents.push(Intent::PreviewRecipe);
         }
@@ -326,6 +327,11 @@ fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, mut include_recipe: 
     }
 }
 
+/// Each of two buttons in a row is this wide, so that rows of them line up in two columns.
+fn half_row(ui: &egui::Ui, t: &Tokens) -> f32 {
+    ((ui.available_width() - t.space_xs) / 2.0).max(0.0)
+}
+
 /// The folder a card writes into, and writing it.
 fn folder_controls(ui: &mut egui::Ui, folder: Option<&str>, intents: &mut Vec<Intent>, t: &Tokens) {
     let button = |text| controls::button(text).size(controls::Size::Card);
@@ -334,13 +340,15 @@ fn folder_controls(ui: &mut egui::Ui, folder: Option<&str>, intents: &mut Vec<In
     if let Some(folder) = folder {
         chosen.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{FOLDER}: {folder}")));
     }
+    let half = half_row(ui, t);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_xs;
-        if button("Export").enabled(why_not).show(ui, t).on_hover_text("Write the wired results into the chosen folder").clicked() {
+        if button("Export").enabled(why_not).at_least(half).show(ui, t).on_hover_text("Write the wired results into the chosen folder").clicked() {
             intents.push(Intent::Export);
         }
         let choose = if folder.is_some() { "Change folder…" } else { "Choose folder…" };
-        let choose = button(choose).show(ui, t).on_hover_text("Pick the folder this card writes into; it stays on this computer, never in the project");
+        let choose =
+            button(choose).at_least(half).show(ui, t).on_hover_text("Pick the folder this card writes into; it stays on this computer, never in the project");
         if choose.clicked() {
             intents.push(Intent::ChooseExportFolder);
         }

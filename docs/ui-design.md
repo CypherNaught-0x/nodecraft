@@ -1475,7 +1475,7 @@ native folder dialog; the only way to grant a folder) and **Export**, enabled on
 chosen. The folder is the window's view state for that card and never enters the project. Export
 writes on the background export worker behind a progress window with **Cancel export**; when it
 finishes, a notice says how many files were written, kept or failed and why. Running the canvas
-never exports. **Save as ZIP…** below saves the same files, under the same names, as one ZIP and
+never exports. The buttons stand in two columns of one width. **Save as ZIP…** below **Export** saves the same files, under the same names, as one ZIP and
 needs no folder (#1224). In it the "If a file exists" setting applies to two results that get the same
 name. On Windows and in the browser, which can't write a folder, it stands in place of the folder row
 and its buttons.
