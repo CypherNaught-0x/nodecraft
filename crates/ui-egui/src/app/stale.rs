@@ -135,7 +135,11 @@ impl NodeCraftApp {
         if let Some(params) = self.canvas_command_params(id) {
             return params;
         }
-        if matches!(id, "canvas.stale" | "run.changed" | "run.workflow") { json!({"canvas": self.canvas}) } else { json!({}) }
+        if matches!(id, "canvas.stale" | "run.changed" | "run.workflow" | super::publish_technique::COMMAND) {
+            json!({"canvas": self.canvas})
+        } else {
+            json!({})
+        }
     }
     /// Runs a command chosen in the palette; whether it ran (the notice says why not).
     pub(super) fn dispatch_palette_command(&mut self, id: &str) -> bool {
@@ -145,6 +149,10 @@ impl NodeCraftApp {
         }
         if let Some(done) = self.canvas_command(id) {
             return done;
+        }
+        // The draft is filled in further in its panel.
+        if id == super::publish_technique::COMMAND {
+            return self.publish_canvas(None);
         }
         // The text is shown before it is copied (rec-6).
         if id == nodecraft_engine::diagnostics_cmds::REPORT {

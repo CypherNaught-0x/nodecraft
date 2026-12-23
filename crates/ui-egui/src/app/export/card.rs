@@ -5,7 +5,8 @@
 //! never written to the project, settings or autosave, and no command can set it, so an agent,
 //! the CLI or MCP cannot grant a folder. *Export* dispatches `export.node_run` with that grant on
 //! the shared background export worker; the progress window's Cancel calls `export.cancel`.
-use super::{NodeCraftApp, Target};
+//! *Save as ZIP…* needs no folder, and is what a card offers where none can be written (`zip`).
+use super::{NodeCraftApp, Target, zip::Running};
 use crate::app::{notices::NoticeKind, recipe::Tally};
 use crate::controls::{self, Look};
 use crate::type_roles::Role;
@@ -25,15 +26,25 @@ pub(in crate::app) struct Grants {
 }
 
 /// Why this build can't write results into a folder the person chooses, if it can't. Every
-/// control that would is disabled with this, so none offers what a click then refuses.
+/// control that would then offers only the ZIP (#1224).
 pub(crate) fn unavailable() -> Option<&'static str> {
+    #[cfg(test)]
+    if NO_FOLDERS.get() {
+        return Some("Saving to a folder works on macOS and Linux for now; save a ZIP here.");
+    }
     if cfg!(target_arch = "wasm32") {
-        Some("Saving to a folder needs the desktop app; save results one at a time with Save as here.")
+        Some("Saving to a folder needs the desktop app; download a ZIP here.")
     } else if !cfg!(unix) {
-        Some("Saving to a folder works on macOS and Linux for now; save results one at a time with Save as here.")
+        Some("Saving to a folder works on macOS and Linux for now; save a ZIP here.")
     } else {
         None
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test of what Windows and the browser show.
+    pub(crate) static NO_FOLDERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl NodeCraftApp {
@@ -111,11 +122,7 @@ impl NodeCraftApp {
 
     /// The card's *Preview recipe…*: what each of its images would hold.
     pub(in crate::app) fn preview_card_recipes(&mut self, id: NodeId) {
-        let Some(host) = self.grant(self.canvas, id).cloned() else {
-            self.notice = self.notices.warning("Choose a folder on the card first.");
-            return;
-        };
-        match dispatch_with_host(&mut self.session, &host, "export.node_plan", &json!({"canvas": self.canvas, "node": id, "recipe": true})) {
+        match self.session.dispatch("export.node_zip_plan", &json!({"canvas": self.canvas, "node": id, "recipe": true})) {
             Ok(plan) => {
                 let images = plan["entries"].as_array().into_iter().flatten().filter(|entry| !entry["recipe"].is_null());
                 let images = images.take(crate::app::recipe::MAX_PREVIEWS).map(|entry| super::recipe_target(self.canvas, entry)).collect();
@@ -131,13 +138,8 @@ impl NodeCraftApp {
             self.notice = Some(why.into());
             return None;
         }
-        if self.exports.pending.is_some()
-            || self.exports.work.is_some()
-            || self.exports.results.is_some()
-            || self.exports.card.is_some()
-            || self.exports.confirm.is_some()
-        {
-            self.notice = self.notices.warning("Another export is in progress; finish or cancel that first.");
+        if self.exports.busy() {
+            self.notice = self.notices.warning(super::BUSY);
             return None;
         }
         let Some(host) = self.grant(self.canvas, id).cloned() else {
@@ -154,7 +156,7 @@ impl NodeCraftApp {
         let params = json!({"canvas": self.canvas, "node": id, "background": true, "recipe": self.include_recipe()});
         match dispatch_with_host(&mut self.session, &host, "export.node_run", &params) {
             Ok(_) => match self.session.export_watch() {
-                Some(watch) => self.exports.card = Some((watch, host.label())),
+                Some(watch) => self.exports.card = Some(Running { watch, place: host.label(), zip: false }),
                 None => self.notice = self.notices.error("The export didn't start; export again."),
             },
             Err(error) => self.notice = self.notices.error(error.message),
@@ -167,21 +169,28 @@ impl NodeCraftApp {
             self.confirm_overlay(ctx);
             return true;
         }
-        let Some((watch, folder)) = self.exports.card.take() else {
+        let Some(Running { watch, place, zip }) = self.exports.card.take() else {
             return false;
         };
         let status = watch.status();
         if let Some(result) = status.result {
-            self.notify(summary_kind(&result), summary(&result, &folder));
+            self.notify(summary_kind(&result), summary(&result, &place, zip));
             return false;
         }
         let t = *self.theme.tokens();
         let mut cancel = false;
-        crate::floating::ask(ctx, egui::Id::new("card_export746"), &format!("Exporting to {folder}…"), &t, |ui| {
-            match status.progress {
+        crate::floating::ask(ctx, egui::Id::new("card_export746"), &format!("Exporting to {place}…"), &t, |ui| {
+            match &status.progress {
+                _ if zip => super::zip::progress(ui, &status, &t),
                 Some(progress) => {
                     ui.label(Role::Name.text(
-                        format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed),
+                        format!(
+                            "{} of {} • {} written • {} failed",
+                            progress.completed,
+                            super::zip::files(progress.total.into()),
+                            progress.written,
+                            progress.failed
+                        ),
                         t.text,
                     ));
                     let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
@@ -191,7 +200,8 @@ impl NodeCraftApp {
                     ui.label(Role::Name.text("Waiting for the background worker…", t.text));
                 }
             }
-            ui.add(egui::Label::new(Role::Hint.text("Cancel stops before the next file; files already written are kept.", t.text_muted)).wrap());
+            let hint = if zip { "Nothing is saved if you cancel." } else { "Cancel stops before the next file; files already written are kept." };
+            ui.add(egui::Label::new(Role::Hint.text(hint, t.text_muted)).wrap());
             let current = self.session.export_watch().is_some_and(|current| current.same_job(&watch));
             let why_not = (!(status.cancellable && current)).then_some("The export is finishing");
             crate::floating::answers(ui, &t, |ui| {
@@ -202,7 +212,7 @@ impl NodeCraftApp {
             self.notice = self.notices.error(error.message);
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        self.exports.card = Some((watch, folder));
+        self.exports.card = Some(Running { watch, place, zip });
         true
     }
 }
@@ -246,53 +256,66 @@ fn count(outcome: &Value, state: &str) -> u64 {
     outcome["counts"][state].as_u64().unwrap_or(0)
 }
 
+/// The per-file outcome of a card's export: its own result, or among a ZIP's details.
+fn outcome(result: &ExportResult) -> Option<Value> {
+    match result {
+        ExportResult::Batch { outcome } => Some(outcome.clone()),
+        ExportResult::Exported { details, .. } if details.contains_key("counts") => Some(Value::Object(details.clone())),
+        _ => None,
+    }
+}
+
 /// The kind of [`summary`]: failures are an error when nothing was written and a warning when
 /// some was; a cancel is information; everything written (or kept on purpose) a success.
 fn summary_kind(result: &ExportResult) -> NoticeKind {
-    match result {
-        ExportResult::Batch { outcome } => match (count(outcome, "failed"), count(outcome, "written")) {
+    if let Some(outcome) = &outcome(result) {
+        return match (count(outcome, "failed"), count(outcome, "written")) {
             (0, _) if count(outcome, "not_started") > 0 => NoticeKind::Info,
             (0, _) if Tally::of_entries(&outcome["entries"]).failed() => NoticeKind::Warning,
             (0, _) => NoticeKind::Success,
             (_, 0) => NoticeKind::Error,
             _ => NoticeKind::Warning,
-        },
+        };
+    }
+    match result {
         ExportResult::Cancelled => NoticeKind::Info,
         ExportResult::Failed { .. } => NoticeKind::Error,
-        ExportResult::Exported { .. } | ExportResult::Results { .. } => NoticeKind::Success,
+        ExportResult::Batch { .. } | ExportResult::Exported { .. } | ExportResult::Results { .. } => NoticeKind::Success,
     }
 }
 
 /// The notice a finished card export leaves: what was written, kept, failed or not reached, and
 /// the first reason a file was not written.
-fn summary(result: &ExportResult, folder: &str) -> String {
-    match result {
-        ExportResult::Batch { outcome } => {
-            let (written, skipped, failed, left) =
-                (count(outcome, "written"), count(outcome, "skipped"), count(outcome, "failed"), count(outcome, "not_started"));
-            let mut text = format!("Exported {written} file{} to {folder}.", if written == 1 { "" } else { "s" });
-            text.push_str(&Tally::of_entries(&outcome["entries"]).sentence(false));
-            if skipped > 0 {
-                text.push_str(&format!(" {skipped} kept: a file with that name already exists."));
-            }
-            if left > 0 {
-                text.push_str(&format!(" Cancelled; {left} not started."));
-            }
-            if failed > 0 {
-                let reason = outcome["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|entry| entry["state"] == "failed")
-                    .and_then(|entry| entry["reason"].as_str())
-                    .unwrap_or("see the export result");
-                let reason: String = reason.chars().take(200).collect();
-                text.push_str(&format!(" {failed} failed: {reason}."));
-            }
-            text
+fn summary(result: &ExportResult, place: &str, zip: bool) -> String {
+    if let Some(outcome) = &outcome(result) {
+        let (written, skipped, failed, left) = (count(outcome, "written"), count(outcome, "skipped"), count(outcome, "failed"), count(outcome, "not_started"));
+        let mut text = format!("Exported {written} file{} to {place}.", if written == 1 { "" } else { "s" });
+        text.push_str(&Tally::of_entries(&outcome["entries"]).sentence(false));
+        if skipped > 0 && zip {
+            text.push_str(&format!(" {skipped} left out: another file in the ZIP has that name."));
+        } else if skipped > 0 {
+            text.push_str(&format!(" {skipped} kept: a file with that name already exists."));
         }
+        if left > 0 {
+            text.push_str(&format!(" Cancelled; {left} not started."));
+        }
+        if failed > 0 {
+            let reason = outcome["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["state"] == "failed")
+                .and_then(|entry| entry["reason"].as_str())
+                .unwrap_or("see the export result");
+            let reason: String = reason.chars().take(200).collect();
+            text.push_str(&format!(" {failed} failed: {reason}."));
+        }
+        return text;
+    }
+    match result {
+        ExportResult::Cancelled if zip => "Export cancelled; nothing was saved.".into(),
         ExportResult::Cancelled => "Export cancelled; files already written were kept.".into(),
         ExportResult::Failed { error, .. } => error.message.clone(),
-        ExportResult::Exported { .. } | ExportResult::Results { .. } => format!("Exported to {folder}."),
+        ExportResult::Batch { .. } | ExportResult::Exported { .. } | ExportResult::Results { .. } => format!("Exported to {place}."),
     }
 }

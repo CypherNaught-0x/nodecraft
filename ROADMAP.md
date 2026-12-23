@@ -73,6 +73,9 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
   generated reference sheet (#104), and are saved to an Elements library every project shares,
   placed from it and updated from it (#552), even when placed under another name. A library
   Element can be renamed, shared, or exported as a bundle file another person imports (#765).
+  Selected cards, or a whole canvas, are published as a Technique from a panel that is filled in from
+  them, checks itself while it is edited and shows what one use costs; the next version starts from
+  the last and keeps the wires of the cards that are upgraded to it (`technique.draft`, part of #93).
   The Techniques panel's Assets, History and Styles tabs browse the open project a page at a
   time: every image, video, sound, 3D model and PDF with a thumbnail, filtered by kind and
   inserted as a card; the open canvas's past results, restored or placed as a source card; and
@@ -94,6 +97,8 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
   An Export to folder card writes the results wired into it into a folder a person chose on the
   card, with a file-name pattern and a keep/number/replace policy, on the background export worker
   with Cancel; the card never runs with the canvas (#746, completing #98's batch export).
+  Workflow results and an Export to folder card can also be saved as one ZIP, on Windows and in the
+  browser too (#1224).
   An image card's Image tools menu lists inpaint, expand, remove background, upscale, split into grid or layers, color grade, Make Element and Open in
   3D, greyed with the reason where a tool can't be used, and adds the tool's card wired to the
   image as one undo step (#103). 3D models (glTF, GLB, OBJ, binary STL) become 3D nodes whose cards show

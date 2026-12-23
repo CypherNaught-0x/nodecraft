@@ -417,6 +417,7 @@ mod notice_actions;
 mod notices;
 mod price_cache;
 mod project_storage;
+mod publish_technique;
 mod recipe;
 mod versions;
 use notices::NoticeKind;
@@ -484,6 +485,7 @@ mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
 pub(crate) use export::card_unavailable as folder_saving_unavailable;
+pub(crate) use export::{zip_button_label, zip_places};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -721,6 +723,7 @@ pub struct NodeCraftApp {
     comfy_nodes: Option<comfy_nodes::ComfyNodesFetcher>,
     /// View-only draft of an existing workflow card's field selection (#947).
     comfy_mapping: Option<comfy_mapping::Editor>,
+    publishing: Option<publish_technique::Publishing>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -1507,6 +1510,7 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             comfy_nodes: None,
             comfy_mapping: None,
+            publishing: None,
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -2730,6 +2734,10 @@ impl NodeCraftApp {
                     self.export_card(id);
                     continue;
                 }
+                Intent::ExportZip => {
+                    self.export_card_zip(id, ui.ctx());
+                    continue;
+                }
                 Intent::IncludeRecipe(include) => {
                     self.set_include_recipe(include);
                     continue;
@@ -2852,6 +2860,11 @@ impl NodeCraftApp {
                     }
                     palette::remember(ui.ctx(), &palette::Target::Command(id));
                 }
+                // Its window shows what would be saved, and asks for a folder or a ZIP (#1224).
+                palette::Outcome::Chosen(palette::Target::Command("export.results_zip")) => {
+                    self.start_results_save(None);
+                    palette::remember(ui.ctx(), &palette::Target::Command("export.results_zip"));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // These ask first, for a file or about unsaved changes, as their menu entries do.
                     let ran = if matches!(id, "file.new" | "file.open" | "file.save" | "file.save_as") {
@@ -2891,6 +2904,7 @@ impl NodeCraftApp {
         self.shared_panels(ui.ctx(), t);
         self.dock_drawn(ui.ctx());
         self.comfy_mapping_window(ui.ctx(), t);
+        self.publishing_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
         self.cover_navigation(ui.ctx(), true);
@@ -2971,8 +2985,9 @@ impl NodeCraftApp {
         })
     }
 
-    /// Which open tool panel this frame's Escape closes: the frontmost of Workflow fields,
-    /// Batch items and Keyboard shortcuts, when nothing else owns the key. Every other Escape owner comes first: a
+    /// Which open tool panel this frame's Escape closes: the frontmost in sight of Workflow fields,
+    /// Publish as Technique, Batch items and Keyboard shortcuts, when nothing else owns the key. One that a docked
+    /// panel lies over stays, as Escape doesn't close that. Every other Escape owner comes first: a
     /// question, a popup, the quick-add palette or Turn into, a text field (Escape leaves it
     /// first), the keyboard connect flow, Search (unless something blocks it), Discussions, the
     /// Tag filter while it has the focus, any drag or gesture (card, box, wire, reorder, field,
@@ -3016,12 +3031,15 @@ impl NodeCraftApp {
         }
         let open = [
             self.comfy_mapping.as_ref().map(|editor| (ToolEscape::Mapping, editor.panel_id())),
+            self.publishing.as_ref().map(|publishing| (ToolEscape::Publishing, publishing.panel_id())),
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
+        // One that can't be seen isn't what the person means to close, and may hold what they typed.
+        let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
         let front = ctx.memory(|m| {
             let order: Vec<egui::LayerId> = m.layer_ids().collect();
-            open.into_iter().flatten().max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
+            open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
         });
         let (tool, _) = front?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
@@ -3031,7 +3049,7 @@ impl NodeCraftApp {
     /// there to own the key, and its other tool panels aren't drawn.
     fn take_sheet_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
         let owned = blocked || self.text_focused || canvas::text_input_focused(ctx) || egui::Popup::is_any_open(ctx) || ctx.dragged_id().is_some();
-        if owned || !self.shortcuts_open {
+        if owned || !self.shortcuts_open || crate::floating::covered(ctx, egui::Id::new(shortcuts::PANEL_ID)) {
             return None;
         }
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(ToolEscape::Shortcuts)
@@ -3564,6 +3582,15 @@ impl NodeCraftApp {
     fn palette_entries(&self) -> Vec<palette::Entry> {
         let mut entries: Vec<palette::Entry> = self.session.kinds().descriptors().map(palette::Entry::kind).collect();
         for spec in self.session.registry().specs() {
+            // It is what the window of `export.results_zip` shows first.
+            if spec.id == "export.results_zip_plan" {
+                continue;
+            }
+            // Named like its row in the project menu, which opens the same window.
+            if spec.id == "export.results_zip" {
+                entries.push(palette::Entry { label: shell::project_menu::RESULTS.trim_end_matches('…').to_owned(), ..palette::Entry::command(spec, None) });
+                continue;
+            }
             // Live view commands are admitted separately with fresh shell context.
             if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
@@ -3805,6 +3832,7 @@ impl NodeCraftApp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolEscape {
     Mapping,
+    Publishing,
     Batch,
     Shortcuts,
 }
@@ -4062,3 +4090,5 @@ mod floating957_tests;
 mod router949_tests;
 #[cfg(test)]
 mod templates952_tests;
+#[cfg(test)]
+mod tool_escape_tests;

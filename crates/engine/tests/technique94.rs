@@ -180,6 +180,24 @@ fn node(s: &Session, id: NodeId) -> nodecraft_graph::Node {
 }
 
 #[test]
+fn a_draft_is_priced_before_it_is_published_and_nothing_is_sent() {
+    let mut f = fixture();
+    let suggested = f.session.dispatch("technique.draft", &json!({"canvas": C, "nodes": [WRITER]})).unwrap();
+    assert_eq!(suggested["draft"]["inputs"][0]["node"], json!(SOURCE));
+    assert_eq!(suggested["draft"]["params"], json!([]), "its prompt comes in through the wire");
+    let checked = f.session.dispatch("technique.check", &suggested["draft"]).unwrap();
+    assert_eq!((checked["ok"].clone(), checked["jobs"].clone()), (json!(true), json!(1)), "{checked}");
+    assert_eq!(checked["price"]["totals"]["USD"]["micros"], json!(10_000), "{checked}");
+    assert_eq!((checked["price"]["complete"].clone(), checked["price"]["up_to"].clone()), (json!(true), json!(false)));
+    // With nothing wired in, the prompt typed on the card is what changes from use to use.
+    f.session.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([3; 16])})).unwrap();
+    let alone = f.session.dispatch("technique.draft", &json!({"canvas": C, "nodes": [WRITER]})).unwrap();
+    assert_eq!((alone["draft"]["params"][0]["param"].clone(), alone["draft"]["inputs"].clone()), (json!("prompt"), json!([])), "{alone}");
+    assert_eq!(alone["draft"]["name"], json!("Text Technique"));
+    assert!(f.mock.requests().is_empty(), "checking asks no provider");
+}
+
+#[test]
 fn a_placed_technique_runs_its_version_and_records_only_its_own_result() {
     let mut f = fixture();
     let request = json!({"canvas": C, "mode": "with_upstream", "nodes": [PLACED]});

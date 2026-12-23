@@ -624,6 +624,12 @@ impl Session {
     pub fn export_watch(&self) -> Option<crate::export_job::ExportWatch> {
         self.exports.watch()
     }
+    /// Adds the next file to a ZIP being built in memory (#1224), on a host that installed
+    /// [`crate::zip_export::MemoryExports`]; returns the ZIP once it is whole. The host calls
+    /// this between frames while [`Self::export_status`] has no result.
+    pub fn step_export(&mut self) -> Option<Vec<u8>> {
+        self.exports.step()
+    }
     /// The latest background save's or open's outcome once it has finished, the same value
     /// `file.save` or `file.open` returns inline; `None` while it is still running or when
     /// there was none.
@@ -1617,6 +1623,19 @@ impl Session {
                 let id = self.exports.start_results(&self.assets, *plan)?;
                 return Ok(serde_json::json!({"pending": id}));
             }
+            Effect::ZipExport { archive, path: Some(path), overwrite, background } => {
+                let what = crate::export::Exported::Zip(archive);
+                if background {
+                    let id = self.exports.start(&self.assets, what, path, overwrite)?;
+                    return Ok(serde_json::json!({"pending": id}));
+                }
+                return guard(|| crate::export::write(&self.assets, &what, &path, overwrite));
+            }
+            Effect::ZipExport { archive, path: None, .. } => {
+                let limit = self.resources.require::<crate::zip_export::MemoryExports>()?.limit;
+                let id = guard(|| self.exports.start_memory(&self.assets, *archive, limit))?;
+                return Ok(serde_json::json!({"pending": id}));
+            }
             Effect::LocalExport { plan, background } => {
                 // Export changes no document, so nothing is staged and there is nothing to undo.
                 // Authority is enforced here as well as where the plan was built, because this is
@@ -1929,6 +1948,7 @@ impl Session {
             | Effect::LocalExport { .. }
             | Effect::ResultsExport { .. }
             | Effect::New { .. }
+            | Effect::ZipExport { .. }
             | Effect::Open { .. }
             | Effect::Save { .. }
             | Effect::Perf { .. }

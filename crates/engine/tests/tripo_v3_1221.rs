@@ -484,14 +484,7 @@ fn a_technique_published_with_the_switched_off_version_is_placed_and_asks_for_an
     session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
     let params = |session: &Session| session.document().canvases().get(&C).unwrap().nodes().get(&placed).unwrap().params.clone();
     assert_eq!(params(&session), [("prompt".to_owned(), text("A red chair"))].into(), "no version is chosen for the person");
-    let canvas = session.document().canvases().get(&C).unwrap();
-    let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds()).unwrap();
-    let mut routing = ProviderRouting::new();
-    let binding = routing.bind_default(Arc::new(Untouched("tripo"))).unwrap();
-    for inner in expanded.inner.keys() {
-        routing.select(*inner, "tripo", binding.target()).unwrap();
-    }
-    session.set_provider_routing(routing).unwrap();
+    route_inner(&mut session);
     let run = json!({"canvas": C, "mode": "selected", "nodes": [placed]});
     let quote = session.dispatch("run.quote", &run).unwrap();
     assert_eq!(quote["allowed"], false, "{quote}");
@@ -504,5 +497,155 @@ fn a_technique_published_with_the_switched_off_version_is_placed_and_asks_for_an
     // Upgrading takes the same path and keeps what was chosen.
     session.dispatch("technique.upgrade", &json!({"canvas": C, "node": placed, "version": version})).unwrap();
     assert_eq!(params(&session).get("model_version"), Some(&text("v3.1-20260211")));
+    assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// Chooses the provider for the cards inside the placed Techniques.
+fn route_inner(session: &mut Session) {
+    let canvas = session.document().canvases().get(&C).unwrap();
+    let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds()).unwrap();
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(Untouched("tripo"))).unwrap();
+    for inner in expanded.inner.keys() {
+        routing.select(*inner, "tripo", binding.target()).unwrap();
+    }
+    session.set_provider_routing(routing).unwrap();
+}
+
+/// The Technique's fields for `technique.check` and `technique.publish`: the chair, with these settings.
+fn chair(params: &[(&str, &str)]) -> serde_json::Value {
+    let params: Vec<_> = params.iter().map(|(param, name)| json!({"node": CARD, "param": param, "name": name})).collect();
+    json!({"canvas": C, "technique": TechniqueId::from_bytes([73; 16]), "name": "Chair", "outputs": [{"node": CARD, "name": "Model"}], "params": params})
+}
+fn publish(session: &mut Session, published: CanvasId, mut fields: serde_json::Value) -> Result<serde_json::Value, nodecraft_types::Error> {
+    fields["published"] = json!(published);
+    fields["seed"] = json!(NodeId::from_bytes([72; 16]));
+    session.dispatch("technique.publish", &fields)
+}
+fn check(session: &mut Session, fields: &serde_json::Value) -> serde_json::Value {
+    session.dispatch("technique.check", fields).unwrap()
+}
+
+/// A card on the switched-off version can't run, so it isn't published. The draft and the check say
+/// so of the setting that holds it, and nothing is chosen for the person.
+#[test]
+fn a_switched_off_version_is_refused_beside_its_setting_and_never_replaced_unasked() {
+    let http = Arc::new(Now::default());
+    let Launch { mut session, .. } = now(&http, older_project(), &MemoryJournal::default());
+    let drafted = session.dispatch("technique.draft", &json!({"canvas": C})).unwrap();
+    let choices = drafted["params"].as_array().unwrap();
+    let choice = |name: &str| choices.iter().find(|choice| choice["param"] == json!(name)).unwrap_or_else(|| panic!("no {name}: {drafted}"));
+    assert_eq!(choice("model_version")["problem"], json!(NOTICE));
+    assert_eq!(choice("model_version")["example"], serde_json::Value::Null, "not another version, as if it were on that");
+    assert_eq!((&choice("prompt")["example"], &choice("prompt")["problem"]), (&json!("A red chair"), &serde_json::Value::Null));
+    assert_eq!(choice("face_limit")["problem"], serde_json::Value::Null, "the other settings are offered as before");
+
+    let exposed = chair(&[("prompt", "Prompt"), ("model_version", "Version")]);
+    let said = check(&mut session, &exposed);
+    assert_eq!(said["issues"], json!([{"message": NOTICE, "part": "params", "index": 1, "node": CARD}]), "{said}");
+    assert_eq!((&said["ok"], &said["price"], &said["jobs"]), (&json!(false), &json!(null), &json!(null)), "nothing that can't run has a price");
+    // A setting that isn't exposed is said of its card.
+    let inside = check(&mut session, &chair(&[("prompt", "Prompt")]));
+    assert_eq!((&inside["issues"][0]["part"], &inside["issues"][0]["node"]), (&json!("cards"), &json!(CARD)), "{inside}");
+    assert!(inside["issues"][0]["message"].as_str().unwrap().contains(NOTICE), "{inside}");
+    let version = CanvasId::from_bytes([70; 16]);
+    let revision = session.revision();
+    assert!(publish(&mut session, version, exposed.clone()).unwrap_err().message.contains(NOTICE));
+    assert_eq!((session.revision(), chosen(&session)), (revision, OFF), "nothing changed");
+
+    // Its person takes the replacement, and one use costs what a run of a placed card is quoted at.
+    session.dispatch("node.migrate", &json!({"canvas": C, "node": CARD})).unwrap();
+    let said = check(&mut session, &exposed);
+    assert_eq!((&said["ok"], &said["price"]["totals"]["USD"]["micros"], &said["price"]["complete"]), (&json!(true), &json!(200_000), &json!(true)), "{said}");
+    publish(&mut session, version, exposed).unwrap();
+    let placed = NodeId::from_bytes([71; 16]);
+    session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    route_inner(&mut session);
+    let quote = session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [placed]})).unwrap();
+    assert_eq!(quote["totals"]["USD"]["micros"], said["price"]["totals"]["USD"]["micros"], "{quote}");
+    assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
+}
+fn chosen(session: &Session) -> &str {
+    match version(session) {
+        Value::Text(version) => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A limit the version can't make is a check of the model's contract: it refuses a run, so it
+/// refuses publishing, in the same words, and is settled on the card.
+#[test]
+fn a_face_limit_its_version_cannot_make_is_not_published() {
+    let http = Arc::new(Now::default());
+    let Launch { mut session, .. } = now(&http, older_project(), &MemoryJournal::default());
+    let set = |session: &mut Session, name: &str, value: Value| {
+        session.dispatch("node.param_set", &json!({"canvas": C, "id": CARD, "name": name, "value": value})).unwrap();
+    };
+    set(&mut session, "model_version", text("v3.5-20261108"));
+    set(&mut session, "face_limit", Value::Unsigned(Unsigned(1_600_000)));
+    let mut saved = card(&session).clone();
+    saved.params.insert("model_version".into(), text("v3.1-20260211"));
+    let mut document = session.document().clone();
+    Change::SetNode { canvas: C, node: saved }.apply(&mut document).unwrap();
+    let Launch { mut session, .. } = now(&http, document, &MemoryJournal::default());
+    let fields = chair(&[("face_limit", "Most faces")]);
+    let drafted = session.dispatch("technique.draft", &json!({"canvas": C})).unwrap();
+    assert!(
+        drafted["params"].as_array().unwrap().iter().any(|choice| choice["param"] == json!("face_limit") && choice["example"] == json!("1600000")),
+        "{drafted}"
+    );
+    let said = check(&mut session, &fields);
+    assert!(said["issues"][0]["message"].as_str().is_some_and(|said| said.contains("Model version v3.1 makes at most 1,500,000 faces.")), "{said}");
+    assert!(publish(&mut session, CanvasId::from_bytes([70; 16]), fields.clone()).is_err());
+    set(&mut session, "face_limit", Value::Unsigned(Unsigned(1_500_000)));
+    assert_eq!(check(&mut session, &fields)["ok"], json!(true));
+}
+
+/// Cards that use a version published with v2.5 have it as their value. The next version no longer
+/// takes it: that is said, with what an upgrade gives them, before anyone upgrades.
+#[test]
+fn upgrading_uses_off_a_switched_off_version_is_said_first() {
+    let (first, second, technique) = (CanvasId::from_bytes([70; 16]), CanvasId::from_bytes([74; 16]), TechniqueId::from_bytes([73; 16]));
+    let exposed = chair(&[("model_version", "Version")]);
+    let mut before = launch(shipped_before(), Arc::new(Older), older_project(), &MemoryJournal::default());
+    publish(&mut before.session, first, exposed.clone()).unwrap();
+    let placed = [NodeId::from_bytes([71; 16]), NodeId::from_bytes([75; 16])];
+    for id in placed {
+        before.session.dispatch("technique.place", &json!({"canvas": C, "version": first, "id": id, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    }
+    let own = json!({"canvas": C, "id": placed[1], "name": "version", "value": text("v3.1-20260211")});
+    before.session.dispatch("node.param_set", &own).unwrap();
+    let project = before.session.document().clone();
+    drop(before);
+
+    let http = Arc::new(Now::default());
+    let Launch { mut session, .. } = now(&http, project, &MemoryJournal::default());
+    // A placed card is a card like any other: published inside another Technique, its setting is
+    // what holds the choice.
+    let mut around = json!({"canvas": C, "name": "Around", "outputs": [{"node": placed[0]}], "params": [{"node": placed[0], "param": "version"}]});
+    let said = check(&mut session, &around);
+    let issue = &said["issues"][0];
+    assert_eq!((&issue["part"], &issue["index"], &issue["node"]), (&json!("params"), &json!(0), &json!(placed[0])), "{said}");
+    assert_eq!(issue["message"], json!("“Version” is on a choice its provider switched off. Choose another on the card."));
+    around["outputs"][0]["node"] = json!(placed[1]);
+    around["params"][0]["node"] = json!(placed[1]);
+    assert_eq!(check(&mut session, &around)["problems"].as_array().unwrap().iter().filter(|said| said.to_string().contains("switched off")).count(), 0);
+
+    let choose = json!({"canvas": C, "id": CARD, "name": "model_version", "value": text("v3.5-20261108")});
+    session.dispatch("node.param_set", &choose).unwrap();
+    let next = session.dispatch("technique.draft", &json!({"canvas": C, "technique": technique})).unwrap();
+    assert_eq!((&next["missing"], &next["draft"]["params"][0]["key"]), (&json!([]), &json!("version")), "{next}");
+    let said = check(&mut session, &next["draft"]);
+    let lost: Vec<_> = said["changes"].as_array().unwrap().iter().filter(|change| change["affected"] != json!(0)).collect();
+    assert_eq!(lost.len(), 1, "{said}");
+    assert_eq!(
+        lost[0]["message"],
+        json!("The setting “Version” no longer takes the value 1 card using this Technique has for it; upgrading sets it to “v3.5”.")
+    );
+    publish(&mut session, second, next["draft"].clone()).unwrap();
+    let done = session.dispatch("technique.upgrade_all", &json!({"version": second})).unwrap();
+    assert_eq!((done["nodes"].as_array().unwrap().len(), &done["dropped_params"]), (2, &json!(1)), "{done}");
+    let version = |id: NodeId| session.document().canvases()[&C].nodes()[&id].params.get("version").cloned();
+    assert_eq!((version(placed[0]), version(placed[1])), (Some(text("v3.5-20261108")), Some(text("v3.1-20260211"))), "a value that is still taken stays");
     assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
 }

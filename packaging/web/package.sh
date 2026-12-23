@@ -32,9 +32,9 @@ CARGO_TARGET_DIR="$(absolute "$CARGO_TARGET_DIR")"
 DIST="$(absolute "$DIST")"
 export CARGO_TARGET_DIR DIST
 MAX_FILE_BYTES="${MAX_FILE_BYTES:-26214400}"
-# What the .wasm may grow to before somebody looks at why. It was 22.3 MB on 23 December 2026. Raising
+# What the .wasm may grow to before somebody looks at why. It was 23.0 MB on 23 December 2026. Raising
 # it is fine when the growth is worth it: change it in a commit that says what the room went to.
-WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-23000000}"
+WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-24000000}"
 
 SKIP_BUILD=0
 CHECK_BUDGET=0

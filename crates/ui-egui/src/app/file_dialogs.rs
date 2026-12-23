@@ -1080,9 +1080,7 @@ impl NodeCraftApp {
                 ui.submenu(Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
                     let refused = copies.as_ref().err().map(|error| error.message.as_str());
                     save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
-                    save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
-                        .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
-                        .clicked();
+                    save_results = super::shell::project_menu::results_item(ui, t).clicked();
                     import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
                         .on_hover_text("Add a folder's files as one Folder card")
                         .clicked();

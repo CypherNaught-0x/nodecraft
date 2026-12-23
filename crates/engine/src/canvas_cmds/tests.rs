@@ -334,6 +334,7 @@ fn version_of(canvas: CanvasId, technique: u8, number: u32, retired: bool) -> Ca
         node: card.id,
         port: card.outputs[0].name.clone(),
         port_type: card.outputs[0].port_type,
+        key: None,
     };
     Canvas::technique(canvas, "Swap", Technique { outputs: vec![output], retired: false, ..info }, vec![card], Vec::new()).unwrap()
 }

@@ -38,6 +38,7 @@ pub use native_assets::NativeAssetWorkspace;
 #[cfg(not(target_arch = "wasm32"))]
 mod leftovers;
 mod legacy;
+pub mod media_zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod project_locks;
 /// Disk-space inventory and advisory preflight for saves and opens (#367).

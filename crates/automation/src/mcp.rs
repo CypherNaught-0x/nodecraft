@@ -137,6 +137,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "sheet.expand",
     "sheet.place",
     "sheet.rename",
+    "technique.draft",
     "technique.check",
     "technique.publish",
     "technique.list",
@@ -144,6 +145,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "technique.remove",
     "technique.place",
     "technique.upgrade",
+    "technique.upgrade_all",
     "technique.detach",
     "app.form",
     "app.input_set",
@@ -379,6 +381,9 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "export.results_plan",
     // An Export to folder card's preview (#746): the same read-only plan, from the card.
     "export.node_plan",
+    // The same previews for one ZIP (#1224), which need no folder.
+    "export.results_zip_plan",
+    "export.node_zip_plan",
     // What an export would store with an image, and what an image already says about itself.
     "export.recipe_preview",
     "recipe.read",
@@ -498,6 +503,9 @@ pub const HUMAN_ONLY: &[&str] = &[
     "export.results_start",
     // Performing an Export to folder card writes files, exactly as export.local_run does (#746).
     "export.node_run",
+    // One ZIP of the same files, at a path outside the project (#1224).
+    "export.results_zip",
+    "export.node_zip",
     "run.record",
     "usage.reconcile_ownership",
     "usage.resolve_charge",

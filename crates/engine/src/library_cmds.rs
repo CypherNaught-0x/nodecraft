@@ -110,17 +110,31 @@ fn place(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::NotFound, "canvas does not exist"));
     }
     let mut changes = Vec::new();
-    // A version number names one content, so a project that has this version uses its own.
-    let owned = canvases.values().find(|canvas| canvas.technique_info().is_some_and(|info| info.id == p.technique && info.version == p.version));
-    let version = match owned {
-        Some(canvas) if canvas.technique_info().is_some_and(|info| info.retired) => {
-            return Err(Error::new(ErrorKind::Conflict, "this version was removed from the project; undo that to place it again"));
+    let owned = canvases
+        .values()
+        .find_map(|canvas| canvas.technique_info().filter(|info| info.id == p.technique && info.version == p.version).map(|info| (canvas, info)));
+    let kept = match owned {
+        Some((_, info)) if info.retired => {
+            let message =
+                format!("version {} of “{}” was removed from this project, which keeps its number; undo that to place it again", info.version, info.name);
+            return Err(Error::new(ErrorKind::Conflict, message));
         }
-        Some(canvas) => canvas.clone(),
-        None => {
-            let kept = c.resources.require::<Shelf>()?.with(|library| {
-                library.get(p.technique, p.version).cloned().ok_or_else(|| Error::new(ErrorKind::NotFound, "that version isn't in the library"))
-            })?;
+        _ => c.resources.require::<Shelf>()?.with(|library| Ok(library.get(p.technique, p.version).cloned()))?,
+    };
+    let version = match (owned, kept) {
+        // Going back to before a version was published frees its number, so the two can be of something
+        // else. A project has each number once, so one of them can't be placed here.
+        (Some((canvas, info)), Some(kept)) if library::content(canvas) != library::content(&kept) => {
+            let message = format!(
+                "this project has another version {} of “{}” than the library, and can't hold both. Place the project's own, or place the library's in another project.",
+                info.version, info.name
+            );
+            return Err(Error::new(ErrorKind::Conflict, message));
+        }
+        // It is the same version, so the project uses its own.
+        (Some((canvas, _)), _) => canvas.clone(),
+        (None, None) => return Err(Error::new(ErrorKind::NotFound, "that version isn't in the library")),
+        (None, Some(kept)) => {
             if canvases.contains_key(&p.copy) {
                 return Err(Error::new(ErrorKind::Conflict, "that canvas id is taken"));
             }
@@ -198,7 +212,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "library.list",
             "List the technique library",
             schema(&[], json!({})),
-            "{} -> {techniques: [{technique, version, name, description, category, tags, inputs, outputs, nodes, account_bound}]}; the versions kept in the library every project shares, by technique and version. `account_bound` counts its Higgsfield SOUL 2 cards that name a Soul ID: they keep it, but it runs only on the account that trained it.",
+            "{} -> {techniques: [{technique, version, name, description, category, tags, inputs, outputs, nodes, account_bound, content}]}; the versions kept in the library every project shares, by technique and version. `content` is a hash of what a version says and does: two versions with one number but another `content` are not the same. `account_bound` counts its Higgsfield SOUL 2 cards that name a Soul ID: they keep it, but it runs only on the account that trained it.",
             list,
             enabled
         ),
@@ -206,7 +220,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "library.add",
             "Add a technique to the library",
             schema(&["canvas"], json!({"canvas": uuid()})),
-            "{canvas: CanvasId of a published version} -> {added, technique} (`technique` is a `library.list` entry, with `account_bound`: how many of its cards name a provider-bound Soul ID); keeps a copy of that version in the library, with its inputs' examples but no other results. `added` is false when the library already has that version. A version holding media, or running other techniques, can't be added yet.",
+            "{canvas: CanvasId of a published version} -> {added, technique} (`technique` is a `library.list` entry, with `account_bound`: how many of its cards name a provider-bound Soul ID); keeps a copy of that version in the library, with its inputs' examples but no other results. `added` is false when the library already has that version. Another version with the number of one that is there is refused; publishing it again gives it the next. A version holding media, or running other techniques, can't be added yet.",
             add,
             enabled
         ),
@@ -226,7 +240,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 json!({"canvas": uuid(), "technique": uuid(), "version": number(), "id": uuid(), "copy": uuid(),
                     "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate(), "y": coordinate()}}})
             ),
-            "{canvas, technique: TechniqueId, version, id: new NodeId, pos: {x, y}, copy: new CanvasId} -> {id, technique, version, canvas, copied, account_bound}; one technique node running that version, as one undo step. A project without that version gets a copy of it from the library as canvas `copy` (`copied` true); one that has it uses its own. Read library.list first: placing uses the library as last read.",
+            "{canvas, technique: TechniqueId, version, id: new NodeId, pos: {x, y}, copy: new CanvasId} -> {id, technique, version, canvas, copied, account_bound}; one technique node running that version, as one undo step. A project without that version gets a copy of it from the library as canvas `copy` (`copied` true); one that has it uses its own, and one that has another version of that number is refused. Read library.list first: placing uses the library as last read.",
             place,
             enabled_edit
         ),

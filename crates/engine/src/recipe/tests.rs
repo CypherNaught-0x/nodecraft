@@ -63,17 +63,17 @@ default = {{ type = "text", value = "" }}
     )
 }
 
-fn catalog(steps_max: u32) -> GenerationCatalog {
+pub(crate) fn catalog(steps_max: u32) -> GenerationCatalog {
     GenerationCatalog::new(crate::run_cmds::RunCatalog::new(Catalog::from_toml(&catalog_text(steps_max)).unwrap()).unwrap()).unwrap()
 }
 
-fn asset(bytes: &[u8], mime: &str) -> AssetRef {
+pub(crate) fn asset(bytes: &[u8], mime: &str) -> AssetRef {
     AssetRef { hash: Blake3::from_bytes(*blake3::hash(bytes).as_bytes()), mime: mime.parse().unwrap(), meta: Default::default() }
 }
-fn png(shade: u8) -> Vec<u8> {
+pub(crate) fn png(shade: u8) -> Vec<u8> {
     nodecraft_media::encode_png(2, 2, &[shade; 16], &Default::default()).unwrap()
 }
-fn jpeg() -> Vec<u8> {
+pub(crate) fn jpeg() -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     nodecraft_media::image::DynamicImage::new_rgb8(2, 2).write_to(&mut out, nodecraft_media::image::ImageFormat::Jpeg).unwrap();
     out.into_inner()
@@ -95,7 +95,7 @@ fn text(value: &str) -> Value {
 }
 
 /// The settings a run of the fixture model records.
-fn job(prompt: &str) -> JobSettings {
+pub(crate) fn job(prompt: &str) -> JobSettings {
     JobSettings {
         provider: "mock".into(),
         instance: None,

@@ -201,9 +201,12 @@ pub struct Blocker {
 impl Blocker {
     /// A message for the "can't run yet" notice.
     pub fn message(&self, canvas: &Canvas) -> String {
-        let name = |id: NodeId| {
-            canvas.nodes().get(&id).map_or_else(|| "a missing node".to_owned(), |n| if n.title.is_empty() { n.kind.clone() } else { n.title.clone() })
-        };
+        self.message_named(canvas, |n| if n.title.is_empty() { n.kind.clone() } else { n.title.clone() })
+    }
+
+    /// [`Self::message`], with each card called what `named` calls it.
+    pub fn message_named(&self, canvas: &Canvas, named: impl Fn(&nodecraft_graph::Node) -> String) -> String {
+        let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing node".to_owned(), &named);
         let node = name(self.node);
         match (&self.reason, &self.port, self.upstream) {
             (Reason::NoResult, Some(port), Some(up)) => format!("Can't run {node} yet: its {port} input needs a result from {}.", name(up)),

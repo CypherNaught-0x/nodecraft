@@ -291,6 +291,15 @@ pub enum Effect {
         /// Hand the plan to the shared background export worker and return `{pending:id}`.
         background: bool,
     },
+    /// Write results as one ZIP (`export.results_zip`, `export.node_zip`, #1224). Like the batch
+    /// above, it waits for a pending save and is refused while a project opens.
+    ZipExport {
+        archive: Box<crate::zip_export::Archive>,
+        /// The file to write; `None` builds it in memory, on a host that can't write files.
+        path: Option<std::path::PathBuf>,
+        overwrite: bool,
+        background: bool,
+    },
     Service {
         capability: &'static str,
         request: Value,
@@ -413,6 +422,7 @@ impl Registry {
             crate::results_export::specs,
             crate::recipe::specs,
             crate::node_export::specs,
+            crate::zip_export::specs,
             crate::layout_cmds::specs,
             crate::comment_cmds::specs,
             crate::run_cmds::specs,

@@ -114,7 +114,7 @@ pub(super) fn assert_nothing_crosses(h: &Harness<'static, NodeCraftApp>, what: &
 
 /// What a person has open.
 type Open = (&'static str, fn(&mut Harness<'static, NodeCraftApp>));
-const OPEN: [Open; 9] = [
+const OPEN: [Open; 11] = [
     ("nothing", |_| {}),
     ("three cards selected", |h| h.state_mut().selection.extend([N, SECOND, THIRD], [])),
     ("the queue", |h| h.state_mut().queue_open = true),
@@ -130,6 +130,15 @@ const OPEN: [Open; 9] = [
         h.state_mut().navigation.visible = true;
         h.state_mut().tag_filter.open = true;
     }),
+    ("the panel to publish with", |h| {
+        h.state_mut().publish_canvas(None);
+    }),
+    // Where the dock would have the whole window, the later one stays.
+    ("the panel to publish with, the queue and the map", |h| {
+        h.state_mut().navigation.visible = true;
+        h.state_mut().queue_open = true;
+        h.state_mut().publish_canvas(None);
+    }),
 ];
 
 fn close_all(h: &mut Harness<'static, NodeCraftApp>) {
@@ -139,6 +148,7 @@ fn close_all(h: &mut Harness<'static, NodeCraftApp>) {
     app.versions.open = false;
     (app.queue_open, app.navigation.visible, app.tag_filter.open, app.search.open) = (false, false, false, false);
     app.comments.close();
+    app.publishing = None;
     h.run_steps(8);
 }
 
@@ -180,6 +190,41 @@ fn nothing_crosses_and_what_costs_stays_in_sight_with_everything_at_once() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Notices make room for panels, and panels for notices. Whatever the window's size, both come to rest: the
+/// stack asks for no frame after frame, which would draw the window again and again for nothing.
+#[test]
+fn notices_come_to_rest_beside_and_below_every_panel() {
+    let mut h = at_work();
+    let mut wrong = Vec::new();
+    for width in [560.0, 760.0, 1000.0, 1440.0] {
+        // Down and up again: what they do depends on where they were.
+        for height in (300..=900).step_by(50).chain((325..=875).rev().step_by(50)) {
+            h.set_size(shown(Vec2::new(width, height as f32)));
+            for (open, set) in [OPEN[2], OPEN[4], OPEN[9]] {
+                set(&mut h);
+                // One that stays: a timed one asks for the frame it leaves in.
+                let app = h.state_mut();
+                app.notice = app.notices.error("The provider is busy. Nothing was charged.");
+                if height % 100 == 0 {
+                    say_a_lot(h.state_mut());
+                }
+                h.run_steps(12);
+                for _ in 0..3 {
+                    h.step();
+                    let causes = h.ctx.repaint_causes();
+                    if let Some(cause) = causes.iter().find(|cause| ["stale.rs", "notices.rs", "notice_place.rs"].iter().any(|file| cause.file.ends_with(file)))
+                    {
+                        wrong.push(format!("{width}x{height} with {open}: {cause}"));
+                    }
+                }
+                close_all(&mut h);
+                h.state_mut().notices = Default::default();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} never rest:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// The selected card's toolbar follows its card, but not under the rail, the dock or out of the window.

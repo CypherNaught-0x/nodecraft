@@ -763,9 +763,9 @@ fn export_asks_for_a_folder_and_saves_the_chosen_rows_active_results() {
     press(&mut h, Role::Button, "Export 1");
     frames_until(&mut h, |app| app.export_pending() && app.notice.is_none());
     h.run();
-    assert!(h.query_by_label_contains("1 media files; 1 ready").is_some(), "only the selected row's active result");
+    assert!(h.query_by_label("1 file, ready").is_some(), "only the selected row's active result");
     // The save repaints while its worker writes, so this click is stepped, not settled.
-    let pos = h.get_by_role_and_label(Role::Button, "Save files").rect().center();
+    let pos = h.get_by_role_and_label(Role::Button, "Save to folder…").rect().center();
     h.hover_at(pos);
     h.step();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -827,18 +827,15 @@ fn export_offers_the_selected_results_else_all_and_refuses_too_many() {
     let ids: Vec<NodeId> = (0..=MAX_EXPORT_ROWS)
         .map(|n| NodeId::from_bytes([u8::try_from(n % 250).unwrap(), u8::try_from(n / 250).unwrap(), 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]))
         .collect();
-    let all = export_choice(Vec::new(), ids[..3].to_vec(), None);
+    let all = export_choice(Vec::new(), ids[..3].to_vec());
     assert_eq!((all.label.as_str(), all.rows.len(), all.problem.is_none()), ("Export all", 3, true), "selected rows without results fall back to all");
-    let some = export_choice(vec![ids[1]], ids[..3].to_vec(), None);
+    let some = export_choice(vec![ids[1]], ids[..3].to_vec());
     assert_eq!((some.label.as_str(), some.rows.clone()), ("Export 1", vec![ids[1]]));
-    let none = export_choice(Vec::new(), Vec::new(), None);
+    let none = export_choice(Vec::new(), Vec::new());
     assert!(none.problem.is_some());
-    let many = export_choice(Vec::new(), ids.clone(), None);
+    let many = export_choice(Vec::new(), ids.clone());
     assert!(many.problem.unwrap().contains("at most 256 rows"), "the shared save takes at most 256 nodes");
-    assert!(export_choice(Vec::new(), ids[..MAX_EXPORT_ROWS].to_vec(), None).problem.is_none());
-    // Where results can't go to a folder the button says so, rather than after the click.
-    let elsewhere = export_choice(Vec::new(), ids[..3].to_vec(), Some("Saving to a folder works on macOS and Linux for now"));
-    assert!(elsewhere.problem.is_some_and(|why| why.contains("macOS and Linux")));
+    assert!(export_choice(Vec::new(), ids[..MAX_EXPORT_ROWS].to_vec()).problem.is_none());
 }
 
 #[test]

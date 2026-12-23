@@ -144,6 +144,7 @@ fn technique(id: &str, title: &str, description: &str) -> Example {
         node,
         port: "out".into(),
         port_type: nodecraft_types::PortType { modality: Modality::Text, many: false },
+        key: None,
     };
     let info = Technique {
         id: TechniqueId::from_bytes(ident(id, 201)),

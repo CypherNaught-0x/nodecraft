@@ -22,6 +22,8 @@ mod close;
 #[path = "results_save.rs"]
 mod results_save;
 mod work;
+mod zip;
+pub(crate) use zip::{button_label as zip_button_label, places as zip_places};
 
 type Pick = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;
 
@@ -37,9 +39,14 @@ struct Pending {
 pub(super) enum Target {
     /// The command that writes the file and its params, without the path.
     File(&'static str, serde_json::Value),
+    /// The folder workflow results go into, with what the preview showed.
     Results(serde_json::Value),
+    /// The same as one ZIP (#1224).
+    ResultsZip(serde_json::Value),
     /// The folder an Export to folder card (#746) writes into: a grant, not a parameter.
     Card(CanvasId, NodeId),
+    /// The ZIP of what that card would write.
+    CardZip(CanvasId, NodeId),
     /// The command that writes each file, its params without the path, and the suggested file
     /// name each is numbered from.
     Folder(&'static str, Vec<(serde_json::Value, String)>),
@@ -47,6 +54,8 @@ pub(super) enum Target {
     /// params, so all of them are the deck as it is when the folder is chosen.
     Slides(serde_json::Value),
 }
+
+const BUSY: &str = "Another export is in progress; finish or cancel that first.";
 
 /// Most numbers tried for one file before a folder export gives up on it.
 const MAX_NUMBERS: usize = 1000;
@@ -84,10 +93,9 @@ pub(super) struct Exports {
     pending: Option<Pending>,
     results: Option<results_save::State>,
     work: Option<work::Work>,
-    /// Folders people chose for Export to folder cards (#746), and the card export running now
-    /// with its folder's name.
+    /// Folders people chose for Export to folder cards (#746), and the card export running now.
     grants: card::Grants,
-    card: Option<(nodecraft_engine::export_job::ExportWatch, String)>,
+    card: Option<zip::Running>,
     /// A card export waiting for the person to agree to replace this many existing files.
     confirm: Option<(Arc<()>, CanvasId, NodeId, u64)>,
     pub(super) runner: Option<Arc<dyn nodecraft_engine::save_runner::SaveRunner>>,
@@ -95,6 +103,16 @@ pub(super) struct Exports {
     pointer_owned: bool,
     #[cfg(not(target_arch = "wasm32"))]
     closing: close::Closing,
+    /// Most media in a ZIP, where it is built in memory: the browser.
+    pub(super) memory: Option<u64>,
+    /// The name of the ZIP being built for a download.
+    download: Option<String>,
+    /// What tests got in place of a download.
+    #[cfg(test)]
+    pub(super) downloaded: Option<(String, Vec<u8>)>,
+    /// What a browser that refuses a test's download says.
+    #[cfg(test)]
+    pub(super) refused: Option<String>,
     /// Tests answer the dialog with this path instead of opening one.
     #[cfg(test)]
     pub(super) answer: Option<PathBuf>,
@@ -117,9 +135,22 @@ impl Default for Exports {
             pointer_owned: false,
             #[cfg(not(target_arch = "wasm32"))]
             closing: Default::default(),
+            memory: cfg!(target_arch = "wasm32").then_some(nodecraft_engine::zip_export::BROWSER_LIMIT),
+            download: None,
+            #[cfg(test)]
+            downloaded: None,
+            #[cfg(test)]
+            refused: None,
             #[cfg(test)]
             answer: None,
         }
+    }
+}
+
+impl Exports {
+    /// Whether an export runs, or a window for one is open.
+    fn busy(&self) -> bool {
+        self.pending.is_some() || self.work.is_some() || self.results.is_some() || self.card.is_some() || self.confirm.is_some()
     }
 }
 
@@ -183,7 +214,7 @@ impl NodeCraftApp {
 
     pub(super) fn pick_export(&mut self, target: Target, name: &str) {
         if self.exports.pending.is_some() || self.exports.work.is_some() || self.exports.results.is_some() || self.exports.card.is_some() {
-            self.notice = self.notices.warning("Another export is in progress; finish or cancel that first.");
+            self.notice = self.notices.warning(BUSY);
             return;
         }
         let folder = matches!(target, Target::Folder(..) | Target::Slides(..) | Target::Results(..) | Target::Card(..));
@@ -218,6 +249,7 @@ impl NodeCraftApp {
                 let future = dialog.add_filter("NodeCraft backup", &[extension]).set_title("Save the backup").set_file_name(name).save_file();
                 return Some(Box::pin(async move { future.await.map(|file| file.path().to_path_buf()) }));
             }
+            Some("zip") => dialog.add_filter("ZIP archive", &["zip"]),
             Some(extension) => dialog.add_filter("Result", &[extension]),
             None => dialog,
         };
@@ -236,6 +268,7 @@ impl NodeCraftApp {
     /// Moves an open save dialog and any accepted background export along without waiting.
     pub(super) fn poll_export(&mut self, ctx: &egui::Context) {
         self.poll_export_work(ctx);
+        self.step_zip(ctx);
         let Some(mut pending) = self.exports.pending.take() else {
             return;
         };
@@ -259,7 +292,15 @@ impl NodeCraftApp {
         }
         match pending.target {
             Target::Results(params) => self.results_folder(params, path),
+            Target::ResultsZip(params) => {
+                let name = work::short_name(&path);
+                self.start_results_zip(params, Some(path), &name);
+            }
             Target::Card(canvas, id) => self.card_folder_chosen(canvas, id, path),
+            Target::CardZip(canvas, id) => {
+                let name = work::short_name(&path);
+                self.start_card_zip(canvas, id, Some(path), &name);
+            }
             Target::File(command, mut params) => {
                 params["path"] = json!(path);
                 // The dialog already asked before replacing a file.

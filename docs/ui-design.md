@@ -945,7 +945,7 @@ storage the reason also heads the menu, with Focus the other window when another
 storage. Open recent and Appearance are the same rows with a chevron (`stock::submenu`); Appearance checks the
 theme and motion in use and has the three steps of the interface size. The menu and its lists scroll in a short window. It closes on Escape, when an entry is chosen, or
 on a click outside, which never reaches the canvas (a click on another entry of the bars or a panel's control still acts). The
-browser's menu has New project, Open…, Save, Save as…, Versions… and everything from the third group on, with the
+browser's menu has New project, Open…, Save, Save as…, Versions…, Copies and backups ▸ (Save workflow results… alone) and everything from the third group on, with the
 same rules: while it is open the canvas gets no keys or clicks.
 
 **New project** (#1226; the menu, the palette, Cmd/Ctrl+N) puts what a first start shows in place of the open project. In the
@@ -1035,13 +1035,65 @@ first problem and a count of the rest. Windows that can't download (the CLI has 
 without the fetch service) disable Update and say "Bundled templates only". Nothing in the panel
 touches the network until Update is pressed.
 
+## Publishing a Technique
+
+**Publish as Technique…** stands in a card's menu (for the selection), in the palette and in the
+Techniques panel (both for the selection when it has two or more cards, else for the whole canvas). It opens
+one floating panel (`app/publish_technique.rs`) that `technique.draft` has filled in, so that **Publish**
+can be the first click. It floats like the other tools opened for cards, above the middle of the canvas and
+clear of the bars, the rail and the dock, and never has the dock itself: opening the queue or the API keys would close
+it, and the draft with it. Opened from the Techniques panel it stands beside that; where the dock has the whole
+window it takes its place.
+
+- **Name** and **What it does**, then **Inputs**, **Outputs** and **Settings**, each a section head with one
+  sentence that says what it means for the person who uses the Technique later. Each row has the
+  picture or kind of its card (`object_picture`), its name to edit, and in a line below what it is and
+  what is on the card now ("Text · for example “Lisbon”"). **Say what … is for** opens a line for a
+  description, which the app's form shows. **Take out** removes a row; **Add an input**, **Add an output** and
+  **Add a setting** (grouped by card) list what else there is and bring a removed row back as it was.
+- `technique.check` runs again whenever the draft, the document, the model catalog or a provider changes. What it finds stands
+  below the field it is about; an input or a setting none of the outputs is made from says so and is left
+  out. A row whose card has to be put right has **Show the card** below what is wrong. A setting on a choice its
+  provider switched off (#1221) is one of these: nothing is chosen for the person, here or on the card.
+  The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
+  things there are to fix. With little room the number of jobs goes first, then **Cancel**, which the
+  header's button does too; the price stays. It is only local work: nothing
+  is sent to a provider.
+- **Cards inside** says how many cards are copied, and how many of them weren't selected; **Select them** shows
+  which.
+
+Afterwards the panel gives way to **Published**: where the version went, **Use it here** (primary), **Open as
+app**, **Add to library**, and **Upgrade** while cards run an older version (`technique.upgrade_all`, one
+undo step).
+
+**Publish new version…** is in the menu of any card on the canvas a Technique was published from, and
+beside its last version in the Techniques panel. It starts from the last version, says under **Since
+version N** what is different, and warns in the section concerned when cards that use it would lose a wire or
+a value, or hold one the setting no longer takes, with what an upgrade sets it to. **Publish as** switches between the next version and a new Technique, and keeps what was changed
+by hand: a row someone added is there again in the draft they added it to, a changed row the other draft
+doesn't have waits until it is back in one that does, and only a row a person took out stays out. A name or
+a description nobody typed, each for itself, is that of the draft the row is in, also
+when it is put back or its card is back. The menu names five Techniques at most, the panel all of them. A row whose card is deleted goes with
+it and is back when that is undone. While the panel holds changes, asking to publish again brings it
+to the front instead of filling in another. **Add to library** is off, with the reason below it, for a version the
+library can't keep.
+
+Going back to a named version of the project, or undoing, can take away what the panel is about. **Published**
+closes with its version. The next version of a Technique that was never published there becomes a new one, with
+what was typed.
+
+`pictures_of_publishing` (an ignored test) draws all of it at every size in both themes.
+
 ## Library browsers
 
 The Techniques panel (#96) has four tabs: **Library** (published techniques, the shared
 technique and shader libraries, starter templates), **Assets**, **History** and **Styles**, in a
 `segmented` row that stays in view while the list below it scrolls. What the Library tab holds are
 `controls::Entry` rows under section heads: a name with its version, its description below, **Place**
-and one icon (**Add to library**, **Remove**) at the right end. Remove asks in the row's place, with
+and an icon (**Add to library**, **Remove**) at the right end, and before them **Publish new version…** on
+the last version of a Technique whose canvas is here. A version is **In library** when the library has the
+same one. Where it has another one of that number, both rows say so, and neither **Add to library** nor the
+library's **Place** can be used. **Publish as Technique…** ends the project's list. Remove asks in the row's place, with
 the focus on **Keep**. Each browser shows a page of 20 entries with Previous and Next, read with a read-only command when
 the tab opens and again whenever the document or a filter changes, so a large project never
 draws more than a page.
@@ -1078,7 +1130,7 @@ and an entry the document no longer holds is unticked). The panel's
 footer then says in one row how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
 titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: **Export…** (the
-workflow-result save with the ticked results as targets, after a folder is picked; disabled for an
+workflow-result save with the ticked results as targets, to a folder or as a ZIP; disabled for an
 asset that is a card's own file rather than a result on this canvas) and **Save to My library**, or
 in My library **Remove from My library**. What is disabled says why.
 
@@ -1280,8 +1332,10 @@ the same header, body and footer, its place and size from the shell, and is take
 - A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
   `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
-  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
-  items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
+  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Publish
+  as Technique, Batch items and Keyboard shortcuts, taken before the canvas reads it. One with nothing in sight
+  (`floating::covered`: a docked panel fills a small window, or a larger panel lies over it) stays, as Escape
+  doesn't close what is over it. It also waits until no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
   connect flow, Search, Discussions, the Tag filter, any drag or gesture, or a browser file read
   each take Escape first and the tool stays open. On a sheet Escape closes Keyboard shortcuts the
@@ -1294,7 +1348,7 @@ the same header, body and footer, its place and size from the shell, and is take
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
 | Canvases, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
-| Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
+| Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Publish as Technique, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
 | Discussions | docked | no | left edge | close button or its own control |
@@ -1343,6 +1397,7 @@ and no crossing controls inside their `Dialog` node.
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
+| Publish as Technique, Published | a card's menu, the palette `technique.draft`, the Techniques panel | floating panel | `publish_technique_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | Copy diagnostics | project menu, Help, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | Update banner | an update check that finds a newer release | notice | `updates::tests` (above the notices, Release notes, Dismiss) |
@@ -1480,9 +1535,18 @@ The selected card's hover toolbar offers Save result; generation cards retain Do
 These actions share the existing `history.export` background file writer and its native dialog,
 which suggests the stored media's extension. Saving one file writes nothing beside it (except a
 recipe the person asked for, below) and does not edit the document or history selection. Save to folder passes the same exact historical
-selector to the workflow-result preview, manifest and worker (#966). Its existing secure folder
-writer currently supports macOS and Linux; other platforms explain the limitation before a
-folder can be chosen. Individual Save as remains available on desktop Windows.
+selector to the workflow-result preview, manifest and worker (#966). The secure folder writer
+supports macOS and Linux; where folders can't be written the menu has **Save as ZIP…** instead.
+Individual Save as remains available on desktop Windows.
+
+**Save workflow results** (`app/results_save.rs`) shows what would be saved before it asks where:
+which results, the filename pattern, the recipe switch, the number of files, their size and the
+first names. **Save to folder…** is the main button and **Save as ZIP…** stands beside it (#1224).
+On Windows and in the browser the ZIP is the main and only button; the browser's says **Download as
+ZIP**. A dismissed file dialog comes back to this window. The browser builds the ZIP in memory, so the
+window states the limit (256 MB), and disables the button with the reason when the results are larger.
+While a ZIP is made the window shows files and bytes done, **Cancel save** and "Nothing is saved
+if you cancel."; the quit question says the same.
 
 An **Export to folder** card (`media.export`, #746) is a sink: wire image, video, audio, 3D or
 document results into its ports, and its generated body shows the file-name pattern, what to do
@@ -1492,8 +1556,10 @@ native folder dialog; the only way to grant a folder) and **Export**, enabled on
 chosen. The folder is the window's view state for that card and never enters the project. Export
 writes on the background export worker behind a progress window with **Cancel export**; when it
 finishes, a notice says how many files were written, kept or failed and why. Running the canvas
-never exports. The browser build and non-Unix desktops show why export is unavailable instead of
-the buttons.
+never exports. The buttons stand in two columns of one width. **Save as ZIP…** below **Export** saves the same files, under the same names, as one ZIP and
+needs no folder (#1224). In it the "If a file exists" setting applies to two results that get the same
+name. On Windows and in the browser, which can't write a folder, it stands in place of the folder row
+and its buttons.
 
 **Include recipe** is one switch in three places: the Save menu of an image, Save workflow results
 and the Export to folder card. It stores how an image was made with it, inside a PNG or in a `<file
@@ -1507,8 +1573,8 @@ hint doesn't promise that every address or key in a prompt is found: the preview
 checks. After an export the notice says where the recipe went or why there is none; a recipe that
 couldn't be saved makes it a warning, and the image is saved either way. Saving over an image
 without a new recipe file removes the replaced image's, and the notice says that too. When no image was replaced, a
-recipe file already under the name stays, and the notice says that it may describe another image. The browser
-build has no switch yet: it doesn't export results. It does offer to rebuild dropped images.
+recipe file already under the name stays, and the notice says that it may describe another image. A ZIP
+stores recipes as a folder does, each `.recipe.json` beside its image.
 
 A dropped or pasted picture that says how it was made (a NodeCraft recipe or a ComfyUI workflow) is
 added as a picture as always. An offer in the notice corner then names what it found, with **Rebuild
@@ -1564,7 +1630,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
 | `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
-| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
+| `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
 | `Chart` | the Spending button |
 | `Canvas` | the Canvases button, and a canvas in its list |

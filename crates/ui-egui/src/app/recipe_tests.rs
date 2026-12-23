@@ -7,8 +7,8 @@ use nodecraft_graph::{Canvas, CatalogEntry, Generation, JobInput, JobSettings};
 use nodecraft_types::{AssetRef, GenerationId, ProjectId, Value};
 
 const C: CanvasId = CanvasId::from_bytes([0xa1; 16]);
-const PICTURE: NodeId = NodeId::from_bytes([0xa2; 16]);
-const CARD: NodeId = NodeId::from_bytes([0xa3; 16]);
+pub(in crate::app) const PICTURE: NodeId = NodeId::from_bytes([0xa2; 16]);
+pub(in crate::app) const CARD: NodeId = NodeId::from_bytes([0xa3; 16]);
 const RESULT: GenerationId = GenerationId::from_bytes([0xa4; 16]);
 const MODEL: &str = "openai-images.flare";
 
@@ -48,7 +48,7 @@ fn settings() -> JobSettings {
 }
 
 /// A picture with (`recorded`) or without its settings, wired into an Export to folder card.
-fn app(bytes: &[u8], mime: &str, recorded: bool) -> NodeCraftApp {
+pub(in crate::app) fn app(bytes: &[u8], mime: &str, recorded: bool) -> NodeCraftApp {
     let blank = || Session::new(Project::new(ProjectId::from_bytes([0xa5; 16]), "Recipes").unwrap()).unwrap();
     let mut scratch = blank();
     let asset = AssetRef { hash: scratch.import_asset(bytes).unwrap(), mime: mime.parse().unwrap(), meta: Default::default() };
@@ -84,7 +84,7 @@ fn app(bytes: &[u8], mime: &str, recorded: bool) -> NodeCraftApp {
     NodeCraftApp::from_session(session, C).unwrap()
 }
 
-fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
+pub(in crate::app) fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
     let builder = Harness::builder().with_size(Vec2::new(1200.0, 800.0));
     let builder = if std::env::var_os("NODECRAFT_RECIPE_EVIDENCE").is_some() { builder.with_pixels_per_point(2.0).wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
@@ -114,18 +114,18 @@ pub(in crate::app) fn press(h: &mut Harness<'static, NodeCraftApp>, label: &str)
 }
 
 /// [`press`] where the same words also stand on a card behind: the one drawn last, on top.
-fn press_top(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+pub(in crate::app) fn press_top(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     let pos = h.get_all_by_label(label).last().unwrap().rect().center();
     press_at(h, pos, egui::PointerButton::Primary);
 }
 
 /// Right-clicks the picture card's header.
-fn menu(h: &mut Harness<'static, NodeCraftApp>) {
+pub(in crate::app) fn menu(h: &mut Harness<'static, NodeCraftApp>) {
     let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&PICTURE).unwrap());
     press_at(h, rect.left_top() + Vec2::splat(6.0), egui::PointerButton::Secondary);
 }
 
-fn recipe_in(bytes: &[u8]) -> Option<String> {
+pub(in crate::app) fn recipe_in(bytes: &[u8]) -> Option<String> {
     match nodecraft_engine::recipe::find(&mut std::io::Cursor::new(bytes)).unwrap() {
         Some(nodecraft_engine::recipe::Found::Recipe(_, text)) => Some(text),
         _ => None,
@@ -434,7 +434,7 @@ fn saving_results_has_the_choice_and_its_preview() {
     evidence(&mut h, "8-results-preview");
     press(&mut h, "Done");
     h.run();
-    press(&mut h, "Save files");
+    press(&mut h, "Save to folder…");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Workflow result save finished").is_none() {
         h.step();

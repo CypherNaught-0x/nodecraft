@@ -178,7 +178,7 @@ pub(super) fn lists_no_command_needing_parameters(app: &NodeCraftApp) {
     for entry in &entries {
         let palette::Target::Command(id) = entry.target else { continue };
         // Choosing these opens a window that asks for the file and the rest.
-        if matches!(id, "backup.create" | "backup.restore") {
+        if matches!(id, "backup.create" | "backup.restore" | "export.results_zip") {
             continue;
         }
         // The copy's id is made, and the panel asks for the name.

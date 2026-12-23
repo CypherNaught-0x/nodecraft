@@ -173,7 +173,7 @@ fn save967_streaming_preview_never_saves_the_previous_finished_take() {
     h.get_by_label(crate::audio::UNCONFIGURED).click_secondary();
     h.run();
     assert!(h.get_by_label("Save as…").accesskit_node().is_disabled(), "the painted streaming take has no finished asset yet");
-    assert!(h.get_by_label("Save to folder…").accesskit_node().is_disabled());
+    assert!(h.get_by_label(crate::result_save::folder_row()).accesskit_node().is_disabled());
     h.key_press(egui::Key::Escape);
     h.run();
     let app = h.state();
