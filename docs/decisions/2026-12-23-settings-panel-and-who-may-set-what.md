@@ -23,7 +23,9 @@ checks had a banner button and two commands. The Settings panel now shows all of
 - **A window writes only what it changed.** `settings::SettingsStore` wraps the shared store: under a lock file it reads the
   file, takes over every key it didn't change itself, and then replaces the file atomically. Before, the last window to save won with all its old
   values, a raised spending limit included. Lists of recent projects and key accounts are merged item by item. Another window's change is used
-  when a window comes to the front, opens Settings or saves. A lock held for a second is ignored: one hung window must not
+  when a window comes to the front, opens Settings or saves, and then everywhere at once: where a provider address, a ComfyUI server or the
+  key accounts changed, the adapters built the old way, what was read from the old server and an open price question go too, so a window never
+  shows one address and sends to another. An empty file counts as damaged, not as every setting taken back. A lock held for a second is ignored: one hung window must not
   keep the others from saving.
 - **What is cleared leaves the file.** The shared store never removes a key, so a cleared path, address or limit came back at the next start.
   The wrapper takes it out first. Both belong upstream in `craft-settings` one day.

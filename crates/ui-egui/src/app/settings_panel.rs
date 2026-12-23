@@ -19,6 +19,8 @@ use serde_json::Value as Json;
 mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod windows;
 
 pub(super) const PANEL_ID: &str = "nodecraft.settings";
 
@@ -171,43 +173,6 @@ impl NodeCraftApp {
         if let Some(found) = self.settings.tools.poll(ctx) {
             self.set_media_tools(found.pair());
         }
-    }
-
-    /// Looks at the settings file when this window comes to the front or its panel opens, and uses
-    /// what other windows changed since, also when a save found it.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn follow_other_windows(&mut self, ctx: &egui::Context) {
-        let now = (self.settings.open, ctx.input(|input| input.focused));
-        let was = std::mem::replace(&mut self.settings.was, now);
-        let Some(store) = &mut self.store else { return };
-        if (now.0 && !was.0) || (now.1 && !was.1) {
-            store.refresh();
-        }
-        if !store.take_merged() {
-            return;
-        }
-        let kept = store.get().clone();
-        let appearance = &kept.appearance;
-        // One a command set since the last frame is newer, and about to be saved.
-        let look = (self.look.theme(), self.look.motion());
-        if self.look_applied.is_none_or(|applied| applied == look) && look != (appearance.theme, appearance.motion) {
-            self.apply_look(appearance.theme, appearance.motion);
-        }
-        let size = self.ui_scale.get();
-        if self.ui_scale_applied.is_none_or(|applied| applied == size) && size != appearance.interface_size {
-            self.apply_interface_size(appearance.interface_size);
-        }
-        (self.canvas_prefs.scroll, self.canvas_prefs.zoom_speed) = (kept.canvas.scroll, kept.canvas.zoom_speed);
-        self.recipes.include = kept.export.include_recipe;
-        self.key_accounts = kept.keys.clone();
-        if self.budget_caps != kept.budgets {
-            self.set_budget_caps(kept.budgets.clone());
-        }
-        self.files.projects = nodecraft_engine::settings::ProjectSettings { recent: kept.projects.recent() };
-        if let Some(sharing) = self.sharing.as_mut() {
-            sharing.set_relay(kept.share.relay.clone());
-        }
-        ctx.request_repaint();
     }
 
     /// Gives the panel the way to look for FFmpeg and FFprobe, which it runs on a thread of its own.

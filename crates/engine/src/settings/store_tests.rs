@@ -24,7 +24,7 @@ fn two_windows_keep_what_the_other_changed() {
     b.flush().unwrap();
     let saved = peek_at(dir.path());
     assert_eq!((saved.appearance.theme, saved.canvas.scroll, saved.budgets.total_usd_cents), (Theme::Light, ScrollAction::Zoom, Some(500)));
-    assert!(b.take_merged() && !b.take_merged(), "said once");
+    assert!(b.take_merged().is_some_and(|before| before.appearance.theme == Theme::Dark) && b.take_merged().is_none(), "said once, with what it was");
     assert_eq!(b.get(), &saved, "and the other window has it now too");
     let text = text(dir.path());
     assert!(["# mine", "future = 3", "[plugins]"].iter().all(|kept| text.contains(kept)), "{text}");
@@ -32,11 +32,11 @@ fn two_windows_keep_what_the_other_changed() {
     // The first window hasn't looked since. It does when it's asked to, and then has nothing to save.
     assert_eq!(a.get().canvas.scroll, ScrollAction::Pan);
     a.refresh();
-    assert!(a.take_merged());
+    assert!(a.take_merged().is_some());
     assert_eq!(a.get(), &saved);
     assert!(matches!(a.tick(Instant::now()).status, SaveStatus::Idle));
     a.refresh();
-    assert!(!a.take_merged(), "nothing new");
+    assert!(a.take_merged().is_none(), "nothing new");
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn a_file_that_cannot_be_used_whole_changes_nothing() {
         a.refresh();
         assert_eq!(a.get().budgets.total_usd_cents, Some(100), "{bad}");
         assert_eq!(a.get().providers.install_salt, "salt", "{bad}");
-        assert!(!a.take_merged());
+        assert!(a.take_merged().is_none());
     }
     std::fs::remove_file(dir.path().join("config.toml")).unwrap();
     a.refresh();

@@ -2347,3 +2347,5 @@ fn with_no_provider_set_up_the_submit_tooltip_and_quote_say_so() {
 mod run_bar;
 #[path = "shell/whole_tests.rs"]
 mod whole;
+#[path = "settings_panel/windows_tests.rs"]
+mod windows;

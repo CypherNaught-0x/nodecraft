@@ -1159,7 +1159,9 @@ impl NodeCraftApp {
             if store.is_read_only() {
                 return Err("the settings file can't be written, so this holds until NodeCraft closes".into());
             }
-            return store.flush().map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
+            let saved = store.flush();
+            self.use_merged();
+            return saved.map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
         }
         let _ = agent;
         Err("there is no settings file here, so this holds until NodeCraft closes".into())
@@ -3849,6 +3851,10 @@ impl eframe::App for NodeCraftApp {
             if let Some(deadline) = tick.next_deadline {
                 ctx.request_repaint_after(deadline.saturating_duration_since(std::time::Instant::now()));
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.use_merged() {
+            ctx.request_repaint();
         }
         self.tick_browser_providers();
         self.tick_runs(ctx);

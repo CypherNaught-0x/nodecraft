@@ -392,6 +392,7 @@ impl NodeCraftApp {
             if store.is_read_only() || store.flush().is_err() {
                 self.notice = self.notices.warning("The project operation succeeded, but recent projects could not be saved in settings.");
             }
+            self.use_merged();
         }
     }
     /// Opens `path` on the save runner (#367), so a large project doesn't hold the window; the
@@ -1102,6 +1103,7 @@ impl NodeCraftApp {
                 if store.is_read_only() || store.flush().is_err() {
                     self.notice = self.notices.warning("Recent projects could not be saved in settings.");
                 }
+                self.use_merged();
             }
         }
         owns

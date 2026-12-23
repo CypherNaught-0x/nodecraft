@@ -100,7 +100,8 @@ pub struct SettingsStore {
     due: Option<Instant>,
     failures: u32,
     debounce: Duration,
-    merged: bool,
+    /// The values before other windows' came in, until somebody asks.
+    merged: Option<Box<NodeCraftSettings>>,
 }
 
 impl SettingsStore {
@@ -113,7 +114,7 @@ impl SettingsStore {
         let debounce = options.debounce;
         let (inner, report) = craft_settings::SettingsStore::open_with(options);
         let (base, dirty) = (inner.get().clone(), inner.is_dirty());
-        (Self { inner, base, dirty, due: None, failures: 0, debounce, merged: false }, report)
+        (Self { inner, base, dirty, due: None, failures: 0, debounce, merged: None }, report)
     }
 
     /// The settings folder; `None` when the settings are in memory only.
@@ -194,17 +195,23 @@ impl SettingsStore {
         merge_recent(&mut mine.projects, &self.base.projects, &theirs.projects);
         merge_list(&mut mine.keys.accounts, &self.base.keys.accounts, &theirs.keys.accounts);
         take_theirs(&mut mine, &self.base, &theirs);
+        let before = self.get();
         // Without it ComfyUI is off, and a new one would forget which runs were this install's.
         if mine.providers.install_salt.trim().is_empty() {
-            mine.providers.install_salt.clone_from(&self.get().providers.install_salt);
+            mine.providers.install_salt.clone_from(&before.providers.install_salt);
         }
-        self.merged |= self.inner.update(|settings| *settings = mine);
+        if mine != *before {
+            let before = Box::new(before.clone());
+            self.inner.update(|settings| *settings = mine);
+            self.merged.get_or_insert(before);
+        }
         self.base = theirs;
     }
 
-    /// Whether values of other windows came in since this was last asked.
-    pub fn take_merged(&mut self) -> bool {
-        std::mem::take(&mut self.merged)
+    /// The settings as they were before values of other windows came in, if any did since this was
+    /// last asked. Whoever uses the settings must then use the new ones.
+    pub fn take_merged(&mut self) -> Option<Box<NodeCraftSettings>> {
+        self.merged.take()
     }
 
     /// Takes a value this window emptied out of the file: the upstream store writes only what there is
