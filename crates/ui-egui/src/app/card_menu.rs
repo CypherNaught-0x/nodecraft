@@ -90,6 +90,7 @@ impl CardMenu<'_> {
         ui.add_enabled_ui(self.allowed.save, |ui| {
             action = crate::result_save::menu(ui, self.targets, self.include_recipe, t).map(|intent| Action::Save(self.node.id, intent));
         });
+        action = self.details(ui).or(action);
         ui.menu_line();
         group(ui, |ui| action = self.own(ui, t).or(action.take()));
         action = self.shared(ui, t).or(action);
@@ -117,6 +118,18 @@ impl CardMenu<'_> {
             ui.close();
         }
         action
+    }
+
+    /// What the result was made with that was clicked on, or that the card uses.
+    fn details(&self, ui: &mut egui::Ui) -> Option<Action> {
+        use crate::history::{DETAILS, DETAILS_ABOUT, HistoryIntent};
+        let used = self.node.active.filter(|active| self.node.history.iter().any(|result| result.id == *active))?;
+        let clicked = ui.menu_row(Icon::Info, DETAILS, None).on_hover_text(DETAILS_ABOUT).clicked();
+        let intent = match self.targets.as_deref() {
+            Ok([only]) => HistoryIntent::Details { generation: only.generation, port: only.port.clone(), item: only.item },
+            _ => HistoryIntent::Details { generation: used, port: None, item: None },
+        };
+        clicked.then_some(Action::Save(self.node.id, intent))
     }
 
     /// What only this kind of card can do.

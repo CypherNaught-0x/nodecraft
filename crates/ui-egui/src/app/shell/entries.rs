@@ -451,6 +451,12 @@ impl NodeCraftApp {
             View::Budgets => Entry::Budgets,
             View::Spending => Entry::Spending,
             View::Versions => Entry::Versions,
+            // About the selected card's result, so its ways in are where results are.
+            View::Details => {
+                self.open_details(None);
+                ctx.request_repaint();
+                return;
+            }
             View::ApiKeys => Entry::Keys,
             #[cfg(not(target_arch = "wasm32"))]
             View::Comfy => Entry::Comfy,

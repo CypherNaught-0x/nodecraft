@@ -24,6 +24,7 @@ pub(in crate::app) enum Dockable {
     Budgets,
     Spending,
     Versions,
+    Details,
     Keys,
     #[cfg(not(target_arch = "wasm32"))]
     Comfy,
@@ -35,9 +36,9 @@ pub(in crate::app) enum Dockable {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const COUNT: usize = 16;
+const COUNT: usize = 17;
 #[cfg(target_arch = "wasm32")]
-const COUNT: usize = 15;
+const COUNT: usize = 16;
 
 impl Dockable {
     pub(in crate::app) const ALL: [Self; COUNT] = [
@@ -50,6 +51,7 @@ impl Dockable {
         Self::Budgets,
         Self::Spending,
         Self::Versions,
+        Self::Details,
         Self::Keys,
         #[cfg(not(target_arch = "wasm32"))]
         Self::Comfy,
@@ -72,6 +74,7 @@ impl Dockable {
             Self::Budgets => "nodecraft.budgets",
             Self::Spending => return crate::spending::panel_id(),
             Self::Versions => "nodecraft.versions",
+            Self::Details => super::super::result_details::PANEL,
             Self::Keys => "nodecraft.keys",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => "nodecraft.comfy_server",
@@ -195,6 +198,7 @@ impl NodeCraftApp {
             Dockable::Budgets => self.budgets.open,
             Dockable::Spending => self.spending.open(),
             Dockable::Versions => self.versions.open,
+            Dockable::Details => self.details.open,
             Dockable::Keys => self.keys.open,
             #[cfg(not(target_arch = "wasm32"))]
             Dockable::Comfy => self.comfy_server.open,
@@ -223,6 +227,7 @@ impl NodeCraftApp {
             Dockable::Budgets => self.budgets.open = false,
             Dockable::Spending => self.spending.close(),
             Dockable::Versions => self.versions.open = false,
+            Dockable::Details => self.details.open = false,
             Dockable::Keys => self.keys.open = false,
             #[cfg(not(target_arch = "wasm32"))]
             Dockable::Comfy => self.comfy_server.open = false,
