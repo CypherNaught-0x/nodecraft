@@ -290,6 +290,26 @@ mod tests {
     }
 
     #[test]
+    fn no_card_of_a_saved_canvas_reaches_lower_than_it_did() {
+        let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+        for kind in kinds.descriptors() {
+            for ports in [None, Some(0), Some(1), Some(2), Some(3), Some(40), Some(256)] {
+                let mut kind = kind.clone();
+                if let Some(ports) = ports {
+                    let port = |i| nodecraft_graph::Port {
+                        name: format!("port{i}"),
+                        port_type: nodecraft_types::PortType { modality: nodecraft_types::Modality::Text, many: false },
+                    };
+                    kind.inputs = (0..ports).map(port).collect();
+                }
+                let node = Node::new(NodeId::from_bytes([1; 16]), kind.id.clone());
+                let metrics = Metrics::of(&node, Some(&kind), T);
+                assert!(metrics.size(T).y <= metrics.legacy_height(T) + T.card_lift, "{} with {ports:?} inputs", kind.id);
+            }
+        }
+    }
+
+    #[test]
     fn one_setting_is_whole_on_the_lowest_card() {
         let one =
             |height: f32| share(Rect::from_min_size(Pos2::ZERO, Vec2::new(T.card_width, height)), 1, 0.0, Want::Nothing, 28.0, false, T).settings.unwrap();

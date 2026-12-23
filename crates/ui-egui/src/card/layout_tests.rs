@@ -563,3 +563,45 @@ fn long_choice_popup_scrolls_once_and_last_choice_remains_clickable() {
             .any(|intent| matches!(intent, Intent::Parameter { name, value: Some(Value::Text(value)) } if name == "value" && value == "v79"))
     );
 }
+
+#[test]
+fn the_ports_of_every_kind_are_on_its_card_and_stay_there() {
+    let t = &crate::theme::DARK;
+    let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+    for kind in kinds.descriptors() {
+        for count in [0_usize, 1, 3, 256] {
+            let mut d = kind.clone();
+            d.inputs = (0..count).map(|i| port(format!("in{i}"))).collect();
+            d.outputs = (0..count).map(|i| port(format!("out{i}"))).collect();
+            let mut node = Node::new(NodeId::from_bytes([81; 16]), d.id.clone());
+            node.pos = nodecraft_graph::Position { x: 40.0, y: 60.0 };
+            (node.inputs, node.outputs) = (d.inputs.clone(), d.outputs.clone());
+            let card = world_rect(&node, Some(&d), t);
+            assert_eq!(position(card.min, t), node.pos, "the saved place is what it was");
+            let places = |card: Rect| {
+                let side = |side| (0..count).map(move |i| noodle::anchor(card, side, i, count));
+                side(Side::Input).chain(side(Side::Output)).collect::<Vec<_>>()
+            };
+            let under = card.with_min_y(card.top() + t.card_head_height);
+            for (i, at) in places(card).into_iter().enumerate() {
+                let (side, edge) = if i < count { (Side::Input, card.left()) } else { (Side::Output, card.right()) };
+                assert!(
+                    at.x == edge && at.y - noodle::ROW / 2.0 >= under.top() && at.y + noodle::ROW / 2.0 <= under.bottom(),
+                    "{} {count}: {at:?} in {card:?}",
+                    d.id
+                );
+                let hit = ports::hit(card, side, i % count, count, 1.0, t);
+                assert_eq!((hit.center(), hit.size()), (at, Vec2::splat(noodle::ROW)), "{} {count}", d.id);
+            }
+            // What a card holds makes it taller, never its ports move.
+            let made = nodecraft_types::GenerationId::from_bytes([9; 16]);
+            node.history.push(nodecraft_graph::Generation::new(made, vec![Value::Text("Made".into())]));
+            node.active = Some(made);
+            for spec in &d.params.params {
+                node.params.insert(spec.name.clone(), Value::Text("Set".into()));
+            }
+            let later = world_rect(&node, Some(&d), t);
+            assert_eq!(places(later), places(card), "{} {count}", d.id);
+        }
+    }
+}

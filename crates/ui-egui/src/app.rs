@@ -3968,6 +3968,8 @@ mod card_surface_tests;
 #[cfg(test)]
 mod floating957_tests;
 #[cfg(test)]
+mod ports_tests;
+#[cfg(test)]
 mod router949_tests;
 #[cfg(test)]
 mod templates952_tests;
