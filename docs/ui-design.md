@@ -828,7 +828,8 @@ one before as its close button would, so drafts stay by each panel's own rule. F
 beside the canvas: its left edge drags between 320 and 480 (`dock_min_width`, `dock_max_width`),
 always leaving `dock_canvas_width` (200) of canvas, and closing it gives the room back. In a smaller window it fills
 what the bars and the rail leave. Dragging a panel by its header takes it out; it then floats by the
-rules below, and **Dock panel** in its header puts it back. Comments can't be taken out. The keyboard goes into a
+rules below, and **Dock panel** in its header puts it back. What stands at the top for a selection (the bar for several
+cards, Shared parameters) stands beside the dock and never moves it. Comments can't be taken out. The keyboard goes into a
 panel that was opened with it and back to the button when the panel closes. The agent is the app's own side
 panel and stands beside the dock. A new panel becomes one more `Dockable` and an `Entry` that opens it.
 
@@ -1148,7 +1149,7 @@ the same header, body and footer, its place and size from the shell, and is take
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
@@ -1189,7 +1190,7 @@ and no crossing controls inside their `Dialog` node.
 | Automation | project menu (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
 | Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
-| Keyboard shortcuts | palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
+| Keyboard shortcuts | project menu, palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
 | Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |

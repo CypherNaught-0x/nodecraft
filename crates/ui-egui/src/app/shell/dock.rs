@@ -29,12 +29,13 @@ pub(in crate::app) enum Dockable {
     Automation,
     Plugins,
     Storage,
+    Shortcuts,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const COUNT: usize = 13;
+const COUNT: usize = 14;
 #[cfg(target_arch = "wasm32")]
-const COUNT: usize = 12;
+const COUNT: usize = 13;
 
 impl Dockable {
     pub(in crate::app) const ALL: [Self; COUNT] = [
@@ -52,6 +53,7 @@ impl Dockable {
         Self::Automation,
         Self::Plugins,
         Self::Storage,
+        Self::Shortcuts,
     ];
 
     /// Its window's or its area's.
@@ -71,6 +73,7 @@ impl Dockable {
             Self::Automation => "nodecraft.automation",
             Self::Plugins => "nodecraft.plugins",
             Self::Storage => "nodecraft.project_storage",
+            Self::Shortcuts => super::super::shortcuts::PANEL_ID,
         })
     }
 
@@ -191,6 +194,7 @@ impl NodeCraftApp {
             Dockable::Automation => self.automation.open && self.automation.installed(),
             Dockable::Plugins => self.plugin_panel.open,
             Dockable::Storage => self.project_storage.open,
+            Dockable::Shortcuts => self.shortcuts_open,
         }
     }
 
@@ -220,6 +224,7 @@ impl NodeCraftApp {
             Dockable::Automation => self.automation.open = false,
             Dockable::Plugins => self.plugin_panel.open = false,
             Dockable::Storage => self.project_storage.open = false,
+            Dockable::Shortcuts => self.shortcuts_open = false,
         }
     }
 

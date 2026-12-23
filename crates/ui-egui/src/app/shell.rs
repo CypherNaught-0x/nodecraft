@@ -64,11 +64,11 @@ pub(super) struct Want {
 /// What stands in the frame now, and how wide.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Wants {
-    pub project: Want,
+    project: Want,
     /// An active tag filter.
     pub chip: Option<Want>,
     /// The run bar, saying less and less.
-    pub actions: run_bar::Steps,
+    actions: run_bar::Steps,
     /// Several cards are selected.
     pub format: Option<f32>,
     /// The host has an agent, so the rail has a button for it.
@@ -100,6 +100,9 @@ pub(super) struct Frame {
     /// The docked panel, beside the canvas or, in a small window, over all of it.
     pub dock: Option<Rect>,
     pub beside: bool,
+    /// Where what stands at the right begins: below the bars, whether or not the bar for several
+    /// cards has a row of its own at the left.
+    pub top: f32,
     /// What the bars, the rail and a dock beside the canvas leave: floating panels, tables and free
     /// canvas are here.
     pub content: Rect,
@@ -137,6 +140,7 @@ impl Frame {
         if let Some(rail) = rail.filter(|_| room != Room::Tiny) {
             content.min.x = (rail.right() + margin).min(viewport.right());
         }
+        let begins = content.top();
         // The smallest windows have it in a card's own menu only.
         let format = wants.format.filter(|_| room != Room::Tiny).map(|wanted| {
             let after = chip.unwrap_or(project).right() + gap;
@@ -161,12 +165,21 @@ impl Frame {
         if let Some(search) = search.filter(|_| !dock::beside(viewport, t)) {
             under.min.y = (search.bottom() + t.navigation_gap).min(viewport.bottom());
         }
-        let (dock, beside) = wants.dock.map(|wanted| dock::place(viewport, room, under, wanted, wants.strip, t)).unzip();
+        // The bar for several cards comes and goes with the selection: a dock that ends right of it
+        // keeps its place.
+        let clear = |right: f32| format.is_none_or(|format: Rect| format.top() < begins || format.right() + margin <= right);
+        let stand = |wanted: f32| {
+            let whole = dock::place(viewport, room, under.with_min_y(begins), wanted, wants.strip, t);
+            if whole.1 && clear(whole.0.left()) { whole } else { dock::place(viewport, room, under, wanted, wants.strip, t) }
+        };
+        let (dock, beside) = wants.dock.map(stand).unzip();
         let beside = beside == Some(true);
         if let Some(dock) = dock.filter(|_| beside) {
             content.max.x = (dock.left() - margin).max(content.left());
         }
-        Self { room, project, chip, actions, fold, format, rail, search, dock, beside, content }
+        let panel = actions.right().min(content.right()) - t.side_panel_width;
+        let top = if clear(panel) { begins } else { content.top() };
+        Self { room, project, chip, actions, fold, format, rail, search, dock, beside, top, content }
     }
 
     /// Every piece that is there, with what it is called in a test's message.

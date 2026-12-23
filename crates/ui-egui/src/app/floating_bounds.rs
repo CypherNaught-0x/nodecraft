@@ -8,10 +8,11 @@ impl NodeCraftApp {
     pub(super) fn floating_bounds(&self) -> crate::floating::Bounds {
         let t = self.theme.tokens();
         let frame = self.shell_frame();
-        let mut top = frame.content.top();
+        let (mut top, mut begins) = (frame.content.top(), frame.top);
         let home = frame.actions.right().min(frame.content.right());
         if let Some(search) = frame.search {
             top = top.max(search.bottom() + t.navigation_gap);
+            begins = top;
         }
         let top = top.min(self.viewport.bottom());
         let right = frame.content.right().max(frame.content.left());
@@ -22,7 +23,7 @@ impl NodeCraftApp {
         // whole area, and the strip goes while a panel reaches into it (`cover_navigation`).
         let clear = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
         let opens = if clear >= t.card_width { clear.min(area.height()) } else { area.height() };
-        crate::floating::Bounds { area, opens, home: Pos2::new(home.max(area.left()).min(area.right()), top) }
+        crate::floating::Bounds { area, opens, home: Pos2::new(home.max(area.left()).min(area.right()), begins.min(top)) }
     }
 
     /// Publishes [`Self::floating_bounds`]; call once a frame before drawing any panel.

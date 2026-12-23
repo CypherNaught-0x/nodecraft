@@ -85,13 +85,17 @@ impl NodeCraftApp {
         }
         let sections = self.shortcut_sections();
         let mut open = true;
-        crate::floating::panel(ctx, "Keyboard shortcuts", egui::Id::new(PANEL_ID), crate::floating::Home::CenterTop, t)
+        crate::floating::panel(ctx, "Keyboard shortcuts", egui::Id::new(PANEL_ID), crate::floating::Home::RightTop, t)
             .open(&mut open)
-            .default_width(t.dialog_width)
+            .default_width(t.side_panel_width.min(crate::floating::body_width(ctx, t)))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for section in &sections {
-                    controls::section_head(ui, t, section.title, "");
+                for (n, section) in sections.iter().enumerate() {
+                    if n == 0 {
+                        controls::first_head(ui, t, section.title)
+                    } else {
+                        controls::section_head(ui, t, section.title, "")
+                    };
                     for (what, keys) in &section.rows {
                         let mut shown: Vec<String> = keys.iter().map(|key| crate::shortcut::format_shortcut(ctx, key)).collect();
                         // Two spellings can read the same on one platform (Command+F, Ctrl+F).

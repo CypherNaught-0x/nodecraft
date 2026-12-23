@@ -101,6 +101,77 @@ fn there_is_one_panel_at_a_time() {
     assert!(h.state().dockable_open(Dockable::Storage) && !h.state().sheet.open);
 }
 
+/// Nothing a person presses or types in is cut off at the side, however narrow the dock is.
+#[test]
+fn every_control_of_every_panel_is_inside_it() {
+    let mut h = harness(1440.0, 900.0);
+    open(&mut h, "Budgets");
+    for (by, width) in [(0.0, 360.0), (400.0, 320.0)] {
+        let place = h.state().shell_frame().dock.unwrap();
+        drag(&mut h, Pos2::new(place.left() + 2.0, place.center().y), Vec2::new(by, 0.0));
+        for panel in Dockable::ALL {
+            match panel {
+                Dockable::Comments => h.state_mut().comments.open = true,
+                Dockable::Techniques => h.state_mut().library.open = true,
+                Dockable::Elements => h.state_mut().element_library.open = true,
+                Dockable::Sheets => h.state_mut().sheet.open = true,
+                Dockable::Budgets => h.state_mut().budgets.open(),
+                Dockable::Keys => h.state_mut().keys.open = true,
+                #[cfg(not(target_arch = "wasm32"))]
+                Dockable::Comfy => h.state_mut().comfy_server.open = true,
+                Dockable::Plugins => h.state_mut().plugin_panel.open = true,
+                Dockable::Storage => h.state_mut().project_storage.open(),
+                Dockable::Shortcuts => h.state_mut().shortcuts_open = true,
+                // Their hosts aren't in this one.
+                Dockable::Queue | Dockable::Share | Dockable::Providers | Dockable::Automation => continue,
+            }
+            h.run_steps(8);
+            assert_eq!(holder(&h), Some(panel));
+            let place = h.state().shell_frame().dock.unwrap();
+            assert!((place.width() - width).abs() <= 2.5, "{place:?}");
+            let inside = place.x_range().expand(0.5);
+            h.ctx.viewport(|viewport| {
+                let widgets = &viewport.prev_pass.widgets;
+                let own = widgets.layers().filter(|(layer, _)| layer.id == panel.id()).flat_map(|(_, widgets)| widgets.iter());
+                let mut checked = 0;
+                for widget in own.filter(|widget| widget.sense.interactive()) {
+                    checked += 1;
+                    assert!(
+                        inside.contains(widget.rect.left()) && inside.contains(widget.rect.right()),
+                        "{panel:?} at {width}: {:?} in {place:?}",
+                        widget.rect
+                    );
+                }
+                assert!(checked > 2, "{panel:?}: only {checked} checked");
+            });
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().arrange_dock(&ctx);
+    }
+}
+
+/// Selecting several cards brings their bar and nothing else: what stands at the right stays.
+#[test]
+fn a_selection_leaves_the_panels_at_the_right_where_they_are() {
+    for (width, height) in [(1440.0, 900.0), (1000.0, 700.0)] {
+        let mut h = harness(width, height);
+        let canvas = h.state().canvas;
+        let params = json!({"canvas": canvas, "id": NodeId::from_bytes([77; 16]), "kind": "source.text", "pos": {"x": 420.0, "y": 60.0}});
+        h.state_mut().session.dispatch("node.create", &params).unwrap();
+        open(&mut h, "Budgets");
+        let places = |h: &App| (h.state().shell_frame().dock, h.state().floating_bounds().home);
+        let before = places(&h);
+        let nodes: Vec<NodeId> = h.state().session.document().canvases().get(&canvas).unwrap().nodes().keys().copied().collect();
+        for node in nodes {
+            h.state_mut().selection.add(node);
+        }
+        h.run_steps(8);
+        assert!(h.state().shell_frame().format.is_some());
+        assert_eq!(places(&h), before, "{width}");
+        assert!(near(shown(&h, Dockable::Budgets), before.0.unwrap()));
+    }
+}
+
 #[test]
 fn a_half_written_comment_outlives_the_panel_that_replaced_it() {
     let mut h = harness(1440.0, 900.0);
