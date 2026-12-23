@@ -1285,8 +1285,9 @@ the same header, body and footer, its place and size from the shell, and is take
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |
 
 The generation and Save result toolbars draw in the panel order while their card is selected;
-they follow the card, so they are not clamped or cascaded, except that the generation toolbar of a
-card under the bars stays below them (#1115).
+they follow the card and are not cascaded. The generation toolbar stays on the free canvas: below the
+bars (#1115), and between the rail and the dock or the window's edge. A panel that fills the canvas of a
+small window leaves it out.
 
 ## Menu and panel inventory (#959, in progress)
 

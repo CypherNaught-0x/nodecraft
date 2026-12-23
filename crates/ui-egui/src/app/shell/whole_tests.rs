@@ -182,6 +182,41 @@ fn nothing_crosses_and_what_costs_stays_in_sight_with_everything_at_once() {
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// The selected card's toolbar follows its card, but not under the rail, the dock or out of the window.
+#[test]
+fn a_cards_toolbar_stays_on_the_free_canvas() {
+    let mut h = at_work();
+    let toolbar = |h: &Harness<'static, NodeCraftApp>| {
+        let id = egui::Id::new(("generation_toolbar", SECOND));
+        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        h.ctx.memory(|m| m.areas().is_visible(&layer)).then(|| egui::AreaState::load(&h.ctx, id).unwrap().rect())
+    };
+    for window in WINDOWS {
+        h.set_size(shown(window));
+        h.state_mut().selection.only(SECOND);
+        for queue in [false, true] {
+            h.state_mut().queue_open = queue;
+            h.run_steps(12);
+            let free = h.state().shell_frame().content;
+            for x in [free.left() - 100.0, free.center().x, free.right() - 40.0] {
+                let app = h.state_mut();
+                app.view.zoom = 1.0;
+                app.view.pan = Vec2::new(x - app.viewport.left() - 600.0, 40.0);
+                h.run_steps(6);
+                let what = format!("{window:?}, queue {queue}, card at {x}");
+                if queue && !h.state().shell_frame().beside {
+                    assert_eq!(toolbar(&h), None, "{what}: the panel has the whole canvas");
+                    continue;
+                }
+                let rect = toolbar(&h).unwrap_or_else(|| panic!("{what}: no toolbar"));
+                assert!(free.expand(0.6).contains_rect(rect), "{what}: {rect:?} leaves {free:?}");
+            }
+        }
+        h.state_mut().queue_open = false;
+        h.run_steps(8);
+    }
+}
+
 /// Right after start: the way to begin is on the free canvas, whole and in reach.
 #[test]
 fn an_empty_canvas_says_how_to_begin_clear_of_the_bars_at_every_size() {
