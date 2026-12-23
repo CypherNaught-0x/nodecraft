@@ -83,6 +83,7 @@ pub(super) fn show(
     descriptor: Option<&NodeDescriptor>,
     image: Option<&Preview>,
     bypassed: bool,
+    marks: usize,
     zoom: f32,
     t: &Tokens,
 ) {
@@ -141,14 +142,22 @@ pub(super) fn show(
         }
     }
     let mut y = inner.center().y - height(&lines, sign) * 0.5;
+    // Nothing is written under the icons of its state, which stand in the corner.
+    let signs = if marks > 0 { super::states::corner_size(marks, t) / zoom } else { Vec2::ZERO };
+    let corner = Rect::from_min_max(Pos2::new(card.right() - signs.x, card.top()), Pos2::new(card.right(), card.top() + signs.y));
     if sign {
         let place = Rect::from_center_size(Pos2::new(inner.center().x, y + side / 2.0), Vec2::splat(side));
-        super::title::sign(node, descriptor).paint(ui.ctx(), &painter, place, color, t);
+        if !place.intersects(corner) {
+            super::title::sign(node, descriptor).paint(ui.ctx(), &painter, place, color, t);
+        }
         y += side + gap;
     }
     for line in lines {
         let height = line.size().y;
-        painter.galley(Pos2::new(inner.center().x - line.size().x * 0.5, y), line, t.text_muted);
+        let place = Rect::from_min_size(Pos2::new(inner.center().x - line.size().x * 0.5, y), line.size());
+        if !place.intersects(corner) {
+            painter.galley(place.min, line, t.text_muted);
+        }
         y += height + gap;
     }
 }

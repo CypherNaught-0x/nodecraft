@@ -98,3 +98,27 @@ fn a_zoomed_out_image_card_shows_a_thumbnail() {
     }
     assert!(shown, "the picture is there without zooming in");
 }
+
+/// On a low card there is no room for both.
+#[test]
+fn nothing_is_written_under_the_icons_of_a_state() {
+    use crate::card::states::{Kind, Mark, Status};
+    let mut app = NodeCraftApp::headless().unwrap();
+    let canvas = app.canvas;
+    let old: Vec<_> = app.session.document().canvases()[&canvas].nodes().keys().copied().collect();
+    for id in old {
+        app.session.dispatch("node.remove", &json!({"canvas": canvas, "id": id})).unwrap();
+    }
+    let id = NodeId::from_bytes([1; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "video.extract_audio", "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    let mark = |kind| Mark { kind, word: "Failed".into(), said: "Failed".into(), about: "".into(), act: None };
+    app.card_states.posed.insert(id, Status { marks: vec![mark(Kind::Failed), mark(Kind::Stopped)], ..Status::default() });
+    (app.centred, app.view) = (true, CanvasView { zoom: 0.4, pan: Vec2::new(200.0, 200.0) });
+    let mut h = Harness::builder().with_size(Vec2::new(800.0, 600.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run_steps(4);
+    let card = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&id]);
+    // Two discs of 20, 4 apart.
+    let corner = Rect::from_min_max(card.right_top() - Vec2::new(52.0, 0.0), card.right_top() + Vec2::new(0.0, 24.0));
+    let words: Vec<_> = texts(&h).into_iter().filter(|(_, at)| card.contains(at.center())).collect();
+    assert!(!words.is_empty() && words.iter().all(|(_, at)| !at.intersects(corner)), "{words:?} and {corner:?}");
+}

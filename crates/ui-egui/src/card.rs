@@ -513,7 +513,7 @@ pub fn show(
         }
     } else {
         let picture = images.0.first().and_then(|row| row.first());
-        poster::show(&mut ui, rect, node, descriptor, picture, bypassed, view.zoom, t);
+        poster::show(&mut ui, rect, node, descriptor, picture, bypassed, status.marks.len(), view.zoom, t);
     }
     // Where a button can be hit, one opens the menu a secondary click opens.
     let mut title_row = title_row;
