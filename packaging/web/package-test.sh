@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks packaging/web/package.sh in a temporary folder: its size limits on a stand-in site, and the
-# compiler flags it hands to a stand-in trunk. Builds nothing (CI: .github/workflows/packaging-lint.yml).
+# Checks packaging/web/package.sh in a temporary folder: its size limits on a stand-in site, the
+# compiler flags it hands to a stand-in trunk, and that it packs the module's data after wasm-opt.
+# Builds nothing (CI: .github/workflows/packaging-lint.yml).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
@@ -52,8 +53,19 @@ cat >"$TMP/bin/wasm-opt" <<'EOF'
 #!/usr/bin/env bash
 while [ "$1" != -o ]; do shift; done
 cp "$3" "$2"
+printf optimised >>"$2"
 EOF
-chmod +x "$TMP/bin/trunk" "$TMP/bin/wasm-opt"
+# `cargo xtask web-pack <file.wasm>`; it notes the flags it would be built with.
+cat >"$TMP/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1 $2 $#" != "xtask web-pack 3" ] || [ ! -f "$3" ]; then
+  echo "unexpected: cargo $*" >&2
+  exit 1
+fi
+printf '%s' "${CARGO_ENCODED_RUSTFLAGS-none}" >"$TRUNK_FLAGS.xtask"
+printf packed >>"$3"
+EOF
+chmod +x "$TMP/bin/trunk" "$TMP/bin/wasm-opt" "$TMP/bin/cargo"
 export PATH="$TMP/bin:$PATH" CARGO_HOME="$TMP/cargo" TRUNK_FLAGS="$TMP/flags"
 REMAPS="--remap-path-prefix=$TMP/cargo/=
 --remap-path-prefix=$TMP/cargo/registry/src/index/="
@@ -68,6 +80,7 @@ flags() {
 $got
 instead of:
 $want"
+  [ "$(tail -c 15 "$SITE/app_bg.wasm")" = optimisedpacked ] || fail "the module was not optimised and then packed: $out"
 }
 
 flags "$REMAPS"
@@ -79,4 +92,7 @@ $REMAPS" RUSTFLAGS=$' -Cdebuginfo=0  --cfg\t*\n '
 flags "--cfg
 a b
 $REMAPS" RUSTFLAGS=-ignored CARGO_ENCODED_RUSTFLAGS=$'--cfg\037a b'
+[ "$(cat "$TRUNK_FLAGS.xtask")" = $'--cfg\037a b' ] || fail "the browser build's flags reached the build of xtask"
+flags "$REMAPS"
+[ "$(cat "$TRUNK_FLAGS.xtask")" = none ] || fail "the browser build's flags reached the build of xtask"
 echo "web package compiler flags ok"

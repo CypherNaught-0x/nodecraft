@@ -7595,6 +7595,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.3.4",
  "image",
  "serde_json",

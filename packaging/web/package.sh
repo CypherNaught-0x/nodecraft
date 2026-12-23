@@ -9,7 +9,8 @@
 #
 # Needs: the wasm32-unknown-unknown target, trunk and wasm-bindgen-cli at the version in
 # Cargo.lock (trunk runs offline, so it never downloads tools), zip. Optional: wasm-opt
-# (binaryen) shrinks the .wasm further; without it the script warns and ships it as built.
+# (binaryen) shrinks the .wasm further; without it the script warns and ships it as built. Last,
+# `cargo xtask web-pack` compresses the module's data, which it unpacks itself when it starts.
 # --serve instead runs `trunk serve` on http://127.0.0.1:8080: a debug-profile development
 # build (no wasm-opt, no zip) that rebuilds on change; --skip-build does not apply to it.
 #
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --serve) SERVE=1; shift ;;
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -69,10 +70,10 @@ short_source_paths() {
 }
 
 if [ "$SKIP_BUILD" = 0 ]; then
-  short_source_paths
   rm -rf "$SITE"
-  # A relative public URL lets the site live under any path (a project page, a subfolder).
-  (cd "$HERE" && trunk build --offline --locked --release --dist "$SITE" --public-url ./)
+  # A relative public URL lets the site live under any path (a project page, a subfolder). The
+  # flags are for this build alone: xtask below is built with the caller's.
+  (short_source_paths && cd "$HERE" && trunk build --offline --locked --release --dist "$SITE" --public-url ./)
 fi
 if [ ! -f "$SITE/index.html" ]; then
   echo "error: no build in $SITE (run without --skip-build)" >&2
@@ -87,7 +88,7 @@ if [ "${#wasm[@]}" -ne 1 ]; then
   exit 1
 fi
 if [ "$SKIP_BUILD" = 1 ]; then
-  echo "wasm-opt: skipped (--skip-build reuses the already optimised site)"
+  echo "wasm-opt and web-pack: skipped (--skip-build reuses the already optimised site)"
 elif command -v wasm-opt >/dev/null; then
   before="$(wc -c <"${wasm[0]}" | tr -d ' ')"
   # The features rustc enables by default for wasm32, so wasm-opt accepts the module.
@@ -98,6 +99,10 @@ elif command -v wasm-opt >/dev/null; then
   echo "wasm-opt: $before -> $(wc -c <"${wasm[0]}" | tr -d ' ') bytes"
 else
   warn "wasm-opt (binaryen) not found: the .wasm ships unoptimised by it"
+fi
+if [ "$SKIP_BUILD" = 0 ]; then
+  # After wasm-opt, which reads the data to drop what isn't used and to merge what is the same.
+  (cd "$ROOT" && cargo xtask web-pack "${wasm[0]}")
 fi
 
 copy_docs "$SITE"
