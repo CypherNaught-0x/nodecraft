@@ -117,6 +117,27 @@ fn comparing_says_which_cards_were_added_removed_and_changed() {
     assert_eq!(between["lines"], since["lines"]);
 }
 
+/// Cards are called what the canvas calls them, not all "Text".
+#[test]
+fn comparing_names_cards_as_their_titles_do() {
+    let mut session = session();
+    save(&mut session, FIRST, "First cut", 10);
+    let add = |session: &mut Session, id: u8, title: &str, text: &str| {
+        let at = json!({"canvas":canvas(),"id":node_id(id),"kind":"source.text","pos":{"x":0,"y":f64::from(id) * 300.0}});
+        session.dispatch("node.create", &at).unwrap();
+        session.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(id),"name":"text","value":{"type":"text","value":text}})).unwrap();
+        if !title.is_empty() {
+            session.dispatch("node.title", &json!({"canvas":canvas(),"id":node_id(id),"title":title})).unwrap();
+        }
+    };
+    add(&mut session, 21, "", "\n  A noisy harbour at noon.\nMore of it");
+    add(&mut session, 22, "", "");
+    add(&mut session, 23, "Ending", "The boats leave");
+    add(&mut session, 24, "", "");
+    let since = session.dispatch("version.compare", &json!({"id":FIRST})).unwrap();
+    assert_eq!(since["lines"], json!(["4 cards added: “A noisy harbour at noon.”, Text (2), “Ending”"]));
+}
+
 #[test]
 fn a_version_opens_as_an_untitled_copy_and_leaves_the_file_alone() {
     let mut session = session();

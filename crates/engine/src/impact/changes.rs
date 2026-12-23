@@ -22,6 +22,21 @@ impl Namer<'_> {
         self.kind(&node.kind)
     }
 
+    /// A card by what the canvas shows as its title: its own, else the start of what is written on it,
+    /// else what kind of card it is.
+    pub(super) fn shown(&self, node: &Node) -> String {
+        if node.title.trim().is_empty() {
+            let written = ["prompt", "text"].into_iter().find_map(|name| match node.params.get(name) {
+                Some(Value::Text(text)) => Some(nodecraft_nodes::mention::display_start(text, 256)),
+                _ => None,
+            });
+            if let Some(line) = written.as_deref().and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty())) {
+                return quoted(line);
+            }
+        }
+        self.card(node)
+    }
+
     fn kind(&self, kind: &str) -> String {
         clip(self.kinds.get(kind).map_or(kind, |kind| &kind.descriptor().label), MAX_NAME_CHARS)
     }

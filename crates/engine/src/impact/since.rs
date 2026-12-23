@@ -4,6 +4,7 @@ use super::{Namer, count, list, quoted};
 use nodecraft_graph::{Canvas, Node, Project};
 use nodecraft_nodes::Registry;
 use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
 
 /// The cards of one kind of change: how many, and the first few names.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -12,8 +13,21 @@ pub(crate) struct Cards(Vec<String>);
 impl Cards {
     fn say(&self, what: &str, lines: &mut Vec<String>) {
         if !self.0.is_empty() {
-            lines.push(format!("{} {what}: {}", count(self.0.len(), "card"), list(&self.0)));
+            lines.push(format!("{} {what}: {}", count(self.0.len(), "card"), list(&self.together())));
         }
+    }
+    /// Each name once, with how many cards have it.
+    fn together(&self) -> Vec<String> {
+        let mut names: Vec<(&str, usize)> = Vec::new();
+        let mut at = BTreeMap::new();
+        for name in &self.0 {
+            let place = *at.entry(name.as_str()).or_insert(names.len());
+            match names.get_mut(place) {
+                Some((_, times)) => *times = times.saturating_add(1),
+                None => names.push((name, 1)),
+            }
+        }
+        names.into_iter().map(|(name, times)| if times == 1 { name.to_owned() } else { format!("{name} ({times})") }).collect()
     }
     fn json(&self) -> Json {
         json!({"count": self.0.len(), "names": self.0.iter().take(super::MAX_NAMES).collect::<Vec<_>>()})
@@ -52,10 +66,10 @@ impl Since {
             let node_now = |node: &Node| now.and_then(|now| now.nodes().get(&node.id));
             for node in canvas.nodes().values() {
                 match node_now(node) {
-                    None => since.removed.0.push(was.card(node)),
+                    None => since.removed.0.push(was.shown(node)),
                     Some(now) if now == node => {}
-                    Some(now) if moved_only(node, now) => since.moved.0.push(is.card(now)),
-                    Some(now) => since.changed.0.push(is.card(now)),
+                    Some(now) if moved_only(node, now) => since.moved.0.push(is.shown(now)),
+                    Some(now) => since.changed.0.push(is.shown(now)),
                 }
             }
             if let Some(now) = now {
@@ -70,7 +84,7 @@ impl Since {
                 canvases.push(format!("Canvas added: {}", quoted(canvas.title())));
             }
             let fresh = canvas.nodes().values().filter(|node| before.is_none_or(|before| !before.nodes().contains_key(&node.id)));
-            since.added.0.extend(fresh.map(|node| is.card(node)));
+            since.added.0.extend(fresh.map(|node| is.shown(node)));
         }
         since.rest.extend(canvases);
         if wires_in > 0 {
