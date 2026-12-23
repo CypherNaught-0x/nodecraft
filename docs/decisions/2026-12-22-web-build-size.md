@@ -16,6 +16,9 @@ The packaged site's module is 94.9 % of the cap; before the last row it was 97.6
 bytes). Compressing inside the module doesn't shorten the download, which stays at 10.2 MB with gzip:
 only leaving something out does.
 
+Since then the interface's own fonts, icons and controls, recipes in images and the ComfyUI features
+came in: 25,666,648 bytes on 23 December, 97.9 % of the cap, with 547,752 bytes left.
+
 - **egui's fonts and Lato are packed by a build script** (`crates/ui-egui/build.rs`,
   `crates/actions/build.rs`) for wasm only and unpacked at startup or on first use. Hosts cap the
   file as stored, not as transferred, so compressing 2 MB inside it counts. Native builds embed them
