@@ -693,3 +693,25 @@ fn dialogs1116_enter_on_a_tabbed_to_cancel_cancels_the_rename() {
     assert!(h.state().fields.rename.is_none());
     assert_eq!(canvas(&h).fields().get(&id).unwrap().title, title, "Enter on Cancel keeps the name");
 }
+
+#[test]
+fn a_header_has_its_name_and_its_count_apart_and_square_corners_over_an_open_field() {
+    let mut h = harness();
+    let field = field_around_card(&mut h);
+    let canvas = h.state().canvas;
+    for collapsed in [false, true] {
+        h.state_mut().session.dispatch("field.update", &json!({"canvas": canvas, "field": field, "collapsed": collapsed, "title": "Shots"})).unwrap();
+        h.run();
+        let top = header(&h, "Shots");
+        let texts: Vec<_> = super::overview_tests::texts(&h).into_iter().filter(|(_, at)| top.contains(at.center())).collect();
+        let [(name, at), (count, after)] = &texts[..] else { panic!("{texts:?}") };
+        assert_eq!((name.as_str(), count.as_str()), ("Shots", "1"));
+        assert!(after.left() > at.right() && at.left() > top.left() + 24.0, "{texts:?} in {top:?}");
+        let corner = h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.rect == top && rect.fill != egui::Color32::TRANSPARENT => Some(rect.corner_radius),
+            _ => None,
+        });
+        let corner = corner.unwrap();
+        assert!(corner.nw > 0 && (corner.sw > 0) == collapsed, "{corner:?}");
+    }
+}

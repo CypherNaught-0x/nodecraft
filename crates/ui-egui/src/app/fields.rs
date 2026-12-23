@@ -6,6 +6,7 @@
 use super::*;
 use crate::controls::{self, Look, MenuRow};
 use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_graph::Field;
 use nodecraft_types::FieldId;
 
@@ -323,24 +324,35 @@ impl NodeCraftApp {
             let stroke = egui::Stroke::new(if selected { t.handle_stroke * 2.0 } else { t.handle_stroke }, if selected { t.accent } else { color });
             painter.rect(screen, t.panel_radius, color.gamma_multiply(t.field_fill_opacity), stroke, egui::StrokeKind::Inside);
             let header = Rect::from_min_size(screen.min, Vec2::new(screen.width(), (header_height(t, zoom) * zoom).min(screen.height())));
-            painter.rect_filled(header, t.panel_radius, color.gamma_multiply(t.field_fill_opacity * 2.0));
+            // Open, it ends in a straight edge over the field it belongs to.
+            let below = if field.collapsed { t.panel_radius } else { 0 };
+            let corners = egui::CornerRadius { nw: t.panel_radius, ne: t.panel_radius, sw: below, se: below };
+            painter.rect_filled(header, corners, color.gamma_multiply(t.field_fill_opacity * 2.0));
             let name = label(&field.title);
             let members = membership.counts.get(&field.id).copied().unwrap_or(0);
-            let marker = if field.collapsed { "+" } else { "−" };
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                format!("{marker}  {name} · {members}"),
-                egui::FontId::proportional((t.body_size * zoom).clamp(t.title_min_screen_px, t.body_size * 2.0)),
-                t.text,
-            );
-            job.wrap = egui::text::TextWrapping {
-                max_width: (header.width() - 2.0 * t.control_gap).max(1.0),
-                max_rows: 1,
-                break_anywhere: true,
-                overflow_character: Some('…'),
+            // All of it as large as the canvas has it, within what can be read.
+            let scale = (t.body_size * zoom).clamp(t.title_min_screen_px, t.body_size * 2.0) / t.body_size;
+            let line = |words: String, role: Role, color, width: f32| {
+                let mut format = role.format(color);
+                format.font_id.size *= scale;
+                format.line_height = None;
+                let mut job = egui::text::LayoutJob::single_section(words, format);
+                job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                painter.layout_job(job)
             };
-            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-            let text_at = Pos2::new(header.min.x + t.control_gap, header.center().y - galley.size().y * 0.5);
-            painter.with_clip_rect(header.intersect(viewport)).galley(text_at, galley, t.text);
+            let side = t.icon_size * scale;
+            let gap = t.space_s * scale;
+            let edge = t.space_m * scale;
+            let inside = painter.with_clip_rect(header.intersect(viewport));
+            let fold = Rect::from_center_size(Pos2::new(header.left() + edge + side / 2.0, header.center().y), Vec2::splat(side));
+            (if field.collapsed { Icon::Right } else { Icon::Down }).paint(ui.ctx(), &inside, fold, t.text_muted, t);
+            let room = header.right() - edge - fold.right() - gap / 2.0;
+            let count = line(members.to_string(), Role::Hint, t.text_muted, room);
+            let words = line(name.clone(), Role::Name, t.text, room - count.size().x - gap);
+            let at = Pos2::new(fold.right() + gap / 2.0, header.center().y - words.size().y / 2.0);
+            let after = Pos2::new(at.x + words.size().x + gap, header.center().y - count.size().y / 2.0);
+            inside.galley(at, words, t.text);
+            inside.galley(after, count, t.text_muted);
 
             let response = ui.interact(header, ui.id().with(("field", field.id)), header_sense);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, format!("Field {name}")));

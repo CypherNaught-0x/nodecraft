@@ -792,7 +792,8 @@ nothing is said about where you are while a private canvas is open.
 
 Fields (#66) draw on the canvas layer, under the noodles and cards, in their palette colour
 (`Tokens::tag_color`) at `field_fill_opacity` (0.10, doubled for the header band). The header is
-`field_header_height` (32) tall, or taller at low zoom so its title stays readable; the selected
+`field_header_height` (32) tall, or taller at low zoom so its title stays readable: an arrow that says
+whether it is open, its name, and how many cards it has, muted; the selected
 field's outline uses `accent`. `F` pads the selection by `field_padding` (32) plus the header;
 a resize stops at `field_min_width` × `field_min_height` (160 × 96). Membership is explicit:
 moving a card over a zone doesn't join it. A collapsed field shows only its header: members
