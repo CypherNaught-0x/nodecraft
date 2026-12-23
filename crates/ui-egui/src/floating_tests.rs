@@ -64,8 +64,6 @@ fn long_panel(size: Vec2, lines: usize) -> (Harness<'static, f32>, Rect) {
     (h, panel)
 }
 
-/// The bar has the margin for itself: what scrolls is as wide as what doesn't, and a panel stays as
-/// wide and as tall as it opened. One that opens down to the map ends exactly where it may.
 /// The map is drawn over panels, so a panel's footer has to stay clear of it wherever it opens.
 #[test]
 fn a_panel_opened_below_anothers_header_still_ends_above_the_map() {
@@ -87,6 +85,8 @@ fn a_panel_opened_below_anothers_header_still_ends_above_the_map() {
     assert!(first.bottom() <= map + 1.0 && second.bottom() <= map + 1.0, "{first:?} {second:?}");
 }
 
+/// The bar has the margin for itself: what scrolls is as wide as what doesn't, and a panel stays as
+/// wide and as tall as it opened. One that opens down to the map ends exactly where it may.
 #[test]
 fn a_panels_scroll_bar_takes_nothing_from_its_content() {
     let ((short, narrow), (long, tall)) = (long_panel(Vec2::new(900.0, 600.0), 2), long_panel(Vec2::new(900.0, 600.0), 60));
