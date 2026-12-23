@@ -38,8 +38,9 @@ commands:
                   folder) in headless Chrome, and fail if it reports an error, stays blank or loses
                   unsaved work in a crash. --shots keeps pictures. Needs Chrome (or CHROME)
   web-pack <file.wasm>
-                  compress the data section of a WebAssembly module, which then unpacks itself when
-                  it starts (packaging/web/package.sh does this to the browser app)
+                  shrink a finished WebAssembly module: keep one copy of functions that do the same,
+                  and compress its data, which it then unpacks itself when it starts
+                  (packaging/web/package.sh does this to the browser app)
   catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md),
                   and warn about prices last checked more than 90 days ago
   decisions       check docs/decisions/: one dated file per decision, none in decisions.md

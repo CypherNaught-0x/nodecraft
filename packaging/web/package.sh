@@ -10,7 +10,8 @@
 # Needs: the wasm32-unknown-unknown target, trunk and wasm-bindgen-cli at the version in
 # Cargo.lock (trunk runs offline, so it never downloads tools), zip. Optional: wasm-opt
 # (binaryen) shrinks the .wasm further; without it the script warns and ships it as built. Last,
-# `cargo xtask web-pack` compresses the module's data, which it unpacks itself when it starts.
+# `cargo xtask web-pack` drops functions that are copies of another and compresses the module's
+# data, which it unpacks itself when it starts.
 # --serve instead runs `trunk serve` on http://127.0.0.1:8080: a debug-profile development
 # build (no wasm-opt, no zip) that rebuilds on change; --skip-build does not apply to it.
 #
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --serve) SERVE=1; shift ;;
-    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -102,7 +103,7 @@ else
   warn "wasm-opt (binaryen) not found: the .wasm ships unoptimised by it"
 fi
 if [ "$SKIP_BUILD" = 0 ]; then
-  # After wasm-opt, which reads the data to drop what isn't used and to merge what is the same.
+  # After wasm-opt, which leaves fewer differences between functions and has to read the data.
   (cd "$ROOT" && cargo xtask web-pack "${wasm[0]}")
 fi
 
