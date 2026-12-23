@@ -132,7 +132,8 @@ fn opening_a_copy_asks_about_unsaved_changes_and_leaves_the_file() {
 #[test]
 fn earlier_saves_of_the_same_minute_show_the_seconds() {
     let save = |saved_ms| Save { id: String::new(), saved_ms, cards: 1, canvases: 1, bytes: 1 };
-    let minute = 1_782_000_000_000 - 1_782_000_000_000 % 60_000;
+    // On a full minute.
+    let minute = 1_782_000_000_000;
     let shown = dates(&[save(minute + 200_000), save(minute + 7_000), save(minute + 3_000)]);
     assert_eq!(Some(&shown[0]), date(minute + 200_000).as_ref());
     assert!(shown[1].contains(":07") && shown[2].contains(":03") && shown[1].len() > shown[0].len(), "{shown:?}");
