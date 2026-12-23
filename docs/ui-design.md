@@ -178,14 +178,17 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 |---|---|---|
 | `button(text)` with a `Look` and a `Size` | actions. `.icon`, `.detail` (a quieter word after the text, such as a price), `.enabled(Some(why_not))` | 28 on cards, 32 in panels and dialogs, 36 in toolbars |
 | `icon_button` | an action that is only an icon; its name and keys are the tooltip | 24, 28, 36 |
-| `segmented` | one of two to four short choices; one stop for Tab, then the arrow keys | 32 |
+| `segmented` | one of two to four short choices; each is a stop for Tab, and the arrow keys move between them | 32 |
 | `switch` / `checkbox` | a setting that acts at once / a choice that is sent or saved later | 32 × 20 / 18 |
 | `stepper` | a small count between two buttons | 24 |
 | `key_cap` | keys, in Geist Mono | 18 |
+| `search_field` | what a list is searched by: the icon, the words, and a hint until something is typed | 32 |
 | `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
 | `setting_row` | a setting on one line: its label left, its value right | 28 |
 | `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
-| `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / one of a list of choices, with a tick / something made or found, with a picture | 32 / 44 / 56 |
+| `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / something to choose, with what it does, what sort of thing it is and its key / something made or found, with a picture and two facts at the right, and an outline and a word when it is the one in use | 32 / 44 / 56, or 52 (`low`) in a long list |
+| `section_head` | the head of a part of a list, with a word about it at the right | 30 |
+| `loading` / `empty` / `cant_load` | a list that is being read / has nothing in it / couldn't be read | the rows to come / any |
 | `tile` | the icon square that says what kind of thing a row is | any |
 
 | `Look` | Rest | Use |
@@ -195,6 +198,21 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `Quiet` | no fill, `text_muted` | Cancel, and an action beside a stronger one |
 | `Danger` | no fill, `danger` | takes something away, but asks first or can be undone |
 | `DangerFinal` | `danger_fill` with `danger_ink` | the last step of something that can't be undone |
+
+**Rows.** The whole row is the button: nothing else in it can be pressed, and it has one name for a
+screen reader, with its other words as its value. `lit` is the row the keyboard is on. A row that
+can't be chosen now stays in its place with `why_not` where its second line was. Words that don't fit
+end in an ellipsis and are said in full on hover; a row that shows them all has no tooltip.
+
+**A list with nothing to show** says which of three it is. `loading` draws grey bars as high as the
+rows that will come, so that nothing jumps, and does not move. `empty` names what isn't there, says
+what to do, and offers at most one button for it. `cant_load` says what couldn't be read and why,
+with **Try again** where that can help and **Copy details** for the cause.
+
+**egui's own buttons only get fewer.** `controls/bare_widgets.txt` holds how many bare buttons,
+selectable labels and radio buttons each file of the shell still has, and a test fails when a file has
+more, or has fewer than the list says ([decision](decisions/2026-12-22-rows-and-the-bare-widget-count.md)).
+Whoever replaces some writes the smaller number down in the same change.
 
 `pictures_of_the_controls` (an ignored test) draws all of them in every state in both themes:
 `NODECRAFT_SHOTS=/tmp/pics cargo test -p nodecraft-ui-egui pictures_of -- --ignored`.

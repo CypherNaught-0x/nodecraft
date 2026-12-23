@@ -209,6 +209,8 @@ pub struct Tokens {
     pub key_cap_size: f32,
     /// A row for something made or found (a job, a model), and the picture that leads it.
     pub object_row_height: f32,
+    /// The same in a long list to choose from, such as the models.
+    pub object_row_low: f32,
     pub object_picture: f32,
     /// How wide a panel of rows opens, such as the queue.
     pub side_panel_width: f32,
@@ -266,7 +268,10 @@ pub struct Tokens {
     pub card_preview_height: f32,
     /// Width of a modal question such as the startup recovery prompt (#408).
     pub dialog_width: f32,
-    /// Starting height of the model picker; its list fills the rest and the window can be resized.
+    /// How wide the quick-add palette opens.
+    pub palette_width: f32,
+    /// Starting size of the model picker; its list fills the rest and the window can be resized.
+    pub model_picker_width: f32,
     pub model_picker_height: f32,
     pub control_row_height: f32,
     pub control_gap: f32,
@@ -541,6 +546,7 @@ pub const DARK: Tokens = Tokens {
     key_cap_height: 18.0,
     key_cap_size: 11.0,
     object_row_height: 56.0,
+    object_row_low: 52.0,
     object_picture: 40.0,
     side_panel_width: 360.0,
     tooltip_width: 320.0,
@@ -574,6 +580,8 @@ pub const DARK: Tokens = Tokens {
     card_max_height: 720.0,
     card_preview_height: 180.0,
     dialog_width: 440.0,
+    palette_width: 552.0,
+    model_picker_width: 456.0,
     model_picker_height: 640.0,
     control_row_height: 64.0,
     control_gap: 6.0,

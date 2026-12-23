@@ -17,12 +17,20 @@ pub enum Tile<'a> {
     Picture(egui::TextureId, [u32; 2]),
 }
 
+impl Default for Tile<'_> {
+    fn default() -> Self {
+        Self::Letter("")
+    }
+}
+
 impl Tile<'_> {
-    pub(crate) fn paint(self, ui: &Ui, rect: Rect, t: &Tokens) {
+    /// `off` is for a thing that can't be chosen now.
+    pub(crate) fn paint(self, ui: &Ui, rect: Rect, off: bool, t: &Tokens) {
         let radius = if rect.height() < t.control_height { t.tile_radius } else { t.control_radius };
         let painter = ui.painter();
         match self {
             Self::Kind(icon, color) => {
+                let color = if off { t.text_off } else { color };
                 painter.rect_filled(rect, radius, color.gamma_multiply(t.tile_tint));
                 let side = if rect.height() < t.control_height {
                     t.icon_small_size
@@ -37,7 +45,7 @@ impl Tile<'_> {
                 painter.rect_filled(rect, radius, t.control_fill);
                 let first: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                 let letter = line(ui, &first, Role::Name.weight(600.0));
-                painter.galley(rect.center() - letter.size() / 2.0, letter, t.text);
+                painter.galley(rect.center() - letter.size() / 2.0, letter, if off { t.text_off } else { t.text });
             }
             Self::Picture(texture, size) => {
                 let [w, h] = size.map(|side| side.max(1) as f32);
@@ -52,7 +60,7 @@ impl Tile<'_> {
 pub fn tile(ui: &mut Ui, t: &Tokens, tile: Tile<'_>, side: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
     if ui.is_rect_visible(rect) {
-        tile.paint(ui, rect, t);
+        tile.paint(ui, rect, false, t);
     }
     response
 }
@@ -134,99 +142,181 @@ impl MenuRow<'_> {
 }
 
 /// Something to choose from a list: what it is, what it does, and the key that does the same.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ChoiceRow<'a> {
     pub tile: Tile<'a>,
     pub name: &'a str,
+    /// The name a screen reader hears, when it says more, such as the key. It has to contain `name`.
+    pub say: Option<&'a str>,
     pub hint: &'a str,
+    /// What sort of thing it is, in a list that mixes several. Before the key.
+    pub sort: Option<&'a str>,
     pub key: Option<&'a str>,
     /// The keyboard is on it.
     pub lit: bool,
+    /// Why it can't be chosen now. It takes the place of the hint.
+    pub why_not: Option<&'a str>,
 }
 
 impl ChoiceRow<'_> {
     pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
+        super::switched(ui, self.why_not, |ui| self.paint(ui, t))
+    }
+
+    fn paint(self, ui: &mut Ui, t: &Tokens) -> Response {
         let (rect, response) = ground(ui, t.bar_height, self.lit, t);
-        response.widget_info(|| {
-            let mut info = WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.lit, self.name);
-            info.current_text_value = Some(self.hint.to_owned());
-            info
-        });
+        let hint = self.why_not.unwrap_or(self.hint);
+        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.lit, self.say.unwrap_or(self.name)));
+        if !hint.is_empty() {
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(hint));
+        }
+        let mut whole = true;
         if ui.is_rect_visible(rect) {
-            let quiet = if state(ui, &response) == State::Pressed { t.text } else { t.text_muted };
+            let [strong, quiet] = inks(ui, &response, self.why_not.is_some(), t);
             let picture = Rect::from_center_size(rect.left_center() + vec2(TILE_INSET + t.control_height / 2.0, 0.0), Vec2::splat(t.control_height));
-            self.tile.paint(ui, picture, t);
+            self.tile.paint(ui, picture, self.why_not.is_some(), t);
+            let beside = [self.key.map(|key| keys(ui, t, key)), self.sort.map(|sort| line(ui, sort, Role::Hint.weight(400.0)))];
+            let wide: f32 = beside.iter().flatten().map(|galley| galley.size().x + t.space_m).sum();
             let mut right = rect.right() - t.space_m;
-            if let Some(key) = self.key {
-                let key = keys(ui, t, key);
-                right -= key.size().x;
-                ui.painter().galley(pos2(right, rect.center().y - key.size().y / 2.0), key, quiet);
+            whole = two_lines(ui, picture.right() + t.space_m, right - wide, rect.center().y, [(self.name, strong), (hint, quiet)]);
+            for galley in beside.into_iter().flatten() {
+                right -= galley.size().x;
+                ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, quiet);
                 right -= t.space_m;
             }
-            two_lines(ui, picture.right() + t.space_m, right, rect.center().y, [self.name, self.hint], quiet, t);
         }
-        response
+        unless_whole(response, whole, hint)
     }
 }
 
 /// From a row's edge to its tile.
 const TILE_INSET: f32 = 6.0;
 
+/// The colours of a row's name and of its quieter words.
+fn inks(ui: &Ui, response: &Response, off: bool, t: &Tokens) -> [Color32; 2] {
+    if off {
+        // Why it can't be used now has to be readable.
+        return [t.text_off, t.text_muted];
+    }
+    [t.text, if state(ui, response) == State::Pressed { t.text } else { t.text_muted }]
+}
+
 /// Something that was made or can be used, with two facts about it at the right (its price and its
-/// time). `chosen` is the one in use: it has an outline, and says so to a screen reader; the row's
-/// words have to say it too.
-#[derive(Clone, Copy, Debug)]
+/// time).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ObjectRow<'a> {
     pub picture: Tile<'a>,
     pub name: &'a str,
     pub hint: &'a str,
     pub right: [&'a str; 2],
-    pub chosen: bool,
+    /// It is the one in use, and what to call that ("In use"): an outline, and a check with the word.
+    pub chosen: Option<&'a str>,
+    /// The keyboard is on it.
+    pub lit: bool,
+    /// Why it can't be chosen now. It takes the place of the hint.
+    pub why_not: Option<&'a str>,
+    /// A lower row with a smaller picture, for a long list to choose from.
+    pub low: bool,
 }
 
 impl ObjectRow<'_> {
     pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
-        let (rect, response) = ground(ui, t.object_row_height, false, t);
+        super::switched(ui, self.why_not, |ui| self.paint(ui, t))
+    }
+
+    fn paint(self, ui: &mut Ui, t: &Tokens) -> Response {
+        let (height, side) = if self.low { (t.object_row_low, t.control_height) } else { (t.object_row_height, t.object_picture) };
+        let (rect, response) = ground(ui, height, self.lit, t);
+        let off = self.why_not.is_some();
+        let hint = self.why_not.unwrap_or(self.hint);
         response.widget_info(|| {
-            let mut info = WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.chosen, self.name);
-            let facts: Vec<&str> = [self.hint].into_iter().chain(self.right).filter(|fact| !fact.is_empty()).collect();
+            let mut info = WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.lit || self.chosen.is_some(), self.name);
+            let facts: Vec<&str> = self.chosen.into_iter().chain([hint]).chain(self.right).filter(|fact| !fact.is_empty()).collect();
             info.current_text_value = Some(facts.join(", "));
             info
         });
+        let mut whole = true;
         if ui.is_rect_visible(rect) {
-            let quiet = if state(ui, &response) == State::Pressed { t.text } else { t.text_muted };
-            if self.chosen {
+            let [strong, quiet] = inks(ui, &response, off, t);
+            if self.chosen.is_some() {
                 ui.painter().rect_stroke(rect, t.control_radius, Stroke::new(t.stroke_medium, t.accent), StrokeKind::Inside);
             }
-            let picture = Rect::from_center_size(rect.left_center() + vec2(t.space_s + t.object_picture / 2.0, 0.0), Vec2::splat(t.object_picture));
-            self.picture.paint(ui, picture, t);
+            let picture = Rect::from_center_size(rect.left_center() + vec2(t.space_s + side / 2.0, 0.0), Vec2::splat(side));
+            self.picture.paint(ui, picture, off, t);
             let [first, second] = self.right;
             let facts = [line(ui, first, Role::Name.weight(500.0)), line(ui, second, Role::Hint.weight(400.0))];
             let widest = facts.iter().map(|fact| fact.size().x).fold(0.0, f32::max);
-            let right = rect.right() - t.space_m;
+            let mut right = rect.right() - t.space_m;
             let [name_line, hint_line] = [Role::Name.line_height(), Role::Hint.line_height()];
             let top = rect.center().y - (name_line + hint_line) / 2.0;
-            for (fact, (y, ink)) in facts.into_iter().zip([(top, t.text), (top + name_line, quiet)]) {
+            for (fact, (y, ink)) in facts.into_iter().zip([(top, strong), (top + name_line, quiet)]) {
                 ui.painter().galley(pos2(right - fact.size().x, y), fact, ink);
             }
-            let room = if widest > 0.0 { right - widest - t.space_m } else { right };
-            two_lines(ui, picture.right() + t.space_m, room, rect.center().y, [self.name, self.hint], quiet, t);
+            if widest > 0.0 {
+                right -= widest + t.space_m;
+            }
+            let left = picture.right() + t.space_m;
+            let mut below = std::borrow::Cow::Borrowed(hint);
+            if let Some(word) = self.chosen {
+                let words = line(ui, word, Role::Label.weight(500.0));
+                let wide = t.icon_small_size + t.space_xs + words.size().x;
+                if right - left - wide >= t.control_height * 4.0 {
+                    let at = right - wide;
+                    let sign = Rect::from_center_size(pos2(at + t.icon_small_size / 2.0, rect.center().y), Vec2::splat(t.icon_small_size));
+                    Icon::Check.paint(ui.ctx(), ui.painter(), sign, t.text, t);
+                    ui.painter().galley(pos2(sign.right() + t.space_xs, rect.center().y - words.size().y / 2.0), words, t.text);
+                    right = at - t.space_m;
+                } else {
+                    // No room beside the name: said first in the line under it.
+                    below = if hint.is_empty() { word.into() } else { format!("{word}. {hint}").into() };
+                }
+            }
+            whole = two_lines(ui, left, right, rect.center().y, [(self.name, strong), (&below, quiet)]);
         }
-        response
+        unless_whole(response, whole, hint)
     }
 }
 
 /// A name with a quieter line under it, centred on `middle` and cut at `right`. Without a second line
-/// the name stands alone in the middle.
-fn two_lines(ui: &Ui, left: f32, right: f32, middle: f32, text: [&str; 2], quiet: Color32, t: &Tokens) {
-    let [name, hint] = text;
+/// the name stands alone in the middle. Returns whether the second has room for all it says.
+fn two_lines(ui: &Ui, left: f32, right: f32, middle: f32, text: [(&str, Color32); 2]) -> bool {
+    let [(name, ink), (hint, quiet)] = text;
     let room = (right - left).max(0.0);
     let below = if hint.is_empty() { 0.0 } else { Role::Hint.line_height() };
     let top = middle - (Role::Name.line_height() + below) / 2.0;
     let name = cut(ui, name, Role::Name.weight(500.0), room);
-    ui.painter().galley(pos2(left, top), name, t.text);
-    if !hint.is_empty() {
-        let hint = cut(ui, hint, Role::Hint.weight(400.0), room);
-        ui.painter().galley(pos2(left, top + Role::Name.line_height()), hint, quiet);
+    ui.painter().galley(pos2(left, top), name, ink);
+    let hint = cut(ui, hint, Role::Hint.weight(400.0), room);
+    let whole = !hint.elided;
+    ui.painter().galley(pos2(left, top + Role::Name.line_height()), hint, quiet);
+    whole
+}
+
+/// What a row had to cut short is said in full on hover.
+fn unless_whole(response: Response, whole: bool, hint: &str) -> Response {
+    if whole { response } else { response.on_hover_text(hint) }
+}
+
+/// How tall a [`section_head`] is.
+pub fn section_height(t: &Tokens) -> f32 {
+    t.space_m + Role::Caps.line_height() + t.space_xs
+}
+
+/// The head of a part of a list, and a quiet word at its right end. A screen reader hears `title` as
+/// it is written; it is drawn in capitals.
+pub fn section_head(ui: &mut Ui, t: &Tokens, title: &str, aside: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), section_height(t)), Sense::hover());
+    response.widget_info(|| info(WidgetType::Label, true, title, None));
+    if !aside.is_empty() {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(aside));
     }
+    if ui.is_rect_visible(rect) {
+        let bottom = rect.bottom() - t.space_xs;
+        let aside = line(ui, aside, Role::Hint.weight(400.0));
+        let right = rect.right() - aside.size().x;
+        ui.painter().galley(pos2(right, bottom - aside.size().y), aside, t.text_muted);
+        let words = cut(ui, &title.to_uppercase(), Role::Caps.weight(500.0), (right - t.space_s - rect.left()).max(0.0));
+        ui.painter().galley(pos2(rect.left(), bottom - words.size().y), words, t.text_muted);
+    }
+    response
 }

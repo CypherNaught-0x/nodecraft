@@ -7,6 +7,7 @@
 //!
 //! Which look: one [`Look::Primary`] at most on a surface, at the far right of its buttons (see
 //! [`crate::floating::answers`]), with a [`Look::Quiet`] way out to its left.
+mod blank;
 mod field;
 mod price;
 mod rows;
@@ -20,9 +21,10 @@ use crate::icons::Icon;
 use crate::theme::{State, Tokens};
 use crate::type_roles::{Role, StyledRole};
 
-pub use field::{Field, Setting, setting_row};
+pub use blank::{cant_load, empty, loading};
+pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +312,12 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value
     all
 }
 
+/// How wide a [`segmented`] is that has the room it wants.
+pub fn segmented_width<T>(ui: &Ui, t: &Tokens, items: &[(T, &str)]) -> f32 {
+    let [_, padding, _] = t.button_padding_x;
+    items.iter().map(|(_, text)| width_of(ui, text, Role::Label.weight(500.0)) + padding * 2.0).sum::<f32>() + t.inset * 2.0
+}
+
 /// On or off, at once. `name` is what it switches; the words beside it are the caller's.
 pub fn switch(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool) -> Response {
     let (hit, mut response) = ui.allocate_exact_size(vec2(t.switch_width, t.switch_height.max(t.min_target)), Sense::click());
@@ -397,6 +405,11 @@ pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclus
     });
     ui.spacing_mut().item_spacing.x = gap;
     step
+}
+
+/// How wide a [`key_cap`] is.
+pub fn key_cap_width(ui: &Ui, t: &Tokens, text: &str) -> f32 {
+    (keys(ui, t, text).size().x + t.space_xs * 2.0).max(t.key_cap_height)
 }
 
 /// A key to press, as it is written on it.

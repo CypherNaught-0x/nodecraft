@@ -96,6 +96,14 @@ impl Field<'_> {
     }
 }
 
+/// A line to search a list with, `width` wide: no label of its own, but its sign and `hint`, what an
+/// empty one stands for. It takes at most `limit` characters.
+pub fn search_field(ui: &mut Ui, t: &Tokens, text: &mut String, hint: &str, limit: usize, width: f32) -> Response {
+    let sign = Icon::Search.image(ui.ctx(), t.icon_size, t).tint(t.text_muted);
+    let edit = egui::TextEdit::singleline(text).prefix(sign).hint_text(hint).char_limit(limit).desired_width(width.max(0.0));
+    ui.add_field(edit)
+}
+
 /// What a [`setting_row`] holds.
 #[derive(Debug)]
 pub enum Setting<'a> {

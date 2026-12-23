@@ -399,17 +399,108 @@ fn rows_are_one_button_each_and_as_tall_as_they_should_be() {
         let detail = Some("up to 0.08 USD");
         MenuRow { icon: Some(Icon::Run), name: "Generate", detail, keys: Some("⌘↵"), ..Default::default() }.show(ui, t);
         MenuRow { name: "Rename", why_not: Some("Select one card"), ..Default::default() }.show(ui, t);
-        ChoiceRow { tile: Tile::Kind(Icon::Image, t.wire_image), name: "Generate image", hint: "Restyle it", key: Some("G"), lit: true }.show(ui, t);
-        ObjectRow { picture: Tile::Letter("flux"), name: "FLUX.2 max", hint: "In use", right: ["0.04 USD", "about 30 s"], chosen: true }.show(ui, t);
+        ChoiceRow { tile: Tile::Kind(Icon::Image, t.wire_image), name: "Generate image", hint: "Restyle it", key: Some("G"), lit: true, ..Default::default() }
+            .show(ui, t);
+        ChoiceRow { name: "Undo", say: Some("Undo (⌘Z)"), hint: "Takes it back", why_not: Some("Nothing to undo"), ..Default::default() }.show(ui, t);
+        let right = ["0.04 USD", "about 30 s"];
+        ObjectRow { picture: Tile::Letter("flux"), name: "FLUX.2 max", hint: "Best detail", right, chosen: Some("In use"), ..Default::default() }.show(ui, t);
+        ObjectRow { name: "FLUX.2 flash", hint: "Quick", low: true, why_not: Some("It takes no pictures"), ..Default::default() }.show(ui, t);
     });
     assert_eq!([height(&h, "Generate"), height(&h, "Generate image"), height(&h, "FLUX.2 max")], [32.0, 44.0, 56.0]);
-    for name in ["Generate", "Rename", "Generate image", "FLUX.2 max"] {
+    assert_eq!([height(&h, "Undo (⌘Z)"), height(&h, "FLUX.2 flash")], [44.0, 52.0]);
+    for name in ["Generate", "Rename", "Generate image", "Undo (⌘Z)", "FLUX.2 max", "FLUX.2 flash"] {
         let node = h.get_by_label(name);
         assert_eq!((node.accesskit_node().role(), node.rect().width()), (Kind::Button, INNER), "{name}");
     }
-    assert!(h.get_by_label("Rename").accesskit_node().is_disabled());
-    assert_eq!(h.get_by_label("FLUX.2 max").accesskit_node().value().as_deref(), Some("In use, 0.04 USD, about 30 s"));
+    for (name, off) in [("Rename", true), ("Undo (⌘Z)", true), ("FLUX.2 flash", true), ("Generate image", false), ("FLUX.2 max", false)] {
+        assert_eq!(h.get_by_label(name).accesskit_node().is_disabled(), off, "{name}");
+    }
+    assert_eq!(h.get_by_label("Undo (⌘Z)").accesskit_node().description().as_deref(), Some("Nothing to undo"));
+    assert_eq!(h.get_by_label("FLUX.2 flash").accesskit_node().value().as_deref(), Some("It takes no pictures"));
+    assert_eq!(h.get_by_label("FLUX.2 max").accesskit_node().value().as_deref(), Some("In use, Best detail, 0.04 USD, about 30 s"));
     assert_eq!(toggled(&h.get_by_label("FLUX.2 max")), Some(Toggled::True));
+}
+
+/// Where it is one of several, a row is taken as it was: a press does what it says, and a row that is
+/// off does nothing and says why on hover.
+#[test]
+fn a_row_that_is_off_says_why_and_does_nothing() {
+    let mut h = small((0, 0), |ui, t, (on, off): &mut (i32, i32)| {
+        *on += i32::from(ObjectRow { name: "Fits", hint: "Quick", ..Default::default() }.show(ui, t).clicked());
+        *off += i32::from(ObjectRow { name: "Not here", why_not: Some("It takes no pictures"), ..Default::default() }.show(ui, t).clicked());
+    });
+    for name in ["Fits", "Not here"] {
+        h.get_by_label(name).click();
+        h.run();
+    }
+    assert_eq!(*h.state(), (1, 0));
+    h.get_by_label("Not here").hover();
+    h.run_steps(8);
+    h.get_by_label("It takes no pictures");
+}
+
+/// "In use" is never lost: beside the price where there is room, else first in the line below.
+#[test]
+fn the_word_for_the_one_in_use_is_always_painted() {
+    for (width, wanted) in [(400.0, "In use"), (240.0, "In use. Best detail")] {
+        let h = panel(ThemeKind::Dark, vec2(width, 120.0), (), |ui, t, ()| {
+            ObjectRow { name: "FLUX.2 max", hint: "Best detail", right: ["0.04 USD", ""], chosen: Some("In use"), low: true, ..Default::default() }.show(ui, t);
+        });
+        let painted = |shape: &egui::Shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == wanted);
+        assert!(h.output().shapes.iter().any(|clipped| painted(&clipped.shape)), "{width}: {wanted}");
+    }
+}
+
+/// A row that has no room for its second line says it all on hover, and only then.
+#[test]
+fn what_a_row_cuts_short_is_said_on_hover() {
+    const LONG: &str = "Follows long instructions, and failures of its moderation may be billed as well as pictures";
+    for (hint, times) in [(LONG, 1), ("Quick drafts", 0)] {
+        let mut h = small((), |ui, t, ()| {
+            ObjectRow { name: "GPT Image 2", hint, right: ["0.05 USD", ""], low: true, ..Default::default() }.show(ui, t);
+        });
+        h.get_by_label("GPT Image 2").hover();
+        h.run_steps(60);
+        assert_eq!(h.query_all_by_label(hint).count(), times, "{hint}");
+    }
+}
+
+#[test]
+fn a_section_head_is_a_label_in_its_own_words() {
+    let h = small((), |ui, t, ()| {
+        section_head(ui, t, "Black Forest Labs", "3 more");
+    });
+    let head = h.get_by_label("Black Forest Labs");
+    assert_eq!((head.accesskit_node().role(), head.rect().height()), (Kind::Label, 30.0));
+    assert_eq!(head.accesskit_node().description().as_deref(), Some("3 more"));
+    assert!(h.output().shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "BLACK FOREST LABS")));
+}
+
+#[test]
+fn a_list_says_that_it_loads_is_empty_or_cant_be_read() {
+    let mut h = small((0, 0), |ui, t, (added, tried): &mut (i32, i32)| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        loading(ui, t, "Loading models…", 3, 52.0);
+        *added += i32::from(empty(ui, t, Icon::Comments, "No comments yet", "Click a card to start one.", Some("Add a comment")));
+        *tried += i32::from(cant_load(ui, t, "The list couldn't be read", "The server didn't answer.", true));
+    });
+    assert_eq!(height(&h, "Loading models…"), 3.0 * 52.0, "as tall as the rows to come");
+    for words in ["No comments yet", "Click a card to start one.", "The list couldn't be read", "The server didn't answer."] {
+        let words = h.get_by_label(words).rect();
+        assert!((words.center().x - 200.0).abs() < 1.0, "centred: {words:?}");
+    }
+    for name in ["Add a comment", "Try again"] {
+        h.get_by_role_and_label(Kind::Button, name).click();
+        h.run();
+    }
+    h.get_by_role_and_label(Kind::Button, "Copy details").click();
+    let copies = |command: &egui::OutputCommand| matches!(command, egui::OutputCommand::CopyText(text) if text == "The list couldn't be read\nThe server didn't answer.");
+    let copied = (0..4).any(|_| {
+        h.step();
+        h.output().platform_output.commands.iter().any(copies)
+    });
+    assert!(copied);
+    assert_eq!(*h.state(), (1, 1));
 }
 
 /// Nothing keeps drawing once the pointer rests.
@@ -569,19 +660,18 @@ fn gallery(ui: &mut Ui, t: &Tokens, (fields, amounts): &mut ([String; 3], [f64; 
             .into_iter()
             .enumerate()
             {
-                ChoiceRow { tile: Tile::Kind(icon, color), name, hint, key: Some(key), lit: n == 0 }.show(ui, t);
+                ChoiceRow { tile: Tile::Kind(icon, color), name, hint, key: Some(key), lit: n == 0, ..Default::default() }.show(ui, t);
             }
+            let why_not = Some("Select a card first");
+            ChoiceRow { tile: Tile::Kind(Icon::Bypass, t.text_muted), name: "Bypass", sort: Some("Command"), why_not, ..Default::default() }.show(ui, t);
             caps(ui, t, "Objects");
             ui.add_space(t.space_xs);
-            ObjectRow { picture: Tile::Letter("B"), name: "FLUX.2 max", hint: "In use. Best detail", right: ["0.04 USD", "about 30 s"], chosen: true }
-                .show(ui, t);
-            posed(ui, State::Hovered, false, |ui| {
-                ObjectRow { picture: Tile::Letter("B"), name: "FLUX.2 flash", hint: "Quick drafts", right: ["0.01 USD", "about 6 s"], chosen: false }
-                    .show(ui, t)
-            });
-            let row =
-                ObjectRow { picture: Tile::Kind(Icon::Text, t.wire_text), name: "Narration", hint: "Waits for Slow push-in", right: ["", ""], chosen: false };
-            row.show(ui, t);
+            let flux =
+                ObjectRow { picture: Tile::Letter("B"), name: "FLUX.2 max", hint: "Best detail", right: ["0.04 USD", "about 30 s"], ..Default::default() };
+            ObjectRow { chosen: Some("In use"), low: true, ..flux }.show(ui, t);
+            posed(ui, State::Hovered, false, |ui| ObjectRow { name: "FLUX.2 flash", hint: "Quick drafts", low: true, ..flux }.show(ui, t));
+            ObjectRow { name: "FLUX.1 fill", low: true, why_not: Some("It needs a mask"), ..flux }.show(ui, t);
+            ObjectRow { picture: Tile::Kind(Icon::Text, t.wire_text), name: "Narration", hint: "Waits for Slow push-in", ..Default::default() }.show(ui, t);
             caps(ui, t, "Icons");
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(t.space_m);
@@ -602,5 +692,25 @@ fn pictures_of_the_controls() {
         let mut h = panel(kind, vec2(1310.0, 980.0), state, gallery);
         h.run_steps(4);
         h.render().unwrap().save(std::path::Path::new(&dir).join(format!("controls-{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_lists_with_nothing_in_them() {
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    for (kind, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = panel(kind, vec2(1200.0, 300.0), (), |ui, t, ()| {
+            ui.columns(3, |columns| {
+                let [first, second, third] = columns else { return };
+                first.spacing_mut().item_spacing.y = 0.0;
+                section_head(first, t, "Models", "");
+                loading(first, t, "Loading models…", 4, t.object_row_low);
+                empty(second, t, Icon::Comments, "No comments yet", "Click a card to start one. Everyone in the project can read it.", Some("Add a comment"));
+                cant_load(third, t, "The server's models couldn't be listed", "The server at 127.0.0.1:8188 didn't answer in 10 seconds.", true);
+            });
+        });
+        h.run_steps(4);
+        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("blank-{name}.png"))).unwrap();
     }
 }
