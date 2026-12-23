@@ -11,6 +11,7 @@ pub mod appearance_cmds;
 pub mod asset_library;
 pub mod asset_library_cmds;
 pub mod assist_cmds;
+pub mod backup;
 pub mod billing_cmds;
 pub mod browser_providers;
 pub mod build_info;
@@ -39,6 +40,7 @@ pub mod describe_cmds;
 pub mod diagnostics;
 pub mod diagnostics_cmds;
 pub mod document_cmds;
+pub mod earlier_save_cmds;
 pub mod edge_cmds;
 pub mod element_bundle;
 pub mod element_cmds;
@@ -100,6 +102,7 @@ pub mod project_storage;
 pub mod provider_names;
 pub mod provider_quotes;
 pub mod recipe;
+pub mod recovery_cmds;
 pub mod resolve_cmds;
 pub mod results_export;
 pub mod run_job_cmds;
@@ -148,6 +151,7 @@ pub mod update_check;
 pub mod update_checks;
 pub mod update_install;
 pub mod url_import;
+pub mod usage_summary_cmds;
 
 pub use session::{DocChanged, PreparedImports, PreparedStorage, Session};
 
@@ -156,6 +160,7 @@ pub mod provider_routing;
 pub mod provider_setup;
 pub mod shell_view_cmds;
 pub mod variation_cmds;
+pub mod version_cmds;
 
 /// Shipped versioned starter projects and commands (#952).
 pub mod templates;

@@ -47,7 +47,8 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// `project` in pieces: assembling them gives `project` back.
+    /// `project` in pieces: assembling them gives `project` back, but for its versions, which are
+    /// never shared.
     pub fn of(project: &Project) -> Self {
         let mut parts = Self { title: project.title.clone(), skills: project.skills.values().cloned().collect(), ..Self::default() };
         for (id, canvas) in &project.canvases {
@@ -98,7 +99,7 @@ pub fn assemble(id: ProjectId, parts: Parts) -> Result<Assembled, Error> {
         repaired.insert(Part::Title);
         String::new()
     };
-    let mut project = Project { id, title, canvases: BTreeMap::new(), skills: BTreeMap::new() };
+    let mut project = Project { id, title, canvases: BTreeMap::new(), skills: BTreeMap::new(), versions: BTreeMap::new() };
     let mut seen = Seen::default();
 
     // Canvases, in id order. A frozen canvas comes whole; its contents can't change, so other

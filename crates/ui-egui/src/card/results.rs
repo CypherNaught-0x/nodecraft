@@ -36,9 +36,9 @@ pub(super) fn width(ui: &egui::Ui, node: &Node) -> f32 {
 }
 
 /// Draws the chip with its bottom right corner at `corner`, on a picture or (not `over`) on the card. What
-/// it opens hangs under the place `under`, as wide as that.
+/// it opens hangs under the place `under` on the `card`, as wide as that.
 /// ← and → step through the results while the card or a part of the chip has the keyboard's focus.
-pub(super) fn chip(ui: &mut egui::Ui, corner: Pos2, under: Rect, over: bool, node: &Node, card_focused: bool, t: &Tokens) -> Option<HistoryIntent> {
+pub(super) fn chip(ui: &mut egui::Ui, corner: Pos2, (under, card): (Rect, Rect), over: bool, node: &Node, card_focused: bool, t: &Tokens) -> Option<HistoryIntent> {
     let count = node.history.len();
     if count == 0 {
         return None;
@@ -126,17 +126,26 @@ pub(super) fn chip(ui: &mut egui::Ui, corner: Pos2, under: Rect, over: bool, nod
         // Its entries have menus, and egui keeps one popup open at a time: this one keeps itself.
         let mut keeps = true;
         let menu = egui::Popup::is_any_open(ui.ctx());
-        let anchor = on_screen(under);
+        let hung = on_screen(under);
         let frame = egui::Frame::popup(ui.style()).inner_margin(t.space_s);
-        let inner = anchor.width() - frame.total_margin().sum().x;
-        let popup = egui::Popup::from_response(&all)
-            .id(open_id.with("strip"))
+        let inner = hung.width() - frame.total_margin().sum().x;
+        let around = {
+            let crate::floating::Bounds { area: free, corner: taken, .. } = crate::floating::bounds(ui.ctx(), t);
+            // Where there is no room under that, it goes over the chip.
+            let row = hung.with_min_y(on_screen(place).top());
+            super::popover::Around { free, taken, card: on_screen(card), row, left: hung.left(), hangs: true }
+        };
+        let popup = egui::Popup::from_response(&all).id(open_id.with("strip"));
+        let size = ui.ctx().read_response(open_id.with("strip")).and_then(|_| popup.get_expected_size());
+        let at = around.place(hung.width(), size, t);
+        let popup = popup
             .open_bool(&mut keeps)
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-            .anchor(anchor)
-            .align(egui::RectAlign::BOTTOM_START)
-            .gap(t.space_xs)
-            .width(anchor.width())
+            .anchor(at.anchor)
+            .align(at.align)
+            .align_alternatives(&[])
+            .gap(0.0)
+            .width(hung.width())
             .frame(frame)
             .show(|ui| {
                 ui.set_width(inner);

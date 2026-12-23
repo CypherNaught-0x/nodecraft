@@ -13,7 +13,7 @@ For other clients, configure a stdio server that runs `nodecraft-cli` with the a
 The server starts with a new, empty project with one canvas. It has no allowed folders, so the
 project file commands are listed but refused; use the bridge below to open and save projects.
 It does not load the desktop app's usage log: `usage.export_csv`, `usage.ownership`,
-`usage.unsettled` and `usage.unresolved` are listed as `ready: false` with bridge guidance, rather than reporting an
+`usage.summary`, `usage.unsettled` and `usage.unresolved` are listed as `ready: false` with bridge guidance, rather than reporting an
 empty log as though it were billing evidence. Bridge to the running app to read its real log.
 
 ## Streamable HTTP
@@ -64,7 +64,7 @@ human-only commands are exactly those of the stdio server.
 
 ## In the desktop app
 
-**Automation › Enable MCP server** (the plug button in the top bar) starts the same server inside
+**Automation › Enable MCP server** (in the project menu) starts the same server inside
 the app, on `http://127.0.0.1:41116/mcp` (`[automation] mcp_port` in `config.toml` changes the
 port; below 1024 means the default). It is off until the person turns it on, and the choice is kept
 in settings (`[automation] mcp_server`), so it starts with the app afterwards. It serves the window
@@ -176,7 +176,9 @@ parameter (null removes its override and restores the default).
 `node.migrate` brings a card made with an older version of its kind (a plugin card after its
 package was updated) to the kind's current ports and settings in one undo step. Pass
 `dry_run: true` first to read its warnings, which name every input, output and setting it drops;
-connections to dropped ports are removed in the same edit.
+connections to dropped ports are removed in the same edit. It also gives a generation card the
+replacement of a choice its model's provider switched off, such as an old model version; a run of
+such a card is refused with a message that says so.
 
 A generation card's typed `prompt` can mention another card on the same canvas with the token
 `@[Title](node id)`, for example `Retell @[Story](0a1b…-uuid) for children`. The title is for
@@ -215,13 +217,14 @@ machine, so it is human-only for the same reason (#557), as are `timeline.export
 own provider records (#325), as does `usage.resolve_charge` for what a reconciled charge was billed
 (#332), and `usage.resolve_unresolved` for what an ordinary unresolved charge was billed (#298);
 agents can still review those charges with `usage.ownership`, `usage.unsettled` and
-`usage.unresolved`. `run.held_discard` lets a held paid result go for good (#369); agents can list held
+`usage.unresolved`, and see what was spent with `usage.summary`. `run.held_discard` lets a held paid result go for good (#369); agents can list held
 results with `run.held` and retry or place them with `run.held_retry` and `run.held_place`.
 Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167), or everything
 or one card with `run.cancel_all`. `run.jobs` gives state, queue position and progress where the
 provider says, `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
 model usually takes, when known), `estimate` (with `up_to` when it is the most the job can cost, not
-what it will cost), `may_be_billed` (it reached the
+what it will cost), `charge` (what the usage log has for it by now: settled, and whether the provider
+said so, or unresolved), `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
 billed). A `skipped` row is a card that never got a job because it, or a card it waits on, was
@@ -253,6 +256,16 @@ a person runs them; agents can list links with `share.links` and take one back w
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
 reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
 which shortens undo for good; agents can read how full a project is with `project.storage`.
+Agents keep, list, compare, rename and restore named versions (`version.save`, `version.list`,
+`version.compare`, `version.rename`, `version.restore`): each change is an undoable edit, and a
+restore first keeps the project as it is as a version of its own. `version.delete` and
+`version.open` are human only: a version is the person's way back from what an agent did, and
+opening one closes the project they have open. `file.versions` lists what the project's file held
+before each of its last saves; `file.restore_version` and `file.forget_versions` are human only for the same reasons.
+`recovery.list` lists the unsaved work kept from sessions that ended unexpectedly; `recovery.open_copy`
+and `recovery.delete` are human only too.
+`backup.create`, `backup.inspect` and `backup.restore` are human only: they take a passphrase, and read
+and write files outside the project. How one is going shows in `export.status`, without its folder.
 Sharing a project live (`share.start`, or `share.resume` in its last room) and opening someone
 else's (`share.join`) are the person's call too; agents can read how it is going with
 `share.status`, which also lists who else is in the room and where (#120), and end it
@@ -378,8 +391,9 @@ newer release is on the update channel in settings (#123), and under `install` w
 the person started stands (#540). Agents can't download or install updates: `app.install_update`
 and `app.restart_to_update` are not MCP tools, so replacing the app and restarting it stays the
 person's choice, and so does whether it checks at startup (`app.update_checks_on` and
-`app.update_checks_off`). Opening the palette or the shortcuts list over their work
-(`view.palette`, `view.shortcuts`) is theirs too. The standalone CLI and the browser build report the check unavailable.
+`app.update_checks_off`). Opening the palette, a menu or a panel over their work
+(`view.palette`, `view.shortcuts`, `view.project_menu`, `view.queue`, `view.budgets` and the other `view.*`
+commands that open one) is theirs too. The standalone CLI and the browser build report the check unavailable.
 
 **Diagnostics:** `app.diagnostics` returns what a bug report needs (rec-6): `text` for people, and the
 same as fields: version, system, graphics card, FFmpeg, the latest warnings and how the session

@@ -354,6 +354,8 @@ pub(crate) mod admission;
 mod app_mode;
 mod appearance;
 pub mod automation;
+#[cfg(not(target_arch = "wasm32"))]
+mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
@@ -388,6 +390,7 @@ mod generate;
 mod host;
 mod image_tools;
 mod input_ports;
+mod journal_upkeep;
 #[cfg(not(target_arch = "wasm32"))]
 mod keep_aside;
 #[cfg(not(target_arch = "wasm32"))]
@@ -424,6 +427,7 @@ mod notices;
 mod price_cache;
 mod project_storage;
 mod recipe;
+mod versions;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod card_toolbar;
@@ -459,9 +463,11 @@ mod server_token;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
+pub(crate) mod shell;
 mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
+mod spending_view;
 mod split;
 mod stale;
 mod stale_badges;
@@ -473,7 +479,6 @@ mod tags;
 mod technique_menu;
 mod template_fetch;
 mod timeline_editor;
-mod topbar;
 #[cfg(test)]
 mod topbar_tests;
 mod ui_scale;
@@ -602,6 +607,9 @@ pub struct NodeCraftApp {
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
+    /// The window of every kept copy of unsaved work.
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery_window: recovery::window::RecoveryWindow,
     /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
     recorded_origin: recovery::origin::Recording,
@@ -639,7 +647,7 @@ pub struct NodeCraftApp {
     splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
-    topbar: topbar::Topbar,
+    shell: shell::Shell,
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
@@ -670,6 +678,8 @@ pub struct NodeCraftApp {
     exports: export::Exports,
     #[cfg(not(target_arch = "wasm32"))]
     keep_copy: keep_copy::KeepCopy,
+    #[cfg(not(target_arch = "wasm32"))]
+    backups: backup::Backups,
     /// Includes the closing pass, so release/shortcut events cannot leak to canvas owners.
     model_frame_owned: bool,
     /// egui drops focus on a bare Escape before the frame runs, so remember last frame's.
@@ -685,8 +695,6 @@ pub struct NodeCraftApp {
     cache_clock: u64,
     next_gesture: u64,
     centred: bool,
-    /// Where the "+ Add node" button was last drawn, while it is.
-    add_node_rect: Option<Rect>,
     /// Media cards draw their prompt overlays (#321). `H` hides them for a clean board. View
     /// state only: it is never a document edit, a changeset or a saved setting, so a hidden
     /// overlay leaves `session.revision()` and undo/redo exactly as they were.
@@ -701,7 +709,10 @@ pub struct NodeCraftApp {
     pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    spending: spending_view::Spending,
     project_storage: project_storage::ProjectStoragePanel,
+    versions: versions::VersionsPanel,
+    upkeep: journal_upkeep::Upkeep,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     diagnostics: diagnostics::DiagnosticsPanel,
@@ -986,6 +997,8 @@ impl NodeCraftApp {
         if let Err(error) = nodecraft_engine::skills::install(&mut app.session, skills) {
             log::warn!("your skills are unavailable: {}", error.message);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        app.set_libraries_folder(store.dir().map(std::path::Path::to_owned));
         if let Some(updates) = &mut updates
             && let Some((kind, told)) = updates.take_after_update()
         {
@@ -1009,6 +1022,7 @@ impl NodeCraftApp {
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
         self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
+        self.navigation.visible = self.map_was_open();
         self.recipes.include = settings.export.include_recipe;
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
@@ -1252,6 +1266,12 @@ impl NodeCraftApp {
         }
     }
 
+    /// A kept state took the project's place, as a copy no file holds.
+    fn kept_opened(&mut self) {
+        self.versions.replaced();
+        self.after_file_open();
+    }
+
     /// The project a new window starts with: one canvas holding a sample Text node.
     fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
         let canvas = CanvasId::from_bytes([1; 16]);
@@ -1284,7 +1304,6 @@ impl NodeCraftApp {
             Ok(json!({"accepted":true}))
         })?;
         let asked_views = nodecraft_engine::shell_view_cmds::Opened::default();
-        nodecraft_engine::shell_view_cmds::install(&mut session, asked_views.clone())?;
         let search_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&search_mailbox);
         session.register_host_service(nodecraft_engine::search_cmds::SERVICE, move |request| {
@@ -1316,7 +1335,7 @@ impl NodeCraftApp {
             Ok(serde_json::json!({"accepted":true}))
         })?;
         let copied = copy_result::register(&mut session)?;
-        Ok(Self {
+        let mut app = Self {
             theme: ThemeKind::default(),
             view: CanvasView::default(),
             session,
@@ -1394,6 +1413,8 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
             #[cfg(not(target_arch = "wasm32"))]
+            recovery_window: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
@@ -1414,7 +1435,7 @@ impl NodeCraftApp {
             split_shown: None,
             splitting: None,
             turn_into: None,
-            topbar: Default::default(),
+            shell: Default::default(),
             model_choice: None,
             run_confirm: None,
             menu_at: None,
@@ -1435,6 +1456,8 @@ impl NodeCraftApp {
             exports: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             keep_copy: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            backups: Default::default(),
             model_frame_owned: false,
             text_focused: false,
             last_text_focus: None,
@@ -1445,14 +1468,16 @@ impl NodeCraftApp {
             cache_clock: 0,
             next_gesture: 0,
             centred: false,
-            add_node_rect: None,
             prompt_overlays: true,
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
+            spending: Default::default(),
             project_storage: Default::default(),
+            versions: Default::default(),
+            upkeep: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1484,7 +1509,9 @@ impl NodeCraftApp {
             sheet: sheet_view::SheetView::default(),
             library: library_view::LibraryView::default(),
             element_library: element_library_view::ElementLibraryView::default(),
-        })
+        };
+        app.offer_views();
+        Ok(app)
     }
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
@@ -1494,7 +1521,9 @@ impl NodeCraftApp {
         next.theme = self.theme;
         next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
+        next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
         let mut discussions = std::mem::take(&mut self.comments);
@@ -1559,6 +1588,9 @@ impl NodeCraftApp {
             // For hosts that draw without calling `logic` first (tests); a no-op once started.
             self.begin_startup_open();
             self.poll_save(ui.ctx());
+            if !self.recovery_deciding() {
+                self.journal_upkeep(ui.ctx());
+            }
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
             self.track_recovery(ui.ctx());
@@ -1573,6 +1605,7 @@ impl NodeCraftApp {
             // Not while the load's recovery question is pending: its answer may replace the
             // document.
             if !self.web_recovery_owns_input() {
+                self.journal_upkeep(ui.ctx());
                 self.live_recompute(ui.ctx());
             }
         }
@@ -1592,6 +1625,8 @@ impl NodeCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let file_owns_input = self.keep_copy_question(ui.ctx()) || file_owns_input;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_owns_input = self.backup_frame(ui.ctx()) || file_owns_input;
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
         // Drawn after the results window, which can open it: it goes on top.
         let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
@@ -1616,6 +1651,9 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let viewport = ui.max_rect();
         self.viewport = viewport;
+        self.hand_in_text(ui.ctx());
+        self.arrange_dock(ui.ctx());
+        self.keep_middle(ui.ctx());
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
         self.cover_navigation(ui.ctx(), false);
@@ -1624,7 +1662,7 @@ impl NodeCraftApp {
         #[cfg(target_arch = "wasm32")]
         let file_menu_owns_input = self.web_file_menu(ui, t);
         if file_menu_owns_input {
-            topbar::clear_menu_input(ui.ctx());
+            shell::project_menu::clear_menu_input(ui.ctx());
         }
         if !self.centred {
             let home = self.home();
@@ -2834,6 +2872,22 @@ impl NodeCraftApp {
                     self.project_storage.open();
                     palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
                 }
+                palette::Outcome::Chosen(palette::Target::Command("recovery.list")) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.open_recovery_window(ui.ctx());
+                    #[cfg(target_arch = "wasm32")]
+                    self.notify(NoticeKind::Info, "In the browser, NodeCraft asks about unsaved work when the page opens.");
+                    palette::remember(ui.ctx(), &palette::Target::Command("recovery.list"));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                palette::Outcome::Chosen(palette::Target::Command(id @ ("backup.create" | "backup.restore"))) => {
+                    if id == "backup.create" {
+                        self.open_back_up()
+                    } else {
+                        self.open_restore_backup()
+                    }
+                    palette::remember(ui.ctx(), &palette::Target::Command(id));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2859,17 +2913,19 @@ impl NodeCraftApp {
             }
         }
         // All document-changing frame effects precede the last-check stamp test and paint.
-        self.show_notices(ui, viewport, t);
+        self.show_notices(ui, t);
         #[cfg(not(target_arch = "wasm32"))]
-        self.show_update_banner(ui, viewport, t);
+        self.show_update_banner(ui, t);
         self.navigation.finish_frame(ui.ctx());
         self.tag_focused = self.tag_filter.open && ui.ctx().memory(|m| m.focused()).is_some_and(|id| self.tag_focus_ids.contains(&id));
         self.search_focused = ui.ctx().memory(|m| m.focused()) == Some(self.search_input_id());
         self.bulk.finish_frame(ui.ctx());
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
+        self.arrange_dock(ui.ctx());
         self.publish_floating_bounds(ui.ctx());
         self.shared_panels(ui.ctx(), t);
+        self.dock_drawn(ui.ctx());
         self.comfy_mapping_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
@@ -2889,7 +2945,7 @@ impl NodeCraftApp {
         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
     }
 
-    /// Every panel the top bar opens, on a canvas and on a sheet alike. Only the windows that
+    /// Every panel the bars and the project menu open, on a canvas and on a sheet alike. Only the windows that
     /// edit a card of the open canvas are drawn elsewhere.
     fn shared_panels(&mut self, ctx: &egui::Context, t: &Tokens) {
         self.keys_panel(ctx, t);
@@ -2898,7 +2954,9 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.comfy_server_panel(ctx, t);
         self.budgets_panel(ctx, t);
+        self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
+        self.versions_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);
@@ -2925,7 +2983,7 @@ impl NodeCraftApp {
             layer == canvas
                 // Canvas-owned navigation is not a floating Window, so quick-add over a visible
                 // minimap stays available; a *held* minimap gesture is refused by the busy gate.
-                || layer == egui::LayerId::new(egui::Order::Foreground, ui.id().with("navigation_overlay"))
+                || shell::zoom_pill::ids(ui.id()).iter().any(|id| layer == egui::LayerId::new(egui::Order::Foreground, *id))
                 || (layer.order == canvas.order && self.painted.keys().any(|id| layer == card::layer(canvas, *id)))
         };
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order >= canvas.order && !canvas_family(layer)) {
@@ -3226,7 +3284,7 @@ impl NodeCraftApp {
         if !canvas::valid_rect(usable) {
             return None;
         }
-        let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay;
+        let overlay = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay;
         let screen = ui.input(|i| i.pointer.hover_pos()).filter(|p| self.viewport.contains(*p) && !overlay.contains(*p)).unwrap_or_else(|| usable.center());
         let world = self.view.to_world(self.viewport.min, screen);
         world.is_finite().then_some(world)
@@ -3561,8 +3619,18 @@ impl NodeCraftApp {
                 }
                 continue;
             }
+            // They ask for the rest in a window of their own.
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(spec.id, "backup.create" | "backup.restore") {
+                entries.push(palette::Entry::command(spec, None));
+                continue;
+            }
             let params = self.palette_command_params(spec.id);
             if !palette::takes(spec, &params) {
+                continue;
+            }
+            if spec.id == nodecraft_engine::shell_view_cmds::View::App.id() && self.selected_technique().is_none() {
+                entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, shell::entries::SELECT_TECHNIQUE))));
                 continue;
             }
             match self.session.enabled(spec.id, &params) {
@@ -3936,6 +4004,8 @@ mod reader_tests;
 mod recraft35_tests;
 #[cfg(test)]
 mod retired_model_tests;
+#[cfg(test)]
+mod retired_value_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod run_pictures_tests;

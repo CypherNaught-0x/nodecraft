@@ -18,6 +18,8 @@ fn entry(target: &ProviderTarget, key: &str) -> UsageEntry {
         cost: usd(7),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     }
 }
 fn metadata<'a>(target: &'a ProviderTarget, key: &'a str) -> UsageMetadata<'a> {

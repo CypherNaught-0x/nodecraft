@@ -65,7 +65,8 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         }
         let name = format!("{role:?} {:?}", node.accesskit_node().label().unwrap_or_default());
         // What a scroll area hides isn't on screen to cross anything.
-        let hidden = footer.is_some_and(|row| rect.bottom() > row.min && !(row.contains(rect.top()) && row.contains(rect.bottom())));
+        let hidden =
+            footer.is_some_and(|row| rect.bottom() > row.min && (!(row.contains(rect.top()) && row.contains(rect.bottom())) || scrolled_away(&h.ctx, &id)));
         if panel.contains_rect(rect) && !hidden {
             controls.push((name, rect, id, ancestors));
         }
@@ -86,14 +87,31 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
     found
 }
 
-/// Every floating panel open in `h` sits in the floating panel area with no crossing controls;
+/// Whether none of the widget with the AccessKit id `id` can be reached: the body scrolled it to
+/// where the footer's own controls are.
+fn scrolled_away(ctx: &egui::Context, id: &str) -> bool {
+    ctx.viewport(|viewport| {
+        let widgets = &viewport.prev_pass.widgets;
+        let mut all = widgets.layers().flat_map(|(_, widgets)| widgets.iter());
+        all.find(|widget| id.ends_with(&format!("{:?})", widget.id.accesskit_id()))).is_some_and(|widget| !widget.interact_rect.is_positive())
+    })
+}
+
+/// Where panel `id` belongs: in the dock when that is its, else in the floating panel area.
+pub(super) fn place_of(h: &Harness<'static, NodeCraftApp>, id: egui::Id) -> Rect {
+    let app = h.state();
+    let docked = app.shell.dock.holder().filter(|panel| panel.id() == id).and(app.shell_frame().dock);
+    docked.unwrap_or(app.floating_bounds().area)
+}
+
+/// Every floating panel open in `h` sits in the floating panel area, or in the dock if it is docked, with no crossing controls;
 /// `what` names the case in a failure. Call it on a settled harness (after `run`), so no panel
 /// that closed a frame ago is still listed.
 pub(super) fn check_open_panels(h: &Harness<'static, NodeCraftApp>, what: &str) {
-    let area = h.state().floating_bounds().area;
     let shown = crate::floating::shown(&h.ctx);
     assert!(!shown.is_empty(), "{what}: no floating panel is open");
     for (id, rect) in shown {
+        let area = place_of(h, id);
         assert!(area.expand(1.0).contains_rect(rect), "{what}: {rect:?} leaves the panel area {area:?}");
         let crossing = overlaps(h, id, rect);
         assert!(crossing.is_empty(), "{what}:\n{}", crossing.join("\n"));

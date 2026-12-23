@@ -22,6 +22,8 @@ fn charge(key: &str, cost: u64) -> UsageEntry {
         cost: usd(cost),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     }
 }
 

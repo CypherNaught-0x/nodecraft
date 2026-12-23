@@ -576,18 +576,21 @@ full body walk; native v2 checkpoints retain unverified indexed bodies. Subseque
 surviving nodes whose asset-bearing data changed
 (AddCanvas, add/set/restore node, SetParam and AddGeneration). Unchanged references remain valid
 because stored asset bytes are immutable. Config, nested Values and all generation outputs are
-included. Removing a bad reference in a later frame cannot hide it. Moves need no asset walk;
-graph apply still clones/validates the final project per frame, so overall replay remains
-proportional to frame count times document size. Before accepting an edit, the
+included. Removing a bad reference in a later frame cannot hide it. Moves need no asset walk.
+Frames are applied to one draft (`graph::Replay`), which is validated after each but copied only
+every 64 frames, so that a refused frame can be taken back. Before accepting an edit, the
 session preflights canonical forward/inverse replay with max sequence digits, the Record envelope
 and every retained asset as potentially additional after a checkpoint. Full binary headers count
 toward the applicable wire frame limit, so accepted undo/redo cannot become oversized after
 saving an empty or smaller document. Any physical outer framing/length/checksum damage yields the complete
 validated prefix, even when later frames survive. `Recovered.damage` reports the first damaged
 frame's absolute byte `offset` and typed `reason`; `truncated_tail` remains true for existing hosts.
-The decoder stops there and never applies any later frame. Invalid checkpoints, checksum-valid
-semantic/compatibility violations, missing/invalid assets, reordered and stale frames remain hard
-errors. A valid outer checksum makes malformed inner record/asset envelopes semantic errors too.
+The decoder stops there and never applies any later frame. A frame whose checksum is right but whose
+change can't be read or applied (a newer version's change, a missing or invalid asset, a stale or
+reordered record, a malformed inner envelope) stops it the same way, with the reason
+`UnreadableChange` and nothing of that frame applied. Only an invalid checkpoint is a hard error.
+In a long session without a save the host has the frames replaced by a checkpoint of the document
+(`Session::compact_recovery`) while the person pauses; whatever needs the storage stops it first.
 An ambiguous append failure preserves live state and disables edits until a successful save
 replaces the journal. `NativeStorage::recover` preserves the original bytes and latches a damaged
 journal against append until a fresh checkpoint is published. Pure `journal::recover` cannot
@@ -599,7 +602,7 @@ a newer saved project. The desktop keeps records beside each journal and kept co
 project file, for folders without the next), `.origin` (the checkpoint of the journal it is about,
 `Session::recovery_checkpoint`, the project file, its baseline, and the kept copies the work was
 itself recovered from; believed only for a journal with that checkpoint) and `.unreadable` (this
-version can't replay the copy, so launches skip it). Work goes back to its file only while the file is
+version can't replay the copy, or not to its end and the readable part is saved, so launches skip it). Work goes back to its file only while the file is
 still what it was made from; otherwise it is recovered untitled.
 
 `craft-atomic` writes same-directory staging files, syncs before publication and replaces the

@@ -323,6 +323,15 @@ The near-term order follows the remaining open issues, not an already-finished w
 
 ## Milestone log
 
+- **2026-12-23** — Tripo uses version 3 of its API (#1221) with models v3.5 (the default), v3.1, v3.0,
+  P2 and P1, each at its own price. Tasks created before are followed on version 2. Cards saved with
+  the switched-off v2.5 say so and offer v3.1, which costs the same. Not verified live.
+- **2026-12-23** — the Spending view, beside Budgets in the menu, shows what was spent by day,
+  provider, model and project: a daily chart, a table and "Save CSV…". Currencies are never added
+  together, and unresolved and unpriced jobs are listed as such. `usage.summary` gives the same
+  figures to the CLI, MCP and the control channel. The usage log notes what each charge is based
+  on: a provider's own amount where its documented response states one (now also Tripo, Black Forest
+  Labs and xAI), otherwise an estimate. The queue shows the settled charge, a total and filters.
 - **2026-11-06** — a batch inside a technique's own graph fans its technique node out (#1073),
   within the same bounds as a batch on the canvas (1,000 items and 16 batches per chain), every
   item quoted before the run, and a failed item is the only one run again.

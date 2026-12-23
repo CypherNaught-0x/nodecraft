@@ -276,9 +276,9 @@ pub struct CardView<'a> {
     pub audio: Option<crate::audio::AudioView>,
     /// The node's 3D model, when it has one (#111).
     pub mesh: Option<crate::mesh_view::CardMesh<'a>>,
-    /// A plugin card its plugin's current version would change (#173): another version's
-    /// ports, lock or settings.
-    pub outdated: bool,
+    /// Why the card needs an update, when it does: a plugin card with another version's ports, lock
+    /// or settings (#173), or a choice its model's provider switched off (#1221).
+    pub outdated: Option<String>,
     /// The card is switched off and passes on what it is given: the one state that is drawn
     /// see-through.
     pub bypassed: bool,
@@ -425,7 +425,7 @@ pub fn show(
     settings.listed = listed_params;
     settings.lists = lists;
     settings.model = model;
-    settings.outdated = outdated;
+    settings.outdated = outdated.as_deref();
     settings.export_folder = export_folder.as_deref();
     settings.include_recipe = include_recipe;
     let block = draw_composer.filter(|_| framed).map(|d| {
@@ -487,7 +487,7 @@ pub fn show(
         now
     };
     // What is the matter with a card is said in sight, on one that is too low for it as well.
-    let least = if outdated { layout::least_height(ports.rows(), t) } else { 0.0 };
+    let least = if settings.outdated.is_some() { layout::least_height(ports.rows(), t) } else { 0.0 };
     // Too far out for what it holds, it is as tall as its place: the poster of a card doesn't come and go.
     let tall = if framed { plan.drawn(&now, t).max(least) } else { plan.height(t).max(noodle::rows_height(ports.rows())) };
     let rect = place.with_max_y(place.top() + tall);
@@ -620,7 +620,7 @@ pub fn show(
         if let Some(at) = chip {
             let below = Rect::from_x_y_ranges(rect.shrink(layout::MARGIN).x_range(), egui::Rangef::point(at.y).expand(states::CHIP / 2.0));
             let corner = Pos2::new(at.x, below.bottom());
-            intents.extend(results::chip(&mut ui, corner, below, false, node, response.has_focus(), t).map(Intent::History));
+            intents.extend(results::chip(&mut ui, corner, (below, rect), false, node, response.has_focus(), t).map(Intent::History));
         }
         // The rows of what opens from here on are menu rows, not lines of text.
         ui.spacing_mut().interact_size.y = t.icon_button_height;
@@ -674,10 +674,10 @@ pub fn show(
                     // Words have no bar at their foot.
                     let bar = if words && drawn.is_none() { 0.0 } else { states::bar_room(status, t) };
                     let corner = floor.right_bottom() - Vec2::new(t.space_s, t.space_s + bar);
-                    intents.extend(results::chip(&mut ui, corner, area, on_picture, node, response.has_focus(), t).map(Intent::History));
+                    intents.extend(results::chip(&mut ui, corner, (area, rect), on_picture, node, response.has_focus(), t).map(Intent::History));
                 } else if chips == layout::Chips::Beside {
                     let corner = slot::chip_corner(area, t);
-                    intents.extend(results::chip(&mut ui, corner, area, false, node, response.has_focus(), t).map(Intent::History));
+                    intents.extend(results::chip(&mut ui, corner, (area, rect), false, node, response.has_focus(), t).map(Intent::History));
                 }
             }
             ui.set_opacity(opacity);

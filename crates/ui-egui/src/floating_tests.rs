@@ -43,7 +43,7 @@ fn asked(size: Vec2) -> Harness<'static, Vec<&'static str>> {
 fn long_panel(size: Vec2, lines: usize) -> (Harness<'static, f32>, Rect) {
     let mut h = window(size, 0.0, move |ctx, t, width: &mut f32| {
         let area = Rect::from_min_max(Pos2::new(0.0, 52.0), ctx.content_rect().max);
-        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height() - 40.0 });
+        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height() - 40.0, window: area.height(), corner: None });
         let mut open = true;
         panel(ctx, "List", Id::new("list"), Home::RightTop, t).open(&mut open).default_width(300.0).show_with_footer(
             ctx,
@@ -80,13 +80,43 @@ fn a_panels_scroll_bar_takes_nothing_from_its_content() {
     assert!(clear.right() < tall.right() && clear.height() >= 32.0);
 }
 
+/// The main action of a panel stays in sight while the body has the height of a row, in the smallest
+/// window too, and a notice below the panel changes nothing about how its parts look.
+#[test]
+fn a_small_panel_keeps_its_footer() {
+    let shown = |size: Vec2, lent: f32| {
+        let mut h = window(size, (), move |ctx, t, _| {
+            let area = Rect::from_min_max(Pos2::new(8.0, 52.0), ctx.content_rect().max - Vec2::splat(8.0));
+            let less = area.with_max_y(area.bottom() - lent);
+            set_bounds(ctx, Bounds { area: less, home: less.right_top(), opens: less.height(), window: area.height(), corner: None });
+            set_dock(ctx, Some(Dock { id: Id::new("keys"), rect: less, beside: false }));
+            panel(ctx, "Keys", Id::new("keys"), Home::RightTop, t).default_width(300.0).show_with_footer(
+                ctx,
+                |ui| (0..30).for_each(|line| drop(ui.label(format!("Line {line}")))),
+                |ui| {
+                    button("Save").look(Look::Primary).show(ui, t);
+                },
+            );
+        });
+        h.run_steps(6);
+        let panel = egui::AreaState::load(&h.ctx, Id::new("keys")).unwrap().rect();
+        let save = h.get_by_role_and_label(Kind::Button, "Save").rect();
+        assert!(panel.contains_rect(save), "{size:?} less {lent}: {save:?} in {panel:?}");
+        assert!(footer_row(&h.ctx, Id::new("keys")).is_some());
+        (save.height(), panel.bottom() - save.bottom(), h.get_by_label("Line 0").rect().top() - panel.top())
+    };
+    assert_eq!(shown(Vec2::new(640.0, 400.0), 0.0), shown(Vec2::new(640.0, 400.0), 170.0));
+    let small = shown(Vec2::new(320.0, 200.0), 0.0);
+    assert!((small.1 - 3.0).abs() < 0.6, "a footer 36 high: {small:?}");
+}
+
 /// The header's own button is a toggle beside the close button: it says whether it is on, and
 /// pressing it neither closes the panel nor moves it.
 #[test]
 fn a_panels_header_button_turns_something_on_and_off() {
     let mut h = window(Vec2::new(600.0, 400.0), (true, false), |ctx, t, (open, on): &mut (bool, bool)| {
         let area = ctx.content_rect();
-        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height() });
+        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height(), window: area.height(), corner: None });
         panel(ctx, "Models", Id::new("models"), Home::RightTop, t).open(open).toggle(Icon::Info, "Model details", on).show(ctx, |ui| {
             ui.label("Rows");
         });

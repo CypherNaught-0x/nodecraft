@@ -1,11 +1,14 @@
-//! What a run of each card in sight costs, for its run button. The price is that of the request the
-//! button makes, from the local, read-only quote behind `run.quote` ([`quote_ahead`]); never from
-//! `run.estimate`, which sends inputs to providers. The confirmation quotes again and decides: nothing is spent on what is shown here.
+//! What a run costs: of each card in sight, for its run button, and of everything that changed, for
+//! **Run changed** in the bar. The price is that of the request the button makes, from the local,
+//! read-only quote behind `run.quote` ([`quote_ahead`]); never from `run.estimate`, which sends inputs to
+//! providers. The confirmation quotes again and decides: nothing is spent on what is shown here.
 //!
 //! A quote reads the whole document, so at most one is made per frame, none until the document has
-//! been left alone for [`QUIET`], for the selected cards first and then for the others in sight. Once
-//! they are known nothing is asked and nothing repaints until the document changes.
+//! been left alone for [`QUIET`], for the selected cards first, then for the bar and then for the
+//! other cards in sight. Once they are known nothing is asked and nothing repaints until something
+//! changes.
 use super::generate::{Quote, RunKind};
+use super::shell::changed_price::Changed;
 use super::*;
 use crate::card::states::Cost;
 use crate::controls::Price;
@@ -52,22 +55,46 @@ struct Entry {
     old: bool,
 }
 
+/// What everything that changed on the canvas costs together.
+#[derive(Default)]
+struct Whole {
+    said: Changed,
+    /// It is about what is on the canvas now.
+    known: bool,
+    /// Jobs that end change what is left to run without an edit of their own.
+    jobs: usize,
+}
+
 #[derive(Default)]
 pub(super) struct PriceCache {
     key: Option<Key>,
     /// When the document last changed, in the frame clock's seconds.
     since: f64,
     entries: BTreeMap<NodeId, Entry>,
+    whole: Whole,
     /// The confirmation was open last frame: while it is, providers may say their prices.
     asked: bool,
     #[cfg(test)]
     pub(super) quoted: Vec<NodeId>,
+    #[cfg(test)]
+    pub(super) wholes: usize,
 }
 
 impl PriceCache {
     /// What `node`'s run button says.
     pub(super) fn shown(&self, node: NodeId) -> Price<'_> {
         self.entries.get(&node).map_or(Price::Pending, |entry| entry.price.price())
+    }
+
+    /// What the button that runs what changed says.
+    pub(super) fn changed(&self) -> &Changed {
+        &self.whole.said
+    }
+
+    /// Whether [`Self::changed`] is about what is on the canvas now. Until it is, the button keeps what
+    /// it said, so that it doesn't jump with every edit, but faint.
+    pub(super) fn settled(&self) -> bool {
+        self.whole.known
     }
 }
 
@@ -77,7 +104,14 @@ impl NodeCraftApp {
         let (session, revision) = (self.session.view_identity(), self.session.revision());
         let catalog = self.session.generation_catalog_stamp().ok();
         let routing = self.session.provider_routing_stamp();
+        let jobs = self.runs.as_ref().map_or(0, |runs| runs.jobs().iter().filter(|job| !job.state.is_final()).count());
         let prices = &mut self.prices;
+        if !prices.key.as_ref().is_some_and(|key| Arc::ptr_eq(&key.session, &session) && key.canvas == self.canvas) {
+            prices.whole = Whole::default();
+        }
+        if std::mem::replace(&mut prices.whole.jobs, jobs) != jobs {
+            prices.whole.known = false;
+        }
         let same_place = prices.key.as_ref().is_some_and(|key| Arc::ptr_eq(&key.session, &session) && key.canvas == self.canvas && key.catalog == catalog);
         if !same_place {
             prices.entries.clear();
@@ -96,21 +130,27 @@ impl NodeCraftApp {
                 entry.old = true;
             }
         }
+        prices.whole.known = false;
         prices.key = Some(Key { session, canvas: self.canvas, revision, catalog, routing });
         prices.since = now;
     }
 
-    /// Works out the price of one of `cards`, the ones in sight with a run button, that has none yet.
+    /// Works out one price that isn't known yet: of one of `cards`, the ones in sight with a run
+    /// button, or of everything that changed.
     pub(super) fn quote_one(&mut self, ctx: &egui::Context, cards: &[NodeId]) {
         let asking = self.run_confirm.is_some();
         if std::mem::replace(&mut self.prices.asked, asking) && !asking {
             for entry in self.prices.entries.values_mut() {
                 entry.old = true;
             }
+            self.prices.whole.known = false;
         }
         let due = |id: &&NodeId| self.prices.entries.get(*id).is_none_or(|entry| entry.old);
         let selected = cards.iter().filter(due).find(|id| self.selection.contains(**id));
-        let Some(id) = selected.or_else(|| cards.iter().find(due)).copied() else { return };
+        let id = selected.or_else(|| cards.iter().find(due).filter(|_| self.prices.whole.known)).copied();
+        if id.is_none() && self.prices.whole.known {
+            return;
+        }
         // The end of a gesture, and closing the question, bring a frame of their own.
         if asking || ctx.input(|i| i.pointer.any_down()) {
             return;
@@ -120,6 +160,20 @@ impl NodeCraftApp {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.min(QUIET)).max(NEXT));
             return;
         }
+        let Some(id) = id else {
+            // The bar is drawn after this, in the same frame: only what is still due needs another.
+            if cards.iter().any(|id| due(&id)) {
+                ctx.request_repaint_after(NEXT);
+            }
+            (self.prices.whole.said, self.prices.whole.known) = (self.quote_changed(), true);
+            #[cfg(test)]
+            {
+                self.prices.wholes += 1;
+            }
+            return;
+        };
+        // To show it, and for the next one.
+        ctx.request_repaint_after(NEXT);
         // The request the run button makes, as if its provider were set up: that is only done when a
         // run is asked for.
         let request = json!({"canvas": self.canvas, "mode": RunKind::Generate.mode(), "nodes": [id]});
@@ -129,13 +183,11 @@ impl NodeCraftApp {
         self.prices.entries.insert(id, Entry { price, basis, old: false });
         #[cfg(test)]
         self.prices.quoted.push(id);
-        // To show it, and for the next one.
-        ctx.request_repaint_after(NEXT);
     }
 }
 
 /// What the price of a card depends on in its document.
-struct Basis<'a> {
+pub(super) struct Basis<'a> {
     canvas: &'a Canvas,
     session: &'a Session,
     feeds: BTreeMap<NodeId, Vec<&'a nodecraft_graph::Edge>>,
@@ -143,7 +195,7 @@ struct Basis<'a> {
 }
 
 impl<'a> Basis<'a> {
-    fn of(canvas: &'a Canvas, session: &'a Session) -> Self {
+    pub(super) fn of(canvas: &'a Canvas, session: &'a Session) -> Self {
         let mut feeds: BTreeMap<NodeId, Vec<&nodecraft_graph::Edge>> = BTreeMap::new();
         for edge in canvas.edges().values() {
             feeds.entry(edge.to.node).or_default().push(edge);
@@ -159,6 +211,12 @@ impl<'a> Basis<'a> {
         if nodecraft_engine::cache::enabled(card, self.session.kinds()) || prompt(card).is_some_and(|prompt| prompt.contains('#')) {
             return None;
         }
+        self.asked(id)
+    }
+
+    /// A number that changes with anything `id` holds or takes in, however far up its wires.
+    pub(super) fn asked(&self, id: NodeId) -> Option<u64> {
+        self.canvas.nodes().get(&id)?;
         let mut seen = BTreeSet::from([id]);
         let mut next = vec![id];
         while let Some(at) = next.pop() {

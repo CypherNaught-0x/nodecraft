@@ -38,6 +38,13 @@ fn open(h: &mut Harness<'static, NodeCraftApp>) {
     assert!(h.state().deck_editor.is_some(), "{:?}", h.state().notice);
 }
 
+/// The editor of a deck of one slide.
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
+    let mut h = with_deck();
+    open(&mut h);
+    h
+}
+
 fn stored(h: &Harness<'static, NodeCraftApp>) -> Deck {
     let node = h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(&DECK).unwrap().clone();
     nodecraft_engine::deck_cmds::stored(&node).unwrap()

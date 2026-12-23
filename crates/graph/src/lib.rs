@@ -12,8 +12,9 @@ mod model;
 mod skill;
 mod technique;
 mod validate;
+mod version;
 
-pub use changes::{Change, Changeset, NodeFieldAssignment, NodePosition, NodeTagAssignment, StagedChanges};
+pub use changes::{Change, Changeset, NodeFieldAssignment, NodePosition, NodeTagAssignment, Replay, StagedChanges};
 pub use model::{
     Canvas, CanvasKind, CardLayout, CatalogEntry, Comment, CommentPin, CommentReply, Edge, Endpoint, Field, FieldRect, Generation, Incomplete, ItemKey,
     ItemTag, JobInput, JobSettings, MAX_CATALOG_VERSION, MAX_SENT_KEY, MAX_SENT_SEEDS, MAX_SOURCE_VERSIONS, Missing, MissingItem, Node, Port, Position,
@@ -31,3 +32,4 @@ pub use validate::{
     MAX_AUTHOR_BYTES, MAX_CHANGES, MAX_CHANGESET_BYTES, MAX_COMMENT_BYTES, MAX_COMMENT_REPLIES, MAX_EDGES, MAX_HISTORY, MAX_ITEM_AXES, MAX_NODE_BYTES,
     MAX_NODES, MAX_PROJECT_BYTES, MAX_REPLY_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, validate_author,
 };
+pub use version::{MAX_VERSION_NAME_BYTES, MAX_VERSION_NOTE_BYTES, MAX_VERSIONS, Version, validate_versions};

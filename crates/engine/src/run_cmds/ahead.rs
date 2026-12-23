@@ -14,16 +14,16 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The response of `run.quote` for `request`, in mode `selected`, priced as if the providers of its
-/// nodes were set up as `settings` say. Nodes that are routed already are quoted as they are. The
-/// `token` is empty.
+/// The response of `run.quote` for `request`, in mode `selected` or `pending` (what `run.changed`
+/// quotes), priced as if the providers of its nodes were set up as `settings` say. Nodes that are
+/// routed already are quoted as they are. The `token` is empty.
 pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &ProviderSettings) -> Result<Value, Error> {
     crate::session::guard(|| {
         crate::commands::validate_json(request)?;
         check_requested(request)?;
         let p: super::RunParams = params(request)?;
-        if !matches!(mode_of(&p)?, RunMode::Selected) {
-            return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes can be priced before its providers are set up"));
+        if !matches!(mode_of(&p)?, RunMode::Selected | RunMode::Pending) {
+            return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes, or of what changed, can be priced before its providers are set up"));
         }
         let c = session.context(Phase::Preview);
         let assumed = assumed(&c, &p, settings)?;
@@ -38,17 +38,19 @@ pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &Provide
     })
 }
 
-/// Routes for every node the run reaches, unless each has one. A provider that can't be set up under
-/// these settings gets none, which blocks the quote as it blocks the run.
+/// Routes for every node the run may reach, unless each has one. A provider that can't be set up under
+/// these settings gets none, which blocks the quote as it blocks the run. A run of what changed may
+/// reach any node: only its plan says which.
 fn assumed(c: &Context<'_>, p: &super::RunParams, settings: &ProviderSettings) -> Result<Option<RoutingAuthority>, Error> {
     let catalog = c.resources.require::<RunCatalog>()?;
     let canvas = run_canvas(c.document, p.canvas)?;
     let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
+    let whole = matches!(mode_of(p)?, RunMode::Pending);
     let mut slots: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut routed = true;
     for (id, node) in expanded.canvas.nodes() {
         let Some(Param::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
-        let Some(model) = catalog.catalog().get(model).filter(|_| p.nodes.contains(&expanded.owner(*id))) else { continue };
+        let Some(model) = catalog.catalog().get(model).filter(|_| whole || p.nodes.contains(&expanded.owner(*id))) else { continue };
         routed &= c.routing.routing.targets().get(*id, &model.provider).is_some();
         slots.insert(*id, slot_for(&model.provider, node, settings));
     }

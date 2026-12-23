@@ -477,11 +477,13 @@ pub struct CanvasSettings {
     /// Multiplier on pinch, ⌘-scroll and scroll-to-zoom speed. Read it through
     /// [`CanvasSettings::zoom_speed`], which clamps it.
     pub zoom_speed: f32,
+    /// The map of the canvas is open.
+    pub minimap: bool,
 }
 
 impl Default for CanvasSettings {
     fn default() -> Self {
-        Self { scroll: ScrollAction::default(), zoom_speed: 1.0 }
+        Self { scroll: ScrollAction::default(), zoom_speed: 1.0, minimap: false }
     }
 }
 

@@ -103,7 +103,7 @@ fn current_writers_admit_new_values_while_v1_envelopes_refuse_every_replay_role(
             assert!(journal::frame(Blake3::from_bytes([0; 32]), 1, &changes, &assets, &Default::default()).is_ok());
             let checkpoint = legacy_checkpoint(&snapshot_with(node(), AssetStore::default()));
             let raw = serde_json::to_value(&changes).unwrap();
-            assert_eq!(journal::recover(&forged_record(&checkpoint, raw["changes"].clone())).err().unwrap().kind, ErrorKind::Unsupported);
+            assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, raw["changes"].clone())));
         }
         let mut n = node();
         n.history.push(generation);
@@ -134,7 +134,7 @@ fn raw_v1_guard_rejects_reserved_roles_but_tolerates_unrelated_extension_names()
         n["config"] = reserved;
         for kind in ["add_node", "set_node", "restore_node"] {
             let bytes = forged_record(&checkpoint, json!([{"type":kind,"canvas":canvas(),"node":n,"edges":[]}]));
-            assert_eq!(journal::recover(&bytes).err().unwrap().kind, ErrorKind::Unsupported);
+            assert!(crate::recovery::first_change_is_unreadable(&bytes));
         }
     }
     let comment = json!({"id":nodecraft_types::CommentId::from_bytes([5;16]),"text":"legacy"});
@@ -157,7 +157,7 @@ fn raw_v1_guard_rejects_reserved_roles_but_tolerates_unrelated_extension_names()
                 "fields" => "field",
                 _ => "tag",
             }] = data;
-            assert_eq!(journal::recover(&forged_record(&checkpoint, json!([change]))).err().unwrap().kind, ErrorKind::Unsupported);
+            assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, json!([change]))));
         }
     }
     for value in scalar_values() {
@@ -168,13 +168,13 @@ fn raw_v1_guard_rejects_reserved_roles_but_tolerates_unrelated_extension_names()
             json!({"type":"set_param","canvas":canvas(),"id":node().id,"name":"x","value":value}),
             json!({"type":"add_generation","canvas":canvas(),"id":node().id,"index":0,"generation":{"id":GenerationId::from_bytes([8;16]),"outputs":[value]}}),
         ] {
-            assert_eq!(journal::recover(&forged_record(&checkpoint, json!([change]))).err().unwrap().kind, ErrorKind::Unsupported);
+            assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, json!([change]))));
         }
     }
     let mut note = project.clone();
     note["canvases"][&c]["nodes"][&id]["kind"] = json!("structure.note");
     assert_eq!(decode(&archive(note)).unwrap_err().kind, ErrorKind::Unsupported);
-    assert_eq!(journal::recover(&forged_record(&checkpoint, json!([{"type":"set_comment_resolved"}]))).err().unwrap().kind, ErrorKind::Unsupported);
+    assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, json!([{"type":"set_comment_resolved"}]))));
     let mut harmless = project.clone();
     harmless["extension"] = json!({"kind":"structure.note","type":"bool","config":{},"replies":[]});
     harmless["canvases"][&c]["nodes"][&id]["extension"] = json!({"config":{},"type":"number"});
@@ -229,7 +229,7 @@ fn config_node_frames_and_future_generation_hashes_never_acquire_v1_meaning() {
         assert!(journal::frame(Blake3::from_bytes([0; 32]), 1, &changes, &snapshot.assets, &Default::default()).is_ok());
         let checkpoint = legacy_checkpoint(&snapshot_with(node(), AssetStore::default()));
         let raw = serde_json::to_value(&changes).unwrap();
-        assert_eq!(journal::recover(&forged_record(&checkpoint, raw["changes"].clone())).err().unwrap().kind, ErrorKind::Unsupported);
+        assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, raw["changes"].clone())));
     }
     let snapshot = snapshot_with(node(), AssetStore::default());
     let checkpoint = legacy_checkpoint(&snapshot);
@@ -239,7 +239,7 @@ fn config_node_frames_and_future_generation_hashes_never_acquire_v1_meaning() {
         project["canvases"][canvas().to_string()]["nodes"][node().id.to_string()]["history"] = json!([generation]);
         assert_eq!(decode(&archive(project)).unwrap_err().kind, ErrorKind::Unsupported);
         let change = json!({"type":"add_generation","canvas":canvas(),"id":node().id,"index":0,"generation":generation});
-        assert_eq!(journal::recover(&forged_record(&checkpoint, json!([change]))).err().unwrap().kind, ErrorKind::Unsupported);
+        assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, json!([change]))));
     }
 }
 
@@ -279,6 +279,6 @@ fn typed_generation_hashes_require_v2_but_absent_hash_stays_genuine_v1() {
         assert!(journal::frame(Blake3::from_bytes([0; 32]), 1, &changes, &hashed.assets, &Default::default()).is_ok());
         let checkpoint = legacy_checkpoint(&snapshot_with(node(), AssetStore::default()));
         let raw = serde_json::to_value(&changes).unwrap();
-        assert_eq!(journal::recover(&forged_record(&checkpoint, raw["changes"].clone())).err().unwrap().kind, ErrorKind::Unsupported);
+        assert!(crate::recovery::first_change_is_unreadable(&forged_record(&checkpoint, raw["changes"].clone())));
     }
 }

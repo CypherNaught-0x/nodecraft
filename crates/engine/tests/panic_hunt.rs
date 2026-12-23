@@ -427,6 +427,11 @@ fn template(id: &str) -> (Session, Value) {
         let log = std::sync::Mutex::new(log);
         session.register_host_service(RESOLUTION_SERVICE, move |request| resolve(&mut log.lock().unwrap(), request, 0)).unwrap();
     }
+    if id == "usage.summary" {
+        // One charge, so adversarial periods, offsets and limits reach the adding up.
+        session.swap_resource(Some(nodecraft_engine::run_cmds::UsageSnapshot(std::sync::Arc::new(unresolved_charge()))));
+        session.swap_resource(Some(nodecraft_engine::run_cmds::RunCatalog::new(nodecraft_catalog::Catalog::builtin().unwrap()).unwrap()));
+    }
     if id == "usage.unresolved" || id == "usage.resolve_unresolved" {
         use nodecraft_engine::billing_cmds::*;
         // One unresolved charge, so adversarial params reach the token, amount and note checks.
@@ -515,6 +520,11 @@ fn template(id: &str) -> (Session, Value) {
         if !matches!(id, "skill.create" | "skill.import" | "skill.list") {
             session.dispatch("skill.create", &json!({"scope":"project","id":skill,"name":"Storyboard","instructions":"Six panels."})).unwrap();
         }
+    }
+    let version = nodecraft_types::VersionId::from_bytes([0x71; 16]);
+    if id.starts_with("version.") && !matches!(id, "version.save" | "version.list") {
+        session.dispatch("version.save", &json!({"id":version,"name":"First","at_ms":1})).unwrap();
+        session.dispatch("node.move", &json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":9,"y":9}})).unwrap();
     }
     let app_form = matches!(id, "app.form" | "app.input_set");
     if id.starts_with("technique.") || id.starts_with("library.") || app_form {
@@ -652,6 +662,19 @@ fn template(id: &str) -> (Session, Value) {
         "technique.list" => json!({}),
         "technique.show" | "technique.remove" => json!({"canvas":technique_canvas}),
         "technique.place" => json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}}),
+        "file.versions" => json!({}),
+        "file.restore_version" => json!({"id":"1-2-1","discard_dirty":true}),
+        "file.forget_versions" => json!({"confirm":true}),
+        "recovery.list" => json!({}),
+        "recovery.open_copy" => json!({"id":"1-2-3","discard_dirty":true}),
+        "recovery.delete" => json!({"id":"1-2-3","confirm":true}),
+        "version.list" => json!({}),
+        "version.save" => json!({"id":version,"name":"First","note":"Before the client call","at_ms":1}),
+        "version.compare" => json!({"id":version,"with":version}),
+        "version.restore" => json!({"id":version,"keep_current":true,"at_ms":2}),
+        "version.open" => json!({"id":version,"discard_dirty":true}),
+        "version.rename" => json!({"id":version,"name":"Draft"}),
+        "version.delete" => json!({"id":version}),
         "skill.list" => json!({"query":"story"}),
         "skill.read" | "skill.export" => json!({"id":skill}),
         "skill.create" => json!({"scope":"user","id":skill,"name":"Storyboard","instructions":"Six panels.","requires":{"commands":["node.add"]}}),
@@ -726,8 +749,10 @@ fn template(id: &str) -> (Session, Value) {
         "app.check_updates" | "app.update_checks_on" | "app.update_checks_off" | "app.update_status" | "app.install_update" | "app.restart_to_update" => {
             json!({})
         }
-        // Nor is there a window: opening the palette or the shortcuts must be refused cleanly.
-        "view.palette" | "view.shortcuts" => json!({}),
+        // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
+        "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.api_keys" | "view.comfyui" | "view.providers" | "view.automation"
+        | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -798,6 +823,7 @@ fn template(id: &str) -> (Session, Value) {
             let token: String = legacy.ownership_group("a", nodecraft_types::Currency::USD).unwrap().token.iter().map(|b| format!("{b:02x}")).collect();
             json!({"session":"a","currency":"USD","token":token,"holder":"earlier","except":[{"provider":"t","key":"old"}],"only":[{"provider":"t","key":"old"}],"dry_run":false})
         }
+        "usage.summary" => json!({"by":"day","from_ms":0,"to_ms":1,"utc_offset_minutes":120,"limit":1}),
         "usage.unsettled" => json!({"offset":0,"limit":1}),
         "usage.resolve_charge" => {
             // A real token for the fixture's reconciled charge; not a dry run, so the service's
@@ -911,6 +937,9 @@ fn template(id: &str) -> (Session, Value) {
         "deck.slide_move" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","index":3}),
         "deck.layer_update" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","layer":"t1","set":{"x":10,"content":{"text":"Hello"}}}),
         "file.save_copy" => json!({"path":"/nodecraft-panic-hunt/copy.ncraft"}),
+        "backup.create" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","passphrase":"correct horse battery","libraries":false}),
+        "backup.inspect" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","passphrase":"correct horse battery"}),
+        "backup.restore" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","folder":"/nodecraft-panic-hunt","libraries":false}),
         "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf","background":true}),
         "deck.export_images" => json!({"canvas":canvas(),"id":node_id(9),"slides":["s1"],"folder":"/nodecraft-panic-hunt","name":"Talk","background":true}),
         "timeline.list" => json!({"canvas":canvas(),"id":node_id(9)}),
@@ -1065,6 +1094,9 @@ fn typed_template_panic_hunt() {
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
             }
+            if id == "usage.summary" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the adding up: {result:?}");
+            }
             // The interchange commands need media the template's Timeline doesn't have; their
             // own tests cover a valid export.
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
@@ -1116,6 +1148,22 @@ fn typed_template_panic_hunt() {
                             | "app.restart_to_update"
                             | "view.palette"
                             | "view.shortcuts"
+                            | "view.project_menu"
+                            | "view.sheets"
+                            | "view.techniques"
+                            | "view.elements"
+                            | "view.app"
+                            | "view.queue"
+                            | "view.share"
+                            | "view.budgets"
+                            | "view.spending"
+                            | "view.versions"
+                            | "view.api_keys"
+                            | "view.comfyui"
+                            | "view.providers"
+                            | "view.automation"
+                            | "view.plugins"
+                            | "view.agent"
                             | "node.model_preview"
                             | "canvas.search_open"
                             | "canvas.search_query"
@@ -1136,6 +1184,7 @@ fn typed_template_panic_hunt() {
                             | "project.storage"
                             | "usage.ownership"
                             | "usage.reconcile_ownership"
+                            | "usage.summary"
                             | "usage.unsettled"
                             | "usage.resolve_charge"
                             | "usage.unresolved"
@@ -1285,6 +1334,8 @@ fn unresolved_charge() -> nodecraft_exec::cost::UsageLog {
         cost,
         idempotency_key: "lost".into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log.settle("t", "lost", cost, Charge::Unresolved).unwrap();

@@ -72,20 +72,13 @@ pub(super) fn view_command(id: &str) -> bool {
     matches!(id, "comment.compose" | "comment.open" | "canvas.comments_toggle")
 }
 impl NodeCraftApp {
+    /// Where the discussions are drawn: in the dock, which is theirs while they are open.
     pub(super) fn discussion_rect(&self) -> Rect {
-        let t = self.theme.tokens();
-        let available_width = (self.viewport.width() - 2.0 * t.navigation_margin).max(1.0);
-        let width = t.side_panel_width.min(if self.tag_filter.open { ((available_width - t.navigation_gap) / 2.0).max(1.0) } else { available_width });
-        let top = self.search_rect().bottom().max(self.topbar_rect().bottom()) + t.navigation_gap;
-        let map_top = self.navigation.usable(self.viewport, t).bottom();
-        // Prefer the space above navigation. A short viewport must still leave a usable
-        // scrolling discussion panel; foreground hit ownership then protects the map below it.
-        let bottom = if map_top - top >= 2.0 * t.card_padding + t.navigation_toolbar_height { map_top } else { self.viewport.bottom() - t.navigation_margin };
-        let height = t.comments_height.min((bottom - top).max(1.0));
-        Rect::from_min_size(Pos2::new(self.viewport.right() - t.navigation_margin - width, top), Vec2::new(width, height))
+        self.shell_frame().dock.unwrap_or(Rect::NOTHING)
     }
+    #[cfg(test)]
     pub(super) fn comments_toolbar_rect(&self) -> Rect {
-        self.topbar.comments.unwrap_or_else(|| self.topbar_rect())
+        self.shell.comments.unwrap_or_else(|| self.shell_frame().actions)
     }
     pub(super) fn discussion_context(&self, ctx: &egui::Context, owner: Option<egui::Id>) -> CommentContext {
         let focused = ctx.memory(|m| m.focused());
@@ -96,7 +89,7 @@ impl NodeCraftApp {
                     || self.comments.marker_ids.contains(&id)
                     || ctx.read_response(id).is_some_and(|response| {
                         response.layer_id == egui::LayerId::new(egui::Order::Foreground, egui::Id::new("discussions_panel"))
-                            || response.layer_id == egui::LayerId::new(egui::Order::Foreground, egui::Id::new("comments_toolbar"))
+                            || response.layer_id == egui::LayerId::new(egui::Order::Foreground, egui::Id::new("nodecraft.shell.rail"))
                     })
             },
         );
@@ -482,11 +475,12 @@ impl NodeCraftApp {
             }
         }
         let available = !self.discussion_context(&ctx, None).blocked;
-        let exposed = self.topbar(ui);
+        let exposed = self.shell(ui);
         if !available
             && self.text_focused
             && !egui::Popup::is_any_open(&ctx)
             && exposed
+            && !self.shell.wants_text()
             && ctx.memory(|m| m.focused()).is_none_or(|id| Some(id) == self.last_text_focus)
             && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released())
             && let Some(id) = self.last_text_focus
@@ -714,12 +708,15 @@ impl NodeCraftApp {
             }
         }
 
-        if self.comments.open {
+        // Opened in this frame, they have the dock from the next.
+        if self.comments.open && self.shell.dock.holder() == Some(shell::dock::Dockable::Comments) {
             let rect = self.discussion_rect();
             let panel =
                 egui::Area::new(egui::Id::new("discussions_panel")).order(egui::Order::Foreground).movable(false).fixed_pos(rect.min).constrain(false).show(
                     &ctx,
                     |ui| {
+                        // Dragging its edge is a gesture too, which switches off what is in the panel.
+                        let edge = ui.new_child(egui::UiBuilder::new());
                         if !available {
                             crate::stock::inert(ui);
                         }
@@ -737,6 +734,7 @@ impl NodeCraftApp {
                             ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
                             crate::stock::live_ui(ui, available, |ui| {
                                 ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = t.space_s;
                                     let small = |words: &'static str| controls::button(words).size(Size::Card);
                                     if small("Pin on canvas").icon(Icon::Plus).show(ui, t).clicked() {
                                         action = Some(Action::Compose(None));
@@ -1016,6 +1014,7 @@ impl NodeCraftApp {
                             }
                         };
                         let closed = crate::floating::fixed(ui, rect, ["Comments · Local", "Close comments"], t, body, footer);
+                        crate::floating::dock_edge(&edge, t);
                         if closed {
                             answered = Some(Action::Close);
                         }
@@ -1024,9 +1023,6 @@ impl NodeCraftApp {
                         }
                     },
                 );
-            if !egui::Popup::is_any_open(&ctx) && panel.response.rect.intersects(crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay) {
-                ctx.move_to_top(panel.response.layer_id);
-            }
             blocked |= ctx.pointer_interact_pos().is_some_and(|pos| panel.response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(panel.response.layer_id));
         }
         if !available
@@ -1170,12 +1166,17 @@ mod tests {
     #[test]
     fn tag_controls_preserve_dirty_discussion_focus_and_replacement_keeps_orphan_identity() {
         let mut h = harness();
+        // The chip of an active filter is the button in the frame.
+        let ctx = h.ctx.clone();
+        h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags": [], "untagged": true})).unwrap();
+        h.run();
         compose(&mut h, "Unsaved UTF8 é discussion");
         let key = h.state().comments.editing.unwrap();
         let token = h.state().comments.drafts.get(&key).unwrap().session.clone();
         let before = h.state().session.document().clone();
         let owner = egui::Id::new("discussion_edit").with(key);
-        crate::app::topbar_tests::open_entry(&mut h, "Tag filter");
+        let chip = format!("Tag filter ({} matches)", h.state().tag_filter.results.len());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &chip).click();
         h.run();
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(owner));
         assert!(!h.state().tag_filter.open);
@@ -1259,7 +1260,7 @@ mod tests {
         h.run();
         assert!(!h.state().comments.open);
         assert!(h.state().comments.drafts.is_empty());
-        // In overflow, the same editor admission disables the More entry itself.
+        // The same editor admission disables the entry wherever it stands.
         if let Some(button) = h.query_by_role_and_label(Role::Button, "Comments") {
             button.click();
         } else {
@@ -1484,7 +1485,8 @@ mod more_tests {
     }
     #[test]
     fn displaced_open_panel_pin_tracks_pointer_and_releases_without_jump() {
-        for (width, zoom, pinned) in [(1100.0, 1.0, false), (1100.0, 2.0, true), (420.0, 0.5, true)] {
+        // In a window too small for a panel beside the canvas, the panel hides the pins.
+        for (width, zoom, pinned) in [(1100.0, 1.0, false), (1100.0, 2.0, true), (780.0, 0.5, true)] {
             let base = harness();
             let canvas = base.state().canvas;
             let app = NodeCraftApp::from_session(Session::new(base.state().session.document().clone()).unwrap(), canvas).unwrap();
@@ -1492,7 +1494,11 @@ mod more_tests {
             h.state_mut().view.zoom = zoom;
             h.run();
             let id = CommentId::from_bytes([9; 16]);
+            h.state_mut().comments.open = true;
+            h.run();
             let target = h.state().discussion_rect().min + Vec2::new(80.0, 80.0);
+            h.state_mut().comments.close();
+            h.run();
             let world = h.state().view.to_world(h.state().viewport.min, target);
             let node = pinned.then_some(NodeId::from_bytes([3; 16]));
             let node_pos = node.map(|id| h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap().pos).unwrap_or_default();
@@ -1510,7 +1516,7 @@ mod more_tests {
             h.get_by_role_and_label(Role::Button, &label).click();
             h.run();
             assert_eq!(h.state().session.document(), &original);
-            let direction = if width < 500.0 { 1.0 } else { -1.0 };
+            let direction = -1.0;
             for cancel in [true, false] {
                 let from = h.get_by_role_and_label(Role::Button, &label).rect().center();
                 h.hover_at(from);

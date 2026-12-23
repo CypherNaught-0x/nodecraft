@@ -27,7 +27,7 @@ impl ProjectStoragePanel {
 }
 
 /// `bytes` in the binary units the limits are given in: "512 bytes", "3.4 MiB", "64 GiB".
-fn amount(bytes: u64) -> String {
+pub(super) fn amount(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return if bytes == 1 { "1 byte".into() } else { format!("{bytes} bytes") };
@@ -113,7 +113,7 @@ impl NodeCraftApp {
 /// The panel's content; whether the person confirmed removing the unused media. While `running`,
 /// some of it may belong to runs in progress, so none can be removed.
 fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (files, bytes): (u64, u64), running: bool, t: &Tokens) -> bool {
-    controls::section_head(ui, t, "Media in this project", "");
+    controls::first_head(ui, t, "Media in this project");
     meter(ui, format!("{} of {} files", used.files.used, used.files.limit), used.files, t);
     meter(ui, format!("{} of {}", amount(used.bytes.used), amount(used.bytes.limit)), used.bytes, t);
     let mut remove = false;

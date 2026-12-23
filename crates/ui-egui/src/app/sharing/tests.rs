@@ -654,6 +654,21 @@ pub(in crate::app) fn robin(app: &mut NodeCraftApp, at: [f32; 2], selection: Vec
     live(app).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence }];
 }
 
+/// Live sharing with these people in the room, for a window that never ticks it.
+pub(in crate::app) fn crowd(names: &[&str]) -> Sharing {
+    let mut owner = app(&Rc::default());
+    owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let person = |(peer, name): (usize, &&str)| nodecraft_sync::Person {
+        peer: peer as u64 + 3,
+        name: (*name).to_owned(),
+        role: Role::Edit,
+        presence: Default::default(),
+    };
+    live(&mut owner).status.people = names.iter().enumerate().map(person).collect();
+    owner.sharing.take().unwrap()
+}
+
 /// An owner sharing live, seeing a person called Robin pointing at `at` with `note` selected.
 fn seen_by_owner(opened: &Rc<RefCell<Vec<String>>>, note: NodeId, at: [f32; 2]) -> NodeCraftApp {
     let mut owner = app(opened);
@@ -677,11 +692,19 @@ fn another_persons_initial_takes_you_to_their_pointer() {
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
     h.run();
     use egui_kittest::kittest::Queryable;
-    h.get_by_label("Robin").click();
-    h.run();
-    let app = h.state();
-    let centre = app.view.to_screen(app.viewport.min, egui::pos2(at[0], at[1]));
-    assert!((centre - app.viewport.center()).length() < 1.0, "{centre:?} isn't the middle of {:?}", app.viewport);
+    // In the bar, and in the panel, which sharing opened.
+    let faces: Vec<Rect> = h.query_all_by_label("Robin").map(|face| face.rect()).collect();
+    let bar = h.state().shell_frame().actions;
+    assert!(faces.len() == 2 && faces.iter().filter(|face| bar.contains_rect(**face)).count() == 1, "{faces:?} in {bar:?}");
+    for face in 0..faces.len() {
+        h.state_mut().view = Default::default();
+        h.run();
+        h.query_all_by_label("Robin").nth(face).unwrap().click();
+        h.run();
+        let app = h.state();
+        let centre = app.view.to_screen(app.viewport.min, egui::pos2(at[0], at[1]));
+        assert!((centre - app.viewport.center()).length() < 1.0, "{centre:?} isn't the middle of {:?}", app.viewport);
+    }
 }
 
 /// What another person has selected is outlined whole: the title row is a part of the card.
@@ -1194,9 +1217,7 @@ fn the_file_menu_saves_a_copy_of_a_joined_project() {
     until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
     let mut h = window(joiner);
     h.state_mut().exports.answer = Some(path.clone());
-    let ctx = h.ctx.clone();
-    h.state_mut().toggle_file_menu(&ctx);
-    h.run_steps(2);
+    super::super::topbar_tests::reveal(&mut h, "Save a copy…");
     shot(&mut h, "file-menu-joined");
     h.get_by_label("Save a copy…").click();
     h.run_steps(2);

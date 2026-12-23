@@ -260,7 +260,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     video: None,
                     audio: None,
                     mesh: None,
-                    outdated: false,
+                    outdated: None,
                     bypassed: false,
                     prompt_overlay: true,
                     variations: Default::default(),

@@ -38,6 +38,7 @@ fn map(h: &Harness<'static, NodeCraftApp>) -> Rect {
     crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map
 }
 fn press(h: &mut Harness<'static, NodeCraftApp>) {
+    h.state_mut().navigation.visible = true;
     let at = map(h).center();
     raw(h, vec![egui::Event::PointerMoved(at), pointer(at, true)]);
     assert!(h.state().navigation.pointer_owned);

@@ -3,7 +3,7 @@
 //! The desktop app runs the server (it needs `nodecraft-automation`, which this crate can't
 //! use) and hands the shell a [`McpServerHost`] through [`NodeCraftApp::install_mcp_server`].
 //! The shell then registers the host service behind the `automation.mcp_server_*` commands, shows
-//! the Automation entry in the top bar and keeps the on/off choice in settings. The checkbox
+//! the Automation entry in the project menu and keeps the on/off choice in settings. The checkbox
 //! dispatches `automation.mcp_server_set` like any other control; the token is only ever shown
 //! here, masked, and copied to the clipboard on request, never returned by a command.
 use std::cell::RefCell;
@@ -102,7 +102,7 @@ fn masked(token: &str) -> String {
 
 impl NodeCraftApp {
     /// Gives the shell the desktop app's MCP server: registers the host service the
-    /// `automation.mcp_server_*` commands use, shows Automation in the top bar and, if settings
+    /// `automation.mcp_server_*` commands use, shows Automation in the project menu and, if settings
     /// say it was on, turns it on again.
     pub fn install_mcp_server(&mut self, host: SharedMcpHost) -> Result<(), Error> {
         let service = Rc::clone(&host);
@@ -271,7 +271,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Gives `app` a server that starts at once, so the top bar offers Automation.
+    /// Gives `app` a server that starts at once, so the project menu offers Automation.
     pub(in crate::app) fn install_fake(app: &mut NodeCraftApp) {
         app.install_mcp_server(Rc::new(RefCell::new(Fake::default()))).unwrap();
     }

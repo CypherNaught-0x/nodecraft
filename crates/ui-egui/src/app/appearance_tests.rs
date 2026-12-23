@@ -101,20 +101,18 @@ fn filled(h: &Harness<'static, NodeCraftApp>, color: egui::Color32) -> usize {
     h.output().shapes.iter().map(|clipped| count(&clipped.shape, color)).sum()
 }
 
-/// The colour the last frame drew the words `text` in.
-fn text_color(h: &Harness<'static, NodeCraftApp>, text: &str) -> Option<egui::Color32> {
-    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+/// How strongly the last frame drew the icon of the button `name`.
+fn icon_alpha(h: &Harness<'static, NodeCraftApp>, name: &str) -> Option<u8> {
+    fn find(shape: &egui::Shape, inside: Rect) -> Option<u8> {
         match shape {
-            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
-            egui::Shape::Text(drawn) if drawn.galley.text() == text => {
-                let own = drawn.galley.job.sections.first().map_or(egui::Color32::PLACEHOLDER, |section| section.format.color);
-                let color = if own == egui::Color32::PLACEHOLDER { drawn.fallback_color } else { own };
-                Some(drawn.override_text_color.unwrap_or(color).gamma_multiply(drawn.opacity_factor))
-            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, inside)),
+            egui::Shape::Rect(rect) if rect.brush.is_some() && inside.contains_rect(rect.rect) => Some(rect.fill.a()),
+            egui::Shape::Mesh(mesh) if inside.contains_rect(mesh.calc_bounds()) => mesh.vertices.first().map(|corner| corner.color.a()),
             _ => None,
         }
     }
-    h.output().shapes.iter().find_map(|clipped| find(&clipped.shape, text))
+    let inside = h.get_by_role_and_label(Role::Button, name).rect();
+    h.output().shapes.iter().find_map(|clipped| find(&clipped.shape, inside))
 }
 
 /// A menu or an open panel leaves the cards behind it at full strength, and still blocks their clicks.
@@ -132,11 +130,10 @@ fn an_open_menu_does_not_fade_the_canvas() {
         h.run_steps(6);
         assert!(h.query_by_label("Open recent").is_some(), "the menu is open");
         assert!(filled(&h, color) >= cards, "{kind:?}: {} of {cards} cards at full strength", filled(&h, color));
-        // Nor do the bars, which only wait; what is off for its own reasons stays dimmed.
+        // Nor does the map, which only waits; what is off for its own reasons stays dimmed.
         assert!(h.get_by_role_and_label(Role::Button, "Fit all").accesskit_node().is_disabled());
-        let shown = |label: &str| text_color(&h, label).map(|color| color.a());
-        assert_eq!((shown("Search"), shown("Fit all")), (Some(255), Some(255)), "{kind:?}");
-        assert!(shown("Fit selected").is_some_and(|alpha| alpha < 255), "{kind:?}");
+        assert_eq!(icon_alpha(&h, "Fit all"), Some(255), "{kind:?}");
+        assert!(icon_alpha(&h, "Fit selected").is_some_and(|alpha| alpha < 255), "{kind:?}");
         let at = crate::app::tests::card_grip(h.state(), chain_id(2));
         h.hover_at(at);
         h.drag_at(at);
@@ -225,5 +222,23 @@ fn the_file_menu_sets_the_look() {
         h.run_steps(3);
         assert_eq!((h.state().theme, h.state().reduced_motion()), (theme, less), "{choice}");
         assert!(h.query_by_label("Appearance").is_none(), "choosing closes the menu");
+    }
+}
+
+/// It also changes the interface size, says the keys that do, and offers nothing that does nothing.
+#[test]
+fn the_file_menu_sets_the_interface_size() {
+    let mut h = chain_harness();
+    h.run();
+    for (choice, percent) in [("Larger interface", 110), ("Smaller interface", 100), ("Smaller interface", 90), ("Reset interface size", 100)] {
+        crate::app::topbar_tests::open_entry(&mut h, "File");
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Appearance").click();
+        h.run_steps(3);
+        let reset = h.get_by_role_and_label(Role::Button, "Reset interface size").accesskit_node().is_disabled();
+        assert_eq!(reset, h.state().interface_size().percent() == 100);
+        h.get_by_role_and_label(Role::Button, choice).click();
+        h.run_steps(4);
+        assert_eq!(h.state().interface_size().percent(), percent, "{choice}");
     }
 }

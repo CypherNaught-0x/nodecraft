@@ -1,4 +1,5 @@
 //! Lightweight actual-instance geometry and the view-only navigation overlay.
+use crate::app::shell::zoom_pill;
 use crate::{
     canvas::{CanvasView, valid_rect},
     card,
@@ -247,71 +248,61 @@ impl Mapping {
         Rect::from_min_max(self.point(world.min), self.point(world.max))
     }
 }
+/// `rect`, no smaller than `least` either way, about the same middle.
+pub(crate) fn decorated_min(rect: Rect, least: f32) -> Rect {
+    Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(least)))
+}
 #[derive(Clone, Copy)]
 pub struct Layout {
+    /// Both together.
     pub overlay: Rect,
-    /// Empty when the map is hidden, by the person or because the canvas is too small for it.
+    /// Empty when the map is closed, by the person or because the canvas is too small for it.
     pub map: Rect,
+    /// The zoom pill.
     pub toolbar: Rect,
     /// The map is drawn: the person shows it and the canvas is big enough (#1115).
     pub map_shown: bool,
 }
-/// The navigation panel at the canvas's bottom right (#1115): `navigation_fraction` of the canvas
-/// width between `navigation_min_width` and `navigation_width`, never wider than the canvas. The
-/// map keeps the default panel's shape and hides below `minimap_hide_width` × `minimap_hide_height`.
+impl Layout {
+    fn contains(&self, pos: Pos2) -> bool {
+        self.toolbar.contains(pos) || (self.map_shown && self.map.contains(pos))
+    }
+}
+/// The zoom pill in the canvas's lower right corner, and the map above it. The map needs a canvas
+/// `minimap_hide_height` high (#1115), and as wide as the pill and the map take twice.
 pub fn layout(viewport: Rect, visible: bool, t: &Tokens) -> Layout {
-    let room = (viewport.width() - 2.0 * t.navigation_margin).max(1.0);
-    let scaled = (viewport.width() * t.navigation_fraction).clamp(t.navigation_min_width.min(t.navigation_width), t.navigation_width);
-    let width = if scaled.is_finite() { scaled.min(room) } else { room.min(t.navigation_width) };
-    let fits = viewport.width() >= t.minimap_hide_width && viewport.height() >= t.minimap_hide_height;
+    let short = viewport.height() < t.minimap_hide_height;
+    let margin = if short { t.space_s } else { t.navigation_margin };
+    let room = (viewport.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
+    let corner = viewport.max - Vec2::splat(margin);
+    let fits = !short && viewport.width() >= 2.0 * (t.minimap_width + margin);
+    // Without the map's button where there is no room for a map.
+    let width = if fits { t.zoom_pill_width } else { t.zoom_pill_width - t.card_row_height };
+    let toolbar = Rect::from_min_max(corner - Vec2::new(width, t.zoom_pill_height).min(room), corner);
     let map_shown = visible && fits;
-    let map_height = if map_shown {
-        let shaped = if t.navigation_width > 0.0 { t.minimap_height * width / t.navigation_width } else { t.minimap_height };
-        shaped.min(t.minimap_height).min((viewport.height() - t.navigation_toolbar_height - 2.0 * t.navigation_margin - t.navigation_gap).max(1.0))
-    } else {
-        0.0
-    };
-    let height = t.navigation_toolbar_height + if map_shown { map_height + t.navigation_gap } else { 0.0 };
-    let overlay = Rect::from_min_size(viewport.max - Vec2::new(width + t.navigation_margin, height + t.navigation_margin), Vec2::new(width, height));
-    let toolbar = Rect::from_min_size(Pos2::new(overlay.min.x, overlay.max.y - t.navigation_toolbar_height), Vec2::new(width, t.navigation_toolbar_height));
-    Layout { overlay, map: Rect::from_min_size(overlay.min, Vec2::new(width, map_height)), toolbar, map_shown }
+    let foot = Pos2::new(corner.x, toolbar.top() - t.space_s);
+    let map = if map_shown { Rect::from_min_max(foot - Vec2::new(t.minimap_width, t.minimap_height), foot) } else { Rect::from_min_size(foot, Vec2::ZERO) };
+    Layout { overlay: if map_shown { toolbar.union(map) } else { toolbar }, map, toolbar, map_shown }
 }
-/// Splits the toolbar between buttons whose labels measure `labels` wide: each gets its label
-/// and an equal share of what is left, so a narrow panel still shows every label whole (#1115).
-pub fn toolbar_cells(toolbar: Rect, labels: &[f32]) -> Vec<Rect> {
-    let count = labels.len().max(1) as f32;
-    let total: f32 = labels.iter().map(|w| w.max(0.0)).sum();
-    let spare = ((toolbar.width() - total) / count).max(0.0);
-    let squeeze = if total > toolbar.width() && total > 0.0 { toolbar.width() / total } else { 1.0 };
-    let mut left = toolbar.left();
-    labels
-        .iter()
-        .map(|label| {
-            let width = label.max(0.0) * squeeze + spare;
-            let cell = Rect::from_min_size(Pos2::new(left, toolbar.top()), Vec2::new(width, toolbar.height()));
-            left += width;
-            cell
-        })
-        .collect()
-}
+#[derive(Default)]
 pub struct Navigation {
+    /// The map is open.
     pub visible: bool,
     /// An open panel has the room of the map and its row this frame, so neither is drawn.
     pub covered: bool,
+    /// The window has no room for them at all: what they do is in the project menu.
+    pub away: bool,
     pub geometry: Geometry,
     /// The same for the other card heights, while tidying up would change them.
     pub tidied: Geometry,
     pub drag: Option<Mapping>,
     pub pointer_owned: bool,
 }
-impl Default for Navigation {
-    fn default() -> Self {
-        Self { visible: true, covered: false, geometry: Geometry::default(), tidied: Geometry::default(), drag: None, pointer_owned: false }
-    }
-}
 pub struct OverlayInput<'a> {
     pub view: CanvasView,
     pub viewport: Rect,
+    /// What of it the row and the map have the corner of: less than all beside a docked panel.
+    pub corner: Rect,
     pub selection: &'a Selection,
     pub all_enabled: bool,
     pub selection_enabled: bool,
@@ -323,6 +314,8 @@ pub struct OverlayInput<'a> {
     /// Cards in collapsed fields, which the canvas doesn't draw, and those fields' header rects.
     pub hidden: &'a BTreeSet<NodeId>,
     pub collapsed: &'a [Rect],
+    /// What colour a card has on the map.
+    pub color: &'a dyn Fn(NodeId) -> egui::Color32,
     pub canvas_gesture: bool,
     pub tokens: &'a Tokens,
 }
@@ -336,6 +329,7 @@ impl Navigation {
     pub(crate) fn press_pending(&self, ctx: &egui::Context, viewport: Rect, pan_enabled: bool, t: &Tokens) -> bool {
         self.visible
             && !self.covered
+            && !self.away
             && pan_enabled
             && self.drag.is_none()
             // A question or a full-window editor lies over the map and takes the press itself.
@@ -371,6 +365,7 @@ impl Navigation {
         let OverlayInput {
             view,
             viewport,
+            corner,
             selection,
             all_enabled,
             selection_enabled,
@@ -380,10 +375,11 @@ impl Navigation {
             preview,
             hidden,
             collapsed,
+            color,
             canvas_gesture,
             tokens: t,
         } = input;
-        let layout = layout(viewport, self.visible, t);
+        let layout = layout(corner, self.visible, t);
         let mut actions = Vec::new();
         let visible = view.visible_world(viewport);
         let shapes = self.shapes(preview, hidden, collapsed);
@@ -391,7 +387,7 @@ impl Navigation {
         let domain = node_bounds.map_or(visible, |nodes| if valid_rect(visible) { nodes.union(visible) } else { nodes });
         let mapping = self.drag.or_else(|| if layout.map_shown { Mapping::new(domain, layout.map.shrink(t.navigation_gap)) } else { None });
         let pointer = ui.input(|i| i.pointer.interact_pos());
-        if self.drag.is_none() && press_admitted.unwrap_or_else(|| self.press_pending(ui.ctx(), viewport, pan_enabled, t)) {
+        if self.drag.is_none() && press_admitted.unwrap_or_else(|| self.press_pending(ui.ctx(), corner, pan_enabled, t)) {
             self.drag = mapping;
             self.pointer_owned = self.drag.is_some();
         }
@@ -401,94 +397,29 @@ impl Navigation {
             let (x, y) = mapping.world(pointer);
             actions.push(("canvas.pan_to", json!({"x":x,"y":y})));
         }
-        if self.covered {
+        if self.covered || self.away {
             return (self.pointer_owned, actions);
         }
-        let blocked = self.pointer_owned || (!canvas_gesture && pointer.is_some_and(|p| layout.overlay.contains(p)));
-        crate::theme::lift(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
-        egui::Area::new(ui.id().with("navigation_overlay")).order(egui::Order::Foreground).movable(false).fixed_pos(layout.overlay.min).constrain(false).show(
-            ui.ctx(),
-            |ui| {
-                ui.set_min_size(layout.overlay.size());
-                let painter = ui.painter_at(layout.overlay.intersect(viewport));
-                crate::theme::paint_bar(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
-                if layout.map_shown {
-                    let response =
-                        ui.interact(layout.map, ui.id().with("minimap"), if pan_enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, pan_enabled, "Minimap: click or drag to pan canvas"));
-                    // Inside the map: its painter clips at the overlay's edge.
-                    if crate::focus::keyboard_focused(ui, &response) {
-                        crate::focus::paint_ring_inside(&painter, layout.map, f32::from(t.panel_radius), t);
-                    }
-                    if let Some(mapping) = mapping {
-                        for (id, body) in &shapes {
-                            let mut rect = mapping.rect(*body);
-                            if rect.width() < t.minimap_node_min {
-                                rect = rect.expand2(Vec2::new(t.minimap_node_min * 0.5, 0.0));
-                            }
-                            if rect.height() < t.minimap_node_min {
-                                rect = rect.expand2(Vec2::new(0.0, t.minimap_node_min * 0.5));
-                            }
-                            let fill = match id {
-                                Some(id) if selection.contains(*id) => t.accent,
-                                Some(_) => t.text_muted,
-                                None => t.panel_stroke,
-                            };
-                            painter.rect_filled(rect.intersect(layout.map), t.panel_radius, fill);
-                        }
-                        if valid_rect(visible) {
-                            painter.rect(
-                                mapping.rect(visible).intersect(layout.map),
-                                0.0,
-                                t.marquee_fill,
-                                egui::Stroke::new(t.handle_stroke, t.accent),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                    }
-                    if self.geometry.error {
-                        painter.text(
-                            layout.map.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "Some node geometry is unavailable",
-                            egui::FontId::proportional(t.body_size),
-                            t.text,
-                        );
-                    }
-                }
-                // A map hidden for space has nothing to toggle; the zoom badge and Fit stay.
-                let room_for_map = crate::navigation::layout(viewport, true, t).map_shown;
-                let buttons: Vec<_> = [
-                    (if self.visible { "Hide map" } else { "Show map" }, "canvas.minimap_toggle", toggle_enabled),
-                    ("Fit all", "canvas.fit_all", all_enabled),
-                    ("Fit selected", "canvas.fit_selection", selection_enabled),
-                    ("100%", "reset", toggle_enabled),
-                ]
-                .into_iter()
-                .filter(|(_, id, _)| *id != "canvas.minimap_toggle" || room_for_map)
-                .map(|(label, id, enabled)| (if id == "reset" { format!("{:.0}%", view.zoom * 100.0) } else { label.to_owned() }, id, enabled))
-                .collect();
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                crate::stock::compact(ui, t);
-                let padding = ui.spacing().button_padding.x * 2.0;
-                let labels: Vec<f32> =
-                    buttons.iter().map(|(label, _, _)| ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x + padding).collect();
-                for ((label, id, enabled), rect) in buttons.into_iter().zip(toolbar_cells(layout.toolbar, &labels)) {
-                    // Without a gesture, a menu or typing in the way, would it do anything?
-                    let useful = match id {
-                        "canvas.fit_all" => node_bounds.is_some(),
-                        "canvas.fit_selection" => !selection.is_empty(),
-                        _ => true,
-                    };
-                    let response = crate::stock::waiting(ui, useful && !toggle_enabled, |ui| {
-                        ui.add_enabled_ui(enabled, |ui| ui.put(rect, egui::Button::new(label).frame(false))).inner
-                    });
-                    if response.clicked() {
-                        actions.push((id, json!({})));
-                    }
-                }
-            },
-        );
+        let blocked = self.pointer_owned || (!canvas_gesture && pointer.is_some_and(|p| layout.contains(p)));
+        if layout.map_shown {
+            let shapes: Vec<_> =
+                shapes.iter().map(|(id, body)| (*body, id.map_or(t.panel_stroke, color), id.is_some_and(|id| selection.contains(id)))).collect();
+            let visible = valid_rect(visible).then_some(visible);
+            zoom_pill::map(ui, &layout, &zoom_pill::Board { mapping, shapes: &shapes, visible, partial: self.geometry.error, pan: pan_enabled }, t);
+        }
+        // Without a gesture, a menu or typing in the way, would it do anything?
+        let button = |id, enabled, useful: bool| zoom_pill::Button { id, enabled, waits: useful && !toggle_enabled };
+        let mut buttons = vec![
+            button("canvas.minimap_toggle", toggle_enabled, true),
+            button("canvas.fit_all", all_enabled, node_bounds.is_some()),
+            button("canvas.fit_selection", selection_enabled, !selection.is_empty()),
+            button("reset", toggle_enabled, true),
+        ];
+        // A map with no room has nothing to toggle; the zoom and Fit stay.
+        if !crate::navigation::layout(corner, true, t).map_shown {
+            buttons.remove(0);
+        }
+        actions.extend(zoom_pill::pill(ui, &layout, layout.map_shown, view.zoom, &buttons, t).into_iter().map(|id| (id, json!({}))));
         (blocked, actions)
     }
     pub fn finish_frame(&mut self, ctx: &egui::Context) {
@@ -594,7 +525,7 @@ mod tests {
             Change::AddNode { canvas, node: other }.apply(&mut document).unwrap();
         }
         let mut session = Session::with_registries(document, nodecraft_engine::commands::Registry::builtins().unwrap(), kinds).unwrap();
-        let mut navigation = Navigation { visible: false, ..Navigation::default() };
+        let mut navigation = Navigation::default();
         let geometry = &mut navigation.geometry;
         let before = calls.load(Ordering::Relaxed);
         geometry.refresh(&mut session, canvas, ThemeKind::Dark);

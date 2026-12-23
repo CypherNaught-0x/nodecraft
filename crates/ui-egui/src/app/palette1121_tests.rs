@@ -52,7 +52,11 @@ fn shown_rows(h: &Harness<'static, NodeCraftApp>, entries: &[palette::Entry]) ->
         .iter()
         .map(|entry| palette::row_name(&h.ctx, entry))
         .flat_map(|name| {
-            h.query_all_by_label(&name).filter(|n| n.accesskit_node().role() == Role::Button).map(|n| (n.rect().top(), name.clone())).collect::<Vec<_>>()
+            h.query_all_by_label(&name)
+                .filter(|n| n.accesskit_node().role() == Role::Button)
+                .filter(|n| menu.contains(n.rect().center()))
+                .map(|n| (n.rect().top(), name.clone()))
+                .collect::<Vec<_>>()
         })
         .filter(|(top, _)| *top >= menu.top() && *top < menu.bottom())
         .collect();
@@ -173,6 +177,10 @@ pub(super) fn lists_no_command_needing_parameters(app: &NodeCraftApp) {
     let entries = app.palette_entries();
     for entry in &entries {
         let palette::Target::Command(id) = entry.target else { continue };
+        // Choosing these opens a window that asks for the file and the rest.
+        if matches!(id, "backup.create" | "backup.restore") {
+            continue;
+        }
         let spec = app.session.registry().get(id).unwrap();
         let schema = (spec.input_schema)();
         let required: Vec<&str> = schema.get("required").and_then(|r| r.as_array()).map(|r| r.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();

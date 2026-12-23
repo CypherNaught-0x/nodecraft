@@ -4,8 +4,8 @@
 //! - `<journal>.origin`: what that file held when the session last read or saved it, so a later
 //!   session can tell that something has changed it since, and which kept copies the session's
 //!   work was recovered from, so saving that work releases them too.
-//! - `<copy>.unreadable`: that this copy can't be replayed by this version of NodeCraft, so
-//!   launches don't try it again.
+//! - `<copy>.unreadable`: that this copy can't be replayed by this version of NodeCraft, or not to
+//!   its end and what could be is saved, so launches don't try it again.
 //!
 //! Records are hints from an untrusted folder: read with a cap, believed about a journal only when
 //! they name its checkpoint, and about a file only while its size and time still match.
@@ -28,6 +28,9 @@ pub(in crate::app) struct KeptCopy {
     bytes: u64,
     /// Since the Unix epoch.
     modified: Option<(u64, u32)>,
+    /// It held a change that couldn't be read, so it isn't removed with the work saved from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 impl KeptCopy {
     pub(super) fn of(kept: &Path) -> Option<Self> {
@@ -36,7 +39,14 @@ impl KeptCopy {
             name: kept.file_name()?.to_str()?.to_owned(),
             bytes: metadata.len(),
             modified: metadata.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map(|at| (at.as_secs(), at.subsec_nanos())),
+            partial: false,
         })
+    }
+    pub(super) fn partial(self, partial: bool) -> Self {
+        Self { partial, ..self }
+    }
+    pub(super) fn is_partial(&self) -> bool {
+        self.partial
     }
     /// Where this copy is among the kept ones beside `beside`, if it is still that copy.
     pub(super) fn find(&self, beside: &Path) -> Option<PathBuf> {
@@ -48,7 +58,7 @@ impl KeptCopy {
             return None;
         }
         let path = beside.with_file_name(format!("{journal}.unrecovered-{slot}"));
-        (Self::of(&path).as_ref() == Some(self)).then_some(path)
+        (Self::of(&path)? == Self { partial: false, ..self.clone() }).then_some(path)
     }
 }
 
@@ -136,7 +146,8 @@ fn origin_file(journal: &Path) -> PathBuf {
 fn unreadable_file(kept: &Path) -> PathBuf {
     beside(kept, ".unreadable")
 }
-/// Every record that goes with the copy `kept` when it is removed.
+/// Every record there may be beside `kept`.
+#[cfg(test)]
 pub(super) fn records(kept: &Path) -> [PathBuf; 3] {
     [storage::location_file(kept), origin_file(kept), unreadable_file(kept)]
 }
@@ -172,6 +183,17 @@ pub(super) fn recorded(journal: &Path) -> Option<Origin> {
     let mut origin: Origin = read(&file).unwrap_or_default();
     origin.from.truncate(storage::MAX_KEPT as usize);
     Some(origin)
+}
+/// What the work in `kept`, which replayed from `checkpoint`, descends from, and whether that isn't
+/// known because the record there is another journal's: neither its file nor the copies it names are
+/// this work's then.
+pub(super) fn belonging(kept: &Path, checkpoint: Option<Blake3>) -> (Origin, bool) {
+    match recorded(kept) {
+        Some(origin) if origin.is_of(checkpoint) => (origin, false),
+        Some(_) => (Origin::default(), true),
+        // From before there were any: the location is all there is.
+        None => (Origin { file: storage::recorded_location(kept), ..Default::default() }, false),
+    }
 }
 pub(super) fn record(journal: &Path, origin: &Origin) -> std::io::Result<()> {
     let nothing = origin.file.is_none() && origin.from.is_empty();
@@ -221,7 +243,7 @@ impl Unreadable {
         Some(Self { version: env!("CARGO_PKG_VERSION").to_owned(), copy: KeptCopy::of(kept)? })
     }
 }
-/// Records that `kept` can't be replayed. Only for a replay that proved it, never for one that
+/// Records that `kept` can't be replayed (further than what is already saved). Only for a replay that proved it, never for one that
 /// was cancelled or couldn't read the disk.
 pub(super) fn mark_unreadable(kept: &Path) {
     let Some(mark) = Unreadable::of(kept) else { return };

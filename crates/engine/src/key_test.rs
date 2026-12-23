@@ -124,7 +124,7 @@ fn plan(account: &Account) -> Result<Probe, &'static str> {
         "stability" => probe("Stability AI", "https://api.stability.ai/v1/user/balance", "Authorization", "Bearer "),
         // The voice list the app already reads (#670).
         "elevenlabs" => probe("ElevenLabs", "https://api.elevenlabs.io/v2/voices?page_size=1&include_total_count=false", "xi-api-key", ""),
-        "tripo" => probe("Tripo", "https://api.tripo3d.ai/v2/openapi/user/balance", "Authorization", "Bearer "),
+        "tripo" => probe("Tripo", "https://openapi.tripo3d.ai/v3/account/balance", "Authorization", "Bearer "),
         "meshy" => probe("Meshy", "https://api.meshy.ai/openapi/v1/balance", "Authorization", "Bearer "),
         // The Soul ID list the adapter already reads (#180).
         "higgsfield" => probe("Higgsfield", "https://api.higgsfield.ai/v1/custom-references/list?page=1&page_size=1", "Authorization", "Key "),
@@ -309,7 +309,7 @@ mod tests {
             ("replicate", "https://api.replicate.com/v1/account", "authorization", format!("Bearer {KEY}")),
             ("stability", "https://api.stability.ai/v1/user/balance", "authorization", format!("Bearer {KEY}")),
             ("elevenlabs", "https://api.elevenlabs.io/v2/voices?page_size=1&include_total_count=false", "xi-api-key", KEY.to_owned()),
-            ("tripo", "https://api.tripo3d.ai/v2/openapi/user/balance", "authorization", format!("Bearer {KEY}")),
+            ("tripo", "https://openapi.tripo3d.ai/v3/account/balance", "authorization", format!("Bearer {KEY}")),
             ("meshy", "https://api.meshy.ai/openapi/v1/balance", "authorization", format!("Bearer {KEY}")),
             ("higgsfield", "https://api.higgsfield.ai/v1/custom-references/list?page=1&page_size=1", "authorization", format!("Key {KEY}")),
             ("openrouter", "https://openrouter.ai/api/v1/key", "authorization", format!("Bearer {KEY}")),

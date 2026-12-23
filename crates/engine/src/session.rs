@@ -11,6 +11,7 @@ use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde_json::Value;
 
 use crate::commands::{Context, Effect, Phase, Registry, Resources, Services, invalid, validate_input_json, validate_json};
+use crate::version_cmds::Request;
 
 /// One completed actual graph stage, with no document/error ownership.
 struct StageObservation {
@@ -31,9 +32,11 @@ pub const MAX_HISTORY_STEPS: usize = 4096;
 pub const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 256;
 
+mod compaction;
 mod document_extract;
 mod imports;
 mod starters;
+mod versions;
 pub use imports::PreparedImports;
 mod file_lifecycle;
 pub(crate) mod project_identity;
@@ -178,6 +181,8 @@ enum PendingFile {
     Open(PendingOpen),
     /// Recovered work being restored (#367); it replaces the document as an open does.
     Recover(PendingOpen),
+    /// A copy of a kept state being opened by the named command; it replaces the document too.
+    Copy(PendingOpen, &'static str),
 }
 impl PendingFile {
     /// Why a change is refused while this runs, when it replaces the document: the change would
@@ -185,7 +190,7 @@ impl PendingFile {
     fn replacing(&self) -> Option<Error> {
         match self {
             Self::Save(_) => None,
-            Self::Open(_) => Some(opening()),
+            Self::Open(_) | Self::Copy(..) => Some(opening()),
             Self::Recover(_) => Some(Error::new(ErrorKind::Busy, "recovered work is still being restored; wait for it, or cancel it with file.cancel")),
         }
     }
@@ -241,8 +246,9 @@ pub struct Session {
     /// Set by the host while it asks what to do with recovered work: the answer may replace this
     /// document, so nothing may change it, or run from it, meanwhile.
     recovery_hold: bool,
-    /// The revision the current document was adopted at ([`Self::untouched`]).
-    adopted_revision: u64,
+    /// The revision the current document was adopted at ([`Self::untouched`]); none for an opened
+    /// copy, which is unsaved work from the start.
+    adopted_revision: Option<u64>,
     /// The outcome of a background save that an edit waited for, until the host polls it.
     settled: Option<Result<Value, Error>>,
     status_revision: u64,
@@ -306,7 +312,7 @@ impl Session {
             never_wait: false,
             storage_hold: false,
             recovery_hold: false,
-            adopted_revision: 0,
+            adopted_revision: Some(0),
             settled: None,
             status_revision: 0,
             admission_identity: identity,
@@ -443,6 +449,12 @@ impl Session {
     /// list as a picker (#676). `None` until a fetch installs some.
     pub fn option_lists(&self) -> Option<&nodecraft_types::OptionLists> {
         self.resources.get::<nodecraft_types::OptionLists>()
+    }
+
+    /// What runs have cost so far, as the host last published it; another `Arc` once that changed. For a
+    /// view of the charges nobody has settled ([`UsageLog::unresolved_charges`](nodecraft_exec::cost::UsageLog::unresolved_charges)).
+    pub fn usage_log(&self) -> Option<&Arc<nodecraft_exec::cost::UsageLog>> {
+        self.resources.get::<crate::run_cmds::UsageSnapshot>().map(|usage| &usage.0)
     }
 
     /// A resource the host installed, for engine code outside a command.
@@ -619,7 +631,14 @@ impl Session {
     }
     fn settle_file(&mut self, wait: bool) -> Option<Result<Value, Error>> {
         let before = self.file_status();
-        let outcome = self.persistence.as_mut()?.settle(wait)?;
+        let persistence = self.persistence.as_mut()?;
+        // Housekeeping has no outcome to tell. Nobody who waits is waiting for it.
+        if wait {
+            persistence.stop_compacting()
+        } else {
+            persistence.settle_compaction(false)
+        }
+        let outcome = persistence.settle(wait)?;
         let pending = self.pending.take();
         let result = outcome.and_then(|settled| match (settled, pending) {
             (crate::persistence::Settled::Saved(ready), pending) => {
@@ -630,6 +649,7 @@ impl Session {
             }
             (crate::persistence::Settled::Opened(snapshot), Some(PendingFile::Open(pending))) => Ok(self.install(*snapshot, pending)),
             (crate::persistence::Settled::Recovered(document), Some(PendingFile::Recover(pending))) => Ok(self.restored(*document, pending)),
+            (crate::persistence::Settled::Recovered(document), Some(PendingFile::Copy(pending, command))) => Ok(self.copied(*document, pending, command)),
             (crate::persistence::Settled::Opened(_) | crate::persistence::Settled::Recovered(_), _) => {
                 Err(Error::new(ErrorKind::Internal, "an open finished without the session waiting for it"))
             }
@@ -650,9 +670,10 @@ impl Session {
     /// finished is settled at once, as here.
     pub(crate) fn settle_for_edit(&mut self) -> Result<(), Error> {
         self.not_held()?;
+        self.stop_compacting();
         match &self.pending {
             None => Ok(()),
-            Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_))) => Err(pending.replacing().unwrap_or_else(opening)),
+            Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_) | PendingFile::Copy(..))) => Err(pending.replacing().unwrap_or_else(opening)),
             Some(PendingFile::Save(_)) if self.never_wait => match self.settle_file(false) {
                 Some(outcome) => {
                     self.settled = Some(outcome);
@@ -684,7 +705,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
-        self.adopted_revision = pending.revision;
+        self.adopted_revision = Some(pending.revision);
         // Adoption, not dispatch, replaces the lineage: a background open may still fail.
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.open", pending.next, pending.identity);
@@ -838,9 +859,10 @@ impl Session {
     /// Whether nobody has changed this document since it was opened, recovered, joined or started:
     /// no edit here, and none that arrived from someone sharing it, which leaves no undo step.
     /// For a joiner that includes cards that came after the rest, once their images had arrived.
-    /// An edit that was undone still counts, since it can be redone.
+    /// An edit that was undone still counts, since it can be redone. A copy opened from a version, an
+    /// earlier save or a recovery copy never is: it may be the only place left with that state.
     pub fn untouched(&self) -> bool {
-        self.revision == self.adopted_revision && !self.can_undo() && !self.can_redo()
+        self.adopted_revision == Some(self.revision) && !self.can_undo() && !self.can_redo()
     }
     /// What this project's file held when it was last read or written, for the host to keep
     /// beside the recovery journal ([`Self::recover_from`]). `None` while untitled, and where the
@@ -948,6 +970,10 @@ impl Session {
     /// Publishes recovered work: the new document, fresh history (a migrated identity keeps its
     /// receipt step) and the recovery's authority, as `file.recover`.
     fn restored(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen) -> Value {
+        self.replaced(document, pending, "file.recover");
+        serde_json::json!({"recovered":true,"read_only":false})
+    }
+    fn replaced(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen, command: &'static str) {
         let project_identity::OpenedDocument { snapshot, migration } = document;
         self.document = snapshot.project;
         self.assets = snapshot.assets;
@@ -955,10 +981,9 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
-        self.adopted_revision = pending.revision;
+        self.adopted_revision = Some(pending.revision);
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
-        self.publish(pending.revision, "file.recover", pending.next, pending.identity);
-        serde_json::json!({"recovered":true,"read_only":false})
+        self.publish(pending.revision, command, pending.next, pending.identity);
     }
     /// Host boundary for joining a shared project (#698): replaces the document with `project`,
     /// the empty start a joiner takes the shared project in from ([`crate::collab::joining`]).
@@ -1018,7 +1043,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = revision;
-        self.adopted_revision = revision;
+        self.adopted_revision = Some(revision);
         self.file_lifecycle.replaced(Arc::clone(&identity));
         self.publish(revision, "share.adopt", next, identity);
         if self.file_status() != before {
@@ -1175,6 +1200,7 @@ impl Session {
                 | Effect::Service { .. }
                 | Effect::Export { .. }
                 | Effect::Copy { .. }
+                | Effect::Version { request: Request::Compare { .. } }
                 | Effect::CancelFile
                 | Effect::CancelExport { .. }
                 | Effect::Elements { .. }
@@ -1240,6 +1266,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1252,6 +1279,11 @@ impl Session {
             Effect::Edit { .. } | Effect::Undo | Effect::Redo => {
                 let prepared = guard(|| self.prepare(effect))?;
                 return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
+            }
+            Effect::Version { request: request @ (Request::Keep(_) | Request::Restore { .. }) } => {
+                let mut after = self.document.clone();
+                guard(|| self.version_edit(request)?.changes.apply(&mut after).map(|_| ()))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&after)));
             }
             Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
                 let prepared = guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
@@ -1423,6 +1455,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1440,6 +1473,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1513,6 +1547,10 @@ impl Session {
                 }
                 return guard(|| crate::export::write(&self.assets, &what, &path, overwrite));
             }
+            Effect::Version { request } => return self.version_request(spec.id, request),
+            Effect::EarlierSave { request } => return self.earlier_save_request(spec.id, request),
+            Effect::KeptCopy { request } => return self.kept_copy_request(spec.id, request),
+            Effect::Backup { request } => return self.backup_request(request),
             Effect::Copy { what } => {
                 let clip = guard(|| crate::copy_cmds::read(&self.assets, what))?;
                 let result = crate::copy_cmds::summary(&clip);
@@ -1848,6 +1886,10 @@ impl Session {
                 (document, inverse, entry.inverse.clone(), entry.state, Direction::Redo, None, Value::Null)
             }
             Effect::None { .. }
+            | Effect::Version { .. }
+            | Effect::EarlierSave { .. }
+            | Effect::KeptCopy { .. }
+            | Effect::Backup { .. }
             | Effect::DocumentExtract { .. }
             | Effect::PreparedRun { .. }
             | Effect::Service { .. }

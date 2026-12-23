@@ -44,7 +44,7 @@ fn open_menu(h: &mut Harness<'static, NodeCraftApp>, at: Pos2) {
 fn field_around_card(h: &mut Harness<'static, NodeCraftApp>) -> FieldId {
     let id = member(h);
     h.state_mut().selection.only(id);
-    h.hover_at(Pos2::new(20.0, 680.0));
+    h.hover_at(Pos2::new(120.0, 680.0));
     h.key_press(egui::Key::F);
     h.run();
     only_field(h)
@@ -52,16 +52,16 @@ fn field_around_card(h: &mut Harness<'static, NodeCraftApp>) -> FieldId {
 
 #[test]
 fn f_makes_an_empty_field_at_the_pointer_in_one_undo_step() {
-    // Empty canvas below the application and tag-filter row.
+    // Empty canvas between the tools and the card.
     let mut h = harness();
     h.run();
     let before = h.state().session.document().clone();
-    h.hover_at(Pos2::new(40.0, 180.0));
+    h.hover_at(Pos2::new(120.0, 180.0));
     h.key_press(egui::Key::F);
     h.run();
     let id = only_field(&h);
     let field = canvas(&h).fields().get(&id).unwrap().clone();
-    let at = h.state().view.to_world(h.state().viewport.min, Pos2::new(40.0, 180.0));
+    let at = h.state().view.to_world(h.state().viewport.min, Pos2::new(120.0, 180.0));
     assert_eq!((field.rect.pos.x, field.rect.pos.y), (at.x, at.y));
     assert_eq!((field.rect.width, field.rect.height), (320.0, 240.0));
     assert_eq!(h.state().fields.selected, Some(id));
@@ -183,7 +183,7 @@ fn collapse_from_the_header_menu_hides_members_until_expanded() {
     h.run();
     assert!(canvas(&h).fields().get(&id).unwrap().collapsed);
     assert!(card(&h).is_none(), "a collapsed field hides its cards");
-    h.hover_at(Pos2::new(20.0, 680.0));
+    h.hover_at(Pos2::new(120.0, 680.0));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run();
     assert!(!h.state().selection.contains(node), "select all skips hidden cards");
@@ -241,7 +241,7 @@ fn card_menu_moves_nodes_into_a_field_and_out_again() {
 fn rename_saves_through_the_dialog_and_oversized_titles_keep_the_draft() {
     let mut h = harness();
     h.run();
-    h.hover_at(Pos2::new(40.0, 180.0));
+    h.hover_at(Pos2::new(120.0, 180.0));
     h.key_press(egui::Key::F);
     h.run();
     let id = only_field(&h);
@@ -647,7 +647,7 @@ fn fit_all_from_far_out_frames_a_collapsed_header_the_same_twice() {
 fn dialogs1116_rename_is_a_question_escape_cancels_enter_saves() {
     let mut h = harness();
     h.run();
-    h.hover_at(Pos2::new(40.0, 180.0));
+    h.hover_at(Pos2::new(120.0, 180.0));
     h.key_press(egui::Key::F);
     h.run();
     let id = only_field(&h);
@@ -676,7 +676,7 @@ fn dialogs1116_rename_is_a_question_escape_cancels_enter_saves() {
 fn dialogs1116_enter_on_a_tabbed_to_cancel_cancels_the_rename() {
     let mut h = harness();
     h.run();
-    h.hover_at(Pos2::new(40.0, 180.0));
+    h.hover_at(Pos2::new(120.0, 180.0));
     h.key_press(egui::Key::F);
     h.run();
     let id = only_field(&h);

@@ -36,7 +36,7 @@ pub struct Interface {
     pub outputs: Vec<Exposed>,
     /// One per exposed parameter, in the version's order: the inner parameter's schema under the
     /// node's own parameter name, labelled with the technique's name for it, defaulting to the
-    /// value the version was published with.
+    /// value the version was published with, or to none if the parameter no longer takes that value.
     pub params: Vec<ParamSpec>,
 }
 
@@ -132,7 +132,13 @@ pub fn interface_of(canvas: &Canvas, kinds: &Registry) -> Result<Interface, Erro
             description: if exposed.description.is_empty() { spec.description.clone() } else { Some(exposed.description.clone()) },
             control: spec.control.clone(),
             required: false,
-            default: node.params.get(&exposed.param).cloned().or_else(|| spec.default.clone()),
+            // A value the setting no longer takes (a version its provider switched off, #1221) is no
+            // default: the parameter starts unset, the version's node keeps the value, and a run says
+            // what is wrong with it until the person chooses another.
+            default: match node.params.get(&exposed.param) {
+                Some(value) => spec.control.validate_value(value).is_ok().then(|| value.clone()),
+                None => spec.default.clone(),
+            },
             // It names the inner node's other parameters, which the technique doesn't expose.
             visible_if: None,
         });

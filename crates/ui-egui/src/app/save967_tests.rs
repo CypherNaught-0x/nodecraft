@@ -45,7 +45,7 @@ fn image() -> Vec<u8> {
 
 fn card_point(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
     let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&NODE).unwrap());
-    // The canvas below the application row, which can cover a card's top.
+    // The canvas below the bars, which can cover a card's top.
     let viewport = h.state().viewport;
     let below = Rect::from_min_max(Pos2::new(viewport.left(), viewport.top().max(h.state().topbar_rect().bottom())), viewport.max);
     let top = rect.left_top() + Vec2::splat(3.0);
@@ -159,7 +159,7 @@ fn save967_preview_menus_cover_audio_video_and_interactive_mesh() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chosen.bin");
         h.state_mut().exports.answer = Some(path.clone());
-        // The preview's part below the application row, which can cover a tall card's top.
+        // The preview's part below the bars, which can cover a tall card's top.
         let viewport = h.state().viewport;
         let below = Rect::from_min_max(Pos2::new(viewport.left(), viewport.top().max(h.state().topbar_rect().bottom())), viewport.max);
         let at = h.get_by_label(label).rect().intersect(below).center();

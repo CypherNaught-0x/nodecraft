@@ -340,7 +340,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "tripo",
             build: |http| Arc::new(crate::tripo::Tripo::new(key(), http)),
-            job: job(crate::tripo::TEXT, json!({})),
+            job: job(crate::tripo::TEXT, json!({"model_version": "v3.1-20260211"})),
             before: vec![],
             refusals: vec![
                 (400, json!({"code": 1004, "message": "{}"}), UnsupportedInput),
@@ -350,7 +350,7 @@ fn cases() -> Vec<Case> {
             queue: Some(Queue {
                 created: json!({"code": 0, "data": {"task_id": UUID}}),
                 finished: vec![ok(
-                    json!({"code": 0, "data": {"task_id": UUID, "status": "success", "output": {"pbr_model": "https://tripo-data.example.com/model.glb?sig=x"}}}),
+                    json!({"code": 0, "data": {"task_id": UUID, "status": "success", "output": {"model_url": "https://tripo-data.example.com/model.glb?sig=x"}}}),
                 )],
                 file: Some(GLB.to_vec()),
                 cancel: vec![],
@@ -739,7 +739,7 @@ fn taken() -> Vec<Taken> {
         Taken {
             service: "Tripo",
             build: |http| Arc::new(crate::tripo::Tripo::new(key(), http)),
-            handle: handle("task-1", json!({"v": 1, "type": crate::tripo::TEXT})),
+            handle: handle("task-1", json!({"v": 2, "api": "v3", "type": crate::tripo::TEXT})),
             body: json!({"code": 2010, "message": "{}", "suggestion": ""}),
             stops: false,
         },

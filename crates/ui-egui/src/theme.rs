@@ -59,7 +59,7 @@ pub struct Tokens {
     /// Status words and links. The same as `text`: a state's colour goes on its icon, not its word,
     /// and a link is told apart by its underline.
     pub accent_text: Color32,
-    /// Background of a highlighted row (the palette's, the top bar's open panel).
+    /// Background of a highlighted row (the palette's).
     pub selection_fill: Color32,
     /// Text on `selection_fill`: at least 4.5:1 against it.
     pub selection_text: Color32,
@@ -131,10 +131,11 @@ pub struct Tokens {
     pub batch_review_cell: f32,
     pub search_width: f32,
     pub search_height: f32,
-    pub search_button_width: f32,
     /// The File menu's width (#1123): its entries, their shortcuts and a storage problem's text.
     pub file_menu_width: f32,
-    /// The narrowest menu of a few short choices, such as Appearance.
+    /// The project menu, whose rows carry shortcuts and states.
+    pub project_menu_width: f32,
+    /// The narrowest menu of a few short choices.
     pub choice_menu_width: f32,
     pub comments_height: f32,
     /// The shader editor window (#90): its width, its source area's height, a parameter name field's width.
@@ -148,28 +149,26 @@ pub struct Tokens {
     pub comment_marker_ring: f32,
     pub comment_marker_gap: f32,
     pub comment_marker_radius: u8,
-    pub comments_button_width: f32,
     /// The agent sidebar's width (#114): where it opens, and the narrowest it can be dragged.
     /// It never takes more than `agent_max_fraction` of the window (#1115).
     pub agent_width: f32,
     pub agent_min_width: f32,
     pub agent_max_fraction: f32,
-    /// The navigation panel's (minimap and its toolbar) widest, and its narrowest: enough for
-    /// the toolbar's labels. Between them it takes `navigation_fraction` of the canvas width,
-    /// and the map keeps its `navigation_width` : `minimap_height` shape (#1115).
-    pub navigation_width: f32,
-    pub navigation_min_width: f32,
-    pub navigation_fraction: f32,
-    /// Below this canvas width or height the map hides itself, leaving the toolbar (#1115).
+    /// Below this width or height the window is small: tighter bars, panels that fill it, and, below the
+    /// height, no map (#1115).
     pub minimap_hide_width: f32,
     pub minimap_hide_height: f32,
+    /// The map above the zoom pill.
+    pub minimap_width: f32,
     pub minimap_height: f32,
+    /// The zoom pill: room for three buttons and the largest zoom.
+    pub zoom_pill_width: f32,
+    pub zoom_pill_height: f32,
     pub navigation_toolbar_height: f32,
     pub navigation_margin: f32,
     pub navigation_gap: f32,
     pub fit_padding: f32,
     pub layout_gap: f32,
-    pub layout_button_width: f32,
     pub minimap_node_min: f32,
 
     /// Distance between grid dots, at 100% zoom.
@@ -211,6 +210,13 @@ pub struct Tokens {
     pub object_picture: f32,
     /// How wide a panel of rows opens, such as the queue.
     pub side_panel_width: f32,
+    /// How narrow and how wide a person can make the dock, and the canvas it always leaves.
+    pub dock_min_width: f32,
+    pub dock_max_width: f32,
+    pub dock_canvas_width: f32,
+    /// A chart in a panel, its scale and its days included, and its widest bar.
+    pub chart_height: f32,
+    pub chart_bar_width: f32,
     /// The widest a tooltip gets before it wraps.
     pub tooltip_width: f32,
     /// Heights: an icon button on a card, a card's rows, controls in panels and dialogs, the rail
@@ -220,6 +226,15 @@ pub struct Tokens {
     pub control_height: f32,
     pub rail_height: f32,
     pub bar_height: f32,
+    /// A bar in a small window.
+    pub bar_height_small: f32,
+    /// The tool rail, and the rail of a small window.
+    pub rail_width: f32,
+    pub rail_width_small: f32,
+    /// Narrower or lower than this a window has room for the project bar, one bar of actions and
+    /// one button.
+    pub tiny_width: f32,
+    pub tiny_height: f32,
     /// Two shadows each, a tight one for contact and a wide one for height: under a card, and
     /// under a floating surface.
     pub shadow_card: [Shadow; 2],
@@ -332,7 +347,6 @@ pub struct Tokens {
     /// side of a result thumbnail in the sheet's grid.
     pub sheet_index_width: f32,
     pub sheet_column_width: f32,
-    pub sheet_list_height: f32,
     pub sheet_title_width: f32,
     pub sheet_thumbnail: f32,
     /// The Layer Editor (#101): the width of its layers and properties panels, how near (screen
@@ -353,7 +367,7 @@ pub struct Tokens {
     /// says to zoom in; the inspector edits the same parameters at full size.
     pub control_min_screen: f32,
     /// A button at rest, under the pointer and held down (#1112): its fill, and a soft outline.
-    /// Quiet buttons (the top bar, menus) opt out with `frame_when_inactive(false)`.
+    /// Quiet buttons (the bars, menus) opt out with `frame_when_inactive(false)`.
     pub control_fill: Color32,
     pub button_stroke: Color32,
     /// The outline of what takes a value (fields, checkboxes, switches): at least 3:1 on every
@@ -493,9 +507,9 @@ pub const DARK: Tokens = Tokens {
     batch_review_width: 520.0,
     batch_review_cell: 96.0,
     search_width: 420.0,
-    search_height: 128.0,
-    search_button_width: 130.0,
+    search_height: 72.0,
     file_menu_width: 260.0,
+    project_menu_width: 272.0,
     choice_menu_width: 180.0,
     comments_height: 500.0,
     shader_editor_width: 560.0,
@@ -507,21 +521,19 @@ pub const DARK: Tokens = Tokens {
     comment_marker_ring: 3.0,
     comment_marker_gap: 12.0,
     comment_marker_radius: 6,
-    comments_button_width: 110.0,
     agent_width: 360.0,
     agent_min_width: 280.0,
     agent_max_fraction: 0.5,
-    navigation_width: 320.0,
-    navigation_min_width: 240.0,
-    navigation_fraction: 1.0 / 3.0,
     minimap_hide_width: 720.0,
     minimap_hide_height: 480.0,
-    minimap_height: 160.0,
+    minimap_width: 200.0,
+    minimap_height: 120.0,
+    zoom_pill_width: 160.0,
+    zoom_pill_height: 36.0,
     navigation_toolbar_height: 30.0,
-    navigation_margin: 16.0,
+    navigation_margin: 12.0,
     navigation_gap: 6.0,
     layout_gap: 64.0,
-    layout_button_width: 150.0,
     fit_padding: 24.0,
     minimap_node_min: 2.0,
     grid_spacing: 20.0,
@@ -550,12 +562,22 @@ pub const DARK: Tokens = Tokens {
     object_row_low: 52.0,
     object_picture: 40.0,
     side_panel_width: 360.0,
+    dock_min_width: 320.0,
+    dock_max_width: 480.0,
+    dock_canvas_width: 200.0,
+    chart_height: 148.0,
+    chart_bar_width: 24.0,
     tooltip_width: 320.0,
     icon_button_height: 24.0,
     card_row_height: 28.0,
     control_height: 32.0,
     rail_height: 36.0,
     bar_height: 44.0,
+    bar_height_small: 36.0,
+    rail_width: 48.0,
+    rail_width_small: 40.0,
+    tiny_width: 480.0,
+    tiny_height: 320.0,
     shadow_card: shadows((2, 3, 102), (10, 28, 115)),
     shadow_float: shadows((2, 6, 102), (16, 40, 115)),
     card_lift: 18.0,
@@ -633,7 +655,6 @@ pub const DARK: Tokens = Tokens {
     connected_thumb: 40.0,
     sheet_index_width: 32.0,
     sheet_column_width: 120.0,
-    sheet_list_height: 320.0,
     sheet_title_width: 250.0,
     sheet_thumbnail: 160.0,
     layers_panel_width: 250.0,
@@ -769,7 +790,7 @@ pub fn visuals(kind: ThemeKind) -> egui::Visuals {
     v.window_fill = t.panel_fill;
     v.window_stroke = Stroke::new(t.stroke_hairline, t.panel_stroke);
     v.window_corner_radius = CornerRadius::same(t.panel_radius);
-    v.menu_corner_radius = CornerRadius::same(t.panel_radius);
+    v.menu_corner_radius = CornerRadius::same(t.control_radius);
     // Edges resize a panel, and the pointer says so: no hatched corner.
     v.resize_corner_size = 0.0;
     // egui frames take one shadow, so its own windows get the wide one. A tooltip is one line high,
@@ -900,7 +921,8 @@ fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
     spacing.button_padding = vec2(t.space_m, t.button_padding_y);
     spacing.interact_size.y = t.control_height;
     spacing.window_margin = egui::Margin::from(t.space_l);
-    spacing.menu_margin = egui::Margin::from(t.space_xs);
+    // A tooltip's: menus have their own (`stock::menu_rows`).
+    spacing.menu_margin = egui::Margin::symmetric(10, 6);
     spacing.menu_spacing = t.space_xs;
     spacing.icon_width = t.check_size;
     spacing.icon_width_inner = t.check_mark_size;

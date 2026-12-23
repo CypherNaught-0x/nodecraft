@@ -62,6 +62,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod assets;
+mod charges;
 mod estimates;
 mod held;
 #[cfg(test)]
@@ -73,13 +74,18 @@ mod unfinished;
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use held::{HeldAction, HeldOutputs, HeldView};
 
-/// Added to the reason a paid result couldn't be kept, once it is held (#369).
-const HELD_NOTE: &str = "the paid result is held: keep it, put it on the canvas or discard it in the queue panel";
-/// The same for a headless host: its caller takes the held results and keeps them.
-const HEADLESS_HELD_NOTE: &str = "the paid result is kept apart from the card, under `held`";
+/// Why the result of a job cancelled as it finished is held.
+const CANCELLED_HELD: &str = "cancelled while its finished result was being kept";
 
-fn held_note(headless: bool) -> &'static str {
-    if headless { HEADLESS_HELD_NOTE } else { HELD_NOTE }
+/// Added to the reason a result couldn't be kept, once it is held (#369). The caller of a headless
+/// host takes the held results and keeps them.
+fn held_note(headless: bool, paid: bool) -> &'static str {
+    match (headless, paid) {
+        (false, true) => "the paid result is held: keep it, put it on the canvas or discard it in the queue panel",
+        (false, false) => "the result is held: keep it, put it on the canvas or discard it in the queue panel",
+        (true, true) => "the paid result is kept apart from the card, under `held`",
+        (true, false) => "the result is kept apart from the card, under `held`",
+    }
 }
 
 /// Why a card isn't run while the last session's job for the same thing is still followed.
@@ -385,6 +391,10 @@ pub struct RunHost {
     next_run: u64,
     /// Jobs that ended, oldest first, at most [`MAX_RECENT`].
     recent: VecDeque<JobView>,
+    /// A charge of a job in `recent` isn't settled yet or wasn't looked up, and how many decisions about charges the
+    /// log held when they were last looked up.
+    charges_open: bool,
+    decisions: (usize, u64),
     /// Cards whose latest job ended possibly charged with no result kept
     /// ([`JobView::may_have_been_charged`]), until the card runs again (#163). Kept apart from
     /// `recent`, which forgets old views, so "retry failed" never loses track of one.
@@ -531,6 +541,8 @@ impl RunHost {
             journal_changed: false,
             save_failed: None,
             checked_at: 0,
+            charges_open: false,
+            decisions: (0, 0),
             lanes: nodecraft_exec::lanes::SharedLanes::default(),
             times: Default::default(),
             results,
@@ -688,6 +700,7 @@ impl RunHost {
         if !entry.ended {
             let view = self.resumes.never_followed(&entry, up_to);
             keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
+            self.charges_open = true;
             self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
         }
         let decided = lock(&self.budget.log).is_decided(&entry.target, &entry.sent_key());
@@ -849,9 +862,9 @@ impl RunHost {
         Arc::new(move |priced| {
             if lock(&results).is_full() {
                 if headless {
-                    return Err(format!("it wasn't sent: {MAX_HELD} paid results of this run already couldn't go on their cards"));
+                    return Err(format!("it wasn't sent: {MAX_HELD} results of this run already couldn't go on their cards"));
                 }
-                return Err(format!("it wasn't sent: {MAX_HELD} paid results are waiting in the queue panel; keep, place or discard them first"));
+                return Err(format!("it wasn't sent: {MAX_HELD} results are waiting in the queue panel; keep, place or discard them first"));
             }
             let shared = lock(&shared);
             if shared.closing {
@@ -1315,6 +1328,7 @@ impl RunHost {
         // reports reach the queue panel.
         let deferred = session.file_status().saving;
         let recent = &mut self.recent;
+        let mut any_ended = false;
         let charged = &mut self.charged;
         let finished = &mut self.finished;
         let times = &mut self.times;
@@ -1345,6 +1359,7 @@ impl RunHost {
                 }
             }
             tick(session, &mut active.jobs, times, clock);
+            any_ended |= !active.jobs.ended.is_empty();
             keep_recent(recent, charged, active.jobs.ended.drain(..));
             if ended {
                 // A run torn down before its steps ended (its runtime stopped) holds what it had.
@@ -1384,7 +1399,9 @@ impl RunHost {
                 resume::Ended::Settled => {}
             }
         }
+        any_ended |= !self.resumes.jobs.ended.is_empty();
         keep_recent(&mut self.recent, &mut self.charged, self.resumes.jobs.ended.drain(..));
+        self.note_charges(any_ended);
         if !deferred {
             act_on_held(session, &self.results, &mut notices, &self.runtime, &mut self.held_preparation);
         }
@@ -1547,6 +1564,7 @@ impl RunHost {
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
         notices.extend(started);
         keep_recent(&mut self.recent, &mut self.charged, active.jobs.ended.drain(..));
+        self.charges_open = true;
         let events = Arc::clone(&active.mailbox);
         let ended = Ended(Arc::clone(&active.mailbox));
         let runner: Arc<dyn JobRunner> = active.runner.clone();
@@ -1727,8 +1745,17 @@ fn stopped(active: &mut Active, node: NodeId) -> RunNotice {
 /// where quotes read them.
 fn refresh(session: &mut Session, budget: &JobBudget) {
     let budgets: Budgets = lock(&budget.budgets).clone();
-    let log = Arc::new(lock(&budget.log).clone());
     let project = session.document().id();
+    let log = {
+        let mut log = lock(&budget.log);
+        // What the person calls the project: its file. One that was never saved has no name yet.
+        if let Some(nodecraft_format::StorageLocation::Path(path)) = &session.file_status().location
+            && let Some(name) = path.file_stem()
+        {
+            log.name_project(project, &name.to_string_lossy());
+        }
+        Arc::new(log.clone())
+    };
     session.swap_resource(Some(BudgetState::from_usage(budgets, &log, &budget.session, Some(project))));
     session.swap_resource(Some(UsageSnapshot(log)));
 }
@@ -1781,7 +1808,8 @@ fn advance(
             notices.push(match notice {
                 RunNotice::Failed { canvas, node, reason, unsent } => {
                     let kept = hold_all(held, awaiting, |_| reason.clone());
-                    RunNotice::Failed { canvas, node, reason: if kept { format!("{reason}; {}", held_note(active.headless)) } else { reason }, unsent }
+                    let reason = kept.map_or(reason.clone(), |paid| format!("{reason}; {}", held_note(active.headless, paid)));
+                    RunNotice::Failed { canvas, node, reason, unsent }
                 }
                 // Recorded: the step's results, and its inner steps', were used.
                 notice => {
@@ -1800,13 +1828,14 @@ fn advance(
             let reason = |step: NodeId| if run.has_failed(step) { failure.reason.clone() } else { format!("its technique failed: {}", failure.reason) };
             let kept = hold_all(held, awaiting, reason);
             let unsent = !active.queued.contains(&failure.node);
-            notices.push(match failure.reason == CANCELLED {
-                // Cancelled with paid results already in: they are held, and the card shows the cancel.
-                true => stopped(active, failure.node),
-                false if kept => {
-                    RunNotice::Failed { canvas, node: failure.node, reason: format!("{}; {}", failure.reason, held_note(active.headless)), unsent }
+            notices.push(match (failure.reason == CANCELLED, kept) {
+                // Cancelled with results already in: they are held, and the card shows the cancel.
+                (true, _) => stopped(active, failure.node),
+                (false, Some(paid)) => {
+                    let reason = format!("{}; {}", failure.reason, held_note(active.headless, paid));
+                    RunNotice::Failed { canvas, node: failure.node, reason, unsent }
                 }
-                false => RunNotice::Failed { canvas, node: failure.node, reason: failure.reason, unsent },
+                (false, None) => RunNotice::Failed { canvas, node: failure.node, reason: failure.reason, unsent },
             });
         }
         for node in progress.stopped {
@@ -1905,7 +1934,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 view.provider = Some(queued.provider.target().adapter().to_owned());
                 view.model = Some(queued.job.model.clone());
                 view.estimate = estimate;
-                view.priced = price.is_some() && crate::run_jobs::costs(estimate);
+                view.charged_as = Some((queued.provider.target().clone(), spec.idempotency_key.clone()));
                 view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {
@@ -1929,6 +1958,9 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
             };
+            if let Some(view) = active.jobs.live.get_mut(&spec.id) {
+                view.priced = template.is_paid();
+            }
             let (runner, key) = (&active.runner.provider, spec.idempotency_key.clone());
             if let Some(handle) = handle {
                 runner.restore_target_generation(&queued.provider, key, 0, handle.clone()).map_err(|e| e.message)?;
@@ -2048,7 +2080,7 @@ fn absorb(
                 }
             },
             Event::Cancelled { job } => {
-                hold_completed(active, job, held, "cancelled while keeping a completed paid result");
+                hold_completed(active, job, held, CANCELLED_HELD);
                 unfinished::let_go(active, job);
                 settled |= finish(active, job);
                 active.jobs.end(job, JobState::Cancelled);
@@ -2260,6 +2292,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             recipe: template.recipe.clone(),
             part: None,
             sent: vec![sent.clone()],
+            free: !template.is_paid(),
         };
         if partial {
             result.mark_cut_short();
@@ -2277,7 +2310,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
         }
         Err(reason) => {
             held::hold(held, kept(reason.clone(), delivery.completed));
-            Err(format!("{reason}; {}", held_note(active.headless)))
+            Err(format!("{reason}; {}", held_note(active.headless, template.is_paid())))
         }
     }
 }
@@ -2298,6 +2331,7 @@ fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, rea
 /// The result of a job that finished, as it is held.
 fn completed_result(entry: Submitted, sent: String, reason: String, completed: Completed) -> held::HeldResult {
     held::HeldResult {
+        free: !entry.is_paid(),
         project: entry.project,
         canvas: entry.canvas,
         node: entry.node,
@@ -2338,9 +2372,10 @@ fn spare_delivered(active: &Active, held: &Mutex<held::Held>) {
 /// One step's results as one, and the jobs they came from.
 type Taken = (held::HeldResult, Vec<held::SpareKey>);
 
-/// Holds `results`, one per step, each saying the `reason` for its step; whether there were any.
-fn hold_all(held: &Mutex<held::Held>, results: BTreeMap<NodeId, Taken>, reason: impl Fn(NodeId) -> String) -> bool {
-    let any = !results.is_empty();
+/// Holds `results`, one per step, each saying the `reason` for its step; whether any was paid
+/// for, or `None` when there were none.
+fn hold_all(held: &Mutex<held::Held>, results: BTreeMap<NodeId, Taken>, reason: impl Fn(NodeId) -> String) -> Option<bool> {
+    let any = (!results.is_empty()).then(|| results.values().any(|(result, _)| !result.free));
     for (step, (result, jobs)) in results {
         held::hold_spared(held, held::HeldResult { reason: reason(step), ..result }, jobs);
     }
@@ -2458,7 +2493,10 @@ fn act_on_held(
         notices.push(match (outcome, action) {
             (Ok(()), HeldAction::Retry) => RunNotice::Recorded { canvas, node },
             (Ok(()), HeldAction::Place) => RunNotice::Placed { canvas, node },
-            (Err(reason), _) => RunNotice::Failed { canvas, node, reason: format!("{reason}; the paid result is still held"), unsent: false },
+            (Err(reason), _) => {
+                let paid = if result.free { "" } else { "paid " };
+                RunNotice::Failed { canvas, node, reason: format!("{reason}; the {paid}result is still held"), unsent: false }
+            }
         });
     }
 }

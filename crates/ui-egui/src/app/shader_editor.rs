@@ -298,7 +298,7 @@ impl NodeCraftApp {
         let mut open = true;
         let mut action = None;
         // Opens at the right, below the toolbar, leaving the canvas and its card in view.
-        crate::floating::panel(ctx, "Custom shader", egui::Id::new("nodecraft.shader_editor"), crate::floating::Home::RightTop, t)
+        crate::floating::panel(ctx, "Custom shader", egui::Id::new("nodecraft.shader_editor"), crate::floating::Home::Beside, t)
             .open(&mut open)
             .default_width(t.shader_editor_width)
             .show(ctx, |ui| {

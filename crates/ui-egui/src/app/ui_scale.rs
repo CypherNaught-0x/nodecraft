@@ -1,4 +1,4 @@
-//! Interface size (#1107): the shell draws its panels, menus, dialogs, top bar and minimap at the
+//! Interface size (#1107): the shell draws its panels, menus, dialogs, bars and minimap at the
 //! size the `view.ui_scale.*` commands set, from 80 % to 200 %, as egui's zoom factor.
 //!
 //! The session and the shell share one [`UiScale`] (installed in `from_session`). The commands set
@@ -20,7 +20,7 @@ pub(super) use nodecraft_engine::ui_scale_cmds::UiScale;
 const WEB_KEY: &str = "nodecraft.interface_size";
 
 /// The commands the shortcuts run, in the order they are checked.
-const COMMANDS: [&str; 3] = ["view.ui_scale.increase", "view.ui_scale.decrease", "view.ui_scale.reset"];
+pub(super) const COMMANDS: [&str; 3] = ["view.ui_scale.increase", "view.ui_scale.decrease", "view.ui_scale.reset"];
 
 /// The keys a shortcut spelling names: the engine writes `=`, `Plus`, `Minus` and `0`.
 fn shortcut_key(shortcut: &str) -> Option<(egui::Modifiers, egui::Key)> {
@@ -88,12 +88,34 @@ impl NodeCraftApp {
             return;
         }
         ctx.set_zoom_factor(size.zoom_factor());
+        if self.ui_scale_applied.is_some() && self.centred {
+            let middle = self.free_middle();
+            self.shell.middle = Some(self.view.to_world(self.viewport.min, middle));
+        }
         let clean = self.save_interface_size(size);
         // Once the clean value is saved, a damaged one is repaired: reset has nothing left to do.
         if clean != size {
             self.ui_scale.set(clean);
         }
         self.ui_scale_applied = Some(clean);
+    }
+
+    fn free_middle(&self) -> Pos2 {
+        let free = self.usable_canvas(self.theme.tokens());
+        if free.is_positive() { free.center() } else { self.viewport.center() }
+    }
+
+    /// Once the window is as large as the new size makes it: what was in the middle of the free canvas
+    /// is there again, not at a corner. Call it when this frame's pieces are laid out.
+    pub(super) fn keep_middle(&mut self, ctx: &egui::Context) {
+        if (ctx.zoom_factor() - self.ui_scale.get().zoom_factor()).abs() < 1e-3
+            && let Some(world) = self.shell.middle.take()
+        {
+            let pan = self.view.pan + (self.free_middle() - self.view.to_screen(self.viewport.min, world));
+            if pan.x.is_finite() && pan.y.is_finite() {
+                self.view.pan = pan;
+            }
+        }
     }
 
     /// Keeps `size` with the app settings, as a clean value: a damaged one is written as 100 %.

@@ -260,6 +260,8 @@ fn left_open() -> nodecraft_exec::cost::UsageLog {
         cost: nodecraft_types::Money::new(nodecraft_types::Currency::USD, 40_000),
         idempotency_key: "lost".into(),
         status: nodecraft_exec::cost::Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log
@@ -315,6 +317,27 @@ fn a_person_settles_a_charge_that_may_have_been_billed_at_the_billed_amount() {
     assert_eq!(records.len(), 1, "saved in the run journal");
     assert_eq!(records[0].note.as_deref(), Some("invoice line 3"));
     assert_eq!(saved.usage.charge("t", "lost").map(|e| e.status), Some(nodecraft_exec::cost::Charge::Actual));
+    drop(h);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_charge_left_open_by_the_last_start_is_in_the_bar_and_the_queue_until_it_is_settled() {
+    let path = journal_holding(left_open());
+    let mut h = scene(&path);
+    // No job of it is left in this start: only the log knows it.
+    assert!(h.state().runs.as_ref().unwrap().jobs().is_empty());
+    let said = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, "Queue").accesskit_node().value();
+    assert_eq!(said(&h).as_deref(), Some("1 needs you"));
+    press(&mut h, Role::Button, "Queue");
+    h.get_by_label("1 charge may have been billed");
+    press(&mut h, Role::Button, "Review charges");
+    h.get_by_label("Charges that may have been billed");
+    press(&mut h, Role::Button, "Resolve");
+    press(&mut h, Role::RadioButton, "Never billed");
+    press(&mut h, Role::Button, "Preview");
+    press(&mut h, Role::Button, "Confirm");
+    assert_eq!(said(&h), None, "settled: nothing needs the person");
     drop(h);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

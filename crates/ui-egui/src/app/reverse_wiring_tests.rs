@@ -160,7 +160,7 @@ fn incompatible_outputs_cards_and_overlays_do_not_create_a_node_or_wire() {
     let image = add_source(&mut h, "source.image");
     let before = h.state().session.document().clone();
     let card = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&TARGET]).center();
-    let map = h.state().viewport.max - Vec2::new(120.0, 120.0);
+    let map = super::tests::opened_map(&mut h).center();
     for to in [image, card, map] {
         let from = input(&h);
         super::tests::wire_drag(&mut h, from, to);

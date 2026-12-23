@@ -8,16 +8,22 @@ mod archive;
 mod archive_plan147;
 #[path = "compatibility.rs"]
 mod compatibility;
+#[path = "earlier_saves.rs"]
+mod earlier_saves;
 #[path = "format_family.rs"]
 mod format_family;
 #[path = "frame_plan147.rs"]
 mod frame_plan147;
 #[path = "image_meta393.rs"]
 mod image_meta393;
+#[path = "kept_copies.rs"]
+mod kept_copies;
 #[path = "lazy_assets147.rs"]
 mod lazy_assets147;
 #[path = "migration.rs"]
 mod migration;
+#[path = "named_versions.rs"]
+mod named_versions;
 #[path = "native_journal147.rs"]
 mod native_journal147;
 #[path = "native_plans147.rs"]

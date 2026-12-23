@@ -22,6 +22,9 @@ pub mod aws;
 pub mod base_url;
 #[cfg(feature = "bfl")]
 pub mod bfl;
+#[cfg(any(feature = "bfl", feature = "kling", feature = "llm", feature = "meshy", feature = "tripo"))]
+#[allow(dead_code)]
+mod billed;
 pub mod broker;
 #[cfg(feature = "comfy-cloud")]
 pub mod comfy_cloud;

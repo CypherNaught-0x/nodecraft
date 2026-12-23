@@ -491,6 +491,7 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
         let mut total: Option<Money> = None;
         let mut reason = None;
         let mut models = Vec::new();
+        let mut up_to = false;
         for s in selected.iter().filter(|s| s.node == step.node) {
             let model = match &s.model {
                 Ok(model) => *model,
@@ -510,6 +511,7 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             #[cfg(test)]
             QUOTE_COPIES.with(|n| n.set(n.get() + 1));
             models.push(model.id.clone());
+            up_to |= model.up_to;
             if model.pricing == Pricing::Free && model.parameter_contract.is_none() {
                 continue;
             }
@@ -550,6 +552,7 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
                 (None, None) => u64::try_from(step.variations.max(1)).unwrap_or(u64::MAX),
             },
             jobs_known: step.jobs.is_some(),
+            up_to,
         };
         if let Ok(Some(m)) = item.total() {
             let old = result.totals.get(&m.currency).copied().unwrap_or(Money::zero(m.currency));

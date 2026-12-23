@@ -22,7 +22,7 @@
 //!
 //! Everyone in the room sees where the others are ([`presence`], #120).
 //!
-//! The Share chip beside API keys opens the panel: how the session is doing, the join link
+//! Share in the bar at the right opens the panel: how the session is doing, the join link
 //! (hidden until asked for), and Stop. The room id never reaches a log, a notice or a command's
 //! result.
 use super::*;
@@ -855,7 +855,13 @@ impl NodeCraftApp {
                         .and_then(|sharing| sharing.live.as_ref())
                         .is_some_and(|live| matches!(live.state, State::Connected(_)) && !live.status.people.is_empty())
                     {
-                        ui.horizontal(|ui| self.people_avatars(ui, t));
+                        ui.horizontal(|ui| {
+                            self.people_avatars(ui, presence::MAX_AVATARS, t.presence_avatar, t);
+                            // One alone has the room to be called by name.
+                            if let Some(person) = self.only_person() {
+                                ui.add(egui::Label::new(Type::Hint.text(person, t.text_muted)).truncate());
+                            }
+                        });
                     }
                     let Some(sharing) = &mut self.sharing else { return };
                     let room = sharing.resumable();

@@ -8,7 +8,7 @@ mod tests;
 use crate::reason::{About, TAKEN};
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
+    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission, Usage,
 };
 use std::sync::Arc;
 
@@ -37,6 +37,8 @@ const MODELS: &[Spec] = &[
 pub(super) fn spec(model: &str) -> Option<&'static Spec> {
     MODELS.iter().find(|spec| spec.model == model)
 }
+/// The handle's field for what the receipt said the request costs, in micro-dollars.
+const COST: &str = "cost_micros";
 const METADATA_BYTES: usize = 64 * 1024;
 const OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 const PIXELS: u64 = 4_000_000;
@@ -83,16 +85,23 @@ impl Bfl {
         let receipt: response::Receipt = serde_json::from_slice(&reply.body).map_err(|_| malformed("Black Forest Labs returned an invalid task receipt"))?;
         response::task_id(&receipt.id, &self.key)?;
         response::poll_url(&receipt.polling_url, &receipt.id, &self.key)?;
-        Ok(Submission::Queued(JobHandle {
-            remote_id: receipt.id,
-            // An edit's handle is version 2, so a saved text-to-image handle (version 1) can't
-            // claim the size-free check an edit gets.
-            data: serde_json::json!({"v":if spec.edit { 2 } else { 1 },"polling_url":receipt.polling_url,"width":width,"height":height}),
-        }))
+        // An edit's handle is version 2, so a saved text-to-image handle (version 1) can't claim
+        // the size-free check an edit gets.
+        let mut data = serde_json::json!({"v":if spec.edit { 2 } else { 1 },"polling_url":receipt.polling_url,"width":width,"height":height});
+        // Only the receipt says what the request costs: `cost`, "Cost in credits for this request"
+        // (https://docs.bfl.ai/api-reference/), at $0.01 a credit
+        // (https://docs.bfl.ai/quick_start/pricing, read 2026-12-23).
+        if let (Some(cost), Some(data)) = (crate::billed::cents(Some(&receipt.cost)), data.as_object_mut()) {
+            data.insert(COST.into(), cost.micros.into());
+        }
+        Ok(Submission::Queued(JobHandle { remote_id: receipt.id, data }))
     }
     async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
         response::task_id(&handle.remote_id, &self.key)?;
-        let data = handle.data.as_object().filter(|data| data.len() == 4).ok_or_else(|| invalid("Black Forest Labs handle is invalid"))?;
+        let cost = handle.data.get(COST);
+        let fields = if cost.is_some() { 5 } else { 4 };
+        let data = handle.data.as_object().filter(|data| data.len() == fields).ok_or_else(|| invalid("Black Forest Labs handle is invalid"))?;
+        let usage = Usage { cost: cost.and_then(crate::billed::dollars), ..Usage::default() };
         let url = data.get("polling_url").and_then(serde_json::Value::as_str).ok_or_else(|| invalid("Black Forest Labs handle has no polling URL"))?;
         let width = data.get("width").and_then(serde_json::Value::as_u64).ok_or_else(|| invalid("Black Forest Labs handle has no width"))?;
         let height = data.get("height").and_then(serde_json::Value::as_u64).ok_or_else(|| invalid("Black Forest Labs handle has no height"))?;
@@ -131,7 +140,7 @@ impl Bfl {
                     return Err(malformed("Black Forest Labs output does not match the requested PNG dimensions"));
                 }
                 let _ = nodecraft_media::decode_image(&reply.body, &limits).map_err(|_| malformed("Black Forest Labs output image is corrupt"))?;
-                Ok(JobProgress::Done(Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: Arc::from(reply.body) }])))
+                Ok(JobProgress::Done(Completed { usage, ..Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: Arc::from(reply.body) }]) }))
             }
         }
     }

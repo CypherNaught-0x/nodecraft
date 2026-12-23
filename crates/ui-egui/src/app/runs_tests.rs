@@ -206,7 +206,10 @@ fn wait_for_generate(h: &mut Harness<'static, NodeCraftApp>) {
 }
 
 fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
-    crate::app::topbar_tests::reveal(h, label);
+    // Not for what isn't a button: that would open the project menu over it.
+    if role == Role::Button {
+        crate::app::topbar_tests::reveal(h, label);
+    }
     let pos = h.get_by_role_and_label(role, label).rect().center();
     h.hover_at(pos);
     h.run();
@@ -329,7 +332,7 @@ fn a_by_usage_card_is_priced_by_its_providers_quote_before_it_runs() {
     h.run();
     h.get_by_label_contains("priced by their provider's quote");
     let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
-    assert!(label.ends_with("for 0.3 USD"), "the quoted price is the whole price: {label}");
+    assert!(label.ends_with("for 0.30 USD"), "the quoted price is the whole price: {label}");
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
     assert_eq!(mock.requests().len(), 1);
@@ -367,7 +370,7 @@ fn a_price_on_a_card_never_asks_a_provider() {
     h.run();
     click(&mut h, "Cancel");
     settle(&mut h);
-    assert_eq!(key(&h).as_deref(), Some("0.3 USD est."));
+    assert_eq!(key(&h).as_deref(), Some("0.30 USD est."));
     assert_eq!(mock.quoted().len(), 1, "and didn't ask again");
 }
 
@@ -385,7 +388,7 @@ fn a_budget_refusing_an_unknown_price_is_checked_again_with_the_providers_quote(
     h.run();
     h.run();
     let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
-    assert!(label.ends_with("for 0.3 USD"), "the quoted price is within the cap: {label}");
+    assert!(label.ends_with("for 0.30 USD"), "the quoted price is within the cap: {label}");
 }
 
 /// A stand-in for Higgsfield's Soul ID trainer, by its catalog id, and a model that picks from
@@ -804,27 +807,27 @@ fn a_stopped_card_can_be_continued_with_what_waited_for_it() {
     assert!(h.state().notice.is_none(), "a stop is no failure: {:?}", h.state().notice);
     open_queue(&mut h);
     shoot(&mut h, "queue-stopped-cards.png");
-    // The longest row, in the smallest window: the panel stays in it and its rows scroll sideways.
+    // The longest row, in a small window: the panel stays in it and its rows scroll.
     h.set_size(Vec2::new(640.0, 400.0));
     h.run();
     h.run();
     super::panel_check::check_open_panels(&h, "the queue with a stopped card at 640x400");
     shoot(&mut h, "queue-stopped-cards-640x400.png");
-    let row = h.get_by_label("Stopped before it was sent").rect().center();
-    h.hover_at(row);
+    h.get_by_label("Stopped before it was sent");
+    let panel = h.state().shell_frame().dock.unwrap();
+    h.hover_at(panel.center());
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: Vec2::new(-600.0, 0.0),
+        delta: Vec2::new(0.0, -600.0),
         phase: egui::TouchPhase::Move,
         modifiers: egui::Modifiers::NONE,
     });
-    h.run();
+    h.run_steps(30);
     let last = h.get_by_role_and_label(Role::Button, super::generate::CONTINUE).rect();
     assert!(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 400.0)).contains_rect(last), "the last button can be reached: {last:?}");
-    // The scroll bar floats under the rows, not over the last one's button.
-    let retry = h.get_all_by_role_and_label(Role::Button, "Retry").map(|button| button.rect().bottom()).fold(0.0, f32::max);
-    let clear = h.get_by_role_and_label(Role::Button, "Clear finished").rect().top();
-    assert!(clear - retry >= h.ctx.global_style().spacing.scroll.bar_width, "no room for the scroll bar: {retry} {clear}");
+    // The rows scroll above the panel's own button, which stays in sight.
+    let clear = h.get_by_role_and_label(Role::Button, "Clear finished").rect();
+    assert!(last.bottom() <= clear.top() && clear.bottom() <= 400.0, "{last:?} {clear:?}");
     shoot(&mut h, "queue-stopped-cards-640x400-scrolled.png");
     click(&mut h, super::generate::CONTINUE);
     frames_until(&mut h, |app| app.run_confirm.is_some());
@@ -1029,9 +1032,17 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
         assert!(h.ctx.content_rect().contains_rect(*rect), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
-    // Its job knew that it cost something. With that gone, nothing says so, and it may have been free.
-    press(&mut h, Role::Button, "Clear finished");
+    // A free one isn't said to be paid for.
+    let paid = |h: &mut Harness<'static, NodeCraftApp>, paid| {
+        h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = paid));
+        h.run();
+    };
+    paid(&mut h, false);
     h.get_by_label("Made, not on its card yet");
+    paid(&mut h, true);
+    // The result still knows that it cost something once its job has left the list.
+    press(&mut h, Role::Button, "Clear finished");
+    h.get_by_label("Paid for, not on its card yet");
 }
 
 #[test]
@@ -1679,7 +1690,7 @@ fn the_queue_lists_a_running_job_and_cancelling_it_leaves_its_cost_unresolved() 
     press(&mut h, Role::Button, "Cancel");
     frames_until(&mut h, idle);
     h.get_by_label("Cancelled after it was sent (cost unresolved)");
-    h.get_by_label("0.04 USD est., unresolved");
+    h.get_by_label("0.04 USD est.");
     assert!(!mock.cancelled().is_empty(), "the provider was asked to cancel");
     assert!(node(h.state()).history.is_empty());
     // A cancel is not a failure: the card says nothing went wrong, and no failure notice shows.
@@ -1688,7 +1699,9 @@ fn the_queue_lists_a_running_job_and_cancelling_it_leaves_its_cost_unresolved() 
     assert!(!h.state().notice.as_deref().is_some_and(|notice| notice.contains("failed")), "{:?}", h.state().notice);
     h.get_by_role_and_label(Role::Button, "Queue");
     press(&mut h, Role::Button, "Clear finished");
-    h.get_by_label_contains("Nothing has run yet");
+    // The row goes, the charge nobody has settled doesn't.
+    h.get_by_label("1 charge may have been billed");
+    assert!(h.query_by_label("Finished").is_none() && h.query_by_label_contains("Nothing has run yet").is_none());
 }
 
 /// A bound isn't an estimate: it stays "up to" while the job runs, once it is stopped, and for
@@ -1709,7 +1722,8 @@ fn the_queue_says_up_to_for_a_price_that_is_a_bound() {
     assert_eq!(listed["jobs"][0]["up_to"], true, "{listed}");
     press(&mut h, Role::Button, "Cancel");
     frames_until(&mut h, idle);
-    h.get_by_label("Up to 0.04 USD, unresolved");
+    h.get_by_label("Up to 0.04 USD");
+    h.get_by_label("Cancelled after it was sent (cost unresolved)");
 }
 
 #[test]
@@ -1744,7 +1758,8 @@ fn a_failed_job_names_its_cause_and_retry_quotes_again_first() {
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
     h.get_by_label("Run failed: API key");
     open_queue(&mut h);
-    h.get_by_label("Failed: API key");
+    // The answer doesn't prove that nothing was taken, so the spending log keeps the charge open.
+    h.get_by_label("Failed: API key (cost unresolved)");
     assert_eq!(mock.requests().len(), 1);
     press(&mut h, Role::Button, "Retry");
     frames_until(&mut h, |app| app.run_confirm.is_some());
@@ -2179,6 +2194,8 @@ fn budgets201_visual() {
 mod card_says;
 mod known_media795;
 mod pictures;
+mod put_back;
+mod queue_costs;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,
@@ -2327,3 +2344,8 @@ fn with_no_provider_set_up_the_submit_tooltip_and_quote_say_so() {
     assert!(h.state().keys.open, "the quote's button opens API keys");
     assert!(h.state().run_confirm.is_none(), "and closes the quote");
 }
+
+#[path = "shell/run_bar_tests.rs"]
+mod run_bar;
+#[path = "shell/whole_tests.rs"]
+mod whole;

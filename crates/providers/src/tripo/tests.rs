@@ -48,7 +48,8 @@ fn png() -> Vec<u8> {
     nodecraft_media::encode_png(2, 2, &[120; 16], &nodecraft_media::Limits::default()).unwrap()
 }
 fn job(model: &str, inputs: Vec<JobInput>) -> ProviderJob {
-    ProviderJob { model: model.into(), params: Default::default(), inputs, idempotency_key: "fixture-operation".into() }
+    let params = [("model_version".to_owned(), json!("v3.1-20260211"))].into_iter().collect();
+    ProviderJob { model: model.into(), params, inputs, idempotency_key: "fixture-operation".into() }
 }
 fn prompt(text: &str) -> JobInput {
     JobInput::Text { role: "prompt".into(), text: text.into() }
@@ -66,7 +67,23 @@ fn created() -> Result<HttpResponse, ProviderError> {
     ok(json!({"code": 0, "data": {"task_id": TASK}}))
 }
 fn handle(task: &str) -> JobHandle {
+    JobHandle { remote_id: TASK.into(), data: json!({"v": 2, "api": "v3", "type": task}) }
+}
+/// The handle a NodeCraft from before #1221 saved.
+fn old_handle(task: &str) -> JobHandle {
     JobHandle { remote_id: TASK.into(), data: json!({"v": 1, "type": task}) }
+}
+/// A version 3 task object, finished with `extra` over a plain result.
+fn finished(extra: Value) -> Result<HttpResponse, ProviderError> {
+    let mut data = json!({
+        "task_id": TASK, "type": "text_to_model", "status": "success", "progress": 100,
+        "output": {"model_url": LINK, "rendered_image_url": "https://tripo-data.cdn.example.com/result/preview.png"},
+        "created_at": "2026-12-23T12:00:00Z", "completed_at": "2026-12-23T12:01:30Z",
+    });
+    for (name, value) in extra.as_object().unwrap() {
+        data[name] = value.clone();
+    }
+    ok(json!({"code": 0, "data": data}))
 }
 fn queued(model: &str) -> JobHandle {
     match block_on(Tripo::new(key(), Transport::new(vec![created()])).submit(&job(model, vec![prompt("a red chair")]))) {
@@ -79,7 +96,7 @@ fn queued(model: &str) -> JobHandle {
 fn a_text_task_sends_the_prompt_and_options_and_queues_a_resumable_handle() {
     let http = Transport::new(vec![created()]);
     let mut j = job(TEXT, vec![prompt("a red chair")]);
-    j.params.insert("model_version".into(), json!("v2.5-20250123"));
+    j.params.insert("model_version".into(), json!("v3.5-20261108"));
     j.params.insert("model_seed".into(), json!(7));
     j.params.insert("negative_prompt".into(), json!("blurry"));
     j.params.insert("face_limit".into(), json!(20_000));
@@ -88,38 +105,42 @@ fn a_text_task_sends_the_prompt_and_options_and_queues_a_resumable_handle() {
         other => panic!("{other:?}"),
     };
     assert_eq!(handle, queued(TEXT));
+    assert_eq!(handle, self::handle(TEXT), "the handle says which API the task belongs to");
     let sent = http.requests();
     let [create] = sent.as_slice() else { panic!("one request, got {}", sent.len()) };
-    assert_eq!((create.method, create.url.as_str()), (HttpMethod::Post, "https://api.tripo3d.ai/v2/openapi/task"));
+    assert_eq!((create.method, create.url.as_str()), (HttpMethod::Post, "https://openapi.tripo3d.ai/v3/generation/text-to-model"));
     assert!(authorised(create));
     assert_eq!(
         body(create),
-        json!({"type": "text_to_model", "prompt": "a red chair", "model_version": "v2.5-20250123", "model_seed": 7, "negative_prompt": "blurry", "face_limit": 20000, "texture": true, "pbr": true})
+        json!({"prompt": "a red chair", "model": "v3.5-20261108", "model_seed": 7, "negative_prompt": "blurry", "face_limit": 20000, "texture": true, "pbr": true})
     );
 }
 
 #[test]
 fn image_and_multiview_tasks_upload_each_image_then_name_its_token_in_view_order() {
-    let http = Transport::new(vec![ok(json!({"code": 0, "data": {"image_token": "tok-1"}})), created()]);
+    let http = Transport::new(vec![ok(json!({"code": 0, "data": {"file_token": "tok-1"}})), created()]);
     block_on(Tripo::new(key(), http.clone()).submit(&job(IMAGE, vec![image("image")]))).unwrap();
     let sent = http.requests();
     let [upload, create] = sent.as_slice() else { panic!("two requests") };
-    assert_eq!(upload.url, "https://api.tripo3d.ai/v2/openapi/upload");
+    assert_eq!(upload.url, "https://openapi.tripo3d.ai/v3/files");
     assert!(authorised(upload));
     let multipart = String::from_utf8_lossy(&upload.body);
     assert!(multipart.contains("name=\"file\"; filename=\"image.png\"") && multipart.contains("Content-Type: image/png"), "{multipart}");
-    assert_eq!(body(create), json!({"type": "image_to_model", "file": {"type": "png", "file_token": "tok-1"}, "texture": true, "pbr": true}));
+    assert_eq!(create.url, "https://openapi.tripo3d.ai/v3/generation/image-to-model");
+    assert_eq!(body(create), json!({"input": "tok-1", "model": "v3.1-20260211", "texture": true, "pbr": true}));
 
-    // Back and front wired in that order: slots follow Tripo's front, left, back, right.
+    // Back and front wired in that order: each token goes under its own side.
     let http = Transport::new(vec![
-        ok(json!({"code": 0, "data": {"image_token": "tok-back"}})),
-        ok(json!({"code": 0, "data": {"image_token": "tok-front"}})),
+        ok(json!({"code": 0, "data": {"file_token": "tok-back"}})),
+        ok(json!({"code": 0, "data": {"file_token": "tok-front"}})),
         created(),
     ]);
     block_on(Tripo::new(key(), http.clone()).submit(&job(MULTIVIEW, vec![image("back"), image("front")]))).unwrap();
     let sent = http.requests();
     assert_eq!(sent.len(), 3);
-    assert_eq!(body(sent.last().unwrap())["files"], json!([{"type": "png", "file_token": "tok-front"}, {}, {"type": "png", "file_token": "tok-back"}, {}]));
+    let create = sent.last().unwrap();
+    assert_eq!(create.url, "https://openapi.tripo3d.ai/v3/generation/multiview-to-model");
+    assert_eq!(body(create), json!({"inputs": [{"front": "tok-front"}, {"back": "tok-back"}], "model": "v3.1-20260211", "texture": true, "pbr": true}));
 }
 
 #[test]
@@ -129,6 +150,10 @@ fn jobs_tripo_cant_take_are_refused_before_anything_is_sent() {
     let gif = JobInput::Media { role: "image".into(), mime: "image/gif".into(), bytes: Arc::from(png()) };
     let mut bad_version = job(TEXT, vec![prompt("chair")]);
     bad_version.params.insert("model_version".into(), json!("v9"));
+    let mut no_version = job(TEXT, vec![prompt("chair")]);
+    no_version.params.clear();
+    let mut retired = job(TEXT, vec![prompt("chair")]);
+    retired.params.insert("model_version".into(), json!("v2.5-20250123"));
     let mut huge_seed = job(TEXT, vec![prompt("chair")]);
     huge_seed.params.insert("model_seed".into(), json!(u64::MAX));
     let mut unknown = job(TEXT, vec![prompt("chair")]);
@@ -153,6 +178,8 @@ fn jobs_tripo_cant_take_are_refused_before_anything_is_sent() {
         job(MULTIVIEW, vec![image("front"), image("front")]),
         job(MULTIVIEW, vec![image("front"), image("top")]),
         bad_version,
+        no_version,
+        retired,
         huge_seed,
         unknown,
         few_faces,
@@ -176,7 +203,7 @@ fn a_failed_upload_proves_no_task_but_a_lost_create_reply_may_have_billed() {
     assert_eq!(block_on(Tripo::new(key(), http).submit_with_delivery(&j, &scope)).unwrap_err().kind, ErrorKind::Server);
     assert!(scope.finish_error().is_some(), "an upload creates no task");
 
-    let http = Transport::new(vec![ok(json!({"code": 0, "data": {"image_token": "tok"}})), Err(ProviderError::new(ErrorKind::Network, "reset"))]);
+    let http = Transport::new(vec![ok(json!({"code": 0, "data": {"file_token": "tok"}})), Err(ProviderError::new(ErrorKind::Network, "reset"))]);
     let scope = crate::SubmitContext::new();
     let error = block_on(Tripo::new(key(), http).submit_with_delivery(&j, &scope)).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Network);
@@ -193,9 +220,16 @@ fn a_documented_refusal_of_the_create_proves_no_task_but_other_failures_may_have
         (error, scope.finish_error().is_some())
     };
     for (at, code, kind) in [
+        (401, 2, ErrorKind::Auth),
         (401, 1002, ErrorKind::Auth),
         (400, 1003, ErrorKind::UnsupportedInput),
         (400, 1004, ErrorKind::UnsupportedInput),
+        (400, 2002, ErrorKind::UnsupportedInput),
+        (400, 2003, ErrorKind::UnsupportedInput),
+        (400, 2004, ErrorKind::UnsupportedInput),
+        (400, 2008, ErrorKind::BlockedContent),
+        (400, 2015, ErrorKind::UnsupportedInput),
+        (404, 4001, ErrorKind::NotFound),
         (429, 1007, ErrorKind::RateLimited),
         (429, 2000, ErrorKind::RateLimited),
         (403, 2010, ErrorKind::Budget),
@@ -209,12 +243,16 @@ fn a_documented_refusal_of_the_create_proves_no_task_but_other_failures_may_have
     // say creates no task may each hide a billed task.
     for (n, reply) in [
         status(500, json!({"code": 1000, "message": "boom"})),
+        status(503, json!({"code": 1008})),
         status(503, json!({"code": 2000})),
         Err(ProviderError::new(ErrorKind::Timeout, "lost")),
         Ok(HttpResponse { status: 429, headers: vec![], body: b"<html>slow down</html>".to_vec() }),
         status(200, json!({"code": 2010})),
-        status(400, json!({"code": 2008})),
+        status(200, json!({"code": 2008})),
+        status(500, json!({"code": 2015})),
         status(400, json!({"code": 2018})),
+        // It says no, and names a task all the same.
+        status(400, json!({"code": 1004, "data": {"task_id": TASK}})),
     ]
     .into_iter()
     .enumerate()
@@ -262,23 +300,63 @@ fn tripo_error_codes_map_to_shared_kinds_without_echoing_the_key() {
 }
 
 #[test]
-fn polling_reports_queue_progress_and_downloads_the_pbr_model_without_the_key() {
+fn a_refusal_a_person_can_act_on_says_what_to_do_and_that_nothing_was_charged() {
+    for (at, code, what, fix) in [
+        (400, 2015, "switched off this model version", "choose another model version on the card"),
+        (400, 2008, "content policy", "change the prompt or the image"),
+        (403, 2010, "doesn't have enough credits", "add credits at Tripo"),
+    ] {
+        let reply = || status(at, json!({"code": code, "message": "Fixture reason", "suggestion": "x"}));
+        let error = block_on(Tripo::new(key(), Transport::new(vec![reply()])).submit(&job(TEXT, vec![prompt("chair")]))).unwrap_err();
+        for wanted in [what, fix, "then run again. Nothing was charged", &format!("(code {code}: Fixture reason)")] {
+            assert!(error.message.contains(wanted), "{code}: {}", error.message);
+        }
+        // The same code about a task Tripo already took says nothing of the kind: that task goes on.
+        let error = block_on(Tripo::new(key(), Transport::new(vec![reply()])).poll(&handle(TEXT))).unwrap_err();
+        assert!(!error.message.contains("Nothing was charged") && !error.message.contains("run again"), "{code}: {}", error.message);
+    }
+}
+
+#[test]
+fn each_version_takes_a_face_limit_up_to_what_it_makes() {
+    for (version, most) in
+        [("v3.5-20261108", 2_000_000), ("v3.1-20260211", 1_500_000), ("v3.0-20250812", 1_000_000), ("P2-20260801", 50_000), ("P1-20260311", 20_000)]
+    {
+        let send = |faces: u64| {
+            let http = Transport::new(vec![created()]);
+            let mut j = job(TEXT, vec![prompt("chair")]);
+            j.params.insert("model_version".into(), json!(version));
+            j.params.insert("face_limit".into(), json!(faces));
+            (block_on(Tripo::new(key(), http.clone()).submit(&j)), http.requests().len())
+        };
+        assert!(matches!(send(most), (Ok(_), 1)), "{version}");
+        let (refused, sent) = send(most + 1_000);
+        let error = refused.unwrap_err();
+        assert_eq!((error.kind, sent), (ErrorKind::UnsupportedInput, 0), "{version}: refused before anything is sent");
+        assert!(error.message.contains(&format!("a face limit of 1000 to {most}; change it on the card")), "{}", error.message);
+    }
+}
+
+#[test]
+fn polling_reports_progress_and_downloads_the_model_without_the_key() {
     let http = Transport::new(vec![
-        ok(json!({"code": 0, "data": {"task_id": TASK, "status": "queued", "queuing_num": 3, "progress": 0}})),
-        ok(json!({"code": 0, "data": {"task_id": TASK, "status": "running", "progress": 40, "queuing_num": -1}})),
-        ok(
-            json!({"code": 0, "data": {"task_id": TASK, "status": "success", "progress": 100, "output": {"model": "https://other.example.com/m.glb", "pbr_model": LINK}}}),
-        ),
+        // A queued task already shows the credits it reserved.
+        ok(json!({"code": 0, "data": {"task_id": TASK, "type": "text_to_model", "status": "queued", "credits_consumed": 20}})),
+        ok(json!({"code": 0, "data": {"task_id": TASK, "type": "text_to_model", "status": "running", "progress": 40}})),
+        ok(json!({"code": 0, "data": {"task_id": TASK, "type": "text_to_model", "status": "running"}})),
+        finished(json!({"files_expired": false})),
         file(GLB_FIXTURE),
     ]);
     let tripo = Tripo::new(key(), http.clone());
     let h = handle(TEXT);
-    assert_eq!(block_on(tripo.poll(&h)).unwrap(), JobProgress::Queued { position: Some(3) });
-    assert_eq!(block_on(tripo.poll(&h)).unwrap(), JobProgress::Running { fraction: Some(0.4), message: None, partial: None });
+    let running = |fraction| JobProgress::Running { fraction, message: None, partial: None };
+    assert_eq!(block_on(tripo.poll(&h)).unwrap(), JobProgress::Queued { position: None });
+    assert_eq!(block_on(tripo.poll(&h)).unwrap(), running(Some(0.4)));
+    assert_eq!(block_on(tripo.poll(&h)).unwrap(), running(None));
     let JobProgress::Done(done) = block_on(tripo.poll(&h)).unwrap() else { panic!("done") };
     assert_eq!(done.outputs, vec![Output::Bytes { mime: GLB.into(), bytes: Arc::from(GLB_FIXTURE) }]);
     let sent = http.requests();
-    assert_eq!(sent.first().unwrap().url, format!("https://api.tripo3d.ai/v2/openapi/task/{TASK}"));
+    assert_eq!(sent.first().unwrap().url, format!("https://openapi.tripo3d.ai/v3/tasks/{TASK}"));
     assert!(authorised(sent.first().unwrap()));
     let download = sent.last().unwrap();
     assert_eq!(download.url, LINK);
@@ -286,8 +364,35 @@ fn polling_reports_queue_progress_and_downloads_the_pbr_model_without_the_key() 
 }
 
 #[test]
-fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
-    let tripo = |reply| Tripo::new(key(), Transport::new(vec![reply]));
+fn a_task_from_before_version_3_is_followed_on_version_2_to_its_result() {
+    let old = |data: Value| {
+        let mut data = data;
+        data["task_id"] = json!(TASK);
+        ok(json!({"code": 0, "data": data}))
+    };
+    let http = Transport::new(vec![
+        old(json!({"status": "queued", "queuing_num": 3, "progress": 0})),
+        old(json!({"status": "running", "progress": 40, "queuing_num": -1})),
+        old(json!({"status": "success", "progress": 100, "consumed_credit": 30, "output": {"model": "https://other.example.com/m.glb", "pbr_model": LINK}})),
+        file(GLB_FIXTURE),
+    ]);
+    let tripo = Tripo::new(key(), http.clone());
+    let h = old_handle(TEXT);
+    assert_eq!(block_on(tripo.poll(&h)).unwrap(), JobProgress::Queued { position: Some(3) });
+    assert_eq!(block_on(tripo.poll(&h)).unwrap(), JobProgress::Running { fraction: Some(0.4), message: None, partial: None });
+    let JobProgress::Done(done) = block_on(tripo.poll(&h)).unwrap() else { panic!("done") };
+    assert_eq!(done.outputs, vec![Output::Bytes { mime: GLB.into(), bytes: Arc::from(GLB_FIXTURE) }]);
+    assert_eq!(done.usage.cost.map(|money| money.micros), Some(300_000), "version 2's name for the credits");
+    let sent = http.requests();
+    assert_eq!(sent.len(), 4);
+    for poll in sent.iter().take(3) {
+        assert_eq!((poll.method, poll.url.as_str()), (HttpMethod::Get, format!("https://api.tripo3d.ai/v2/openapi/task/{TASK}").as_str()));
+        assert!(authorised(poll));
+    }
+    // Neither version answers in the other's words.
+    let version_2 = json!({"status": "success", "consumed_credit": 30, "output": {"pbr_model": LINK}});
+    let error = block_on(Tripo::new(key(), Transport::new(vec![old(version_2)])).poll(&handle(TEXT))).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Malformed);
     for (state, kind) in [
         ("banned", ErrorKind::BlockedContent),
         ("failed", ErrorKind::JobFailed),
@@ -295,30 +400,86 @@ fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
         ("cancelled", ErrorKind::Cancelled),
         ("unknown", ErrorKind::JobFailed),
     ] {
-        let reply = ok(json!({"code": 0, "data": {"task_id": TASK, "status": state}}));
-        match block_on(tripo(reply).poll(&handle(IMAGE))).unwrap() {
+        match block_on(Tripo::new(key(), Transport::new(vec![old(json!({"status": state}))])).poll(&h)).unwrap() {
             JobProgress::Failed(error) => assert_eq!(error.kind, kind, "{state}"),
+            other => panic!("{state}: {other:?}"),
+        }
+    }
+    let error = block_on(Tripo::new(key(), Transport::new(vec![old(json!({"status": "dancing"}))])).poll(&h)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Malformed);
+}
+
+#[test]
+fn a_finished_task_is_charged_the_credits_tripo_deducted() {
+    let cost = |credits: Value| {
+        let http = Transport::new(vec![finished(json!({"credits_consumed": credits, "cost_amount": "9.99", "currency": "USD"})), file(GLB_FIXTURE)]);
+        let JobProgress::Done(done) = block_on(Tripo::new(key(), http).poll(&handle(TEXT))).unwrap() else { panic!("done") };
+        assert_eq!((done.usage.billable_units, done.outputs.len()), (None, 1));
+        done.usage.cost.map(|money| (money.currency, money.micros))
+    };
+    assert_eq!(cost(json!(40)), Some((nodecraft_types::Currency::USD, 400_000)), "$0.01 a credit");
+    assert_eq!(cost(json!(20.25)), Some((nodecraft_types::Currency::USD, 202_500)));
+    // Nothing usable said: the estimate stands, and the model is kept.
+    for bad in [json!(null), json!(0), json!(-30), json!("free"), json!(1e300)] {
+        assert_eq!(cost(bad.clone()), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_model_tripo_has_deleted_ends_the_job_and_an_unknown_state_does_not() {
+    // Seven days after the task Tripo leaves `output` out.
+    let gone = ok(json!({"code": 0, "data": {"task_id": TASK, "status": "success", "files_expired": true, "credits_consumed": 40}}));
+    let JobProgress::Failed(error) = block_on(Tripo::new(key(), Transport::new(vec![gone])).poll(&handle(TEXT))).unwrap() else { panic!("over") };
+    assert!(!error.is_transient(), "asking again never brings it back");
+    for wanted in ["keeps files for 7 days", "The task was billed", "run again to make a new model, which is billed again"] {
+        assert!(error.message.contains(wanted), "{}", error.message);
+    }
+    for state in ["unknown", "archiving"] {
+        let reply = ok(json!({"code": 0, "data": {"task_id": TASK, "status": state}}));
+        let progress = block_on(Tripo::new(key(), Transport::new(vec![reply])).poll(&handle(TEXT))).unwrap();
+        assert_eq!(progress, JobProgress::Running { fraction: None, message: None, partial: None }, "{state} is neither success nor failure");
+    }
+}
+
+#[test]
+fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
+    let tripo = |reply| Tripo::new(key(), Transport::new(vec![reply]));
+    for (state, kind) in
+        [("banned", ErrorKind::BlockedContent), ("failed", ErrorKind::JobFailed), ("expired", ErrorKind::JobFailed), ("cancelled", ErrorKind::Cancelled)]
+    {
+        // The reason's number isn't one of a refused request: 2010 here is no empty account.
+        let why = format!("mesh fixture reason {KEY}");
+        let reply = ok(json!({"code": 0, "data": {"task_id": TASK, "status": state, "error_code": 2010, "error_message": "mesh fixture reason"}}));
+        match block_on(tripo(reply).poll(&handle(IMAGE))).unwrap() {
+            JobProgress::Failed(error) => {
+                assert_eq!(error.kind, kind, "{state}");
+                assert!(error.message.ends_with(": mesh fixture reason"), "{state}: {}", error.message);
+            }
+            other => panic!("{state}: {other:?}"),
+        }
+        let reply = ok(json!({"code": 0, "data": {"task_id": TASK, "status": state, "error_message": why}}));
+        match block_on(tripo(reply).poll(&handle(IMAGE))).unwrap() {
+            JobProgress::Failed(error) => assert!(!error.message.contains(KEY), "{}", error.message),
             other => panic!("{state}: {other:?}"),
         }
     }
     let success = |output: Value| ok(json!({"code": 0, "data": {"task_id": TASK, "status": "success", "output": output}}));
     for (n, reply) in [
         ok(json!({"code": 0, "data": {"task_id": "someone-else", "status": "queued"}})),
-        ok(json!({"code": 0, "data": {"task_id": TASK, "status": "dancing"}})),
         ok(json!({"code": 0, "data": {"task_id": TASK}})),
         ok(json!({"code": 0})),
         success(json!({})),
-        success(json!({"pbr_model": "http://cdn.example.com/m.glb"})),
-        success(json!({"pbr_model": "https://127.0.0.1/m.glb"})),
-        success(json!({"pbr_model": "https://localhost/m.glb"})),
-        success(json!({"pbr_model": "https://localhost.localdomain/m.glb"})),
-        success(json!({"pbr_model": "https://metadata.google.internal/m.glb"})),
-        success(json!({"pbr_model": "https://printer.local/m.glb"})),
-        success(json!({"pbr_model": "https://app.localhost./m.glb"})),
-        success(json!({"pbr_model": "https://[::1]/m.glb"})),
-        success(json!({"pbr_model": "https://user:pw@cdn.example.com/m.glb"})),
-        success(json!({"pbr_model": "https://cdn.example.com:8443/m.glb"})),
-        success(json!({"pbr_model": format!("https://cdn.example.com/{KEY}.glb")})),
+        success(json!({"model_url": "http://cdn.example.com/m.glb"})),
+        success(json!({"model_url": "https://127.0.0.1/m.glb"})),
+        success(json!({"model_url": "https://localhost/m.glb"})),
+        success(json!({"model_url": "https://localhost.localdomain/m.glb"})),
+        success(json!({"model_url": "https://metadata.google.internal/m.glb"})),
+        success(json!({"model_url": "https://printer.local/m.glb"})),
+        success(json!({"model_url": "https://app.localhost./m.glb"})),
+        success(json!({"model_url": "https://[::1]/m.glb"})),
+        success(json!({"model_url": "https://user:pw@cdn.example.com/m.glb"})),
+        success(json!({"model_url": "https://cdn.example.com:8443/m.glb"})),
+        success(json!({"model_url": format!("https://cdn.example.com/{KEY}.glb")})),
         Ok(HttpResponse { status: 200, headers: vec![], body: b"not json".to_vec() }),
     ]
     .into_iter()
@@ -331,6 +492,10 @@ fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
     for h in [
         JobHandle { remote_id: "../../upload".into(), data: json!({"v": 1, "type": TEXT}) },
         JobHandle { remote_id: TASK.into(), data: json!({"v": 2, "type": TEXT}) },
+        JobHandle { remote_id: TASK.into(), data: json!({"v": 2, "api": "v2", "type": TEXT}) },
+        JobHandle { remote_id: TASK.into(), data: json!({"v": 1, "api": "v3", "type": TEXT}) },
+        JobHandle { remote_id: TASK.into(), data: json!({"v": 3, "api": "v3", "type": TEXT}) },
+        JobHandle { remote_id: TASK.into(), data: json!({"v": 2, "api": "v3", "type": "rig"}) },
         JobHandle { remote_id: TASK.into(), data: json!({"v": 1, "type": "rig"}) },
     ] {
         let http = Transport::new(vec![]);
@@ -341,7 +506,7 @@ fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
 
 #[test]
 fn only_a_whole_glb_within_the_limit_is_accepted_as_the_model() {
-    let finished = || ok(json!({"code": 0, "data": {"task_id": TASK, "status": "success", "output": {"pbr_model": LINK}}}));
+    let finished = || finished(json!({}));
     let mut truncated = GLB_FIXTURE.to_vec();
     truncated.pop();
     let mut version_one = GLB_FIXTURE.to_vec();
@@ -352,7 +517,7 @@ fn only_a_whole_glb_within_the_limit_is_accepted_as_the_model() {
     }
     let expired = Ok(HttpResponse { status: 403, headers: vec![], body: b"AccessDenied".to_vec() });
     let error = block_on(Tripo::new(key(), Transport::new(vec![finished(), expired])).poll(&handle(TEXT))).unwrap_err();
-    assert!(error.message.contains("billed"), "{}", error.message);
+    assert!(error.message.contains("has expired (HTTP 403)") && error.message.contains("billed once and isn't bought again"), "{}", error.message);
     // An expired link is retried (the next poll hands out a fresh one), never given up as permanent.
     assert!(error.is_transient(), "{error:?}");
     for status in [404, 500] {

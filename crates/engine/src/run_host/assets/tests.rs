@@ -646,6 +646,7 @@ fn topaz37_dropped_held_writer_clears_busy_but_keeps_original_in_memory() {
             recipe: None,
             part: None,
             sent: Vec::new(),
+            free: false,
         },
     );
     let held = super::super::lock(&held);
@@ -679,6 +680,7 @@ fn a_cut_short_result_held_for_another_reason_still_says_it_is_incomplete() {
             recipe: None,
             part: None,
             sent: Vec::new(),
+            free: false,
         },
     );
     let expected = "cancelled while keeping a completed paid result; the speech stops before the text ends";

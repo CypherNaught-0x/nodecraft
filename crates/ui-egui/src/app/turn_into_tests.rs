@@ -180,7 +180,7 @@ fn only_empty_canvas_opens_it_not_a_card_or_an_overlay() {
         app.view.rect_to_screen(app.viewport.min, *app.painted.get(&node.id).unwrap()).center()
     };
     // The minimap, in the bottom-right corner.
-    let minimap = h.state().viewport.max - Vec2::new(120.0, 120.0);
+    let minimap = super::tests::opened_map(&mut h).center();
     for (to, place) in [(card, "a card"), (minimap, "the minimap")] {
         wire_drag(&mut h, from, to);
         h.run();

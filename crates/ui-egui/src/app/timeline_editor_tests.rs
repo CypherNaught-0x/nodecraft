@@ -50,7 +50,7 @@ fn open(h: &mut Harness<'static, NodeCraftApp>) {
     h.run_steps(2);
 }
 
-fn opened() -> Harness<'static, NodeCraftApp> {
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
     let mut h = harness();
     with_timeline(&mut h, &webm(), &webm());
     open(&mut h);

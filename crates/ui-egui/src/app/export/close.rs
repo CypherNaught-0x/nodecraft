@@ -98,7 +98,10 @@ impl NodeCraftApp {
         let tokens = *self.theme.tokens();
         let mut cancel_and_quit = false;
         let mut stay = false;
-        let title = if asking {
+        let restoring = self.restoring_backup();
+        let title = if asking && restoring {
+            "A backup is still being restored."
+        } else if asking {
             "An export is still running."
         } else if finishing {
             "Finishing export before quitting…"
@@ -106,15 +109,23 @@ impl NodeCraftApp {
             "Cancelling export before quitting…"
         };
         crate::floating::ask(ctx, egui::Id::new("export_close"), title, &tokens, |ui| {
-            ui.label(Role::Body.text("Completed files will be kept.", tokens.text));
+            let kept = if restoring { "Nothing is restored if you cancel it." } else { "Completed files will be kept." };
+            ui.label(Role::Body.text(kept, tokens.text));
             if !asking {
                 ui.add(egui::Label::new(Role::Hint.text("NodeCraft will quit after the export releases its files.", tokens.text_muted)).wrap());
             }
             crate::floating::answers(ui, &tokens, |ui| {
-                let (words, look) = if asking { ("Keep exporting", Look::Primary) } else { ("Keep app open", Look::Secondary) };
+                let (words, look) = if asking && restoring {
+                    ("Keep restoring", Look::Primary)
+                } else if asking {
+                    ("Keep exporting", Look::Primary)
+                } else {
+                    ("Keep app open", Look::Secondary)
+                };
                 stay = controls::button(words).look(look).show(ui, &tokens).clicked();
                 if asking {
-                    let quit = controls::button("Cancel export and quit").look(Look::Danger);
+                    let words = if restoring { "Cancel restoring and quit" } else { "Cancel export and quit" };
+                    let quit = controls::button(words).look(Look::Danger);
                     cancel_and_quit = crate::floating::apart(ui, &tokens, quit).clicked();
                 }
             });

@@ -64,7 +64,8 @@ pub(super) struct Settings<'a> {
     pub missing: Option<&'a ParamSpec>,
     /// The file it holds, which the row of its port says.
     pub held: Option<&'a ParamSpec>,
-    pub outdated: bool,
+    /// Why the card needs an update, when it does.
+    pub outdated: Option<&'a str>,
     pub export_folder: Option<&'a str>,
     pub include_recipe: bool,
     /// The parameters that have a row, in order: worked out once, for a card asks for them many times a frame.
@@ -90,7 +91,7 @@ impl<'a> Settings<'a> {
             in_footer: composer.and_then(|d| composer::aspect(d, roles, visible)).map(|spec| spec.name.as_str()),
             missing: None,
             held: None,
-            outdated: false,
+            outdated: None,
             export_folder: None,
             include_recipe: false,
             rows: Vec::new(),
@@ -141,7 +142,13 @@ impl<'a> Settings<'a> {
 
     /// Whether something stands above the rows.
     fn has_notes(&self) -> bool {
-        self.outdated || self.descriptor.is_none() || self.node.kind == nodecraft_nodes::export::ID || self.holds_folder()
+        self.outdated.is_some() || self.descriptor.is_none() || self.node.kind == nodecraft_nodes::export::ID || self.holds_folder()
+    }
+
+    /// Why the card needs an update is said in full, under the button that does it: what is short of room
+    /// then is the sentence, not the button.
+    fn says_why_below(&self) -> bool {
+        self.descriptor.is_some() && !self.rows.is_empty()
     }
 
     /// It is a folder's card, and not empty: an empty one has all it says and offers in its slot.
@@ -178,7 +185,7 @@ impl<'a> Settings<'a> {
                 (Some(_), nodecraft_nodes::export::ID) => row * 3.0,
                 _ => 0.0,
             };
-            if self.outdated {
+            if self.outdated.is_some() {
                 height += row;
             }
         }
@@ -190,8 +197,16 @@ impl<'a> Settings<'a> {
 
     /// The same with what is wrong with a value.
     pub fn height(&self, width: f32, error: Option<&str>, ui: &egui::Ui, t: &Tokens) -> f32 {
-        self.rows_height(t) + error.map_or(0.0, |error| error_height(ui, error, width, t))
+        let why = self.outdated.filter(|_| self.says_why_below()).map_or(0.0, |why| why_height(ui, why, width, t) + rows::GAP);
+        self.rows_height(t) + why + error.map_or(0.0, |error| error_height(ui, error, width, t))
     }
+}
+
+/// How much room `why` takes, above the rows.
+fn why_height(ui: &egui::Ui, why: &str, width: f32, t: &Tokens) -> f32 {
+    let mut job = egui::text::LayoutJob::single_section(why.to_owned(), Role::Body.format(t.text_muted));
+    job.wrap.max_width = width.max(1.0);
+    ui.painter().layout_job(job).size().y
 }
 
 /// How much room `error` takes under the rows.
@@ -308,18 +323,25 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
         ui.add(egui::Label::new(Role::Body.text(text, t.text_muted)).wrap());
     };
     // Another version's ports or settings may not fit this one's schema at all.
-    if settings.outdated {
-        // On one line: a card without settings has room for no more.
-        ui.horizontal(|ui| {
+    if let Some(why) = settings.outdated {
+        let mut update = |ui: &mut egui::Ui| {
             if button("Update card").show(ui, t).clicked() {
                 intents.push(Intent::Migrate);
             }
-            let why = "This card was made with another version of its plugin.";
-            ui.add(egui::Label::new(Role::Hint.text(why, t.text_muted)).truncate()).on_hover_text(why);
-        });
+        };
+        if settings.says_why_below() {
+            update(ui);
+            say(ui, why.into());
+        } else {
+            // On one line: a card without settings has room for no more.
+            ui.horizontal(|ui| {
+                update(ui);
+                ui.add(egui::Label::new(Role::Hint.text(why, t.text_muted)).truncate()).on_hover_text(why);
+            });
+        }
     }
     match settings.descriptor {
-        None if settings.outdated => {}
+        None if settings.outdated.is_some() => {}
         None if let Some(lock) = nodecraft_engine::plugin_runtime::PluginLock::of(node) => say(ui, missing_plugin(&lock)),
         None => {
             // What helps comes first: a card with little room shows no more than that.

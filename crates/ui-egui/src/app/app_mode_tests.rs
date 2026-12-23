@@ -62,6 +62,30 @@ fn open(h: &mut Harness<'static, NodeCraftApp>) {
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
 }
 
+/// One place for it on the screen, the toolbar over the card, and one in the palette.
+#[test]
+fn a_selected_technique_has_one_way_to_its_form_in_sight_and_one_in_the_palette() {
+    let mut h = with_app();
+    assert_eq!(h.query_all_by_label("Open as app").count(), 0);
+    h.state_mut().selection.only(PLACED);
+    h.run();
+    assert_eq!(h.query_all_by_label("Open as app").count(), 1);
+    let command = nodecraft_engine::shell_view_cmds::View::App.id();
+    let entries = h.state().palette_entries();
+    let entry = entries.iter().find(|entry| entry.label == "Open as app").unwrap();
+    assert_eq!((&entry.target, entry.unavailable.as_deref()), (&crate::palette::Target::Command(command), None));
+    h.state_mut().session.dispatch(command, &json!({})).unwrap();
+    h.run();
+    assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
+}
+
+/// The form of a placed Technique, open.
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
+    let mut h = with_app();
+    open(&mut h);
+    h
+}
+
 fn form(h: &mut Harness<'static, NodeCraftApp>) -> serde_json::Value {
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("app.form", &json!({"canvas": canvas, "id": PLACED})).unwrap()

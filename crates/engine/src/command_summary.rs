@@ -1,7 +1,7 @@
 //! One-line summaries of the commands a person runs without parameters (#1121): the quick-add
 //! palette shows one under each command's label. `params_doc` is written for agents (shapes and
 //! edge cases); a summary says in a few words what the command does for a person. Plain sentence
-//! case, no full stop. A command that takes parameters needs none.
+//! case, no full stop. A command that takes parameters needs none, unless a window asks for them.
 use crate::commands::CommandSpec;
 
 impl CommandSpec {
@@ -20,6 +20,10 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("file.save_as", "Saves the project to a new file"),
     ("file.cancel", "Stops the save or open in progress"),
     ("file.focus_owner", "Brings the window that keeps your recovery forward"),
+    ("file.versions", "What this project's file held before each save"),
+    ("recovery.list", "Unsaved work kept from earlier sessions"),
+    ("backup.create", "Writes this project and your libraries to one file"),
+    ("backup.restore", "Adds a backup's project and libraries to those here"),
     ("file.status", "Whether the project has unsaved changes"),
     ("run.changed", "Prices and runs every card that changed"),
     ("run.workflow", "Prices and runs every card on this canvas"),
@@ -74,6 +78,22 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("perf.report", "Copies the timing report to the clipboard"),
     ("view.palette", "Opens the list of nodes and commands"),
     ("view.shortcuts", "Lists every keyboard shortcut"),
+    ("view.project_menu", "Opens the project menu"),
+    ("view.sheets", "Lists this project's canvases and sheets"),
+    ("view.techniques", "Places a Technique or a starter template"),
+    ("view.elements", "Places an Element saved in the library"),
+    ("view.app", "Runs the selected Technique from a simple form"),
+    ("view.queue", "Every job: status, cost, cancel and retry"),
+    ("view.share", "Shares this project live with others"),
+    ("view.budgets", "The most runs may spend"),
+    ("view.spending", "What was spent, by day, provider, model or project"),
+    ("view.versions", "Named versions and earlier saves of this project"),
+    ("view.api_keys", "Adds, checks and removes provider keys"),
+    ("view.comfyui", "Sets up and checks ComfyUI servers"),
+    ("view.providers", "Server addresses this site uses"),
+    ("view.automation", "Lets agents on this computer connect"),
+    ("view.plugins", "Installs and enables plugin packages"),
+    ("view.agent", "Shows or hides the agent"),
     ("project.storage", "How full this project is, and making room"),
     ("view.ui_scale.increase", "Makes panels, menus and dialogs larger"),
     ("view.ui_scale.decrease", "Makes panels, menus and dialogs smaller"),
@@ -101,8 +121,10 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("templates.update", "Downloads new starter templates"),
     ("usage.export_csv", "The usage log as a spreadsheet"),
     ("usage.ownership", "Charges set aside for review"),
+    ("usage.summary", "What was spent, by day, provider, model or project"),
     ("usage.unresolved", "Charges that may have been billed"),
     ("usage.unsettled", "Open charges reconciled with providers"),
+    ("version.list", "The versions kept of this project"),
 ];
 
 /// The one-line summary of the command `id`.

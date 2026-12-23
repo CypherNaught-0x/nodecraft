@@ -54,10 +54,13 @@ impl NodeCraftApp {
         };
         let t = self.theme.tokens();
         let screen = self.view.rect_to_screen(viewport.min, rect);
-        // Painted includes the cull margin; a card out of view gets no floating toolbar.
-        if !screen.intersects(viewport) {
+        // Painted includes the cull margin; a card out of view, or behind what stands beside the canvas or
+        // fills it, gets no floating toolbar.
+        let frame = self.shell_frame();
+        if !screen.intersects(frame.content) || (frame.dock.is_some() && !frame.beside) {
             return Vec::new();
         }
+        let rows = node.inputs.len().max(node.outputs.len());
         let composes = self.schemas.get(&id).is_some_and(|cached| card::generate::has_composer(node, &cached.descriptor));
         // A Generate audio card says its prompt as written, so it has nothing to improve (#672).
         let improve = (composes && node.kind != nodecraft_nodes::generation::AUDIO_KIND).then(|| generate::assistable(canvas, node));
@@ -84,7 +87,7 @@ impl NodeCraftApp {
         let line = t.space_xs * 2.0 + t.stroke_hairline;
         let warned = retiring.as_ref().map_or(0.0, |(.., button)| button.width(ui, t) + gap);
         let size = Vec2::new(shown as f32 * (side + gap) - gap + line + gap + warned + margin * 2.0, t.toolbar_height);
-        let place = self.toolbar_place(viewport, screen, size, t);
+        let place = self.toolbar_place(&frame, screen, rows, size, t);
         self.toolbar = Some(place);
 
         let session = self.session.view_identity();
@@ -102,14 +105,14 @@ impl NodeCraftApp {
                         tool = Some(Tool::Review(retiring.replacement.clone()));
                     }
                 }
-                if expands && controls::tool(ui, t, Icon::Expand, "Expand", None, "Show this image larger", None).clicked() {
+                if expands && controls::tool_button(ui, t, Icon::Expand, "Expand", None, "Show this image larger", None).clicked() {
                     tool = Some(Tool::Expand);
                 }
                 if saves {
                     let why_not = results.as_ref().err().map(|error| error.message.as_str());
                     let several = results.as_ref().is_ok_and(|results| results.len() >= SEVERAL);
                     let about = if several { "Save these results to files" } else { "Save this result to a file" };
-                    let button = controls::tool(ui, t, Icon::Download, "Save result", None, about, why_not);
+                    let button = controls::tool_button(ui, t, Icon::Download, "Save result", None, about, why_not);
                     if several {
                         tool = save_menu(&button, node, &session, self.recipes.include, t).or(tool.take());
                     } else if button.clicked()
@@ -118,22 +121,22 @@ impl NodeCraftApp {
                         tool = Some(Tool::Save(only.clone().file()));
                     }
                 }
-                if controls::tool(ui, t, Icon::Copy, "Duplicate", Some("Command+D"), "Put a copy of this card beside it", None).clicked() {
+                if controls::tool_button(ui, t, Icon::Copy, "Duplicate", Some("Command+D"), "Put a copy of this card beside it", None).clicked() {
                     tool = Some(Tool::Duplicate);
                 }
                 if let Some(ready) = improve {
                     let about =
                         "Add a text card that rewrites this prompt and feeds the rewrite in. Run it to see the rewrite; edit the prompt there from then on";
-                    if controls::tool(ui, t, Icon::Wand, "Improve prompt", None, about, ready.err()).clicked() {
+                    if controls::tool_button(ui, t, Icon::Wand, "Improve prompt", None, about, ready.err()).clicked() {
                         tool = Some(Tool::Improve);
                     }
                 }
-                if app && controls::tool(ui, t, Icon::Apps, "Open as app", None, "Fill its inputs, set it up and run it from a simple form", None).clicked() {
+                if app && controls::tool_button(ui, t, Icon::Apps, "Open as app", None, "Fill its inputs, set it up and run it from a simple form", None).clicked() {
                     tool = Some(Tool::App);
                 }
                 let (mark, _) = ui.allocate_exact_size(Vec2::new(line, side), Sense::hover());
                 ui.painter().vline(mark.center().x, mark.y_range().shrink(t.space_xs), egui::Stroke::new(t.stroke_hairline, t.hairline));
-                let more = controls::tool(ui, t, Icon::More, card::MENU, None, "Everything this card can do", None);
+                let more = controls::tool_button(ui, t, Icon::More, card::MENU, None, "Everything this card can do", None);
                 if more.clicked() {
                     tool = Some(Tool::Menu(more.rect.left_bottom() + Vec2::new(0.0, t.space_xs)));
                 }
@@ -159,14 +162,14 @@ impl NodeCraftApp {
         Vec::new()
     }
 
-    /// Where a toolbar of `size` goes for the card at `screen`: over it, or where there is no room, under or
-    /// beside it, so that it lies on neither the card nor the bars. Over the top of a card that leaves no
-    /// room at all.
-    fn toolbar_place(&self, viewport: Rect, screen: Rect, size: Vec2, t: &Tokens) -> Rect {
-        // Held below the application row, which spans the canvas's top at most widths (#1115).
-        let top = viewport.top().max(self.topbar_rect().bottom() + t.navigation_gap).min(viewport.bottom());
-        let room = Rect::from_min_max(Pos2::new(viewport.left(), top), viewport.max);
-        let corner = crate::navigation::layout(viewport, self.navigation.visible, t).overlay;
+    /// Where a toolbar of `size` goes for the card at `screen` with this many `rows` of ports: over it, or
+    /// where there is no room, under or beside it, so that it lies on neither the card nor the bars. On a
+    /// card that leaves no room at all it covers neither the title nor the ports.
+    fn toolbar_place(&self, frame: &super::shell::Frame, screen: Rect, rows: usize, size: Vec2, t: &Tokens) -> Rect {
+        // Below the bars (#1115), and between the rail and the dock or the window's edge.
+        let room = frame.content;
+        // What else floats there: the zoom pill with the map, open Search, and the button that adds a node.
+        let taken = [self.corner_piece(), frame.search];
         let x = screen.left().clamp(room.left(), (room.right() - size.x).max(room.left()));
         let y = screen.top().clamp(room.top(), (room.bottom() - size.y).max(room.top()));
         // The ports reach out of a card at its sides.
@@ -178,8 +181,12 @@ impl NodeCraftApp {
             Pos2::new(screen.left() - aside - size.x, y),
         ];
         let places = places.map(|corner| Rect::from_min_size(corner, size));
-        let free = |place: &Rect| room.expand(0.5).contains_rect(*place) && !place.intersects(corner);
-        places.into_iter().find(free).unwrap_or_else(|| Rect::from_min_size(Pos2::new(x, y), size))
+        let free = |place: &Rect| room.expand(0.5).contains_rect(*place) && !taken.iter().flatten().any(|taken| place.intersects(*taken));
+        places.into_iter().find(free).unwrap_or_else(|| {
+            let under = screen.top() + crate::noodle::rows_bottom(rows) * self.view.zoom + t.space_xs;
+            let y = under.clamp(room.top(), (room.bottom() - size.y).max(room.top()));
+            Rect::from_min_size(Pos2::new(x, y), size)
+        })
     }
 
     /// ⌘D and the toolbar's copy.
@@ -238,7 +245,7 @@ fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bo
     tool
 }
 
-/// Presses the toolbar's button `label`, which the project bar may have as well.
+/// Presses the toolbar's button `label`, which the card or a bar may have as well.
 #[cfg(test)]
 pub(super) fn press(h: &mut egui_kittest::Harness<'static, NodeCraftApp>, label: &str) {
     use egui_kittest::kittest::Queryable as _;

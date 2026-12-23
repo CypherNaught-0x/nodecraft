@@ -25,6 +25,8 @@ fn ambiguous() -> UsageLog {
             cost: usd(cost),
             idempotency_key: key.into(),
             status: Charge::Estimate,
+            basis: None,
+            quoted: None,
         });
     }
     file.project = BTreeMap::from([(Currency::USD, usd(11))]);
@@ -155,6 +157,8 @@ fn a_group_page_stays_within_the_byte_limit() {
             cost: usd(1),
             idempotency_key: format!("{n}{long}").chars().take(500).collect(),
             status: Charge::Estimate,
+            basis: None,
+            quoted: None,
         });
     }
     let open = MAX_CHARGES_PER_PAGE as u64;
