@@ -1878,7 +1878,14 @@ fn the_toolbar_downloads_the_shown_result_once_there_is_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("take.png");
     h.state_mut().exports.answer = Some(path.clone());
-    press(&mut h, Role::Button, "Download");
+    // The export asks for frames until its worker is done, so this click is stepped, not settled.
+    let pos = h.get_by_role_and_label(Role::Button, "Download").rect().center();
+    h.hover_at(pos);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
     h.step();
     super::export_tests::finish(&mut h);
     let outputs = node(h.state()).history.first().map(|g| g.outputs.clone()).unwrap_or_default();
