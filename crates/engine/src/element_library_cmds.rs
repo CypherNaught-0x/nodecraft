@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 /// How far left of an Element its image sources go, and how far apart they stack.
 const SOURCE_DX: f32 = 360.0;
-const SOURCE_DY: f32 = 280.0;
+const SOURCE_DY: f32 = crate::card_layout_cmds::LOW_SOURCE_STEP;
 
 /// The library entry an Element was placed from (#765), kept in its config so it still updates
 /// from that entry once it is renamed on the canvas. An entry of the Element's own name wins, so
@@ -87,6 +87,7 @@ fn sources(c: &Context<'_>, canvas: CanvasId, element: NodeId, seed: NodeId, at:
     let (kind, parameter) = source_kind(Modality::Image)?;
     let kind = c.kinds.get(kind)?;
     let wired = entry.images.iter().map(|asset| (asset, IMAGES)).chain(entry.sheet.iter().map(|asset| (asset, SHEET)));
+    let down = c.document.canvases().get(&canvas).map_or(SOURCE_DY, |canvas| crate::card_layout_cmds::source_step(canvas, SOURCE_DY));
     let (mut changes, mut ids) = (Vec::new(), Vec::new());
     let mut orders: BTreeMap<&str, u32> = BTreeMap::new();
     for (n, (asset, port)) in wired.enumerate() {
@@ -94,7 +95,7 @@ fn sources(c: &Context<'_>, canvas: CanvasId, element: NodeId, seed: NodeId, at:
         let supplied: ParamValues = [(parameter.to_owned(), Value::Media(asset.clone()))].into_iter().collect();
         let mut source = kind.instantiate_instance(id, BTreeMap::new(), &supplied)?;
         let row = u16::try_from(n).map_err(|_| invalid("too many images"))?;
-        source.pos = Position { x: at.x - SOURCE_DX, y: at.y + SOURCE_DY * f32::from(row) };
+        source.pos = Position { x: at.x - SOURCE_DX, y: at.y + down * f32::from(row) };
         check_pos(source.pos)?;
         let order = orders.entry(port).or_default();
         let edge = Edge {

@@ -15,7 +15,7 @@ pub const RESULT_CONFIG: &str = "nodecraft.sheet_result";
 pub const MAX_PLACED: usize = MAX_ADD;
 /// Cards per line of the placed grid.
 pub const COLUMNS: usize = 4;
-/// Distance between placed cards across and down.
+/// Distance between placed cards across, and down on a compact canvas.
 pub const PLACE_SPACING: Position = Position { x: 400.0, y: 440.0 };
 /// The gap left between what a canvas holds and cards placed right of it.
 const PLACE_GAP: f32 = 480.0;
@@ -48,8 +48,9 @@ struct Placed<'a> {
 /// Where the first card goes when the caller doesn't say, for a grid of `count` cards: right
 /// of everything on `canvas`, level with its top; else, when that grid would leave the canvas,
 /// below everything, level with its left; else the origin. Nodes carry no size, so the gaps
-/// assume cards of about the default 320-point width and 400-point height.
+/// assume cards 320 points wide, and as tall as cards that hold a file are on this canvas.
 fn anchor(canvas: &Canvas, count: usize) -> Position {
+    let down = down(canvas);
     let nodes = canvas.nodes().values();
     let fold = |pick: fn(&Node) -> f32, better: fn(f32, f32) -> f32| {
         nodes.clone().map(pick).fold(None, |best: Option<f32>, v| Some(best.map_or(v, |best| better(best, v))))
@@ -61,25 +62,30 @@ fn anchor(canvas: &Canvas, count: usize) -> Position {
         candidates.push(Position { x: right + PLACE_GAP, y: top });
     }
     if let (Some(left), Some(bottom)) = (left, bottom) {
-        candidates.push(Position { x: left, y: bottom + PLACE_SPACING.y });
+        candidates.push(Position { x: left, y: bottom + down });
     }
-    candidates.into_iter().find(|from| fits(*from, count)).unwrap_or_default()
+    candidates.into_iter().find(|from| fits(*from, count, down)).unwrap_or_default()
 }
 
 /// Whether every card of a grid of `count` from `from` is inside the canvas.
-fn fits(from: Position, count: usize) -> bool {
-    inside(from) && count.checked_sub(1).is_none_or(|last| inside(grid(from, last)) && inside(grid(from, last.min(COLUMNS - 1))))
+fn fits(from: Position, count: usize, down: f32) -> bool {
+    inside(from) && count.checked_sub(1).is_none_or(|last| inside(grid(from, last, down)) && inside(grid(from, last.min(COLUMNS - 1), down)))
 }
 
 fn inside(pos: Position) -> bool {
     pos.x.is_finite() && pos.y.is_finite() && pos.x.abs() <= MAX_COORDINATE && pos.y.abs() <= MAX_COORDINATE
 }
 
-/// The `n`th card's place in the grid from `from`.
-fn grid(from: Position, n: usize) -> Position {
+/// How far apart the lines of the grid are on `canvas`.
+fn down(canvas: &Canvas) -> f32 {
+    crate::card_layout_cmds::source_step(canvas, PLACE_SPACING.y)
+}
+
+/// The `n`th card's place in the grid from `from`, with lines `down` apart.
+fn grid(from: Position, n: usize, down: f32) -> Position {
     // n < MAX_PLACED, so both are small and exact as f32.
     let (column, line) = (n % COLUMNS, n / COLUMNS);
-    Position { x: from.x + column as f32 * PLACE_SPACING.x, y: from.y + line as f32 * PLACE_SPACING.y }
+    Position { x: from.x + column as f32 * PLACE_SPACING.x, y: from.y + line as f32 * down }
 }
 
 /// The values of `row`'s active result to place, in order, or why there are none.
@@ -164,14 +170,14 @@ fn place(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     let from = match p.pos {
         Some(pos) if !inside(pos) => return Err(invalid("position is outside the canvas")),
-        Some(pos) if !fits(pos, found.len()) => return Err(invalid("the cards would go outside the canvas; place them nearer the middle")),
+        Some(pos) if !fits(pos, found.len(), down(target)) => return Err(invalid("the cards would go outside the canvas; place them nearer the middle")),
         Some(pos) => pos,
         None => anchor(target, found.len()),
     };
     let mut changes = Vec::with_capacity(found.len());
     let mut placed = Vec::with_capacity(found.len());
     for (n, (mut node, report)) in found.into_iter().enumerate() {
-        node.pos = grid(from, n);
+        node.pos = grid(from, n, down(target));
         changes.push(Change::AddNode { canvas: p.target, node });
         placed.push(report);
     }

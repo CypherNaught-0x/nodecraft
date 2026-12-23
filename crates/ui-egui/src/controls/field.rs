@@ -429,8 +429,8 @@ pub(crate) fn select_all(ui: &Ui, id: egui::Id, text: &str) {
     egui::TextEdit::store_state(ui.ctx(), id, state);
 }
 
-/// The line a slider's fill ends in. Where it meets the words only its foot is drawn, under them, so
-/// that nothing is struck through.
+/// The line a slider's fill ends in. Where it meets the words only its two ends are drawn, over and under
+/// them, so that nothing is struck through.
 fn marker(ui: &Ui, rect: Rect, along: f32, words: [Rect; 2], color: Color32, t: &Tokens) {
     const END: f32 = 4.0;
     const UNDER: f32 = 2.0;
@@ -440,7 +440,9 @@ fn marker(ui: &Ui, rect: Rect, along: f32, words: [Rect; 2], color: Color32, t: 
     let along = along.clamp(rect.left() + t.space_xs, (rect.right() - t.space_xs).max(rect.left() + t.space_xs));
     let painter = ui.painter();
     if words.iter().any(|word| word.width() > 0.0 && word.expand(t.space_xs).x_range().contains(along)) {
-        painter.vline(along, rect.bottom() - UNDER - END..=rect.bottom() - UNDER, stroke);
+        for start in [rect.top() + UNDER, rect.bottom() - UNDER - END] {
+            painter.vline(along, start..=start + END, stroke);
+        }
     } else {
         painter.vline(along, rect.top() + MARGIN..=rect.bottom() - MARGIN, stroke);
     }

@@ -28,7 +28,41 @@ pub(super) fn node(app: &NodeCraftApp) -> &nodecraft_graph::Node {
     app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap()
 }
 pub(super) fn screen(app: &NodeCraftApp) -> Rect {
-    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node(app), app.theme.tokens()))
+    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, node(app), app.theme.tokens()))
+}
+/// Where a card is on screen: as painted, or else where it would be.
+pub(super) fn card_on_screen(app: &NodeCraftApp, id: NodeId) -> Rect {
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
+    let rect = app.painted.get(&id).copied().unwrap_or_else(|| payload_rect(&app.session, app.canvas, node, app.theme.tokens()));
+    app.view.rect_to_screen(app.viewport.min, rect)
+}
+/// Where to take hold of a card shown at `card` on screen: the margin at its foot, clear of its title,
+/// its ports and everything it holds.
+pub(super) fn grip(card: Rect, zoom: f32) -> Pos2 {
+    Pos2::new(card.left() + 24.0 * zoom, card.bottom() - 4.0 * zoom)
+}
+/// The same for the card `id`.
+pub(super) fn card_grip(app: &NodeCraftApp, id: NodeId) -> Pos2 {
+    grip(card_on_screen(app, id), app.view.zoom)
+}
+/// On the title of a card shown at `card` on screen at 100 %.
+pub(super) fn title_in(card: Rect) -> Pos2 {
+    card.left_top() + Vec2::new(50.0, 18.0)
+}
+/// In the words of a Text card shown at `card` on screen at 100 %.
+pub(super) fn words_in(card: Rect) -> Pos2 {
+    Pos2::new(card.left() + 50.0, card.bottom() - 40.0)
+}
+/// Where a port of a card is on screen, by its name.
+pub(super) fn port_at(app: &NodeCraftApp, id: NodeId, side: noodle::Side, port: &str) -> Pos2 {
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
+    let ports = match side {
+        noodle::Side::Input => app.input_ports.get(node),
+        noodle::Side::Output => &node.outputs,
+    };
+    let index = ports.iter().position(|p| p.name == port).unwrap();
+    let rect = port_geometry(&app.painted, node, app.theme.tokens());
+    app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, index, ports.len()))
 }
 fn click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     h.hover_at(pos);
@@ -76,7 +110,7 @@ fn background_pan_and_right_drag_preserve_document() {
     h.run();
     assert!((h.state().view.pan - pan - Vec2::new(100.0, 40.0)).length() < 1.0);
     let pan = h.state().view.pan;
-    let p = screen(h.state()).left_center() + Vec2::new(5.0, 0.0);
+    let p = grip(screen(h.state()), 1.0);
     h.hover_at(p);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
     h.run();
@@ -101,7 +135,7 @@ fn zoomed_card_drag_is_one_world_space_undo_step() {
         h.run();
         let before = h.state().session.document().clone();
         let pos = node(h.state()).pos;
-        let p = screen(h.state()).left_center() + Vec2::new(5.0 * zoom, 0.0);
+        let p = grip(screen(h.state()), zoom);
         h.drag_at(p);
         h.run();
         h.hover_at(p + Vec2::new(20.0, -10.0));
@@ -129,7 +163,7 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
     let mut h = harness();
     let before = node(h.state()).clone();
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Moonlit mountains".into()));
     h.run();
@@ -152,7 +186,7 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
 fn title_edit_and_escape_use_view_drafts() {
     let mut h = harness();
     let before = node(h.state()).clone();
-    let p = screen(h.state()).left_top() + Vec2::new(50.0, -12.0);
+    let p = title_in(screen(h.state()));
     // Two clicks with a short interval produce the native double-click path.
     double_click(&mut h, p);
     h.run();
@@ -335,7 +369,7 @@ fn focused_zoom_button_does_not_block_document_shortcuts() {
     let mut h = harness();
     let before = node(h.state()).clone();
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Mountain".into()));
     h.run();
@@ -413,6 +447,8 @@ fn invalid_unfocused_draft_survives_unrelated_undo_and_redo() {
     let mut h = schema_harness(vec![
         spec("count", ParamControl::Unsigned { min: None, max: Some(Unsigned(u64::MAX)), step: Unsigned(8) }, Value::Unsigned(Unsigned(0))),
         spec("enabled", ParamControl::Toggle, Value::Bool(false)),
+        // Room for the rows beside what is wrong with one of them.
+        spec("other", ParamControl::Toggle, Value::Bool(false)),
     ]);
     enter_text(&mut h, "count", "9");
     // Empty canvas below the top bar (#1123 put File at the row's left end).
@@ -497,7 +533,7 @@ fn four_large_prompts_use_lazy_drafts_and_keep_unseen_tail_on_cancel_and_commit(
     }
     assert_eq!(h.state().editors.values().map(EditorState::draft_count).sum::<usize>(), 0);
     let before = node(h.state()).params.get("text").unwrap().clone();
-    let p = screen(h.state()).min + Vec2::new(50.0, 55.0);
+    let p = words_in(screen(h.state()));
     click(&mut h, p);
     h.key_press(egui::Key::End);
     h.event(egui::Event::Text("cancelled".into()));
@@ -598,7 +634,7 @@ fn exact_one_mib_prompt_is_not_truncated_by_preview_focus_or_cancel() {
     Change::SetNode { canvas, node: item }.apply(&mut document).unwrap();
     h.state_mut().session = Session::new(document).unwrap();
     h.run();
-    let p = screen(h.state()).min + Vec2::new(50.0, 55.0);
+    let p = words_in(screen(h.state()));
     click(&mut h, p);
     h.key_press(egui::Key::Escape);
     h.run();
@@ -612,7 +648,7 @@ fn separate_drag_gestures_remain_separate_undo_steps() {
     let mut h = harness();
     let before = node(h.state()).pos;
     for _ in 0..2 {
-        let p = screen(h.state()).left_center() + Vec2::new(5.0, 0.0);
+        let p = grip(screen(h.state()), 1.0);
         h.drag_at(p);
         h.run();
         h.hover_at(p + Vec2::new(30.0, 0.0));
@@ -758,13 +794,16 @@ fn owned_dynamic_schema_cache_obeys_aggregate_lru_budget() {
 }
 
 #[test]
-fn title_at_four_times_zoom_remains_when_body_is_below_viewport() {
+fn title_at_four_times_zoom_remains_when_the_rest_is_below_viewport() {
     let mut h = harness();
     let position = node(h.state()).pos;
     h.state_mut().view.zoom = 4.0;
-    h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, 740.0 - position.y * 4.0);
+    let top = h.state().viewport.height() - 100.0;
+    let lift = h.state().theme.tokens().card_lift;
+    h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, top - (position.y - lift) * 4.0);
     h.run();
-    assert!(screen(h.state()).min.y > h.state().viewport.max.y);
+    let under = screen(h.state()).min.y + h.state().theme.tokens().card_head_height * 4.0;
+    assert!(under > h.state().viewport.max.y);
     assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
 }
 
@@ -834,7 +873,7 @@ fn ids(ns: &[u8]) -> BTreeSet<NodeId> {
 fn card_point(h: &Harness<'static, NodeCraftApp>, n: u8) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&chain_id(n)).unwrap();
-    let rect = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node, app.theme.tokens()));
+    let rect = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, node, app.theme.tokens()));
     Pos2::new(rect.center().x, rect.top() + 6.0_f32.min(rect.height() * 0.25))
 }
 fn press(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) {
@@ -1004,18 +1043,18 @@ fn selection_shortcuts_yield_to_text_fields() {
     let mut h = harness();
     let id = node(h.state()).id;
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::splat(4.0));
+    click(&mut h, grip(rect, 1.0));
     assert_eq!(h.state().selection.nodes(), &[id].into_iter().collect());
     // Start empty so a leaked ⌘A would visibly select the node.
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(h.state().selection.is_empty());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run();
     assert!(h.state().selection.is_empty());
-    click(&mut h, rect.min + Vec2::splat(4.0));
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, grip(rect, 1.0));
+    click(&mut h, words_in(rect));
     h.key_press(egui::Key::Escape);
     h.run();
     // ⌘A went to the text field, and Escape only left it (egui drops focus before the frame).
@@ -1078,7 +1117,7 @@ fn box_select_uses_painted_geometry_not_the_evictable_schema_cache() {
     h.state_mut().schemas.clear();
     let (origin, view) = (h.state().viewport.min, h.state().view);
     let lower = Rect::from_min_max(Pos2::new(painted.min.x - 20.0, static_rect.max.y + 4.0), Pos2::new(painted.max.x + 20.0, painted.max.y - 4.0));
-    let geometry = card_geometry(&h.state().painted, h.state().session.kinds(), node(h.state()), h.state().theme.tokens());
+    let geometry = port_geometry(&h.state().painted, node(h.state()), h.state().theme.tokens());
     assert_eq!(geometry, painted);
     box_drag(&mut h, view.to_screen(origin, lower.min), view.to_screen(origin, lower.max), egui::Modifiers::SHIFT);
     assert_eq!(h.state().selection.nodes(), &[id].into_iter().collect());
@@ -1088,7 +1127,7 @@ fn box_select_uses_painted_geometry_not_the_evictable_schema_cache() {
 pub(super) fn port_point(h: &Harness<'static, NodeCraftApp>, n: u8, side: noodle::Side) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&chain_id(n)).unwrap();
-    let rect = card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens());
+    let rect = port_geometry(&app.painted, node, app.theme.tokens());
     app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, 0, 1))
 }
 pub(super) fn wire_drag(h: &mut Harness<'static, NodeCraftApp>, from: Pos2, to: Pos2) {
@@ -1282,8 +1321,8 @@ fn delete_keys_yield_to_text_fields() {
     let mut h = harness();
     let id = node(h.state()).id;
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::splat(4.0));
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, grip(rect, 1.0));
+    click(&mut h, words_in(rect));
     for key in [egui::Key::Backspace, egui::Key::Delete] {
         h.key_press(key);
         h.run();
@@ -1293,7 +1332,7 @@ fn delete_keys_yield_to_text_fields() {
     // Outside the text field the same key deletes the selected node, as one undo step.
     h.key_press(egui::Key::Escape);
     h.run();
-    click(&mut h, rect.min + Vec2::splat(4.0));
+    click(&mut h, grip(rect, 1.0));
     h.key_press(egui::Key::Delete);
     h.run();
     assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().is_empty());
@@ -1412,7 +1451,7 @@ fn noodles_follow_a_card_while_it_is_dragged_and_commit_on_release() {
     let start = |h: &Harness<'static, NodeCraftApp>| {
         let app = h.state();
         let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-        let curves = curves(canvas, &app.painted, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+        let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
         let edge = canvas.edges().values().find(|e| e.from.node == chain_id(2)).unwrap().id;
         curves.iter().find(|(id, ..)| *id == edge).map(|(_, curve, _)| curve[0]).unwrap()
     };
@@ -1662,7 +1701,7 @@ fn quick_add_keys_create_kinds_under_the_pointer_as_one_step() {
     // Centred on the pointer, and selected.
     let world = h.state().view.to_world(h.state().viewport.min, at);
     let t = h.state().theme.tokens();
-    let actual = payload_rect(&h.state().session, image, t);
+    let actual = payload_rect(&h.state().session, h.state().canvas, image, t);
     assert!((actual.center() - world).length() < 0.5);
     assert_eq!(h.state().selection.nodes(), &[image.id].into_iter().collect());
     // With a modifier held the key is not a quick-add.
@@ -1674,7 +1713,7 @@ fn quick_add_keys_create_kinds_under_the_pointer_as_one_step() {
     assert_eq!(h.state().session.document(), &before);
     // Typing in a text field never quick-adds.
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press(egui::Key::V);
     h.event(egui::Event::Text("v".into()));
     h.run();
@@ -1915,7 +1954,7 @@ fn plain_text_pastes_as_a_text_node_but_not_into_a_focused_field() {
     h.run();
     // With a text field focused, the paste goes into the field, not onto the canvas.
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.event(egui::Event::Paste("into the field".into()));
     h.run();
     assert_eq!(nodes_of(&h, "source.text").len(), 1);
@@ -1949,7 +1988,7 @@ fn paste_lands_centred_duplicate_offsets_and_unreadable_copies_explain() {
     let pasted = h.state().selection.nodes().iter().next().copied().unwrap();
     let node = h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(&pasted).unwrap().clone();
     let world = h.state().view.to_world(h.state().viewport.min, at);
-    let actual = payload_rect(&h.state().session, &node, &t);
+    let actual = payload_rect(&h.state().session, h.state().canvas, &node, &t);
     assert!((actual.center() - world).length() < 0.5);
     // A NodeCraft copy this version can't read gives a notice, not a Text node full of JSON.
     let before = h.state().session.document().clone();
@@ -2184,6 +2223,7 @@ fn last_shared_descriptor_removal_and_replacement_release_accounting() {
     let bytes = first.descriptor_bytes;
     let identity = first.borrowed_identity.unwrap();
     let entry = |descriptor: Arc<NodeDescriptor>, identity, descriptor_bytes| CachedSchema {
+        mode: None,
         descriptor,
         visible: BTreeSet::new(),
         enabled: None,
@@ -2380,7 +2420,7 @@ fn crossing_noodles_and_culled_wiring_origin_keep_fallback_geometry() {
     assert!(h.state().wiring.is_some());
     let app = h.state();
     let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-    let lines = curves(canvas, &app.painted, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+    let lines = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
     let first = lines.iter().find(|(id, ..)| *id == EdgeId::from_bytes([10; 16])).unwrap();
     assert!(first.1.first().unwrap().x < 360.0 && first.1.last().unwrap().x > 360.0, "crossing edge still spans viewport boundary");
     let target = port_point(&h, 3, noodle::Side::Input);
@@ -2955,11 +2995,10 @@ fn emitted_tag_marker_and_outline_use_world_clip_then_respect_tighter_screen_par
             Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())))
         } else {
             // In the title row, between the card's edge and its tile.
-            let top = card::object(world, zoom, t).top();
-            Rect::from_center_size(Pos2::new(world.left() + 4.0, (top + world.top() + t.space_s) / 2.0), Vec2::new(t.tag_marker_width, 14.0))
+            Rect::from_center_size(world.min + Vec2::new(4.0, t.card_head_height / 2.0), Vec2::new(t.tag_marker_width, 14.0))
         };
         let expected = app.view.rect_to_screen(app.viewport.min, marker);
-        let outline = app.view.rect_to_screen(app.viewport.min, card::object(world, zoom, t).expand(t.tag_marker_width));
+        let outline = app.view.rect_to_screen(app.viewport.min, world.expand(t.tag_marker_width));
         let parent = app.viewport.shrink(40.0);
         let marker_shape = h
             .output()
@@ -4037,7 +4076,7 @@ fn floating_window_keeps_empty_canvas_and_card_quick_add_available() {
     h.state_mut().open = true;
     h.run();
     let document = h.state().app.session.document().clone();
-    let card = screen(&h.state().app).min + Vec2::new(5.0, 10.0);
+    let card = grip(screen(&h.state().app), 1.0);
     for pointer in [Pos2::new(800.0, 120.0), card] {
         assert!(!h.state().rect.contains(pointer));
         h.hover_at(pointer);
@@ -4076,7 +4115,7 @@ fn thousand_painted_cards_do_not_exhaust_floating_area_admission() {
     let areas = h.ctx.memory(|m| m.areas().visible_layer_ids().len());
     eprintln!("1000 painted cards: {areas} floating Area IDs");
     assert!(areas < MAX_QUICK_ADD_AREAS, "card child layers must not count as floating Areas: {areas}");
-    h.hover_at(screen(h.state()).min + Vec2::new(5.0, 10.0));
+    h.hover_at(grip(screen(h.state()), 1.0));
     h.step();
     h.key_press(egui::Key::T);
     h.run();
@@ -4098,7 +4137,7 @@ fn palette_closes_on_node_drag_and_late_card_pan_without_extra_history() {
         let document = h.state().session.document().clone();
         let card = screen(h.state());
         let palette = egui::AreaState::load(&h.ctx, egui::Id::new("quick_add_palette")).map(|area| area.rect()).unwrap_or(Rect::NOTHING);
-        let start = card.left_center() + Vec2::new(5.0, 0.0);
+        let start = grip(card, 1.0);
         assert!(card.contains(start) && !palette.contains(start), "fixture: {start:?} must be card, not palette {palette:?}");
         h.hover_at(start);
         h.step();

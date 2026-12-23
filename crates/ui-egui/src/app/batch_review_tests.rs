@@ -156,7 +156,7 @@ fn review_items_steps_through_each_item_and_the_grid_picks_one() {
     let mut h = Harness::builder().with_size(Vec2::new(1400.0, 900.0)).with_max_steps(160).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
     // The card's own context menu opens the review.
-    let point = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&CARD]).left_center() + Vec2::new(4.0, 0.0);
+    let point = super::tests::card_grip(h.state(), CARD);
     press_at(&mut h, point, egui::PointerButton::Secondary);
     click(&mut h, "Review items…");
     assert!(h.query_by_label("Item 1 of 4").is_some());

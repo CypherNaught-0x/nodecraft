@@ -427,8 +427,8 @@ pub struct Offer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rebuildable {
     /// A checked recipe's text, for `recipe.rebuild`, and the models it names.
-    /// `sources` says whether its cards would take inputs besides their prompts.
-    Recipe { text: String, models: Vec<String>, calls: usize, sources: bool },
+    /// `sources` is the most cards it would add to take inputs from, besides their prompts.
+    Recipe { text: String, models: Vec<String>, calls: usize, sources: usize },
     /// A ComfyUI workflow, for `comfy.workflow.import`.
     Workflow(String),
 }
@@ -452,8 +452,13 @@ impl Offer {
 }
 impl Rebuildable {
     fn of(recipe: &Recipe, text: String) -> Self {
-        let sources = recipe.jobs.iter().flat_map(|job| &job.inputs).any(|input| input.role != nodecraft_nodes::generation::PROMPT || input.text.is_none());
-        Self::Recipe { text, models: recipe.models().into_iter().map(shown).collect(), calls: recipe.calls(), sources }
+        let wired = |input: &&Input| input.role != nodecraft_nodes::generation::PROMPT || input.text.is_none();
+        // One that several calls use gets one card. Inserted one by one: collecting them compiles a sort.
+        let mut sources = BTreeSet::new();
+        for input in recipe.jobs.iter().flat_map(|job| &job.inputs).filter(wired) {
+            sources.insert((&input.text, &input.blake3));
+        }
+        Self::Recipe { text, models: recipe.models().into_iter().map(shown).collect(), calls: recipe.calls(), sources: sources.len() }
     }
 }
 

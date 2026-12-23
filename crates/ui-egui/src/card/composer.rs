@@ -42,6 +42,8 @@ pub(super) struct Composer<'a> {
     pub mentions: &'a [super::mention::Candidate],
     /// Why the prompt's mentions block the run, when they do.
     pub blocked: Option<&'a str>,
+    /// How its model runs, for one with several modes.
+    pub mode: Option<&'a super::generate::Mode>,
     pub variations: Variations,
     /// What a run costs, as far as it is known.
     pub price: Price<'a>,
@@ -73,20 +75,16 @@ impl Note {
     }
 }
 
-/// The aspect ratio's parameter, where the footer has room for it: beside the variations, the run
-/// settings and a price of the usual length.
-pub(super) fn aspect<'a>(
-    ui: &egui::Ui,
-    node: &Node,
-    descriptor: &'a NodeDescriptor,
-    roles: Option<&Roles>,
-    visible: Option<&BTreeSet<String>>,
-    t: &Tokens,
-) -> Option<&'a ParamSpec> {
+/// The most characters an option of a ratio in the footer has.
+const RATIO: usize = 9;
+
+/// The aspect ratio's parameter, where its options are short enough to be the footer's. It is that whatever
+/// is chosen and whatever the run costs, so that neither gives the card another row.
+pub(super) fn aspect<'a>(descriptor: &'a NodeDescriptor, roles: Option<&Roles>, visible: Option<&BTreeSet<String>>) -> Option<&'a ParamSpec> {
     let name = roles.and_then(|roles| roles.aspect.as_deref())?;
     let spec = descriptor.params.params.iter().find(|spec| spec.name == name && visible.is_some_and(|names| names.contains(name)))?;
-    let width = controls::small_choice_width(ui, t, shape(spec, node)?);
-    (width + stepper_width(t) + t.min_target + FOOTER_GAP * 3.0 + controls::price_key_width(ui, t, USUAL_PRICE) <= footer_room(t)).then_some(spec)
+    let short = matches!(&spec.control, ParamControl::Choice { options } if options.iter().all(|option| option.label.chars().nth(RATIO).is_none()));
+    short.then_some(spec)
 }
 
 /// The option of an aspect ratio in use, if it is one short enough for the footer.
@@ -96,76 +94,107 @@ fn shape<'a>(spec: &'a ParamSpec, node: &Node) -> Option<&'a str> {
     options.iter().find(|option| option.value == *current).map(|option| option.label.as_str())
 }
 
-fn stepper_width(t: &Tokens) -> f32 {
-    t.min_target * 3.0
-}
-
+/// How much the footer has: from the block's padding, or so far left that the words of its first control
+/// start where the prompt's do.
 fn footer_room(t: &Tokens) -> f32 {
-    t.card_width - (super::layout::MARGIN + t.space_s) * 2.0
+    t.card_width - (super::layout::MARGIN + t.space_s) * 2.0 + t.space_xs
 }
 
-/// Draws the block in `area`. What it holds is left out of the card's rows.
-pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
-    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations, price, selected, going, live } = composer;
-    let shown = |name: &str| visible.is_some_and(|names| names.contains(name));
-    let editable = |name: &str| enabled.is_none_or(|names| names.contains(name));
-    let param = |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| shown(&spec.name));
-    ground(ui.painter(), area, t);
-    let mut block = ui.new_child(egui::UiBuilder::new().id_salt("composer").max_rect(area));
-    block.set_clip_rect(area.intersect(ui.clip_rect()));
-    let ui = &mut block;
-    let inner = area.shrink(t.space_s);
-    let footer = Rect::from_min_max(Pos2::new(inner.left(), (inner.bottom() - controls::price_key_height(t)).max(inner.top())), inner.max);
+/// The block with all that it says worked out, which how tall it is depends on.
+pub(super) struct Block<'a> {
+    composer: Composer<'a>,
+    prompt: Option<&'a ParamSpec>,
+    /// What the prompt is called, for a screen reader and over a wired one.
+    name: String,
+    value: Option<&'a Value>,
+    footer: Footer<'a>,
+    notes: Vec<Note>,
+}
 
-    let prompt = param(PROMPT);
-    // A screen reader hears that a wire feeds it, too.
-    let name = prompt.map_or_else(String::new, |spec| match wired {
-        None => spec.label.clone(),
-        // Its own prompt is what is used then, though it can't be changed here.
-        Some(Wired::Empty) => format!("{} · {WIRED_EMPTY}", spec.label),
-        Some(_) => format!("{} · {WIRED}", spec.label),
-    });
-    let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
-    let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
-    let aspect = aspect(ui, node, descriptor, roles, visible, t);
-    // While it runs the button says what that run costs, not what the next one would.
-    let price = going.map_or(price, |going| going.cost.price());
-    let run = Footer { node, aspect, counted, variations, price, selected, going, live };
-    let steps = run.counts(ui, footer.width(), t);
-    let mut notes = Vec::new();
-    // What a run costs more for comes first: it is what must not be cut.
-    run_notes(node, counted, variations, steps, &mut notes);
-    // Connected text replaces the prompt, whose mentions then feed nothing.
-    if let (None | Some(Wired::Empty), Some(Value::Text(prompt))) = (wired, value) {
-        mention_notes(prompt, elements, &mut notes);
-        super::mention::notes(prompt, mentions, node.id, blocked, &mut notes);
-    }
-
-    let mut top = inner.top();
-    if wired.is_some() && prompt.is_some() {
-        let row = Rect::from_min_size(inner.min, Vec2::new(inner.width(), Role::Hint.line_height()));
-        line_in(ui, row, Role::Hint.text(&name, t.text_muted)).on_hover_ui(|ui| {
-            ui.set_max_width(t.card_width);
-            ui.label("A wire feeds this prompt: its text, when not empty, is used instead of what you typed. Your prompt is kept for when you disconnect.");
-            if let Some(Value::Text(own)) = value.filter(|value| matches!(value, Value::Text(own) if !own.is_empty()) && wired != Some(&Wired::Empty)) {
-                ui.label(format!("Yours: {}", nodecraft_nodes::mention::display_start(own, t.preview_chars)));
-            }
+impl<'a> Block<'a> {
+    pub fn new(ui: &egui::Ui, composer: Composer<'a>, t: &Tokens) -> Self {
+        let Composer { node, wired, descriptor, roles, visible, elements, mentions, blocked, mode, variations, price, selected, going, live, .. } = composer;
+        let param =
+            |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| visible.is_some_and(|names| names.contains(&spec.name)));
+        let prompt = param(PROMPT);
+        // A screen reader hears that a wire feeds it, too.
+        let name = prompt.map_or_else(String::new, |spec| match wired {
+            None => spec.label.clone(),
+            // Its own prompt is what is used then, though it can't be changed here.
+            Some(Wired::Empty) => format!("{} · {WIRED_EMPTY}", spec.label),
+            Some(_) => format!("{} · {WIRED}", spec.label),
         });
-        top = row.bottom() + t.space_xs;
-    }
-    let bottom = say(ui, Rect::from_min_max(Pos2::new(inner.left(), top + Role::Body.line_height()), Pos2::new(inner.right(), footer.top())), notes, t);
-    let text = Rect::from_min_max(Pos2::new(inner.left(), top), Pos2::new(inner.right(), bottom.max(top)));
-    if let Some(spec) = prompt {
-        let mut place = ui.new_child(egui::UiBuilder::new().id_salt("prompt").max_rect(text));
-        match wired {
-            Some(wired) => connected(&mut place, &name, wired, value, editor, t),
-            None => words(&mut place, node, (spec, &name), value, editable(PROMPT), mentions, editor, intents, t),
+        let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
+        let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
+        // While it runs the button says what that run costs, not what the next one would.
+        let price = going.map_or(price, |going| going.cost.price());
+        let aspect = aspect(descriptor, roles, visible);
+        let mut footer = Footer { node, aspect, shape: false, steps: false, counted, mode, variations, price, selected, going, live };
+        footer.fit(ui, footer_room(t), t);
+        let mut notes = Vec::new();
+        if let Some(super::generate::Mode::NoFit(why)) = mode {
+            notes.push(Note::new(Tone::Problem, format!("No mode fits: {why}"), None));
         }
-        if editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused) {
-            ui.painter().rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
+        // What a run costs more for comes first: it is what must not be cut.
+        run_notes(node, counted, variations, footer.steps, &mut notes);
+        // Connected text replaces the prompt, whose mentions then feed nothing.
+        if let (None | Some(Wired::Empty), Some(Value::Text(prompt))) = (wired, value) {
+            mention_notes(prompt, elements, &mut notes);
+            super::mention::notes(prompt, mentions, node.id, blocked, &mut notes);
         }
+        Self { composer, prompt, name, value, footer, notes }
     }
-    run.show(ui, footer, steps, &editable, intents, t);
+
+    /// How tall it is with all it says, for the text it holds or the one being written.
+    pub fn height(&self, editor: &EditorState, t: &Tokens) -> f32 {
+        let text = match (self.composer.wired, self.value) {
+            (Some(Wired::Text(text)), _) => text.as_str(),
+            (_, Some(Value::Text(text))) => editor.text.get(PROMPT).map_or(text.as_str(), |draft| draft.text.as_str()),
+            _ => editor.text.get(PROMPT).map_or("", |draft| draft.text.as_str()),
+        };
+        let over = if self.composer.wired.is_some() && self.prompt.is_some() { Role::Hint.line_height() + t.space_xs } else { 0.0 };
+        let said = if self.notes.is_empty() { 0.0 } else { Role::Hint.line_height() * self.notes.len() as f32 + t.space_xs };
+        super::layout::prompt_height(text) + over + said
+    }
+
+    /// Draws it in `area` of the `card`. What it holds is left out of the card's rows.
+    pub fn show(self, ui: &mut egui::Ui, (area, card): (Rect, Rect), editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
+        let Self { composer, prompt, name, value, footer: run, notes } = self;
+        let Composer { node, wired, enabled, mentions, .. } = composer;
+        let editable = |name: &str| enabled.is_none_or(|names| names.contains(name));
+        ground(ui.painter(), area, t);
+        let mut block = ui.new_child(egui::UiBuilder::new().id_salt("composer").max_rect(area));
+        block.set_clip_rect(area.intersect(ui.clip_rect()));
+        let ui = &mut block;
+        let inner = area.shrink(t.space_s);
+        let footer = Rect::from_min_max(Pos2::new(inner.left() - t.space_xs, (inner.bottom() - controls::price_key_height(t)).max(inner.top())), inner.max);
+
+        let mut top = inner.top();
+        if wired.is_some() && prompt.is_some() {
+            let row = Rect::from_min_size(inner.min, Vec2::new(inner.width(), Role::Hint.line_height()));
+            line_in(ui, row, Role::Hint.text(&name, t.text_muted)).on_hover_ui(|ui| {
+                ui.set_max_width(t.card_width);
+                ui.label("A wire feeds this prompt: its text, when not empty, is used instead of what you typed. Your prompt is kept for when you disconnect.");
+                if let Some(Value::Text(own)) = value.filter(|value| matches!(value, Value::Text(own) if !own.is_empty()) && wired != Some(&Wired::Empty)) {
+                    ui.label(format!("Yours: {}", nodecraft_nodes::mention::display_start(own, t.preview_chars)));
+                }
+            });
+            top = row.bottom() + t.space_xs;
+        }
+        let bottom = say(ui, Rect::from_min_max(Pos2::new(inner.left(), top + Role::Body.line_height()), Pos2::new(inner.right(), footer.top())), notes, t);
+        let text = Rect::from_min_max(Pos2::new(inner.left(), top), Pos2::new(inner.right(), bottom.max(top)));
+        if let Some(spec) = prompt {
+            let mut place = ui.new_child(egui::UiBuilder::new().id_salt("prompt").max_rect(text));
+            match wired {
+                Some(wired) => connected(&mut place, &name, wired, value, editor, t),
+                None => words(&mut place, node, (spec, &name), value, editable(PROMPT), mentions, editor, intents, t),
+            }
+            if editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused) {
+                ui.painter().rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
+            }
+        }
+        run.show(ui, (footer, card), &editable, intents, t);
+    }
 }
 
 /// The text a run is asked with where a wire brings it, in the room `ui` has. It is read here, not typed;
@@ -347,7 +376,12 @@ fn mention_notes(prompt: &str, elements: &std::collections::BTreeMap<String, usi
 struct Footer<'a> {
     node: &'a Node,
     aspect: Option<&'a ParamSpec>,
+    /// The ratio is chosen here. It is in the run settings where there is no room for it.
+    shape: bool,
+    /// The variations are counted here, not in the run settings.
+    steps: bool,
     counted: Option<&'a ParamSpec>,
+    mode: Option<&'a super::generate::Mode>,
     variations: Variations,
     price: Price<'a>,
     selected: bool,
@@ -356,49 +390,71 @@ struct Footer<'a> {
 }
 
 impl Footer<'_> {
-    /// Whether there is room to count the variations on the card, in a row `width` wide. The price is
-    /// never cut: they move into the run settings when it needs their room.
-    fn counts(&self, ui: &egui::Ui, width: f32, t: &Tokens) -> bool {
-        let shape = self.aspect.and_then(|spec| shape(spec, self.node)).map_or(0.0, |shown| controls::small_choice_width(ui, t, shown) + FOOTER_GAP);
-        shape + stepper_width(t) + t.min_target + FOOTER_GAP * 2.0 + controls::price_key_width(ui, t, self.price) <= width
+    /// Finds room in a row `width` wide. The price is never cut, nor what opens the run settings. Where they
+    /// don't all fit the variations give way first: how many there are is said above the row, and the ratio
+    /// nowhere else.
+    fn fit(&mut self, ui: &egui::Ui, width: f32, t: &Tokens) {
+        let price = controls::price_key_width(ui, t, self.price).max(controls::price_key_width(ui, t, USUAL_PRICE));
+        let room = width - price - t.min_target - FOOTER_GAP;
+        let shape = self.aspect.and_then(|spec| shape(spec, self.node)).map(|shown| controls::small_choice_width(ui, t, shown) + FOOTER_GAP);
+        self.shape = shape.is_some_and(|shape| shape <= room);
+        let steps = controls::stepper_width(t) + FOOTER_GAP;
+        self.steps = steps <= room - shape.filter(|_| self.shape).unwrap_or(0.0);
     }
 
-    fn show(&self, ui: &mut egui::Ui, area: Rect, steps: bool, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
+    /// Draws it in `area` of the `card`.
+    fn show(&self, ui: &mut egui::Ui, (area, card): (Rect, Rect), editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
         let mut row = ui.new_child(egui::UiBuilder::new().id_salt("footer").max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
         row.spacing_mut().item_spacing.x = FOOTER_GAP;
         let ui = &mut row;
-        let aspect = self.aspect.and_then(|spec| Some((spec, shape(spec, self.node)?)));
-        if let Some((spec, shown)) = aspect {
+        if let Some((spec, shown)) = self.aspect.filter(|_| self.shape).and_then(|spec| Some((spec, shape(spec, self.node)?))) {
             ui.push_id(&spec.name, |ui| {
-                // Its words start where the prompt's do.
                 let can = editable(&spec.name);
                 let button = controls::small_choice(ui, t, &spec.label, shown, (!can).then_some("Another setting switches this one off"));
-                if let ParamControl::Choice { options } = &spec.control {
-                    let current = match self.node.params.get(&spec.name).or(spec.default.as_ref()) {
-                        Some(Value::Text(text)) => text.as_str(),
-                        _ => "",
-                    };
-                    if let Some(value) = pick(&button, options, current, t).filter(|_| can) {
-                        intents.push(Intent::Parameter { name: spec.name.clone(), value });
-                    }
+                if let ParamControl::Choice { options } = &spec.control
+                    && let Some(value) = pick(&button, options, self.ratio(spec), t).filter(|_| can)
+                {
+                    intents.push(Intent::Parameter { name: spec.name.clone(), value });
                 }
                 button.on_hover_text(spec.description.as_deref().unwrap_or(&spec.label));
             });
         }
         let current = nodecraft_exec::variations::requested(self.node);
-        if steps {
+        if self.steps {
             let shown = u32::try_from(current).unwrap_or(u32::MAX);
             let most = u32::try_from(MAX_VARIATIONS).unwrap_or(u32::MAX);
             let step = controls::stepper(ui, t, shown, 1..=most, ["Fewer variations", "More variations"]);
             step_variations(current, step, intents);
         }
-        let open = egui::Popup::is_id_open(ui.ctx(), ui.id().with("run settings"));
+        let id = ui.id().with("run settings");
+        let open = egui::Popup::is_id_open(ui.ctx(), id);
         let sliders = controls::icon_button(ui, t, Icon::Sliders, RUN_SETTINGS, None, controls::Size::Card, open);
-        let popup = crate::stock::lasting_menu_popup(egui::Popup::menu(&sliders)).id(ui.id().with("run settings")).width(t.card_width);
+        let frame = egui::Frame::popup(ui.style()).inner_margin(t.space_s);
+        let around = {
+            let on_screen = |rect: Rect| ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(rect, |to_global| to_global * rect);
+            let crate::floating::Bounds { area: free, corner: taken, .. } = crate::floating::bounds(ui.ctx(), t);
+            super::popover::Around { free, taken, card: on_screen(card), row: on_screen(area), left: on_screen(sliders.rect).left(), hangs: false }
+        };
+        let width = t.card_width.min(around.free.width() - t.space_s * 2.0).max(t.min_target);
+        let popup = crate::stock::lasting_menu_popup(egui::Popup::menu(&sliders)).id(id);
+        // How tall it was the last time says nothing: it may hold something else by now.
+        let size = ui.ctx().read_response(id).and_then(|_| popup.get_expected_size());
+        let place = around.place(width, size, t);
+        let popup = popup.anchor(place.anchor).align(place.align).align_alternatives(&[]).gap(0.0).width(width);
         // Sentences, not a menu's rows: those are set flush on both sides.
-        let popup = popup.layout(egui::Layout::top_down(egui::Align::Min)).gap(t.space_s).frame(egui::Frame::popup(ui.style()).inner_margin(t.space_s));
-        popup.show(|ui| self.settings(ui, steps, editable, intents, t));
+        popup.layout(egui::Layout::top_down(egui::Align::Min)).frame(frame).show(|ui| {
+            let room = (place.height - frame.total_margin().sum().y).max(0.0);
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| self.settings(ui, editable, intents, t));
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.key(ui, intents, t));
+    }
+
+    /// The ratio in use, as it is saved.
+    fn ratio<'s>(&'s self, spec: &'s ParamSpec) -> &'s str {
+        match self.node.params.get(&spec.name).or(spec.default.as_ref()) {
+            Some(Value::Text(text)) => text.as_str(),
+            _ => "",
+        }
     }
 
     /// The run button.
@@ -431,9 +487,9 @@ impl Footer<'_> {
         }
     }
 
-    /// What the run settings hold: how much a run makes, where it goes and whether it is made at all.
-    /// `steps`: the variations are counted on the card.
-    fn settings(&self, ui: &mut egui::Ui, steps: bool, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
+    /// What the run settings hold: what the footer has no room for, how much a run makes, where it goes and
+    /// whether it is made at all.
+    fn settings(&self, ui: &mut egui::Ui, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
         ui.spacing_mut().item_spacing = Vec2::splat(super::rows::GAP);
         ui.set_width(ui.available_width());
         // In line with the names in the rows.
@@ -443,6 +499,35 @@ impl Footer<'_> {
         };
         said(ui, Role::Name.text(RUN_SETTINGS, t.text));
         let hint = |ui: &mut egui::Ui, text: &str| said(ui, Role::Hint.text(text, t.text_muted));
+        match self.mode {
+            Some(super::generate::Mode::Chosen { label, references }) => {
+                super::rows::fact(ui, "Mode", Ok(label), 0.0, t);
+                hint(ui, if *references { "Chosen by what is wired in: connect reference images to edit from them" } else { "Chosen by what is wired in" });
+            }
+            Some(super::generate::Mode::NoFit(why)) => {
+                crate::feedback::remark(ui, t, crate::feedback::Tone::Error, why);
+                ui.add_space(t.space_xs);
+            }
+            None => {}
+        }
+        if let Some((spec, ParamControl::Choice { options })) = self.aspect.filter(|_| !self.shape).map(|spec| (spec, &spec.control)) {
+            hint(ui, &spec.label);
+            let can = editable(&spec.name);
+            // All of them side by side: a menu would close the popup it opens from.
+            egui::Frame::NONE.inner_margin(Vec2::new(t.space_s, 0.0)).show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = t.min_target;
+                ui.horizontal_wrapped(|ui| {
+                    for option in options {
+                        let on = option.value == self.ratio(spec);
+                        let name = format!("{} {}", spec.label, option.label);
+                        if controls::chip(ui, t, controls::Chip::Words(&option.label), &name, on, !can).clicked() && !on {
+                            intents.push(Intent::Parameter { name: spec.name.clone(), value: Some(Value::Text(option.value.clone())) });
+                        }
+                    }
+                });
+            });
+            ui.add_space(t.space_xs);
+        }
         if let Some(spec) = self.counted {
             ui.push_id(&spec.name, |ui| {
                 let can = editable(&spec.name);
@@ -465,7 +550,7 @@ impl Footer<'_> {
             hint(ui, "How many one request makes");
         }
         let current = nodecraft_exec::variations::requested(self.node);
-        if !steps {
+        if !self.steps {
             let can = [current > 1, current < MAX_VARIATIONS];
             let step = controls::count_row(ui, t, "Variations", &current.to_string(), can, ["Fewer variations", "More variations"]);
             step_variations(current, step, intents);

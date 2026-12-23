@@ -8,6 +8,7 @@ use crate::{
 };
 use egui::{Pos2, Rect, Vec2};
 use nodecraft_engine::Session;
+use nodecraft_graph::{Canvas, CardLayout};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, ProjectId};
 use serde_json::{Value, json};
 use std::{
@@ -21,7 +22,7 @@ use std::{
 pub(crate) struct SessionIdentity;
 #[derive(Default)]
 pub struct Geometry {
-    key: Option<(ProjectId, CanvasId, u64, ThemeKind)>,
+    key: Option<(ProjectId, CanvasId, u64, ThemeKind, CardLayout)>,
     session_identity: Option<Arc<SessionIdentity>>,
     generation_definition: Option<[u8; 32]>,
     pub rects: BTreeMap<NodeId, Rect>,
@@ -30,6 +31,8 @@ pub struct Geometry {
     /// Checked instance labels: at most256bytes per actual node; no descriptor bodies retained.
     pub labels: BTreeMap<NodeId, String>,
     pub error: bool,
+    /// Measured for these card heights rather than the canvas's own.
+    pub heights: Option<CardLayout>,
     #[cfg(test)]
     validations: usize,
 }
@@ -51,7 +54,8 @@ impl Geometry {
             self.error = true;
             return;
         };
-        let key = (document.id(), canvas, session.revision(), theme);
+        let heights = self.heights.unwrap_or(scene.card_layout());
+        let key = (document.id(), canvas, session.revision(), theme, heights);
         if self.key == Some(key)
             && self.generation_definition == generation_definition
             && self.session_identity.as_ref().is_some_and(|previous| Arc::ptr_eq(previous, &identity))
@@ -66,8 +70,9 @@ impl Geometry {
         self.labels.clear();
         self.error = false;
         let mut validated = ValidatedDescriptors::default();
+        let wires = card::Wires::of(scene);
         for node in scene.nodes().values() {
-            match instance_info(session, node, theme.tokens(), &mut validated) {
+            match instance_info(session, (scene, &wires, heights), node, theme.tokens(), &mut validated) {
                 Ok((rect, size, label)) => {
                     if let Some(size) = size {
                         self.sizes.insert(node.id, size);
@@ -108,14 +113,18 @@ struct ValidatedDescriptors<'a> {
 }
 fn instance_info<'a>(
     session: &'a Session,
+    (canvas, wires, heights): (&Canvas, &card::Wires<'_>, CardLayout),
     node: &nodecraft_graph::Node,
     t: &Tokens,
     validated: &mut ValidatedDescriptors<'a>,
 ) -> Result<(Rect, Option<Vec2>, String), Error> {
     node.validate_payload()?;
+    let size_of = |descriptor: Option<&nodecraft_nodes::NodeDescriptor>, roles: Option<&card::Roles>, visible: Option<&BTreeSet<String>>| {
+        card::size(node, &card::Basis::on(Some(canvas), Some(wires), node, descriptor, roles, visible).laid_out(heights), t)
+    };
     // Match painting's bounded placeholder on every schema-resolution/admission failure.
     let placeholder = || {
-        let rect = card::world_rect(node, None, t);
+        let rect = card::place(node.pos, size_of(None, None, None), t);
         if valid_rect(rect) {
             Ok((rect, None, if crate::search::fallback_label(node) { "Unknown node".to_owned() } else { String::new() }))
         } else {
@@ -130,8 +139,8 @@ fn instance_info<'a>(
         // authority used by painting and marquee admission, including placeholders.
         let Some(admitted) = crate::app::admission::admit_uncached(session, node) else { return placeholder() };
         let descriptor = admitted.descriptor;
-        let size = card::world_size_with_roles(node, Some(&descriptor), Some(&admitted.roles), t);
-        let rect = Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), size);
+        let size = size_of(Some(&descriptor), Some(&admitted.roles), Some(&admitted.visible));
+        let rect = card::place(node.pos, size, t);
         if !valid_rect(rect) {
             return Err(Error::new(ErrorKind::InvalidInput, "node geometry is unavailable"));
         }
@@ -145,12 +154,12 @@ fn instance_info<'a>(
     }
     let admit = |bytes: usize, schema: &nodecraft_types::ValidatedParamSchema<'_>| {
         let Ok(resolved) = schema.resolve_borrowed(&node.params, false) else {
-            return false;
+            return None;
         };
         let overhead = resolved.visible.iter().fold(256usize, |total, name| total.saturating_add(name.len().saturating_add(96)));
-        bytes.saturating_add(overhead) <= crate::app::MAX_SCHEMA_CACHE_BYTES
+        (bytes.saturating_add(overhead) <= crate::app::MAX_SCHEMA_CACHE_BYTES).then_some(resolved.visible)
     };
-    let admitted = match &descriptor {
+    let shown = match &descriptor {
         Cow::Borrowed(value) => {
             let identity = std::ptr::from_ref(*value);
             if let std::collections::btree_map::Entry::Vacant(entry) = validated.borrowed.entry(identity) {
@@ -185,23 +194,25 @@ fn instance_info<'a>(
             admit(bytes, &schema)
         }
     };
-    if !admitted {
+    let Some(shown) = shown else {
         return placeholder();
-    }
-    let rect = card::world_rect(node, Some(&descriptor), t);
+    };
+    let size = size_of(Some(&descriptor), None, Some(&shown));
+    let rect = card::place(node.pos, size, t);
     if !valid_rect(rect) {
         return Err(Error::new(ErrorKind::InvalidInput, "node geometry is unavailable"));
     }
-    Ok((rect, Some(card::world_size(node, Some(&descriptor), t)), if crate::search::fallback_label(node) { descriptor.label.clone() } else { String::new() }))
+    Ok((rect, Some(size), if crate::search::fallback_label(node) { descriptor.label.clone() } else { String::new() }))
 }
 #[cfg(test)]
 fn instance_rect<'a>(session: &'a Session, node: &nodecraft_graph::Node, t: &Tokens, validated: &mut ValidatedDescriptors<'a>) -> Result<Rect, Error> {
-    instance_info(session, node, t, validated).map(|(rect, _, _)| rect)
+    let canvas = Canvas::new(CanvasId::from_bytes([1; 16]), "Canvas");
+    instance_info(session, (&canvas, &card::Wires::of(&canvas), CardLayout::Compact), node, t, validated).map(|(rect, _, _)| rect)
 }
-/// Includes the painted title/unsaved label, body and handles at ordinary zoom. Additional
-/// screen padding in fit accounts for minimum screen-sized text/handles at low zoom.
+/// The card with its handles at ordinary zoom. Additional screen padding in fit accounts for their
+/// least size on screen at low zoom.
 pub fn decorated(rect: Rect, t: &Tokens) -> Rect {
-    rect.expand(t.handle_radius).union(Rect::from_min_max(rect.min - Vec2::new(0.0, t.caps_size + t.label_gap + t.control_gap), rect.max))
+    rect.expand(t.handle_radius)
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Mapping {
@@ -282,6 +293,8 @@ pub struct Navigation {
     /// The window has no room for them at all: what they do is in the project menu.
     pub away: bool,
     pub geometry: Geometry,
+    /// The same for the other card heights, while tidying up would change them.
+    pub tidied: Geometry,
     pub drag: Option<Mapping>,
     pub pointer_owned: bool,
 }
@@ -532,8 +545,9 @@ mod tests {
         let mut owned = node.clone();
         owned.config.insert("test.owned".into(), Value::Bool(true));
         let mut validated = ValidatedDescriptors::default();
+        let scene = session.document().canvases().get(&canvas).unwrap();
         for _ in 0..2 {
-            instance_info(&session, &owned, ThemeKind::Dark.tokens(), &mut validated).unwrap();
+            instance_info(&session, (scene, &card::Wires::of(scene), CardLayout::Compact), &owned, ThemeKind::Dark.tokens(), &mut validated).unwrap();
         }
         assert_eq!(validated.validations, 2, "owned descriptor allocations never share validation");
         geometry.refresh(&mut session, CanvasId::from_bytes([9; 16]), ThemeKind::Dark);

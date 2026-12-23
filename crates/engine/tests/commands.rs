@@ -410,6 +410,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "node.cache_set",
         "node.variations_set",
         "canvas.set_variation_cards",
+        "canvas.set_card_layout",
         "node.shader_set",
         "shader.write",
         "shader.apply",

@@ -184,13 +184,15 @@ impl NodeCraftApp {
 
     /// The one-time callout beside the sample card's +, while there is room for it there.
     fn sample_callout(&mut self, ctx: &egui::Context, viewport: Rect, card: Rect, t: &Tokens) {
+        // The + stands on the row of the card's first output.
+        let plus = self.view.to_screen(viewport.min, crate::noodle::anchor(card, crate::noodle::Side::Output, 0, 1));
         let card = self.view.rect_to_screen(viewport.min, card);
         if !card.is_finite() || !viewport.intersects(card) {
             return;
         }
         let id = egui::Id::new("nodecraft.sample_callout");
         let (free, size) = (self.clear_of_the_frame(viewport, t), size_of(ctx, id));
-        let beside = card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0);
+        let beside = plus + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0);
         if beside.x < free.left() || beside.x + size.x > free.right() || !free.y_range().contains(beside.y) {
             return;
         }

@@ -305,7 +305,7 @@ impl NodeCraftApp {
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
         let size = self.creation_size(folder::ID, id, Position { x: 0.0, y: 0.0 }, None, self.theme.tokens())?;
         let corner = self.free_corner(size)?;
-        Ok(Position { x: corner.x, y: corner.y })
+        Ok(crate::card::position(corner, self.theme.tokens()))
     }
 
     fn import_read_folder(&mut self, reading: &Reading, read: ReadFolder) {

@@ -56,7 +56,7 @@ fn a_copied_image_becomes_an_image_node_at_the_pointer_as_one_undo_step() {
     assert_eq!(added[0].kind, "source.image");
     let world = h.state().view.to_world(h.state().viewport.min, at);
     let t = *h.state().theme.tokens();
-    let rect = super::super::payload_rect(&h.state().session, &added[0], &t);
+    let rect = super::super::payload_rect(&h.state().session, h.state().canvas, &added[0], &t);
     assert!((rect.center() - world).length() < 1.0, "actual image body centered under pointer");
     assert_eq!(h.state().selection.nodes(), &added.iter().map(|n| n.id).collect());
     assert!(h.state().notice.is_none());
@@ -283,7 +283,7 @@ fn failed_file_probe_or_worker_start_keeps_egui_text_and_one_undo_step() {
         assert_eq!(pixels.load(Ordering::SeqCst), 0);
         assert!(h.state().notice.is_none());
         let world = h.state().view.to_world(h.state().viewport.min, at);
-        let rect = super::super::payload_rect(&h.state().session, &added[0], h.state().theme.tokens());
+        let rect = super::super::payload_rect(&h.state().session, h.state().canvas, &added[0], h.state().theme.tokens());
         assert!((rect.center() - world).length() < 1.0);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         h.run();

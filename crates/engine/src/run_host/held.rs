@@ -42,8 +42,8 @@ use std::collections::VecDeque;
 use std::sync::Weak;
 use std::sync::{Arc, Mutex};
 
-/// How far right of its node a placed result goes, and how far apart placed results stack.
-const PLACE_OFFSET: (f32, f32) = (360.0, 220.0);
+/// How far right of its node a placed result goes, and how far apart placed results stack on a compact canvas.
+const PLACE_OFFSET: (f32, f32) = (360.0, crate::card_layout_cmds::LOW_SOURCE_STEP);
 
 /// Why a spare is held at the next launch.
 pub(super) const INTERRUPTED: &str = "NodeCraft stopped before the rest of its step finished";
@@ -915,6 +915,7 @@ pub(super) fn place_prepared(session: &mut Session, result: &HeldResult, prepare
     }
     let canvas = session.document().canvases().get(&result.canvas).ok_or("its canvas is gone")?;
     let origin = canvas.nodes().get(&result.node).map_or(Position::default(), |n| n.pos);
+    let down = crate::card_layout_cmds::source_step(canvas, PLACE_OFFSET.1);
     let routes = every_modality();
     let mut prepared = super::assets::ready(&routes, &result.completed, prepared)?;
     let outputs = prepared.take_outputs();
@@ -927,7 +928,7 @@ pub(super) fn place_prepared(session: &mut Session, result: &HeldResult, prepare
         let id = fresh_node(session, &nodes)?;
         let mut node = session.kinds().get(kind).and_then(|k| k.instantiate_instance(id, BTreeMap::new(), &supplied)).map_err(|e| e.message)?;
         let row = u16::try_from(index).map_or(f32::from(u16::MAX), f32::from);
-        node.pos = Position { x: origin.x + PLACE_OFFSET.0, y: origin.y + row * PLACE_OFFSET.1 };
+        node.pos = Position { x: origin.x + PLACE_OFFSET.0, y: origin.y + row * down };
         nodes.push(node);
     }
     prepared.adopt(session)?;

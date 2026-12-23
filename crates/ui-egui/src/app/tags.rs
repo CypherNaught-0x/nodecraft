@@ -637,7 +637,7 @@ mod tests {
         h.state_mut().selection.replace(ids.clone());
         h.run();
         let original = h.state().session.document().clone();
-        let point = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&NodeId::from_bytes([3; 16])]).left_center() + Vec2::new(4.0, 0.0);
+        let point = crate::app::tests::card_grip(h.state(), NodeId::from_bytes([3; 16]));
         press_at(&mut h, point, egui::PointerButton::Secondary);
         assert_eq!(h.state().selection.nodes(), &ids);
         h.get_by_label("Tag selected nodes").click();
@@ -662,7 +662,7 @@ mod tests {
             h.run();
             if title {
                 let rect = *h.state().painted.values().next().unwrap();
-                let point = h.state().view.rect_to_screen(h.state().viewport.min, rect).left_top() + Vec2::new(50.0, -12.0);
+                let point = crate::app::tests::title_in(h.state().view.rect_to_screen(h.state().viewport.min, rect));
                 h.hover_at(point);
                 h.step();
                 for _ in 0..2 {
@@ -689,7 +689,7 @@ mod tests {
             assert_eq!(h.ctx.options(|o| o.input_options.surrender_focus_on), policy);
             // A real context-menu opening also leaves the draft uncommitted and tagging disabled.
             let rect = *h.state().painted.values().next().unwrap();
-            let point = h.state().view.rect_to_screen(h.state().viewport.min, rect).left_center() + Vec2::new(4.0, 0.0);
+            let point = crate::app::tests::grip(h.state().view.rect_to_screen(h.state().viewport.min, rect), h.state().view.zoom);
             press_at(&mut h, point, egui::PointerButton::Secondary);
             assert_eq!(h.state().session.document(), &original);
             assert!(!h.state().session.can_undo());

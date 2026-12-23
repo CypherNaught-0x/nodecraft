@@ -23,7 +23,7 @@ use std::{
 };
 
 const MAX_CARDS: usize = 16;
-const MAX_SLIDES: usize = 3;
+const MAX_SLIDES: usize = crate::card::SLIDES;
 const NEWER: &str = "Newer deck version";
 const CARD_TEXTURE_BYTES: u64 = 8 * 1024 * 1024;
 mod font_payloads;
@@ -197,10 +197,10 @@ impl Cache {
             self.entries.push_back(entry);
             return;
         }
-        let area = area.shrink2(Vec2::new(0.0, t.control_gap));
-        let room = Rect::from_min_max(area.min, Pos2::new(area.max.x, area.max.y - t.label_size - t.control_gap));
+        let area = area.shrink(t.space_s);
+        let room = area.with_max_y(area.bottom() - crate::card::slides_foot(t));
         let count = parsed.slides.len();
-        let width = (room.width() - t.control_gap * count.saturating_sub(1) as f32) / count.max(1) as f32;
+        let width = crate::card::slide_width(room.width(), count, t);
         let thumb_scale = scale(parsed.frame, Rect::from_min_size(room.min, Vec2::new(width, room.height())), 1);
         let render_at = render_scale(thumb_scale * f64::from(input.view.zoom * ui.ctx().pixels_per_point()));
         let drawn: Vec<_> = parsed.slides.iter().map(|slide| deck::drawable(slide, parsed.frame, |origin, nth| source(&input, origin, nth))).collect();
@@ -287,6 +287,10 @@ impl Cache {
                 };
                 draw_layer(&paint, Stage { origin: rect.min, scale: thumb_scale }, layer, Some(&art), t);
             }
+            // Round corners: the ground covers what is outside them, and an edge ends a slide as pale as it.
+            let radius = f32::from(t.check_radius);
+            painter.rect_stroke(rect, radius, egui::Stroke::new(t.control_gap / 2.0, t.prompt_fill), egui::StrokeKind::Outside);
+            painter.rect_stroke(rect, radius, egui::Stroke::new(t.stroke_hairline, t.card_edge), egui::StrokeKind::Inside);
             let response = ui.interact(input.view.rect_to_screen(input.origin, rect), ui.id().with(("deck_thumbnail", id, index)), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Deck slide {}", index.saturating_add(1))));
             let fallback = if entry.missing_font { "\nSome preview fonts use Lato." } else { "" };

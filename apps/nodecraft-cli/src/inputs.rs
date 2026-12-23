@@ -73,7 +73,7 @@ impl Target {
             let version = select_version(snapshot.project.canvases().values(), &selector)?.id();
             let canvas = CanvasId::from_bytes(ids());
             let node = NodeId::from_bytes(ids());
-            Change::AddCanvas { canvas: Canvas::new(canvas, "CLI runs") }.apply(&mut snapshot.project)?;
+            Change::AddCanvas { canvas: Canvas::roomy(canvas, "CLI runs") }.apply(&mut snapshot.project)?;
             (canvas, vec![node], Some((version, node)))
         } else {
             let session = Session::new(snapshot.project.clone())?;

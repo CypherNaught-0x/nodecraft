@@ -107,13 +107,14 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(CanvasId, Vec<Node>, Vec<Json>
         }
     }
     let columns = columns(p.items.len());
+    let down = crate::card_layout_cmds::source_step(target, step);
     // One walk of the document for every asset entry, never one per entry.
     let located = if p.items.iter().any(|item| matches!(item, Item::Asset(_))) { locate_all(c.document) } else { Default::default() };
     let mut nodes = Vec::with_capacity(p.items.len());
     let mut placed = Vec::with_capacity(p.items.len());
     for (index, (item, id)) in p.items.iter().zip(&p.ids).enumerate() {
         let (column, row) = (index % columns, index / columns);
-        let pos = Position { x: p.at.x + step * column as f32, y: p.at.y + step * row as f32 };
+        let pos = Position { x: p.at.x + step * column as f32, y: p.at.y + down * row as f32 };
         if !(within(pos.x) && within(pos.y)) {
             return Err(invalid("the cards would go outside the canvas"));
         }
@@ -205,7 +206,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, items: [{hash} | {from: {canvas, node, generation, port?, item?}}] (1-32), ids: [NodeId] (one new card id per item), at: {x, y}, step?: grid spacing (320)} -> {placed: [{id, kind, hash, from}]}; puts library entries on `canvas` as source cards in one undo step, in a grid from `at`. `{hash}` is an asset library.assets lists (its type and metadata come from the project, not the caller); `{from}` is one value of a past result, as history.extract and library.history's `place` name it, on any canvas. Each card is titled after the card and result it came from, and `from` says where that was. Refused whole if any entry is unknown, missing from the project, a trained style, or an id is taken.",
+        params_doc: "{canvas, items: [{hash} | {from: {canvas, node, generation, port?, item?}}] (1-32), ids: [NodeId] (one new card id per item), at: {x, y}, step?: grid spacing (320); on a roomy canvas rows are at least 480 apart} -> {placed: [{id, kind, hash, from}]}; puts library entries on `canvas` as source cards in one undo step, in a grid from `at`. `{hash}` is an asset library.assets lists (its type and metadata come from the project, not the caller); `{from}` is one value of a past result, as history.extract and library.history's `place` name it, on any canvas. Each card is titled after the card and result it came from, and `from` says where that was. Refused whole if any entry is unknown, missing from the project, a trained style, or an id is taken.",
         enabled,
         run: attach,
     }]

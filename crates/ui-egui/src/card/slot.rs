@@ -24,31 +24,24 @@ pub(super) struct Slot<'a> {
     pub making: bool,
     /// What is said about that, for a card with no place of its own for it.
     pub note: Option<&'a str>,
+    /// How wide the chip for the results is that a sound keeps room for.
+    pub chip: f32,
 }
 
-/// How tall a sound is where the card has something else to show too.
-const SOUND: f32 = 56.0;
+/// Where the lower right corner of that chip is in the `area` of a sound: under the time.
+pub(super) fn chip_corner(area: Rect, t: &Tokens) -> Pos2 {
+    area.right_bottom() - Vec2::splat(t.space_s - t.inset)
+}
+
 /// Shown where a picture of what the card holds will be.
 const NO_PREVIEW: &str = "No preview yet";
 
-/// How much room the card should give it.
-pub(super) fn want(node: &Node, descriptor: Option<&NodeDescriptor>, metrics: &layout::Metrics, composer: bool, missing: bool) -> layout::Want {
-    use layout::Want;
-    if metrics.answer > 0.0 {
-        Want::Shown
-    } else if metrics.preview > 0.0 {
-        let sounds = node.kind == nodecraft_nodes::generation::AUDIO_KIND || crate::audio::audio_of(node).is_some();
-        if sounds { Want::Row(SOUND) } else { Want::Shown }
-    } else if missing || node.kind == nodecraft_nodes::folder::ID {
-        Want::Shown
-    } else if composer || super::states::state(node, descriptor).is_some() {
-        Want::Spare
-    } else {
-        Want::Nothing
-    }
+/// How much of a clip's place its controls take, under its picture.
+pub(super) fn video_controls(t: &Tokens) -> f32 {
+    t.control_height + t.space_xs
 }
 
-/// Draws it in `area`, which is `spare` where nothing has asked for it yet. Words leave the last `foot`
+/// Draws it in `area`; `nothing` is there yet. Words leave the last `foot`
 /// of it free, for what is said there. What takes the pointer itself joins `context`, so that its secondary click opens the
 /// card's menu too.
 #[allow(clippy::too_many_arguments)]
@@ -57,7 +50,7 @@ pub(super) fn show(
     area: Rect,
     foot: f32,
     slot: Slot<'_>,
-    spare: bool,
+    nothing: bool,
     zoom: f32,
     save_pointer: Option<Pos2>,
     save_hit: &mut Option<crate::result_save::Hit>,
@@ -66,7 +59,7 @@ pub(super) fn show(
     t: &Tokens,
 ) {
     use crate::result_save::Hit;
-    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing, making, note } = slot;
+    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing, making, note, chip } = slot;
     let over = save_pointer.is_some_and(|point| area.contains(point));
     if crate::text_preview::eligible(descriptor) {
         if let Some(words) = crate::text_preview::nothing(local_text) {
@@ -102,7 +95,7 @@ pub(super) fn show(
             *save_hit = Some(Hit::Video);
         }
     } else if let Some(audio) = audio {
-        *context = context.union(show_audio(ui, area, audio, intents, t));
+        *context = context.union(show_audio(ui, area, audio, chip, intents, t));
         if over {
             *save_hit = Some(Hit::Audio);
         }
@@ -117,7 +110,7 @@ pub(super) fn show(
         empty(ui, area, Icon::Audio, note, t);
         ui.interact(area, ui.id().with("audio"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, note));
     } else if node.kind == nodecraft_nodes::generation::AUDIO_KIND {
-        show_audio(ui, area, &crate::audio::AudioView::Unavailable(NO_SOUND), intents, t);
+        show_audio(ui, area, &crate::audio::AudioView::Unavailable(NO_SOUND), chip, intents, t);
     } else if let Some(ParamSpec { control: ParamControl::Asset { modality }, .. }) = missing {
         let words = super::rows::held(*modality, None);
         empty(ui, area, Icon::of(*modality), &words, t);
@@ -138,7 +131,7 @@ pub(super) fn show(
             empty(ui, area, Icon::Open, &words, t);
         }
         ui.interact(area, ui.id().with("folder"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.as_str()));
-    } else if let Some(state) = super::states::state(node, descriptor).filter(|_| spare) {
+    } else if let Some(state) = super::states::state(node, descriptor).filter(|_| nothing) {
         // The poster and the title row say it for a screen reader.
         empty(ui, area, icon(descriptor), state, t);
     } else if making && node.active.is_none() {
@@ -169,7 +162,7 @@ impl Slot<'_> {
             (Some(Preview::Ready { size, .. }), _) => (on(area, whole(area, *size)), true),
             (Some(_), _) => (area, false),
             (None, Some(VideoView::Frame { size, .. })) => {
-                let above = area.with_max_y(area.bottom() - t.control_height - t.space_xs);
+                let above = area.with_max_y(area.bottom() - video_controls(t));
                 (on(above, whole(above, *size)), true)
             }
             (None, _) => (area, self.mesh.is_some()),
@@ -383,7 +376,7 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
 /// the time. Without a frame, why not.
 fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
     use crate::video::{VideoIntent, VideoView, clock};
-    let (above, controls) = area.split_top_bottom_at_y(area.bottom() - t.control_height - t.space_xs);
+    let (above, controls) = area.split_top_bottom_at_y(area.bottom() - video_controls(t));
     let VideoView::Frame { texture, size, position_us, duration_us, playing } = video else {
         let response = ui.interact(area, ui.id().with("video"), Sense::hover());
         let text = match video {
@@ -411,15 +404,20 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     let time = format!("{} / {}", clock(*position_us), clock(*duration_us));
     let time_width = controls::width_of(&row, &time, Role::Hint.weight(400.0)) + t.space_xs;
     row.spacing_mut().slider_width = (row.available_width() - time_width - 2.0 * row.spacing().item_spacing.x).max(t.control_row_height);
+    row.visuals_mut().selection.bg_fill = t.text_muted;
+    row.visuals_mut().widgets.inactive.fg_stroke = Stroke::new(t.stroke_strong, t.text);
     let mut seconds = *position_us as f64 / 1_000_000.0;
     let end = *duration_us as f64 / 1_000_000.0;
-    let slider = row.add(egui::Slider::new(&mut seconds, 0.0..=end).show_value(false));
+    let slider = row.add(egui::Slider::new(&mut seconds, 0.0..=end).show_value(false).trailing_fill(true).handle_shape(HANDLE));
     slider.widget_info(|| egui::WidgetInfo::slider(true, seconds, "Video position"));
     if slider.changed() && seconds.is_finite() {
         intents.push(Intent::Video(VideoIntent::Seek((seconds.max(0.0) * 1_000_000.0).min(u64::MAX as f64) as u64)));
     }
     row.label(Role::Hint.text(time, t.text_muted));
 }
+
+/// Where a clip is on its line: a mark, not a knob as large as the button beside it.
+const HANDLE: egui::style::HandleShape = egui::style::HandleShape::Rect { aspect_ratio: 0.1 };
 
 /// A round play or pause button in `place`, named `name`.
 fn play_button(ui: &egui::Ui, place: Rect, playing: bool, name: &str, t: &Tokens) -> egui::Response {
@@ -439,8 +437,8 @@ fn play_button(ui: &egui::Ui, place: Rect, playing: bool, name: &str, t: &Tokens
 }
 
 /// A card's sound (#106): play/pause, its waveform, which a click or a drag seeks, and the time.
-/// Without the sound, why not.
-pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::AudioView, intents: &mut Vec<Intent>, t: &Tokens) -> egui::Response {
+/// Without the sound, why not. A `chip` this wide has room under the time.
+pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::AudioView, chip: f32, intents: &mut Vec<Intent>, t: &Tokens) -> egui::Response {
     use crate::audio::{AudioIntent, AudioView, time_at};
     use crate::video::clock;
     let AudioView::Sound { peaks, position_us, duration_us, playing, notice } = audio else {
@@ -449,7 +447,8 @@ pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::Au
             _ => "Loading sound…",
         };
         let response = ui.interact(area, ui.id().with("audio"), Sense::hover());
-        empty(ui, area, Icon::Audio, text, t);
+        ground(ui.painter(), area, t);
+        nothing(ui.ctx(), &ui.painter().with_clip_rect(ui.clip_rect()), area.with_max_x(area.right() - chip), Icon::Audio, text, 0.0, t);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
         return response;
     };
@@ -457,20 +456,22 @@ pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::Au
     let (position, duration) = (*position_us, *duration_us);
     let inner = area.shrink2(Vec2::new(t.space_m, t.space_s));
     let button = Rect::from_min_size(Pos2::new(inner.left(), inner.center().y - t.submit_size / 2.0), Vec2::splat(t.submit_size));
-    // The time as it plays, always as wide as the whole of it.
-    let (words, ink) = notice.map_or_else(|| (clock(position), t.text_muted), |why| (why.to_owned(), t.danger));
+    // How long it is, and how far once it plays or was moved: always as wide as the whole of it.
+    let shown = if position == 0 && !*playing { duration } else { position };
+    let (words, ink) = notice.map_or_else(|| (clock(shown), t.text_muted), |why| (why.to_owned(), t.danger));
     let mut job = egui::text::LayoutJob::single_section(words, Role::Hint.format(ink));
     job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width() / 3.0);
     let time = ui.painter().layout_job(job);
     let time_width = time.size().x.max(controls::width_of(ui, &clock(duration), Role::Hint.weight(400.0)));
-    let time_rect = Rect::from_min_max(
-        Pos2::new(inner.right() - time_width, inner.center().y - time.size().y / 2.0),
-        Pos2::new(inner.right(), inner.center().y + time.size().y / 2.0),
-    );
+    let side = if chip > 0.0 { chip_corner(area, t).x } else { inner.right() };
+    let middle = if chip > 0.0 { (area.top() + chip_corner(area, t).y - states::CHIP) / 2.0 } else { inner.center().y };
+    let time_rect =
+        Rect::from_min_max(Pos2::new(inner.right() - time_width, middle - time.size().y / 2.0), Pos2::new(inner.right(), middle + time.size().y / 2.0));
+    let beside = time_rect.left().min(side - chip);
     let tall = inner.height().min(t.composer_body_height / 2.0);
     let bars = Rect::from_min_max(
         Pos2::new(button.right() + t.space_m, inner.center().y - tall / 2.0),
-        Pos2::new((time_rect.left() - t.space_m).max(button.right() + t.space_m + 1.0), inner.center().y + tall / 2.0),
+        Pos2::new((beside - t.space_m).max(button.right() + t.space_m + 1.0), inner.center().y + tall / 2.0),
     );
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let response = ui.interact(bars, ui.id().with("audio"), Sense::click_and_drag());

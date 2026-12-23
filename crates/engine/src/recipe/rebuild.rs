@@ -2,6 +2,7 @@
 //! inputs the project already has. Everything a recipe says is checked against the catalog and
 //! the project first, exactly as a hand-made card is; nothing is fetched and nothing runs.
 use super::{Input, Job, Recipe, Scalar, shown};
+use crate::card_layout_cmds::{CARD_STEP, LOW_SOURCE_STEP, source_step};
 use crate::commands::Context;
 use crate::generation_catalog::GenerationCatalog;
 use crate::history_cmds::source_kind;
@@ -13,10 +14,8 @@ use nodecraft_types::{Blake3, CanvasId, EdgeId, Error, ErrorKind, Integer, NodeI
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
-/// The distance between the source column and the cards, and between cards.
+/// The distance between the source column and the cards.
 const COLUMN: f32 = 400.0;
-const ROW: f32 = 560.0;
-const SOURCE_ROW: f32 = 300.0;
 /// The most notes a rebuild reports.
 const MAX_NOTES: usize = 24;
 
@@ -36,6 +35,8 @@ struct Builder<'a> {
     /// The first card's id; every other id is derived from it, so a replay makes the same ones.
     seed: NodeId,
     at: Position,
+    /// How far below one another its source cards go.
+    source_step: f32,
     located: HashMap<Blake3, Located>,
     /// Source cards made so far, by what they hold.
     sources: BTreeMap<String, (NodeId, String)>,
@@ -53,7 +54,18 @@ pub(super) fn changes(c: &Context<'_>, canvas: CanvasId, seed: NodeId, at: Posit
     }
     let wants_media = recipe.jobs.iter().flat_map(|job| &job.inputs).any(|input| input.blake3.is_some());
     let located = if wants_media { locate_all(c.document) } else { HashMap::new() };
-    let mut build = Builder { c, canvas, seed, at, located, sources: BTreeMap::new(), nodes: Vec::new(), edges: Vec::new(), notes: Notes::default() };
+    let mut build = Builder {
+        c,
+        canvas,
+        seed,
+        at,
+        source_step: source_step(target, LOW_SOURCE_STEP),
+        located,
+        sources: BTreeMap::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        notes: Notes::default(),
+    };
     let mut placed = Vec::new();
     for job in &recipe.jobs {
         let Some((kind, model)) = find(catalog, job) else {
@@ -66,7 +78,7 @@ pub(super) fn changes(c: &Context<'_>, canvas: CanvasId, seed: NodeId, at: Posit
         }
         let id = if placed.is_empty() { seed } else { NodeId::from_bytes(derive(seed, "recipe card", placed.len())) };
         let row = placed.len() as f32;
-        let node = build.card(kind, model, job, id, Position { x: at.x, y: at.y + ROW * row })?;
+        let node = build.card(kind, model, job, id, Position { x: at.x, y: at.y + CARD_STEP * row })?;
         placed.push(json!({"id": id, "kind": kind, "model": model.id}));
         build.wire(&node, model, job)?;
         build.nodes.push(node);
@@ -209,7 +221,7 @@ impl Builder<'_> {
         let id = NodeId::from_bytes(derive(self.seed, "recipe source", count));
         let supplied: ParamValues = [(parameter.to_owned(), value)].into();
         let mut node = self.c.kinds.get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
-        node.pos = Position { x: self.at.x - COLUMN, y: self.at.y + SOURCE_ROW * count as f32 };
+        node.pos = Position { x: self.at.x - COLUMN, y: self.at.y + self.source_step * count as f32 };
         node.title = title;
         let output = node.outputs.first().map(|port| port.name.clone()).ok_or_else(|| Error::new(ErrorKind::Internal, "the source card has no output"))?;
         self.nodes.push(node);

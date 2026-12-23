@@ -133,6 +133,9 @@ fn canvas(phases: &mut Phases, old: &Canvas, new: &Canvas) {
     if old.variation_cards != new.variation_cards {
         phases.last.push(Change::SetCanvasVariationCards { canvas: id, cards: new.variation_cards });
     }
+    if old.card_layout != new.card_layout {
+        phases.last.push(Change::SetCanvasCardLayout { canvas: id, layout: new.card_layout });
+    }
     // A card whose ports change loses its wires until it has its new ports.
     let reshaped: BTreeSet<NodeId> =
         old.nodes.values().filter(|n| new.nodes.get(&n.id).is_some_and(|m| m.inputs != n.inputs || m.outputs != n.outputs)).map(|n| n.id).collect();

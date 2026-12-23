@@ -25,8 +25,8 @@ fn quick_create_centers_actual_cards_at_pointer_and_keeps_ids_and_single_undo() 
             let app = h.state();
             let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&expected_id).unwrap();
             assert_eq!(node.kind, kind);
-            let rect = payload_rect(&app.session, node, app.theme.tokens());
-            assert!(rect.height() < app.theme.tokens().card_min_height, "{kind} must exercise compact geometry");
+            let rect = payload_rect(&app.session, app.canvas, node, app.theme.tokens());
+            assert!((rect.height() - app.theme.tokens().card_min_height).abs() > 20.0, "{kind} must have another height than the one its place is guessed by");
             assert!((rect.center() - world).length() < 0.01, "{kind} at {zoom}: {rect:?} != {world:?}");
             assert_eq!(app.selection.nodes(), &[expected_id].into_iter().collect());
             assert_eq!(app.session.revision(), 1);
@@ -53,7 +53,7 @@ fn connected_create_centers_actual_input_side_and_undoes_node_with_edge() {
     app.create_connected(nodecraft_nodes::router::ID, &menu);
     let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
     let node = canvas.nodes().get(&expected_id).unwrap();
-    let rect = payload_rect(&app.session, node, app.theme.tokens());
+    let rect = payload_rect(&app.session, app.canvas, node, app.theme.tokens());
     assert!(rect.height() < app.theme.tokens().card_min_height);
     assert!((rect.left_center() - world).length() < 0.01);
     assert_eq!(canvas.edges().get(&expected_edge).unwrap().to.node, expected_id);
@@ -117,9 +117,8 @@ fn tall_lower_ports_survive_broadphase_and_start_their_own_wire() {
         let (mut h, id) = tall_harness(count);
         let app = h.state();
         let body = *app.painted.get(&id).unwrap_or_else(|| panic!("{count} ports: visible lower body was culled"));
-        assert!(body.top() < -900.0);
-        let screen = app.view.rect_to_screen(app.viewport.min, body);
-        let at = noodle::anchor(screen, Side::Output, count - 1, count);
+        assert!(body.top() < -400.0);
+        let at = super::tests::port_at(app, id, Side::Output, &format!("out{}", count - 1));
         assert!(app.viewport.contains(at), "{at:?} not in {:?}", app.viewport);
         pointer(&mut h, at, true);
         h.hover_at(at + Vec2::new(5.0, 0.0));
@@ -163,14 +162,14 @@ fn imported_payloads_center_actual_text_and_image_geometry_in_one_undo() {
     let png = nodecraft_media::encode_png(1, 1, &[255; 4], &Default::default()).unwrap();
     let files = [Incoming { name: "note.txt", bytes: b"words" }, Incoming { name: "pic.png", bytes: &png }];
     let ids = [NodeId::from_bytes([94; 16]), NodeId::from_bytes([95; 16])];
-    let t = app.theme.tokens();
+    let (t, heights) = (app.theme.tokens(), app.card_heights());
     import_files_positioned(&mut app.session, app.canvas, nodecraft_graph::Position { x: 700.0, y: 400.0 }, 350.0, &files, &ids, &[], &|node, kinds| {
-        NodeCraftApp::creation_position(node, kinds, t)
+        NodeCraftApp::creation_position(node, kinds, heights, t)
     })
     .unwrap();
     for (index, id) in ids.into_iter().enumerate() {
         let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-        let rect = payload_rect(&app.session, node, t);
+        let rect = payload_rect(&app.session, app.canvas, node, t);
         assert!((rect.center() - Pos2::new(700.0 + index as f32 * 350.0, 400.0)).length() < 0.01);
     }
     app.session.dispatch("edit.undo", &json!({})).unwrap();
@@ -193,7 +192,7 @@ fn connected_router_and_batch_use_engine_modality_instantiation_and_single_undo(
             let id = *app.selection.nodes().first().unwrap();
             let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
             assert_eq!(node.inputs[0].port_type.modality, output.port_type.modality);
-            assert!((payload_rect(&app.session, node, app.theme.tokens()).left_center() - at).length() < 0.01);
+            assert!((payload_rect(&app.session, app.canvas, node, app.theme.tokens()).left_center() - at).length() < 0.01);
             app.session.dispatch("edit.undo", &json!({})).unwrap();
             assert_eq!(app.session.document(), &before);
         }
@@ -220,7 +219,7 @@ fn repeated_history_extracts_step_by_actual_result_rectangles() {
         let result = app.session.dispatch(command, &params).unwrap();
         let id: NodeId = serde_json::from_value(result["id"].clone()).unwrap();
         let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-        rects.push(payload_rect(&app.session, node, t));
+        rects.push(payload_rect(&app.session, app.canvas, node, t));
     }
     assert!((rects[1].top() - rects[0].bottom() - t.card_padding * 2.0).abs() < 0.01, "compact extracts must not retain the old 252-point step");
     for _ in 0..2 {

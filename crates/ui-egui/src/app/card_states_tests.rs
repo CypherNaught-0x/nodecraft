@@ -39,7 +39,11 @@ fn all_states() -> (NodeCraftApp, Vec<NodeId>) {
         app.session.dispatch("node.remove", &json!({"canvas": canvas, "id": id})).unwrap();
     }
     let hash = app.session.import_asset(&picture()).unwrap();
-    let image = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    let image = Value::Media(nodecraft_types::AssetRef {
+        hash,
+        mime: "image/png".parse().unwrap(),
+        meta: nodecraft_types::MediaMeta { width: Some(480), height: Some(270), ..Default::default() },
+    });
     let words = Value::Text("The desert keeps its own time.\n\nBy noon the ridge has moved a hand's width, and nobody has seen it go. By dusk it has moved back, and the sand is smooth again.".into());
     let ids: Vec<NodeId> = (0..TITLES.len()).map(|i| NodeId::from_bytes([i as u8 + 1; 16])).collect();
     for (i, (id, title)) in ids.iter().zip(TITLES).enumerate() {
@@ -112,7 +116,7 @@ fn all_states() -> (NodeCraftApp, Vec<NodeId>) {
 }
 
 /// Every kind of card, in `columns` columns, each in one of the states if `states`.
-fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
+pub(super) fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
     let (posed, ids) = all_states();
     let said: Vec<Status> = ids.iter().filter_map(|id| posed.card_states.posed.get(id).cloned()).collect();
     let mut app = NodeCraftApp::headless().unwrap();
@@ -129,8 +133,7 @@ fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
         // One that can't be made from nothing, such as a workflow's, isn't.
         if app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": {"x": 380.0 * column as f32, "y": *bottom}})).is_ok() {
             let node = &app.session.document().canvases()[&canvas].nodes()[&id];
-            let contract = app.session.kinds().get(kind).unwrap();
-            *bottom += card::world_size(node, Some(contract.descriptor()), crate::theme::ThemeKind::Dark.tokens()).y + 70.0;
+            *bottom += payload_rect(&app.session, canvas, node, crate::theme::ThemeKind::Dark.tokens()).height() + 70.0;
             if states {
                 app.card_states.posed.insert(id, said[i % said.len()].clone());
             }
@@ -142,7 +145,7 @@ fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
 fn look(name: &str, size: Vec2, zoom: f32, scale: f32, app: NodeCraftApp) {
     pictured(name, size, app, |h| {
         h.ctx.set_zoom_factor(scale);
-        h.state_mut().view = CanvasView { zoom, pan: Vec2::new(40.0, 100.0) };
+        h.state_mut().view = CanvasView { zoom, pan: Vec2::new(90.0, 100.0) };
         h.run_steps(30);
     });
 }
@@ -176,7 +179,7 @@ fn pictures_of_every_state() {
     for zoom in [1.0_f32, 0.7, 0.4, 0.15] {
         let (app, _) = all_states();
         let around = zoom.max(0.4);
-        look(&format!("states-{:.0}", zoom * 100.0), Vec2::new(1960.0 * around + 20.0, 1720.0 * around + 140.0), zoom, 1.0, app);
+        look(&format!("states-{:.0}", zoom * 100.0), Vec2::new(1960.0 * around + 70.0, 1720.0 * around + 140.0), zoom, 1.0, app);
     }
 }
 
@@ -186,7 +189,7 @@ fn shown(zoom: f32) -> (egui_kittest::Harness<'static, NodeCraftApp>, Vec<NodeId
         .with_max_steps(120)
         .with_size(Vec2::new(2000.0, 1900.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
-    h.state_mut().view = CanvasView { zoom, pan: Vec2::new(40.0, 100.0) };
+    h.state_mut().view = CanvasView { zoom, pan: Vec2::new(90.0, 100.0) };
     // Its pictures take a moment to read.
     for _ in 0..40 {
         h.step();
@@ -195,12 +198,11 @@ fn shown(zoom: f32) -> (egui_kittest::Harness<'static, NodeCraftApp>, Vec<NodeId
     (h, ids)
 }
 
-/// What is written in and over the card's body, and where.
+/// What is written on the card, and where.
 fn on_card(h: &egui_kittest::Harness<'static, NodeCraftApp>, id: NodeId) -> (Rect, Vec<(String, Rect)>) {
     let app = h.state();
     let card = app.view.rect_to_screen(app.viewport.min, app.painted[&id]);
-    let object = card::object(app.painted[&id], app.view.zoom, app.theme.tokens());
-    let around = app.view.rect_to_screen(app.viewport.min, object).expand(1.0);
+    let around = card.expand(1.0);
     (card, super::overview_tests::texts(h).into_iter().filter(|(_, at)| around.contains(at.center())).collect())
 }
 
@@ -210,13 +212,17 @@ fn every_state_says_its_word_in_the_title_row_and_its_detail_below() {
     let said = &h.state().card_states.posed;
     for id in ids {
         let (card, texts) = on_card(&h, id);
+        let title_row = card.with_max_y(card.top() + h.state().theme.tokens().card_head_height);
         let status = &said[&id];
         for mark in status.marks.iter().take(1) {
-            let word = texts.iter().find(|(text, at)| *text == mark.word && at.bottom() <= card.top() + 1.0);
+            let word = texts.iter().find(|(text, at)| *text == mark.word && title_row.contains_rect(*at));
             assert!(word.is_some(), "{mark:?} in the title row: {texts:?}");
         }
         for detail in status.note.iter().map(AsRef::as_ref).chain(status.message.iter().map(|message| message.title.as_str())) {
-            assert!(texts.iter().any(|(text, at)| text == detail && card.contains_rect(*at)), "{detail:?} on the card: {texts:?}");
+            assert!(
+                texts.iter().any(|(text, at)| text == detail && at.top() > title_row.bottom() && card.contains_rect(*at)),
+                "{detail:?} on the card: {texts:?}"
+            );
         }
         // Nothing is left under the card.
         assert!(texts.iter().all(|(_, at)| at.bottom() <= card.bottom() + 1.0), "{texts:?}");
@@ -302,7 +308,7 @@ fn the_results_of_a_card_close_like_any_popover_and_step_by_keyboard() {
     assert!(!open(&h), "and a press elsewhere");
 
     // With the card focused, the arrow keys step through its results.
-    click(&mut h, card.left_top() + Vec2::new(60.0, -14.0));
+    click(&mut h, super::tests::title_in(card));
     assert_eq!(active(&h), Some(2));
     h.key_press(egui::Key::ArrowLeft);
     h.run();

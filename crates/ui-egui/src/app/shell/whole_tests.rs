@@ -86,7 +86,7 @@ pub(super) fn say_a_lot(app: &mut NodeCraftApp) {
 pub(super) fn surfaces(h: &Harness<'static, NodeCraftApp>) -> Vec<(String, Rect)> {
     let app = h.state();
     let bars = ["project", "tags", "rail", "run"].map(|name| (egui::Id::new(format!("nodecraft.shell.{name}")), name.to_owned()));
-    let toolbars = [N, SECOND, THIRD].map(|id| egui::Id::new(("generation_toolbar", id)));
+    let toolbars = [N, SECOND, THIRD].map(|id| egui::Id::new(("card_toolbar", id)));
     let layers = h.ctx.memory(|m| m.areas().visible_layer_ids());
     let layers = layers.into_iter().filter(|layer| matches!(layer.order, egui::Order::Middle | egui::Order::Foreground) && !toolbars.contains(&layer.id));
     let mut found: Vec<_> = layers
@@ -232,7 +232,7 @@ fn notices_come_to_rest_beside_and_below_every_panel() {
 fn a_cards_toolbar_stays_on_the_free_canvas() {
     let mut h = at_work();
     let toolbar = |h: &Harness<'static, NodeCraftApp>| {
-        let id = egui::Id::new(("generation_toolbar", SECOND));
+        let id = egui::Id::new(("card_toolbar", SECOND));
         let layer = egui::LayerId::new(egui::Order::Middle, id);
         h.ctx.memory(|m| m.areas().is_visible(&layer)).then(|| egui::AreaState::load(&h.ctx, id).unwrap().rect())
     };

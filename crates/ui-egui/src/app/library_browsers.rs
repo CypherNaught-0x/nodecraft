@@ -1138,8 +1138,8 @@ impl NodeCraftApp {
         let step = t.card_width + t.card_padding * 4.0;
         let columns = nodecraft_engine::library_attach_cmds::columns(items.len());
         let rows = items.len().div_ceil(columns);
-        let at = self.free_corner(Vec2::new(step * columns as f32, step * rows as f32))?;
-        let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": {"x": at.x, "y": at.y}, "step": step});
+        let at = self.free_corner(Vec2::new(step * columns as f32, self.source_step(step) * rows as f32))?;
+        let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": card::position(at, t), "step": step});
         self.session.dispatch("library.attach", &params)?;
         self.bring_into_view(&fresh);
         self.selection.replace(fresh.into_iter().collect());
@@ -1163,9 +1163,9 @@ impl NodeCraftApp {
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
         let supplied: nodecraft_types::ParamValues = [(param.to_owned(), Value::Media(asset))].into_iter().collect();
         let mut node = self.session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
-        let size = payload_rect(&self.session, &node, t).size();
+        let size = payload_rect(&self.session, self.canvas, &node, t).size();
         let corner = self.free_corner(size)?;
-        node.pos = nodecraft_graph::Position { x: corner.x, y: corner.y };
+        node.pos = card::position(corner, t);
         self.session.dispatch("node.add", &json!({"canvas": self.canvas, "node": node}))?;
         self.selection.only(id);
         self.bring_into_view(&[id]);
