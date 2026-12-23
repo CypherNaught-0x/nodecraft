@@ -88,6 +88,8 @@ pub(super) fn show(ui: &mut egui::Ui, row: Row<'_>, block: f32, editor: &mut Edi
             if let Some(description) = &spec.description {
                 name.on_hover_text(description);
             }
+            // What `height` counts under the block, and no gap besides.
+            ui.spacing_mut().item_spacing.y = 0.0;
             let changed = framed(ui, block, t, |ui, height| {
                 let place = Place::Block { label, height, hint: "", off: !editable };
                 entry(ui, control, value, &spec.name, editor, place, t)
