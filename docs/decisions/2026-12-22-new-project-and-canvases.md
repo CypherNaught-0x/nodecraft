@@ -10,6 +10,9 @@ the new project's from the first moment.
 **It asks as Open does, and only the window asks.** The command refuses unsaved changes with a conflict
 unless `discard_dirty` says so, and never opens a dialog. It is one of the commands only a person runs:
 it closes the project the person has open. Being shared live is said before it ends.
+A Technique being filled in to publish is in no file, so a new or opened project waits until it is published or cancelled, as
+for a shader that isn't applied. It is not a third thing to discard in the question: that would lose it by a button about
+something else.
 A program that needs an empty project starts a session of its own.
 
 **Canvases are changed by commands.** `canvas.create`, `canvas.rename`, `canvas.duplicate` and
@@ -29,6 +32,8 @@ history, naming the same media, and one that was up to date stays so: its recipe
 the recipe holds the mentions' ids. Not copied are runs, queued jobs and held results, and the keys a partly
 failed result keeps for jobs that may have been charged. Two cards holding one key would ask a provider for
 one job twice; running such an item on the copy is therefore a new purchase, and stays free on the original.
+Nor is the copy a source: Techniques name the canvas they were published from, which is the original
+([publishing](2026-12-22-publishing-a-technique.md)), so publishing the copy starts a Technique of its own.
 
 **What a removal refuses, undo couldn't put right.** A canvas stays while a run goes there, while a job of
 an earlier session is followed for it and while results are held for it, since what was paid for would have
@@ -37,7 +42,8 @@ undoing a copy, redoing a removal and restoring a version from before the canvas
 reason, and work again once nothing is under way there. (What someone sharing the project removes is taken in all
 the same, or the copies would differ; a result that then has no canvas is held.) It stays when it is the last plain canvas. A Technique version stays while a card on any canvas
 uses it; one nothing uses becomes a stub, exactly as `technique.remove` makes it. A plain canvas a Technique
-was published from may go: the version is a copy of its own. A canvas too large for one undo step
+was published from may go: the version is a copy of its own. What was being filled in to publish from a removed canvas is
+kept for as long as the project is open, and comes back with the canvas. A canvas too large for one undo step
 (16 MiB) is neither removed nor copied, rather than changed for good without a word.
 
 **Only the person's own undo moves their view.** When the open canvas goes, the window shows another. When it comes

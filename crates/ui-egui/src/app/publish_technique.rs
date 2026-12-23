@@ -4,6 +4,7 @@
 //! changes, and what it finds stands beside the field it is about; `technique.publish` does it.
 //! Afterwards the panel says where the version went and offers to use it.
 use super::NodeCraftApp;
+use super::notices::{NoticeKind, Target};
 use crate::controls::{self, Field, Look, Size, Tile};
 use crate::feedback::{Tone, remark};
 use crate::icons::Icon;
@@ -57,6 +58,11 @@ impl Publishing {
     /// What was published is told in a panel of its own: it opens at its top, at its own size.
     pub(super) fn panel_id(&self) -> egui::Id {
         egui::Id::new(if matches!(self.stage, Stage::Fill(_)) { "nodecraft.publish_technique" } else { "nodecraft.published_technique" })
+    }
+
+    /// Whether it holds what a person filled in, which would be lost with it.
+    fn edited(&self) -> bool {
+        matches!(&self.stage, Stage::Fill(form) if form.edited())
     }
 }
 
@@ -1204,14 +1210,79 @@ impl NodeCraftApp {
         }
     }
 
+    /// Whether nothing filled in here to publish would be lost with this project. Else says so, and how
+    /// to get back to it. What went with a removed canvas isn't asked about: that was said then.
+    fn published_or_cancelled(&mut self) -> bool {
+        let filled = self.publishing.as_ref().is_some_and(|open| open.edited() && self.session.is_current_document(&open.lineage));
+        if filled {
+            let text = "A Technique you are filling in isn't published yet. Publish or cancel it first.";
+            self.notice = self.notices.with_target(NoticeKind::Warning, text, "Show it", Target::Publishing);
+        }
+        !filled
+    }
+
+    /// Whether another project can take this one's place without losing what is typed in a panel but not
+    /// in the project: a shader's changes, or a Technique being filled in. Else a notice says which.
+    pub(super) fn panels_applied(&mut self) -> bool {
+        self.shaders_applied() && self.published_or_cancelled()
+    }
+
+    /// Goes to what is being filled in to publish, from a notice about it.
+    pub(super) fn show_publishing(&mut self) {
+        let Some(publishing) = &mut self.publishing else { return };
+        publishing.front = true;
+        // On a sheet it isn't drawn.
+        let canvas = publishing.canvas;
+        self.show_canvas(canvas);
+        self.leave_filled_dock();
+    }
+
+    /// Closes the panel if the canvas it is for is gone. What a person filled in there is set aside until
+    /// the canvas is back; whether there was any.
+    pub(super) fn set_publishing_aside(&mut self) -> bool {
+        let canvases = self.session.document().canvases();
+        let Some(gone) = self.publishing.take_if(|open| !canvases.contains_key(&open.canvas)) else { return false };
+        let edited = gone.edited() && self.session.is_current_document(&gone.lineage);
+        if edited {
+            self.publishing_aside.push(gone);
+        }
+        edited
+    }
+
+    /// Keeps the panel to a canvas that is there: it goes with its canvas and comes back with it, as it
+    /// was filled in. While something else is typed or edited on another canvas, it waits.
+    pub(super) fn keep_publishing(&mut self) {
+        if self.set_publishing_aside() {
+            let said = self.notice.take();
+            let text = "The canvas you were publishing from was removed. What you filled in comes back with it.";
+            self.notice = self.notices.add(NoticeKind::Info, said, text, false);
+        }
+        if self.publishing_aside.is_empty() {
+            return;
+        }
+        let session = &self.session;
+        self.publishing_aside.retain(|aside| session.is_current_document(&aside.lineage));
+        if self.publishing.is_some() {
+            return;
+        }
+        let (free, canvases) = (!self.at_work(), self.session.document().canvases());
+        let back = |aside: &Publishing| canvases.contains_key(&aside.canvas) && (free || aside.canvas == self.canvas);
+        if let Some(at) = self.publishing_aside.iter().rposition(back) {
+            self.publishing = Some(self.publishing_aside.remove(at));
+        }
+    }
+
     /// The panel, while it is open.
     pub(super) fn publishing_window(&mut self, ctx: &egui::Context, t: &Tokens) {
         let Some(mut publishing) = self.publishing.take() else { return };
         // A tool the person works in beside the canvas (#1116).
-        if self.tool_escape.take_if(|tool| *tool == super::ToolEscape::Publishing).is_some()
-            || !self.session.is_current_document(&publishing.lineage)
-            || !self.session.document().canvases().contains_key(&publishing.canvas)
-        {
+        if self.tool_escape.take_if(|tool| *tool == super::ToolEscape::Publishing).is_some() || !self.session.is_current_document(&publishing.lineage) {
+            return;
+        }
+        // Gone in this frame: what was filled in is set aside in the next.
+        if !self.session.document().canvases().contains_key(&publishing.canvas) {
+            self.publishing = Some(publishing);
+            ctx.request_repaint();
             return;
         }
         let panel_id = publishing.panel_id();

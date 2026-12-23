@@ -1343,6 +1343,129 @@ impl nodecraft_providers::Provider for OwnAddress {
     }
 }
 
+/// What is filled in here is in no file. A new project, or another one opened, waits until it is published or
+/// cancelled, as it does for other text that isn't applied (#1226).
+#[test]
+fn another_project_waits_for_what_is_being_filled_in() {
+    let mut h = harness(postcard());
+    h.state_mut().session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    let project = h.state().session.document().id();
+    open_from_menu(&mut h, &[PLACE, LINE]);
+    retype(&mut h, "Name", "Harbour card");
+    let sheet = CanvasId::from_bytes([0x5e; 16]);
+    h.state_mut().session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Mugs"})).unwrap();
+    for (key, from) in [(egui::Key::N, C), (egui::Key::O, C), (egui::Key::N, sheet)] {
+        h.state_mut().open_canvas(from);
+        h.run_steps(8);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        h.run_steps(8);
+        assert_eq!(h.state().notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."), "{key:?}");
+        assert!(!has(&h, Role::Dialog, "Save changes before starting a new project?"));
+        click(&mut h, "Show it");
+        assert_eq!((h.state().canvas, value(&h, "Name").as_str()), (C, "Harbour card"), "{key:?}: as it was");
+    }
+    assert_eq!(h.state().session.document().id(), project);
+
+    // Cancelled, there is only the project itself to ask about.
+    click(&mut h, "Cancel");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    h.run_steps(8);
+    click(&mut h, "Discard");
+    assert_ne!(h.state().session.document().id(), project, "{:?}", h.state().notice);
+
+    // One nobody changed goes with its project: opening the panel fills it in again.
+    let id = h.state().canvas;
+    let app = h.state_mut();
+    let mut node = app.session.kinds().get("text.template").unwrap().instantiate_instance(LINE, Default::default(), &Default::default()).unwrap();
+    node.pos = nodecraft_graph::Position { x: 300.0, y: 0.0 };
+    app.session.dispatch("node.add", &json!({"canvas": id, "node": node})).unwrap();
+    assert!(app.publish_canvas(None), "{:?}", app.notice);
+    h.run_steps(8);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    h.run_steps(8);
+    click(&mut h, "Discard");
+    assert!(h.state().publishing.is_none());
+}
+
+/// The panel goes with the canvas it is for, and what was typed comes back with it, whoever removes it.
+#[test]
+fn what_was_filled_in_goes_and_comes_back_with_its_canvas() {
+    let other = CanvasId::from_bytes([0x5f; 16]);
+    let mut app = postcard();
+    app.session.dispatch("canvas.create", &json!({"canvas": other, "title": "Moods"})).unwrap();
+    let mut h = harness(app);
+    open_from_menu(&mut h, &[PLACE, LINE]);
+    retype(&mut h, "Name", "Harbour card");
+    click(&mut h, "Take out Place");
+    h.state_mut().session.dispatch("canvas.rename", &json!({"canvas": C, "title": "Postcards"})).unwrap();
+    h.run_steps(8);
+    assert_eq!(value(&h, "Name"), "Harbour card", "another name of the canvas changes nothing here");
+    let as_typed = |h: &App| value(h, "Name") == "Harbour card" && h.query_all_by_role_and_label(Role::TextInput, "Input name").next().is_none();
+
+    assert!(h.state_mut().remove_canvas(C));
+    h.run_steps(8);
+    assert!(h.state().publishing.is_none() && h.state().canvas == other && !has(&h, Role::Window, "Publish as Technique"));
+    assert_eq!(h.state().notice.as_deref(), Some("“Postcards” is removed. What you filled in to publish from it comes back with it."));
+    // Nothing is in the way of publishing from another canvas meanwhile.
+    assert!(!h.state_mut().publish_canvas(None), "it is empty");
+    click(&mut h, "Undo");
+    assert!(h.state().canvas == C && as_typed(&h), "{:?}", h.state().notice);
+
+    // Someone else, or an agent.
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    h.run_steps(8);
+    assert!(h.state().publishing.is_none());
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("The canvas you were publishing from was removed.")), "{:?}", h.state().notice);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(8);
+    assert!(h.state().canvas == other && as_typed(&h), "the view stays, the panel is back");
+
+    // Without anything typed it just closes.
+    click(&mut h, "Cancel");
+    assert!(h.state_mut().open_publishing(C, vec![PLACE, LINE], None));
+    h.run_steps(8);
+    h.state_mut().remove_canvas(C);
+    h.run_steps(8);
+    assert_eq!(h.state().notice.as_deref(), Some("“Postcards” is removed."));
+    assert!(h.state().publishing.is_none() && h.state().publishing_aside.is_empty());
+}
+
+/// A copy is no source of what was published from its original: published from, it makes a Technique of
+/// its own. With the source removed there is nothing to publish again from, and an undo brings that back.
+#[test]
+fn only_the_canvas_itself_is_what_its_techniques_were_published_from() {
+    let copy = CanvasId::from_bytes([0x5d; 16]);
+    let mut h = harness(postcard());
+    with_a_use(&mut h);
+    let from = |h: &App, canvas| super::published_from(h.state().session.document(), canvas).iter().map(|b| (b.version, b.next)).collect::<Vec<_>>();
+    assert_eq!(from(&h, C), [(1, 2)]);
+    h.state_mut().session.dispatch("canvas.duplicate", &json!({"canvas": C, "copy": copy})).unwrap();
+    assert_eq!((from(&h, C), from(&h, copy)), (vec![(1, 2)], vec![]));
+
+    h.state_mut().open_canvas(copy);
+    h.run_steps(8);
+    assert!(h.state_mut().publish_canvas(None));
+    h.run_steps(8);
+    assert!(has(&h, Role::Window, "Publish as Technique"));
+    retype(&mut h, "Name", "Another card");
+    click(&mut h, "Publish");
+    click(&mut h, "Done");
+    let made = versions(&h);
+    assert!(made.len() == 2 && made[0].0 != made[1].0 && made.iter().all(|version| version.1 == 1), "{made:?}");
+    assert_eq!((from(&h, C), from(&h, copy)), (vec![(1, 2)], vec![(1, 2)]));
+
+    // The card that uses the first version is on the copy too, so that version stays without its source.
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    h.run_steps(8);
+    assert_eq!((from(&h, C).len(), versions(&h).len()), (1, 2), "both versions stay");
+    crate::app::topbar_tests::open_entry(&mut h, "Techniques");
+    h.run_steps(12);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Publish new version…").count(), 1, "only where the source is still there");
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(12);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Publish new version…").count(), 2);
+}
+
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_publishing() {

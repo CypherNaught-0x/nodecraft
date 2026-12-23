@@ -300,6 +300,9 @@ impl NodeCraftApp {
     }
     #[cfg(target_arch = "wasm32")]
     fn open_kept_here(&mut self, _ctx: &egui::Context, kept: Kept) {
+        if !self.panels_applied() {
+            return;
+        }
         if self.web_unsaved() {
             self.versions.asking = Some(kept);
         } else {

@@ -305,7 +305,7 @@ impl NodeCraftApp {
             return false;
         }
         // A save goes ahead without them, and says so: a shader may not compile yet.
-        if matches!(id, "file.new" | "file.open") && !self.shaders_applied() {
+        if matches!(id, "file.new" | "file.open") && !self.panels_applied() {
             return false;
         }
         if !self.commit_mesh_views(ctx, true) {

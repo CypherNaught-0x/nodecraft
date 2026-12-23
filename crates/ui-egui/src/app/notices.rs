@@ -97,6 +97,8 @@ pub(crate) enum Target {
     Comfy,
     /// Opens this canvas.
     Canvas(nodecraft_types::CanvasId),
+    /// Shows what is being filled in to publish.
+    Publishing,
     /// Takes back what was last done to this canvas, unless something else came after it.
     UndoCanvas(nodecraft_types::CanvasId),
 }

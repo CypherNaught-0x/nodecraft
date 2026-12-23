@@ -352,7 +352,7 @@ impl NodeCraftApp {
             return false;
         }
         // A save goes ahead without them, and says so: a shader may not compile yet.
-        if matches!(id, "file.new" | "file.open") && !self.shaders_applied() {
+        if matches!(id, "file.new" | "file.open") && !self.panels_applied() {
             return false;
         }
         if !self.commit_mesh_views(ctx, true) {
@@ -548,7 +548,7 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Finish or discard the current field edits before opening a copy.");
             return;
         }
-        if !self.shaders_applied() || !self.commit_mesh_views(ctx, true) {
+        if !self.panels_applied() || !self.commit_mesh_views(ctx, true) {
             return;
         }
         self.files.own_frame(ctx);
@@ -1129,7 +1129,7 @@ impl NodeCraftApp {
         {
             if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
                 self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
-            } else if self.shaders_applied() {
+            } else if self.panels_applied() {
                 self.choose_open(path, Stamp::capture(self));
             }
         }

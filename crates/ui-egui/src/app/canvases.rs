@@ -430,7 +430,8 @@ impl NodeCraftApp {
             return false;
         }
         self.leave_missing_canvas();
-        self.notice = self.notices.with_target(NoticeKind::Success, format!("“{title}” is removed."), "Undo", Target::UndoCanvas(id));
+        let with = if self.set_publishing_aside() { " What you filled in to publish from it comes back with it." } else { "" };
+        self.notice = self.notices.with_target(NoticeKind::Success, format!("“{title}” is removed.{with}"), "Undo", Target::UndoCanvas(id));
         true
     }
 
@@ -462,7 +463,7 @@ impl NodeCraftApp {
     }
 
     /// Whether going to another canvas now would lose something typed or close an editor.
-    fn at_work(&self) -> bool {
+    pub(super) fn at_work(&self) -> bool {
         self.editors.values().any(EditorState::has_uncommitted)
             || self.bulk.has_uncommitted()
             || self.sheet_drafts_pending()

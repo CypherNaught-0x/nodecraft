@@ -955,7 +955,9 @@ them, **Discard**; the browser, which can't save on the way, offers **Discard an
 is shared live it always asks, since a new one ends that here. The question also says how many jobs still run and how many
 results are held for this project, and how to get them. It stays when results or others' edits come in, and
 says that they are among what Discard would lose. Without a question, a notice says the same about jobs and results
-afterwards. Unapplied field edits, an unapplied shader and a file operation under way hold it back, as they do Open.
+afterwards. Unapplied field edits, an unapplied shader, a Technique being filled in and a file operation under way hold it
+back, as they do Open; for the shader and the Technique the notice has a button that goes there. Workflow results
+or a card's export being saved to a folder or a ZIP go on to the end; any other export stops and says so, as when a project is opened.
 
 ### Canvases panel
 
@@ -1081,6 +1083,11 @@ library can't keep.
 Going back to a named version of the project, or undoing, can take away what the panel is about. **Published**
 closes with its version. The next version of a Technique that was never published there becomes a new one, with
 what was typed.
+
+The panel closes when the canvas it is for is removed. What was filled in by hand comes back with that canvas, which the
+notice says; it waits while something is typed or edited on another one. A copied canvas is no source of what
+was published from its original: publishing it makes a new Technique. Where the source is gone, there is no **Publish new
+version…**.
 
 `pictures_of_publishing` (an ignored test) draws all of it at every size in both themes.
 

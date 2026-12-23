@@ -724,6 +724,8 @@ pub struct NodeCraftApp {
     /// View-only draft of an existing workflow card's field selection (#947).
     comfy_mapping: Option<comfy_mapping::Editor>,
     publishing: Option<publish_technique::Publishing>,
+    /// What was being filled in for canvases that are gone now.
+    publishing_aside: Vec<publish_technique::Publishing>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -1511,6 +1513,7 @@ impl NodeCraftApp {
             comfy_nodes: None,
             comfy_mapping: None,
             publishing: None,
+            publishing_aside: Vec::new(),
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -1578,6 +1581,7 @@ impl NodeCraftApp {
     fn show_frame(&mut self, ui: &mut egui::Ui) {
         self.look_frame(ui);
         self.keep_canvas();
+        self.keep_publishing();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
         // Escape on a focused notice is the notice's alone (#1110).
