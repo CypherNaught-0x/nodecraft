@@ -378,6 +378,34 @@ fn a_crafted_backup_puts_nothing_anywhere_else() {
     assert_eq!(expected.kind, ErrorKind::Authentication, "someone expecting an encrypted backup is told");
 }
 
+/// One project is in the folder when the next can't be: it goes again, or trying once more would make
+/// a second one.
+#[test]
+fn projects_already_placed_go_again_when_a_later_one_cannot_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [("projects/One.ncraft", b"one".as_slice()), ("projects/Two.ncraft", b"two")];
+    let entries = files.iter().map(|(path, bytes)| BackupEntry { path: (*path).into(), size: 3, blake3: blake3::hash(bytes).to_hex().to_string() });
+    let manifest = BackupManifest { label: "Both".into(), created_ms: 0, entries: entries.collect() };
+    let mut writer = BackupWriter::create(Vec::new(), Protection::Unencrypted, &manifest).unwrap();
+    for (_, mut bytes) in files {
+        writer.write_entry(&mut bytes).unwrap();
+    }
+    let path = dir.path().join("both.ncbackup");
+    std::fs::write(&path, writer.finish().unwrap()).unwrap();
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    // Every name the second could have is taken.
+    std::fs::write(folder.join("Two.ncraft"), b"").unwrap();
+    for n in 2..=1000 {
+        std::fs::write(folder.join(format!("Two {n}.ncraft")), b"").unwrap();
+    }
+    let mut session = session(&dir.path().join("libraries"));
+    let error = session.dispatch("backup.restore", &json!({"path": path, "folder": folder})).unwrap_err();
+    assert!(error.message.contains("too many projects") && error.message.ends_with("nothing was restored"), "{}", error.message);
+    assert!(!folder.join("One.ncraft").exists());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1000);
+}
+
 #[test]
 fn a_backup_needs_a_passphrase_or_the_word_that_it_goes_without() {
     let mut desk = Desk::new();

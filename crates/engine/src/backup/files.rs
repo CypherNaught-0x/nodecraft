@@ -387,7 +387,10 @@ pub(crate) fn restore(what: &Restore, control: &Control) -> Result<Json, Error> 
         let single = found.projects.len() == 1;
         for (name, at) in std::mem::take(&mut found.projects) {
             let stem = if single { file_stem(&manifest.label, &name) } else { file_stem(&name, "Project") };
-            projects.push(publish(at, folder, &stem)?);
+            match publish(at, folder, &stem) {
+                Ok(name) => projects.push(name),
+                Err(error) => return Err(taken_back(error, folder, projects)),
+            }
         }
     }
     let (merged, failed) = what.libraries.as_deref().map(|folder| found.merge(folder)).unwrap_or_default();
@@ -445,6 +448,14 @@ impl Found {
     }
 }
 
+/// `error`, after taking the `projects` this restore has already put into `folder` out again, so that
+/// restoring once more doesn't make second ones. Names those that couldn't be.
+fn taken_back(error: Error, folder: &Path, projects: Vec<String>) -> Error {
+    let left: Vec<String> = projects.into_iter().filter(|name| std::fs::remove_file(folder.join(name)).is_err()).collect();
+    let rest = if left.is_empty() { "nothing was restored".to_owned() } else { format!("only {} was restored", left.join(", ")) };
+    Error::new(error.kind, format!("{}; {rest}", error.message))
+}
+
 /// Moves the project unpacked at `at` into `folder` under the first free name; that name.
 fn publish(at: PathBuf, folder: &Path, stem: &str) -> Result<String, Error> {
     let mut at = tempfile::TempPath::try_from_path(at).map_err(|_| Error::new(ErrorKind::Internal, "the unpacked backup can't be read"))?;
@@ -456,7 +467,7 @@ fn publish(at: PathBuf, folder: &Path, stem: &str) -> Result<String, Error> {
             // Some disks (exFAT) can't refuse to replace a file as they rename: look first there.
             Err(error) if folder.join(&name).symlink_metadata().is_err() => {
                 let moved = error.path.persist(folder.join(&name));
-                moved.map_err(|_| Error::new(ErrorKind::Internal, "the restored project couldn't be put into the folder; nothing was restored"))?;
+                moved.map_err(|_| Error::new(ErrorKind::Internal, "the restored project couldn't be put into the folder"))?;
                 return Ok(name);
             }
             Err(error) => at = error.path,

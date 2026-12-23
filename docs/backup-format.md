@@ -117,7 +117,8 @@ is counted (`missing_media`); neither stops the rest.
 `.nodecraft-restore-*`, inside the folder chosen for the project, and only then adds anything. It
 replaces nothing:
 
-- The project becomes a new file. A taken name gets a number: `Sea 2.ncraft`.
+- The project becomes a new file. A taken name gets a number: `Sea 2.ncraft`. If one of several can't be
+  put into the folder, those already there are taken out again.
 - A technique version, saved file, Element, shader version or skill that is already here stays as it is
   here. An Element, shader or skill of the same name with other contents is added under a numbered name, also when
   it is the same skill, edited on one of the computers since.
