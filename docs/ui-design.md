@@ -94,8 +94,11 @@ add it with `ui.add_when`, since `ui.add_enabled` dims nothing on a surface that
 
 **Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
 panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
-along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_repaint` proves that a
-still window asks for no frame.
+along a wire. A control asks for the first with `theme::press_time`: egui's own `animation_time` is
+`motion_open`, as what egui fades by itself is a menu or a panel. Nothing moves in a window at rest:
+`an_idle_window_asks_for_no_repaint` proves that a still window asks for no frame, and whatever moves by
+itself gets a test next to it in `app/motion_tests.rs`. What moves, when, and what it is instead with
+less motion is under [Theme and motion](#theme-and-motion).
 
 **Floating surfaces** have one recipe: `theme::panel_frame(t)`, or `theme::paint_panel` for one that
 lays out its own content. One row of controls over the canvas, and a notice, is `theme::bar_frame(t)`
@@ -481,6 +484,10 @@ Further out it is a poster. See the decisions on
   row for them: what it holds begins under its title.
 - **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
   others stand back to `wire_rest` of it. With nothing selected all are alike.
+- **The current.** While a card's job runs, a short light runs along the wires into it: three lines of 46, 30
+  and 14 points that end together, at 30, 55 and 100 % of `current`, as wide as a wire under the pointer. It
+  moves on screen at the same speed at any zoom, and on a short wire it pauses rather than flickers. Below 55 % zoom
+  a card is a poster, which says how far it is by itself.
 - **The order of a list** is a number on each of its wires, near the input or in the middle of a short one.
   Between cards too close for it the number is there under the pointer and while another is dragged, so that it
   never covers a port.
@@ -1250,11 +1257,28 @@ and questions (#1116) fit, which a test checks at 150 % and 200 %.
 `view.motion.set {motion}` picks `full` (default) or `less` motion. **Appearance** in the project menu has the same
 four choices. Both are settings of this installation: `[appearance] theme` and `motion` in
 `config.toml`, this origin's `localStorage` (`nodecraft.theme`, `nodecraft.motion`) in the browser. A
-`motion` the file holds that is neither value reads as full and costs the section nothing else. With
-less motion every animation time is 0, and nothing moves by itself. In the browser the first value
+`motion` the file holds that is neither value reads as full and costs the section nothing else. In the browser the first value
 follows the page's `prefers-reduced-motion`; egui can't ask the system on the desktop, so there it
 starts at full. The commands work like the interface size's: live-only, no document change, no undo
 step, and each returns the new value and `previous`.
+
+| What moves | Full | Less |
+|---|---|---|
+| A control's colour under the pointer | 90 ms | at once |
+| A menu, a panel, a hint that opens | fades in for 160 ms where it stays | at once |
+| The current, on the wires into a card in sight whose job runs | 20 frames a second | the wire is wider and has a bright line inside |
+| A picture or clip that a run in this window has just made | comes in out of its average colour, once, in 260 ms | at once |
+| The ring beside "Reading the file…" and the like | turns | stands still |
+| A list that brings something into view | glides | jumps |
+
+- **A menu doesn't slide.** Whatever moves under the pointer makes a click hit the neighbour of what was aimed
+  at, so what opens only fades. Its rows take clicks from the first frame in which they can be seen.
+- **The current** (`app/current.rs`) asks for its next frame with a timer, as often as a running job is followed
+  anyway, and only where a wire with light on it was drawn. In a window that is minimized or covered, and behind
+  a question or an editor over the whole canvas, nothing runs: there the wire looks as it does with less motion.
+- **A result settles once** (`app/arrivals.rs`): only one whose job was seen at work in this window, on a card in sight.
+  One that scrolls back, one in a project that opens, one that undo brings back and an older one somebody
+  picks are simply there. Words, sounds and 3D models don't fade.
 
 ## Overlays and stacking
 
