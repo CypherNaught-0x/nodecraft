@@ -94,7 +94,12 @@ fn there_is_one_panel_at_a_time() {
     open(&mut h, "Budgets");
     assert_eq!(holder(&h), None);
     // By a command, and from the shell itself.
-    h.state_mut().session.dispatch("view.sheets.open", &json!({})).ok();
+    h.state_mut().session.dispatch("view.shortcuts", &json!({})).unwrap();
+    h.run_steps(6);
+    assert_eq!(holder(&h), Some(Dockable::Shortcuts));
+    h.state_mut().session.dispatch("view.sheets", &json!({})).unwrap();
+    h.run_steps(6);
+    assert_eq!((holder(&h), h.state().shortcuts_open), (Some(Dockable::Sheets), false), "the one before is closed");
     h.state_mut().project_storage.open();
     h.run_steps(6);
     assert_eq!(holder(&h), Some(Dockable::Storage));

@@ -230,6 +230,9 @@ pub(super) struct Shell {
     /// What the project bar says in a test whose session has no file.
     #[cfg(test)]
     pub words: Option<fn(Room) -> project_bar::Words>,
+    /// The canvas's own id, which its zoom pill's comes from.
+    #[cfg(test)]
+    pub canvas_id: Option<egui::Id>,
 }
 
 impl Shell {
@@ -309,6 +312,8 @@ impl NodeCraftApp {
     /// Draws the frame. Returns whether the pointer is on it.
     pub(super) fn shell(&mut self, ui: &mut egui::Ui) -> bool {
         let t = self.theme.tokens();
+        #[cfg(test)]
+        self.shell.canvas_id.replace(ui.id());
         self.offer_views();
         self.run_what_changed(ui.ctx());
         self.refresh_changed_price(ui.ctx());

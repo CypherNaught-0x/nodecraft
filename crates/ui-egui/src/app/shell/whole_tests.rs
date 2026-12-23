@@ -237,12 +237,12 @@ fn a_full_screen_editor_covers_every_piece() {
             let app = h.state();
             let pill = crate::navigation::layout(app.beside_dock(), app.navigation.visible, app.theme.tokens()).toolbar;
             let places: Vec<_> = app.shell_frame().pieces().map(|(_, rect)| rect).chain([pill]).collect();
-            let revision = app.session.revision();
+            let (revision, pills) = (app.session.revision(), zoom_pill::ids(app.shell.canvas_id.unwrap()));
             for rect in places {
                 let at = rect.center();
                 let over = h.ctx.layer_id_at(at).map(|layer| layer.id);
                 let bars = ["project", "tags", "rail", "run"].map(|name| egui::Id::new(format!("nodecraft.shell.{name}")));
-                assert!(over.is_some_and(|id| !bars.contains(&id) && !zoom_pill::ids(id).contains(&id)), "{what}: {over:?} at {at:?}");
+                assert!(over.is_some_and(|id| !bars.contains(&id) && !pills.contains(&id)), "{what}: {over:?} at {at:?}");
             }
             let app = h.state();
             assert!(is_open(app) && app.session.revision() == revision, "{what}");
