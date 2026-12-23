@@ -454,7 +454,7 @@ pub const DARK: Tokens = Tokens {
     wire_mesh: rgb(0x56c6a0),
     wire_document: rgb(0xaaadbd),
     wire_style: rgb(0xf087b4),
-    waveform: rgb(0x6e6e78),
+    waveform: rgb(0x7b4c3d),
     presence_colors: [
         Color32::from_rgb(255, 122, 104),
         Color32::from_rgb(255, 184, 77),
@@ -697,7 +697,7 @@ pub const LIGHT: Tokens = Tokens {
     wire_mesh: rgb(0x007f60),
     wire_document: rgb(0x6a6c7a),
     wire_style: rgb(0xaa4a75),
-    waveform: rgb(0x9a9aa3),
+    waveform: rgb(0xcd9886),
     presence_colors: [
         Color32::from_rgb(196, 52, 40),
         Color32::from_rgb(168, 92, 0),

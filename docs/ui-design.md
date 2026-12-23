@@ -49,7 +49,7 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `wire_text` / `_image` / `_video` | `#d6bf7c` / `#5eb6f8` / `#c097f5` | `#7c6a2b` / `#1476b2` / `#8059b0` | data types, on wires, ports and icons: one lightness per theme |
 | `wire_audio` / `_mesh` / `_document` / `_style` | `#f68e69` / `#56c6a0` / `#aaadbd` / `#f087b4` | `#af4f2c` / `#007f60` / `#6a6c7a` / `#aa4a75` | |
 | `tile_tint` / `wire_rest` | 0.16 / 0.72 | 0.12 / 0.86 | how much of its type's colour an icon tile takes / a wire keeps beside a selection it doesn't touch |
-| `waveform` | `#6e6e78` | `#9a9aa3` | a sound card's waveform still to play (≥ 2:1 against the canvas); what has played is `wire_audio` |
+| `waveform` | `#7b4c3d` | `#cd9886` | a sound card's waveform still to play: `wire_audio`, fainter (≥ 2:1 against its ground); what has played is `wire_audio` |
 | `shadow_card` / `shadow_float` | 40 % and 45 % black | 10 % and 12 % black | two shadows each, a tight one and a wide one: (0,2) blur 3 and (0,10) blur 28 / (0,2) blur 6 and (0,16) blur 40 |
 | `duplicate_offset` | 40 world points | 40 world points | duplicate displacement on both axes, independent of zoom |
 
