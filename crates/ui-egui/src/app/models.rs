@@ -2,6 +2,7 @@
 use super::*;
 use crate::controls::{self, Look};
 use crate::model_picker::{Carried, ModelPicker, Outcome, ServerEntry, ServerGroup, ServerSection, ServerWorkflow};
+use crate::type_roles::Role;
 use nodecraft_engine::{
     comfy_models,
     generation_catalog::{GenerationCatalog, GenerationCatalogStamp, GenerationWiring},
@@ -329,11 +330,12 @@ impl NodeCraftApp {
                         ui.set_max_height(height);
                         ui.spacing_mut().item_spacing.y = t.space_s;
                         ui.title("Review model change");
-                        ui.label(format!("Change {} node(s) to {}", preview.targets.len(), preview.model));
+                        let cards = if preview.targets.len() == 1 { "1 card".to_owned() } else { format!("{} cards", preview.targets.len()) };
+                        ui.label(format!("Change {cards} to {}", preview.model));
                         if let Some((_, name)) = &choice.server_model {
                             ui.label(format!("Checkpoint from the ComfyUI server: {name}"));
                         }
-                        ui.label("This changes model settings only. Starting a paid run still requires its own quote and consent.");
+                        controls::note(ui, &t, "This changes model settings only. Starting a paid run still requires its own quote and consent.");
                         if dirty {
                             ui.label(
                                 "Unsaved parameter edits are preserved. Cancel this picker, then finish or cancel those edits before applying a model change.",
@@ -358,24 +360,24 @@ impl NodeCraftApp {
                                         || target.id.to_string(),
                                         |node| card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
                                     );
-                                    ui.label(format!(
-                                        "{card}: {} to {}",
-                                        target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
-                                            "Unavailable saved model"
-                                        } else {
-                                            card::NO_MODEL
-                                        }),
-                                        preview.model
-                                    ));
+                                    let before = target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
+                                        "Unavailable saved model"
+                                    } else {
+                                        card::NO_MODEL
+                                    });
+                                    ui.label(Role::Name.text(card, t.text));
+                                    controls::note(ui, &t, &format!("{before} to {}", preview.model));
                                     for dropped in &target.dropped {
-                                        ui.label(format!("Drop {}: {}", dropped.param, reason_label(&dropped.reason)));
+                                        ui.label(format!("Drop {}: {}", spoken(&dropped.param), reason_label(&dropped.reason)));
                                     }
                                     for name in &target.reset {
-                                        ui.label(format!("Reset {name}: hidden or disabled under the destination's rules"));
+                                        ui.label(format!("Reset {}: hidden or disabled under the destination's rules", spoken(name)));
                                     }
-                                    for name in &target.defaults {
-                                        ui.label(format!("Use destination default: {name}"));
+                                    if !target.defaults.is_empty() {
+                                        let names: Vec<String> = target.defaults.iter().map(|name| spoken(name)).collect();
+                                        ui.label(format!("Use destination default: {}", names.join(", ")));
                                     }
+                                    ui.add_space(t.space_xs);
                                 }
                             })
                         });
@@ -509,6 +511,11 @@ fn server_section(
     missing.sort();
     missing.dedup();
     ServerSection { server: listed.server, read: listed.read, can_refresh, error: None, missing, groups, workflows }
+}
+
+/// A parameter's name as people read it.
+fn spoken(param: &str) -> String {
+    param.replace('_', " ")
 }
 
 fn reason_label(code: &str) -> &str {
