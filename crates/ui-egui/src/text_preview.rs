@@ -1,7 +1,10 @@
 //! Bounded view-only inspection of local text actions. Values are read, never recomputed.
+use crate::controls::{Look, Size, button, icon_button};
+use crate::icons::Icon;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
-use egui::{Rect, RichText};
+use crate::type_roles::Role;
+use egui::Rect;
 use nodecraft_engine::Session;
 use nodecraft_graph::Canvas;
 use nodecraft_nodes::{Category, JobSpec, PlanCtx, Registry};
@@ -438,22 +441,31 @@ impl Cache {
     pub fn overlay(&mut self, ctx: &egui::Context, t: &Tokens) -> bool {
         let Some(full) = &self.full else { return false };
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("local_text_preview_full")).frame(crate::theme::panel_frame(t)).backdrop_color(t.scrim).show(ctx, |ui| {
-            ui.set_width(t.viewer_width.min(ctx.content_rect().width() - t.card_padding * 2.0).max(t.card_width));
+        let modal = crate::floating::question(ctx, egui::Id::new("local_text_preview_full"), &full.title, t).show(ctx, |ui| {
+            let around = (t.navigation_margin + t.dialog_padding + t.stroke_hairline) * 2.0;
+            ui.set_width(t.viewer_width.min(ctx.content_rect().width() - around).max(t.navigation_margin));
+            ui.spacing_mut().item_spacing.y = t.space_s;
             ui.title(&full.title);
             if full.display_end < full.text.len() {
-                ui.label(
-                    RichText::new(format!("Showing the first {} of {} bytes. Copy full text to access the rest.", full.display_end, full.text.len()))
-                        .color(t.text_muted),
-                );
+                let part = format!("Showing the first {} of {} bytes. Copy full text to access the rest.", full.display_end, full.text.len());
+                crate::controls::note(ui, t, &part);
             }
-            egui::ScrollArea::vertical().max_height(t.comments_height).show(ui, |ui| {
-                ui.add(egui::Label::new(if full.text.is_empty() { "(empty)" } else { full.displayed() }).selectable(true).wrap());
+            // The answers stay in view below it.
+            let below = t.space_m * 3.0 + t.control_height + t.space_s * 2.0;
+            let room = (crate::floating::question_height(ctx, t) - ui.min_rect().height() - below).clamp(t.control_height, t.comments_height);
+            crate::floating::facts(ui, t, |ui| {
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let shown = if full.text.is_empty() { "(empty)" } else { full.displayed() };
+                    ui.add(egui::Label::new(Role::Body.text(shown, t.text)).selectable(true).wrap());
+                });
             });
-            if ui.button("Copy full text").clicked() {
-                ctx.copy_text(full.text.clone());
-            }
-            close = ui.button("Close text preview").clicked();
+            crate::floating::answers(ui, t, |ui| {
+                close = button("Close").name("Close text preview").show(ui, t).clicked();
+                if button("Copy full text").icon(Icon::Copy).look(Look::Quiet).show(ui, t).clicked() {
+                    ctx.copy_text(full.text.clone());
+                }
+            });
         });
         if close || modal.should_close() {
             self.full = None;
@@ -468,7 +480,7 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Toke
     let mut open = None;
     egui::Frame::NONE.fill(t.prompt_fill).inner_margin(t.control_gap).corner_radius(t.card_radius / 2).show(&mut child, |ui| {
         if let Some(rows) = rows {
-            let row_height = t.body_size * 4.0 + ui.spacing().interact_size.y + t.control_gap * 4.0;
+            let row_height = t.min_target + Role::Body.line_height() * 3.0 + t.space_xs * 2.0;
             // Under the rows, so the card layer's hit test says when the pointer is over them.
             let wheel = ui.interact(ui.available_rect_before_wrap(), ui.id().with("local_rows_wheel"), egui::Sense::hover());
             let out = egui::ScrollArea::vertical().id_salt("local_rows").max_height(ui.available_height()).auto_shrink([false, false]).show_rows(
@@ -479,19 +491,28 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Toke
                     for index in range {
                         let Some(row) = rows.get(index) else { continue };
                         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&row.label).color(if row.error { t.danger } else { t.text_muted })).truncate());
-                            let mut job = egui::text::LayoutJob::simple(
-                                row.text.clone(),
-                                egui::FontId::proportional(t.body_size),
-                                if row.error { t.danger } else { t.text },
-                                ui.available_width(),
-                            );
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let expands = row.reference.is_some();
+                            ui.horizontal(|ui| {
+                                ui.set_height(t.min_target);
+                                let room = ui.available_width() - if expands { t.min_target + t.space_xs } else { 0.0 };
+                                ui.scope(|ui| {
+                                    ui.set_max_width(room);
+                                    ui.add(egui::Label::new(Role::Label.text(&row.label, if row.error { t.danger } else { t.text_muted })).truncate());
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let name = format!("Expand {}", row.label);
+                                    if expands && icon_button(ui, t, Icon::Expand, &name, None, Size::Card, false).clicked() {
+                                        open = Some(index);
+                                    }
+                                });
+                            });
+                            let ink = if row.error { t.danger } else { t.text };
+                            let mut job = egui::text::LayoutJob::single_section(row.text.clone(), Role::Body.format(ink));
+                            job.wrap.max_width = ui.available_width();
                             job.wrap.max_rows = 3;
                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                             ui.add(egui::Label::new(galley).selectable(true));
-                            if row.reference.is_some() && ui.add(egui::Button::new(format!("Expand {}", row.label)).truncate()).clicked() {
-                                open = Some(index);
-                            }
                         });
                     }
                 },

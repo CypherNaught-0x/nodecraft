@@ -424,9 +424,9 @@ impl NodeCraftApp {
 
     /// One cell of the grid: the item's first image, its text, or its state.
     fn review_cell(&mut self, ui: &mut egui::Ui, state: &ItemState, size: Vec2, selected: bool, t: &Tokens) -> egui::Response {
-        let text = match state {
-            ItemState::Failed => egui::RichText::new("Failed").color(t.danger),
-            ItemState::Cancelled => egui::RichText::new("Cancelled").color(t.text_muted),
+        let (text, ink) = match state {
+            ItemState::Failed => ("Failed", t.danger),
+            ItemState::Cancelled => ("Cancelled", t.text_muted),
             ItemState::Done { label, image: Some(asset) } => {
                 let response = ui.allocate_response(size, Sense::click());
                 let preview = self.request_review_preview(ui, asset, size.x.min(size.y));
@@ -436,9 +436,23 @@ impl NodeCraftApp {
                 }
                 return response.on_hover_text(label.as_str());
             }
-            ItemState::Done { label, image: None } => egui::RichText::new(label.as_str()),
+            ItemState::Done { label, image: None } => (label.as_str(), t.text),
         };
-        ui.add_sized(size, egui::Button::selectable(selected, text))
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text));
+        let fill = if selected {
+            t.control_fill_pressed
+        } else if response.hovered() {
+            t.control_fill_hover
+        } else {
+            t.control_fill
+        };
+        ui.painter().rect_filled(rect, t.control_radius, fill);
+        crate::focus::ring_if_focused(ui, ui.painter(), &response, rect, f32::from(t.control_radius), 1.0, t);
+        let words = egui::WidgetText::from(Role::Label.text(text, ink));
+        let words = words.into_galley(ui, Some(egui::TextWrapMode::Truncate), size.x - t.space_s, egui::TextStyle::Body);
+        ui.painter().galley(rect.center() - words.size() / 2.0, words, ink);
+        response
     }
 
     fn review_image(&mut self, ui: &mut egui::Ui, asset: &nodecraft_types::AssetRef, edge: f32, t: &Tokens) {

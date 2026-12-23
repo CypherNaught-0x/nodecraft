@@ -857,38 +857,31 @@ impl NodeCraftApp {
                 ui.submenu(Icon::Clock, "Open recent", t.file_menu_width, |ui| {
                     egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
                         if paths.is_empty() {
-                            ui.add_enabled(false, egui::Label::new(egui::RichText::new("No recent projects").color(t.text_muted)));
+                            ui.menu_note("No recent projects");
                         }
                         for path in &paths {
-                            let label = Path::new(path)
+                            let name = Path::new(path)
                                 .file_name()
                                 .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
                                 .unwrap_or_default();
-                            // A long name gives way to its Remove button.
-                            egui::Sides::new().shrink_left().show(
-                                ui,
-                                |ui| {
-                                    let response = ui.add_enabled(blocked.is_none(), egui::Button::new(label).truncate());
-                                    let response = match blocked {
-                                        Some(why) => response.on_disabled_hover_text(why),
-                                        None => response,
-                                    };
-                                    if response.clicked() {
-                                        recent = Some(PathBuf::from(path));
-                                    }
-                                },
-                                |ui| {
-                                    if ui.button("Remove").on_hover_text("Forget this project; the file stays where it is").clicked() {
-                                        remove = Some(path.clone());
-                                    }
-                                },
-                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = t.space_xs;
+                                // A long name gives way to its Remove button.
+                                let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
+                                let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
+                                if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
+                                    recent = Some(PathBuf::from(path));
+                                }
+                                let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
+                                if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
+                                    remove = Some(path.clone());
+                                }
+                            });
                         }
                         ui.separator();
                         clear = ui
-                            .add_enabled(!paths.is_empty(), egui::Button::new("Clear recent projects"))
+                            .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
                             .on_hover_text("Forget every project in this list; the files stay where they are")
-                            .on_disabled_hover_text("There are no recent projects to clear")
                             .clicked();
                     });
                 });

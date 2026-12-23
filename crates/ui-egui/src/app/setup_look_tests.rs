@@ -110,3 +110,49 @@ fn pictures_of_the_automation() {
         click(h, "Enable MCP server");
     });
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_what_is_opened_to_look_at() {
+    use crate::app::{batch_review::BatchReview, batch_review_tests as review, text_preview969_tests as text};
+    let recent = || {
+        let mut app = plain();
+        for name in ["Harbour at dawn.ncraft", "A very long name for a project about a lighthouse keeper.ncraft"] {
+            app.files.projects.remember(&format!("/tmp/{name}"));
+        }
+        app
+    };
+    for (size, name) in [(WINDOW, "recent"), (SMALL, "recent-small")] {
+        for_both(name, size, recent, (Role::Button, "Clear recent projects"), |h| {
+            press(h, "File");
+            click(h, "Open recent");
+        });
+    }
+    let batch = || {
+        let (session, canvas) = review::project(&review::CROSS, Some(3));
+        let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
+        app.batch_review = Some(BatchReview::new(review::CARD));
+        app
+    };
+    for_both("batch-items", WINDOW, batch, (Role::Button, "Failed"), |h| h.run_steps(20));
+    for (size, name) in [(WINDOW, "text-preview"), (SMALL, "text-preview-small")] {
+        for_both(name, size, plain, (Role::Button, "Close text preview"), |h| {
+            let words = "A quiet forest at dawn, soft light through the trees.\n".repeat(60);
+            let made = text::harness("text.template", "{{1}}", &words, None).into_state();
+            let theme = h.state().theme;
+            *h.state_mut() = made;
+            h.state_mut().theme = theme;
+            for _ in 0..200 {
+                h.step();
+                if text::has_result(h) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            h.state_mut().view.pan -= Vec2::new(420.0, 60.0);
+            h.run_steps(8);
+            save(h, &format!("{name}-card"));
+            click(h, "Expand Output out");
+        });
+    }
+}
