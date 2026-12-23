@@ -1,6 +1,7 @@
 //! Hold a native close request until the user chooses and the export releases its files.
 use super::NodeCraftApp;
 use crate::controls::{self, Look};
+use crate::type_roles::Role;
 use nodecraft_engine::export_job::{ExportPhase, ExportWatch};
 use std::time::Duration;
 
@@ -105,9 +106,9 @@ impl NodeCraftApp {
             "Cancelling export before quitting…"
         };
         crate::floating::ask(ctx, egui::Id::new("export_close"), title, &tokens, |ui| {
-            ui.label("Completed files will be kept.");
+            ui.label(Role::Body.text("Completed files will be kept.", tokens.text));
             if !asking {
-                ui.label("NodeCraft will quit after the export releases its files.");
+                ui.add(egui::Label::new(Role::Hint.text("NodeCraft will quit after the export releases its files.", tokens.text_muted)).wrap());
             }
             crate::floating::answers(ui, &tokens, |ui| {
                 let (words, look) = if asking { ("Keep exporting", Look::Primary) } else { ("Keep app open", Look::Secondary) };

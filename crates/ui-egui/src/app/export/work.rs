@@ -2,6 +2,7 @@
 //! are one job that writes them all.
 use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, gap_notice, numbered};
 use crate::app::notices::NoticeKind;
+use crate::type_roles::Role;
 use nodecraft_engine::export_job::{ExportPhase, ExportProgress, ExportResult, ExportWatch};
 use nodecraft_types::ProjectId;
 use serde_json::{Value as Json, json};
@@ -297,8 +298,11 @@ impl NodeCraftApp {
             || self.comments.gesture_cancelled
             || self.drop_pointer_owned();
         let mut cancel = false;
-        let (anchor, offset) = if self.timeline_editor.is_some() || self.deck_editor.is_some() {
-            // The fullscreen editors own the top-left title and list. Keep the shared
+        let (anchor, offset) = if self.deck_editor.is_some() {
+            // The slide editor's lists and buttons fill its top; below the slide there is room.
+            (egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -t.card_padding))
+        } else if self.timeline_editor.is_some() {
+            // This editor owns the top-left title and list, and its tracks the bottom. Keep the shared
             // non-modal export controls in its otherwise blank center below the toolbar.
             (egui::Align2::CENTER_TOP, egui::vec2(0.0, t.toolbar_height + t.card_padding))
         } else {
@@ -306,7 +310,10 @@ impl NodeCraftApp {
         };
         let shown = egui::Area::new(egui::Id::new("background_export")).order(egui::Order::Foreground).anchor(anchor, offset).show(ctx, |ui| {
             crate::theme::bar_frame(t).show(ui, |ui| {
-                ui.set_max_width(t.card_width);
+                // As wide whatever it says: where it is anchored follows from how wide it was.
+                ui.set_width(t.card_width.min((ctx.content_rect().width() - t.navigation_margin * 4.0).max(t.control_height)));
+                ui.spacing_mut().item_spacing.y = t.space_xs;
+                let quiet = |ui: &mut egui::Ui, words: String| ui.add(egui::Label::new(Role::Hint.text(words, t.text_muted)).wrap());
                 let phase = match status.phase {
                     _ if !same_job && status.result.is_none() => "Cancelling previous export…",
                     phase if !status.cancellable && phase != ExportPhase::Finishing && phase != ExportPhase::Completed => "Cancelling export…",
@@ -317,31 +324,36 @@ impl NodeCraftApp {
                     ExportPhase::Finishing => "Finishing export…",
                     ExportPhase::Completed => "Export finished",
                 };
-                ui.label(phase);
-                ui.label(if work.together {
-                    format!("Images into {}", current.name)
-                } else {
-                    format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total)
-                });
+                ui.label(Role::Name.text(phase, t.text));
+                quiet(
+                    ui,
+                    if work.together {
+                        format!("Images into {}", current.name)
+                    } else {
+                        format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total)
+                    },
+                );
                 if let (ExportPhase::Drawing, Some(progress)) = (status.phase, &status.progress)
                     && progress.total > 1
                 {
-                    ui.label(format!("Slide {} of {}", progress.completed.saturating_add(1).min(progress.total), progress.total));
+                    quiet(ui, format!("Slide {} of {}", progress.completed.saturating_add(1).min(progress.total), progress.total));
                 }
                 if let Some(progress) = &status.archive {
-                    ui.label(format!(
-                        "Media: {} of {} · {} of {} bytes copied",
-                        progress.completed_media, progress.total_media, progress.copied_bytes, progress.total_bytes
-                    ));
+                    quiet(
+                        ui,
+                        format!(
+                            "Media: {} of {} · {} of {} bytes copied",
+                            progress.completed_media, progress.total_media, progress.copied_bytes, progress.total_bytes
+                        ),
+                    );
                 }
-                let button =
-                    ui.add_enabled(status.cancellable && same_job && !other_owner, egui::Button::new("Cancel export")).on_disabled_hover_text(if !same_job {
-                        "The previous project is releasing its export files."
-                    } else if status.cancellable {
-                        "Finish the current text edit, menu or canvas gesture before cancelling."
-                    } else {
-                        "The export is finishing or has completed; it can no longer be cancelled."
-                    });
+                ui.add_space(t.space_xs);
+                let why_not = match (status.cancellable, same_job) {
+                    (_, false) => Some("The previous project is releasing its export files."),
+                    (false, true) => Some("The export is finishing or has completed; it can no longer be cancelled."),
+                    (true, true) => other_owner.then_some("Finish the current text edit, menu or canvas gesture before cancelling."),
+                };
+                let button = crate::controls::button("Cancel export").size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
                 cancel = button.clicked()
                     && ui.input(|i| {
                         i.events.iter().all(|event| {
@@ -350,7 +362,7 @@ impl NodeCraftApp {
                         })
                     });
                 if status.phase == ExportPhase::Finishing {
-                    ui.label("Finishing cannot be cancelled.");
+                    quiet(ui, "Finishing cannot be cancelled.".to_owned());
                 }
             });
         });

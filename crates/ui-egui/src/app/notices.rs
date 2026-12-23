@@ -284,6 +284,14 @@ impl Notices {
         }
     }
 
+    /// What the slot says, as a line in an editor that covers the stack.
+    pub(crate) fn line(&self, slot: Option<&String>) -> Option<Line> {
+        let text = slot?;
+        // Two messages can be joined in the slot: the worse one counts.
+        let kinds = self.entries.iter().filter(|entry| !entry.text.is_empty() && text.contains(&entry.text)).map(|entry| entry.kind);
+        Some(Line { kind: kinds.max().unwrap_or(NoticeKind::Info), text: text.clone() })
+    }
+
     /// Remove one notice; the slot is cleared too when it still holds that message.
     pub(crate) fn dismiss(&mut self, id: u64, slot: &mut Option<String>) {
         if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
