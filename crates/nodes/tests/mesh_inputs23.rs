@@ -17,6 +17,7 @@ fn model(id: &str, inputs: Vec<GenerationRole>) -> GenerationModel {
     GenerationModel {
         style_family: None,
         retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: id.into(),
         provider: "meshy".into(),
         remote: id.into(),

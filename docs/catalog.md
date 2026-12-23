@@ -97,6 +97,22 @@ default = { type = "unsigned", value = "1" }
   run is quoted. **Update card** (`node.migrate`) gives it the replacement; nothing does so by itself.
   Name a listed choice that costs the same where there is one, not simply the default. `param` must be
   a choice setting, at most 16 per model.
+- **Changing a setting without making results stale (#1221).** A result's input hash covers its
+  model's setting definitions, so a new choice, bound or default marks every finished result of that
+  model as out of date, and running the changed cards buys them again. When the values cards already
+  hold still mean the same, list the settings as they were before the change; the hash then keeps
+  using those:
+
+  ```toml
+  [[model.hashed_params.params]]
+  name = "face_limit"
+  label = "Face limit (optional)"
+  control = { type = "unsigned", min = "1000", max = "1500000", step = "1000" }
+  ```
+
+  Each names a setting the model has. The values a card holds are hashed either way, so another value
+  still makes its result stale. Keep the entry through later changes of the same setting. It can't
+  cover a setting that was added or removed.
 - **Parameters** use the node parameter schema (`ParamControl` in `crates/types`): resolutions,
   aspect ratios and durations are `choice` or numeric controls. Integer values are written as
   strings (`"28"`) so 64-bit values survive JSON.

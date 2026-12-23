@@ -19,13 +19,13 @@ use nodecraft_exec::{
     driver::{Runtime, TaskFuture},
     scheduler::RetryPolicy,
 };
-use nodecraft_graph::{Canvas, Change, Project};
+use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Generation, Node, Project};
 use nodecraft_nodes::generation::MESH_KIND;
 use nodecraft_providers::{
     BoxFuture, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission, secrets::Secret,
     tripo::Tripo,
 };
-use nodecraft_types::{CanvasId, NodeId, ProjectId, Unsigned, Value};
+use nodecraft_types::{AssetRef, Blake3, CanvasId, EdgeId, GenerationId, NodeId, ParamValues, ProjectId, Unsigned, Value};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -139,6 +139,10 @@ default = {{ type = "text", value = "{OFF}" }}
     ))
     .unwrap();
     GenerationCatalog::new(RunCatalog::new(catalog).unwrap()).unwrap()
+}
+/// All three Tripo models exactly as the release before this change shipped them.
+fn shipped_before() -> GenerationCatalog {
+    GenerationCatalog::new(RunCatalog::new(Catalog::from_toml(include_str!("fixtures/tripo_before_v3.toml")).unwrap()).unwrap()).unwrap()
 }
 /// A project an older NodeCraft saved with one Tripo card at its defaults.
 fn older_project() -> Project {
@@ -319,4 +323,67 @@ fn a_task_of_an_older_nodecraft_is_followed_on_version_2_and_charged_once() {
     assert_eq!(card(&second.session).history.len(), 1);
     assert_eq!(version(&second.session), &Value::Text(OFF.into()));
     assert!(journal.saved().unwrap().submitted.is_empty());
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.into())
+}
+fn made(kinds: &nodecraft_nodes::Registry, kind: &str, id: NodeId, params: &[(&str, Value)]) -> Node {
+    let params: ParamValues = params.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+    kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &params).unwrap()
+}
+fn wire(id: u8, from: NodeId, to: NodeId, port: &str) -> Change {
+    let end = |node, port: &str| Endpoint { node, port: port.into() };
+    Change::Connect { canvas: C, edge: Edge { id: EdgeId::from_bytes([id; 16]), from: end(from, "out"), to: end(to, port), order: 0 } }
+}
+fn project(changes: impl IntoIterator<Item = Change>) -> Project {
+    let mut project = Project::new(PROJECT, "Saved earlier").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    for change in changes {
+        change.apply(&mut project).unwrap();
+    }
+    project
+}
+
+/// Tripo's version changed the choices, the default and the bounds of two settings. A model made
+/// before is still what its card makes: it isn't out of date, so nothing buys it again.
+#[test]
+fn a_model_made_before_the_change_stays_current_and_is_not_bought_again() {
+    let before = shipped_before().registry().unwrap();
+    for model in [MODEL, "tripo.image-to-3d", "tripo.multiview-to-3d"] {
+        for version in [OFF, "v3.0-20250812", "v3.1-20260211"] {
+            for faces in [None, Some(20_000)] {
+                let mut params = vec![("model", text(model)), ("model_version", text(version))];
+                params.extend(faces.map(|faces| ("face_limit", Value::Unsigned(Unsigned(faces)))));
+                let photo = NodeId::from_bytes([2; 16]);
+                let mut saved = project([
+                    Change::AddNode { canvas: C, node: made(&before, MESH_KIND, CARD, &params) },
+                    Change::AddNode { canvas: C, node: made(&before, nodecraft_nodes::mesh::PHOTO, photo, &[]) },
+                    wire(3, CARD, photo, "model"),
+                ]);
+                let hash = nodecraft_exec::staleness::input_hash(saved.canvases().get(&C).unwrap(), &before, CARD).unwrap();
+                let asset = AssetRef { hash: Blake3::from_bytes([9; 32]), mime: "model/gltf-binary".parse().unwrap(), meta: Default::default() };
+                let mut result = Generation::new(GenerationId::from_bytes([8; 16]), vec![Value::Media(asset)]);
+                result.input_hash = Some(hash);
+                let id = result.id;
+                Change::AddGeneration { canvas: C, id: CARD, index: 0, generation: result }.apply(&mut saved).unwrap();
+                Change::SetActiveGeneration { canvas: C, id: CARD, generation: Some(id) }.apply(&mut saved).unwrap();
+
+                let http = Arc::new(Now::default());
+                let Launch { mut session, .. } = now(&http, saved, &MemoryJournal::default());
+                let stale = |session: &mut Session| session.dispatch("canvas.stale", &json!({"canvas": C})).unwrap()["nodes"].clone();
+                assert_eq!(stale(&mut session), json!([]), "{model} {version} {faces:?}");
+                // The photo runs from the model that is there: Tripo's card isn't part of the run, so
+                // a switched-off version doesn't stop it.
+                let quote = session.dispatch("run.quote", &json!({"canvas": C, "mode": "with_upstream", "nodes": [photo]})).unwrap();
+                assert_eq!((&quote["allowed"], &quote["totals"]), (&json!(true), &json!({})), "{model} {version}: {quote}");
+                let steps: Vec<_> = quote["steps"].as_array().unwrap().iter().map(|step| step["node"].clone()).collect();
+                assert_eq!(steps, [json!(photo)], "{model} {version}");
+                // Another version makes another model.
+                let newer = json!({"canvas": C, "id": CARD, "name": "model_version", "value": text("v3.5-20261108")});
+                session.dispatch("node.param_set", &newer).unwrap();
+                assert_eq!(stale(&mut session), json!([CARD]), "{model} {version}");
+            }
+        }
+    }
 }

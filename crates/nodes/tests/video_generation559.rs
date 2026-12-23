@@ -42,6 +42,7 @@ fn model(longer: AudioOverrun) -> GenerationModel {
     GenerationModel {
         style_family: None,
         retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: MODEL.into(),
         provider: "mock".into(),
         remote: "mock-video".into(),

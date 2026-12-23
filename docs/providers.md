@@ -1542,8 +1542,8 @@ version's is refused before anything is sent.
 
 **v2.5 is gone.** Tripo switched `v2.5-20250123` off on 2026-12-01 and refuses it. A card saved with
 it opens as it was, says so, and can't run; **Update card** (`node.migrate`) gives it v3.1, which
-costs what v2.5 was estimated at. See the
-[decision](decisions/2026-12-23-tripo-api-v3.md).
+costs what v2.5 was estimated at. Models made before the change, with v2.5 or another version, stay
+current and keep feeding other cards. See the [decision](decisions/2026-12-23-tripo-api-v3.md).
 
 **Tasks from before version 3.** The saved handle says which API a task belongs to: `{"v": 2, "api":
 "v3", "type": …}`, or `{"v": 1, "type": …}` from an older NodeCraft. Those are followed on version 2

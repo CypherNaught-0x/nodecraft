@@ -17,6 +17,7 @@ fn model(id: &str, mode: &str, inputs: Vec<GenerationRole>) -> GenerationModel {
     GenerationModel {
         style_family: None,
         retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: id.into(),
         provider: "tripo".into(),
         remote: id.into(),
@@ -103,6 +104,7 @@ fn the_image_card_plans_an_image_only_mode_too() {
     let upscale = GenerationModel {
         style_family: None,
         retired_values: Vec::new(),
+        hashed_params: Default::default(),
         modes: vec![GenerationMode {
             id: ModeId::new("upscale").unwrap(),
             inputs: vec![role("image", Modality::Image, 1, 1, false)],

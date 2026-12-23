@@ -11,6 +11,7 @@ fn text_and_media_generations_fan_out_over_their_prompt() {
         vec![GenerationModel {
             style_family: None,
             retired_values: Vec::new(),
+            hashed_params: Default::default(),
             id: "fixture/model".into(),
             provider: "fal".into(),
             remote: "remote".into(),

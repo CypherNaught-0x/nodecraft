@@ -56,6 +56,7 @@ fn catalog(count: u64) -> Catalog {
         price_checked: None,
         retires: None,
         retired_values: Vec::new(),
+        hashed_params: Default::default(),
     };
     Catalog::from_models(vec![model]).unwrap()
 }
@@ -286,6 +287,7 @@ pub(crate) fn free_catalog(id: &str, provider: &str, remote: &str) -> Catalog {
         price_checked: None,
         retires: None,
         retired_values: Vec::new(),
+        hashed_params: Default::default(),
     }])
     .unwrap()
 }

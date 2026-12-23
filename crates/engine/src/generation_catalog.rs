@@ -86,6 +86,7 @@ impl GenerationCatalog {
             if let Some(c) = &m.parameter_contract {
                 *charge = add(*charge, mul(3, contract(c)?)?)?;
             }
+            *charge = add(*charge, mul(2, schema(&m.hashed_params)?)?)?;
             // Bounded by the catalog; each keeps two sentences.
             *charge = add(*charge, mul(m.retired_values.len(), 4096)?)?;
             let mut ports = std::collections::BTreeSet::from(["prompt"]);
@@ -163,6 +164,7 @@ impl GenerationCatalog {
                         replaced: m.retired_value_replaced(retired),
                     })
                     .collect(),
+                hashed_params: m.hashed_params.clone(),
             });
         }
         Ok(models)

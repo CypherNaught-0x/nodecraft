@@ -92,6 +92,12 @@ pub struct ModelDescriptor {
     /// original schema-only catalog interpretation.
     #[serde(default)]
     pub parameter_contract: Option<nodecraft_types::Contract>,
+    /// Settings as input hashes keep seeing them, where that differs from `params` (#1221). A
+    /// result's input hash covers its model's setting definitions, so new choices, bounds or a new
+    /// default would make every finished result look out of date, and be bought again by a run of
+    /// the changed cards. The values a card holds are hashed either way.
+    #[serde(default)]
+    pub hashed_params: ParamSchema,
     pub pricing: Pricing,
     /// The quote is the most a run can cost, not what it will cost: shown as "up to". Set where
     /// the provider publishes a unit price but measures the units itself, or sells the same units
@@ -220,6 +226,19 @@ impl ModelDescriptor {
         Ok(())
     }
 
+    /// Each setting `hashed_params` describes is one of the model's, once.
+    fn validate_hashed_params(&self) -> Result<(), Error> {
+        let mut hashed = self.params.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in &self.hashed_params.params {
+            match hashed.params.iter_mut().find(|own| own.name == spec.name) {
+                Some(own) if seen.insert(spec.name.as_str()) => *own = spec.clone(),
+                _ => return Err(invalid(&self.id, "`hashed_params` describes settings the model has, each once")),
+            }
+        }
+        hashed.validate().map_err(|error| invalid(&self.id, &format!("`hashed_params`: {}", error.message)))
+    }
+
     /// A text mode's reading capabilities (#84) are explicit: a mode that reads video says how
     /// it samples frames, and each promise needs the inputs it is about.
     fn validate_reads(&self, mode: &ModeSpec) -> Result<(), Error> {
@@ -343,6 +362,7 @@ impl ModelDescriptor {
         }
         self.params.validate().map_err(|error| invalid(id, &error.message))?;
         self.validate_retired_values()?;
+        self.validate_hashed_params()?;
         if let Some(contract) = &self.parameter_contract {
             contract.validate()?;
             if contract.owner != nodecraft_types::ParamOwner::Model || contract.namespace != self.id || contract.schema != self.params {

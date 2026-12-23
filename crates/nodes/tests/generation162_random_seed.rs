@@ -27,6 +27,7 @@ fn a_random_seed_model_plans_without_a_seed_for_the_run_to_draw() {
         vec![GenerationModel {
             style_family: None,
             retired_values: Vec::new(),
+            hashed_params: Default::default(),
             id: "fixture/model".into(),
             provider: "fal".into(),
             remote: "remote".into(),

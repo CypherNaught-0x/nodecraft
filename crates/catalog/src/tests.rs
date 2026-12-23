@@ -1665,3 +1665,40 @@ fn a_price_source_is_a_page_with_a_date_for_a_real_price() {
     assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"\nprice_checked = \"2026-02-30\"")), "no such day");
     assert!(!with(&format!("pricing = {{ type = \"free\" }}\n{}", sourced("https://example.com"))), "nothing to check");
 }
+
+#[test]
+fn hashed_settings_are_the_models_own_and_valid() {
+    let model = |hashed: &str| {
+        Catalog::from_toml(&format!(
+            r#"[[model]]
+id = "a.b"
+provider = "a"
+provider_model = "b"
+label = "B"
+description = "B"
+latency_s = 1
+quality = 1
+pricing = {{ type = "free" }}
+modes = [{{ id = "m", output = "text" }}]
+hashed_params = {{ params = [{hashed}] }}
+[[model.params.params]]
+name = "faces"
+label = "Faces"
+control = {{ type = "unsigned", min = "1", max = "20", step = "1" }}
+"#
+        ))
+    };
+    let faces = r#"{ name = "faces", label = "Faces", control = { type = "unsigned", min = "1", max = "10", step = "1" } }"#;
+    let catalog = model(faces).unwrap();
+    let model_now = catalog.get("a.b").unwrap();
+    assert_eq!(model_now.hashed_params.params.len(), 1);
+    assert_ne!(model_now.hashed_params, model_now.params, "what a card offers is unchanged");
+    for (hashed, why) in [
+        (format!("{faces}, {faces}"), "each once"),
+        (faces.replace("faces", "edges"), "each once"),
+        (faces.replace(r#"max = "10""#, r#"max = "0""#), "ordered bounds"),
+    ] {
+        let error = model(&hashed).unwrap_err();
+        assert!(error.message.contains("hashed_params") && error.message.contains(why), "{hashed}: {}", error.message);
+    }
+}

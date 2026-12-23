@@ -10,6 +10,8 @@
 # estimated at, not the dearer default.
 # `face_limit` spans every version; the adapter refuses more triangles than the chosen one makes
 # before anything is sent.
+# `hashed_params` holds the two settings as they were before version 3, so results made then stay
+# current.
 
 [[model]]
 id="tripo.text-to-3d"
@@ -62,6 +64,17 @@ label="Negative prompt"
 control={type="text",multiline=false,max_bytes=1020}
 default={type="text",value=""}
 
+[[model.hashed_params.params]]
+name="model_version"
+label="Model version"
+control={type="choice",options=[{value="v2.5-20250123",label="v2.5"},{value="v3.0-20250812",label="v3.0"},{value="v3.1-20260211",label="v3.1"}]}
+default={type="text",value="v2.5-20250123"}
+
+[[model.hashed_params.params]]
+name="face_limit"
+label="Face limit (optional)"
+control={type="unsigned",min="1000",max="1500000",step="1000"}
+
 [[model]]
 id="tripo.image-to-3d"
 provider="tripo"
@@ -107,6 +120,17 @@ name="face_limit"
 label="Face limit (optional)"
 control={type="unsigned",min="1000",max="2000000",step="1000"}
 
+[[model.hashed_params.params]]
+name="model_version"
+label="Model version"
+control={type="choice",options=[{value="v2.5-20250123",label="v2.5"},{value="v3.0-20250812",label="v3.0"},{value="v3.1-20260211",label="v3.1"}]}
+default={type="text",value="v2.5-20250123"}
+
+[[model.hashed_params.params]]
+name="face_limit"
+label="Face limit (optional)"
+control={type="unsigned",min="1000",max="1500000",step="1000"}
+
 [[model]]
 id="tripo.multiview-to-3d"
 provider="tripo"
@@ -151,3 +175,14 @@ control={type="unsigned",min="0",max="4294967295",step="1"}
 name="face_limit"
 label="Face limit (optional)"
 control={type="unsigned",min="1000",max="2000000",step="1000"}
+
+[[model.hashed_params.params]]
+name="model_version"
+label="Model version"
+control={type="choice",options=[{value="v2.5-20250123",label="v2.5"},{value="v3.0-20250812",label="v3.0"},{value="v3.1-20260211",label="v3.1"}]}
+default={type="text",value="v2.5-20250123"}
+
+[[model.hashed_params.params]]
+name="face_limit"
+label="Face limit (optional)"
+control={type="unsigned",min="1000",max="1500000",step="1000"}

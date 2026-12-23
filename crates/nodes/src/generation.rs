@@ -100,6 +100,10 @@ pub struct GenerationModel {
     /// [`Self::version`] when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub retired_values: Vec<RetiredValue>,
+    /// Settings as input hashes keep seeing them, where that differs from `parameters` (#1221).
+    /// Not part of [`Self::version`]: they change nothing a run does.
+    #[serde(skip)]
+    pub hashed_params: ParamSchema,
 }
 /// A choice a setting no longer lists because the model's provider switched it off (#1221). A card
 /// saved with it opens, copies and edits as it is, is refused before a run is quoted, and takes
@@ -274,6 +278,7 @@ impl GenerationKind {
                 || model.modes.len() > 32
                 || model.style_family.as_deref().is_some_and(|family| !nodecraft_types::style_family(family))
                 || !model.retired_values.iter().all(|retired| retired_fits(&model.parameters.schema, retired))
+                || !model.hashed_params.params.iter().all(|spec| model.parameters.schema.params.iter().any(|own| own.name == spec.name))
             {
                 return Err(bad(output, "invalid {noun} model definition"));
             }
@@ -552,6 +557,21 @@ impl NodeKind for GenerationKind {
             Err(_) => Ok(self.contract(&self.base)),
         }
     }
+    /// A check only refuses a run, and `hashed_params` stands for the settings whose definition
+    /// changed after results were made with it, so neither makes a finished result stale.
+    fn identity_contract(&self, node: &Node) -> Result<NodeContract, Error> {
+        let mut contract = self.instance_contract(node)?;
+        let hashed = self.definition(node).map(|d| d.model.hashed_params.params.as_slice()).unwrap_or_default();
+        for group in &mut contract.owned_groups {
+            group.checks.clear();
+            for spec in &mut group.schema.params {
+                if let Some(earlier) = hashed.iter().find(|earlier| earlier.name == spec.name) {
+                    *spec = earlier.clone();
+                }
+            }
+        }
+        Ok(contract)
+    }
     fn validate_instance(&self, node: &Node, ready: bool) -> Result<ResolvedParams, Error> {
         node.validate_payload()?;
         Self::version(node)?;
@@ -564,8 +584,8 @@ impl NodeKind for GenerationKind {
             if ready {
                 return Err(Error::new(ErrorKind::Unsupported, retired.notice.clone()));
             }
-            // The card opens, copies and edits as it was saved, and its results stay as fresh as
-            // they were: everything else is checked, and the choice itself is kept.
+            // The card opens, copies and edits as it was saved: everything else is checked, and the
+            // choice itself is kept, so a result made with it is hashed as it was.
             let mut params = node.params.clone();
             let mut kept = Vec::new();
             for retired in &d.model.retired_values {

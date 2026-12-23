@@ -122,7 +122,9 @@ default resolves the node's instance contract and keeps the result as `into_reso
   `identity: false` (`ResolvedParams::unhashed`), so editing a disabled value or one outside
   identity never makes a result stale; the latter is still sent. `generation.image` uses
   `into_identity`, which leaves them out of its visible set (it submits through `submission()`
-  itself).
+  itself). A generation card's hash also covers its contract, as `NodeKind::identity_contract` gives
+  it: without the model's checks, which only refuse a run, and with the setting definitions the
+  catalog lists in `hashed_params` in place of the current ones ([catalog](catalog.md)).
 - **What blocks.** An invalid or unknown value is refused even while editing. A missing required
   value or a failed check blocks only a run (`ready`), so paste and migration accept a state a
   run would refuse. So does a value off a list the host has fetched (see
