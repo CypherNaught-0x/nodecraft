@@ -26,7 +26,7 @@ pub use blank::{cant_load, empty, loading};
 pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, rows_in_view, section_head, section_height, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -402,10 +402,19 @@ pub fn section_height(t: &Tokens) -> f32 {
     t.space_m + Role::Caps.line_height() + t.space_xs
 }
 
+/// The [`section_head`] a panel starts with, without the room that sets one off from what is above it.
+pub fn first_head(ui: &mut Ui, t: &Tokens, title: &str) -> Response {
+    head(ui, t, title, "", section_height(t) - t.space_m)
+}
+
 /// The head of a part of a list, and a quiet word at its right end. A screen reader hears `title` as
 /// it is written; it is drawn in capitals.
 pub fn section_head(ui: &mut Ui, t: &Tokens, title: &str, aside: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), section_height(t)), Sense::hover());
+    head(ui, t, title, aside, section_height(t))
+}
+
+fn head(ui: &mut Ui, t: &Tokens, title: &str, aside: &str, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     response.widget_info(|| info(WidgetType::Label, true, title, None));
     if !aside.is_empty() {
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(aside));
