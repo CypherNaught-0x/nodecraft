@@ -30,8 +30,10 @@ pub(super) struct List {
     focus: Option<CanvasId>,
     /// The row to bring into view.
     reveal: Option<CanvasId>,
-    /// The canvas that was open when it was removed: an undo opens it again.
+    /// The canvas that was open when it was removed. The person's own undo opens it again.
     pub(super) left: Option<CanvasId>,
+    /// The person took a step back or forth in this window, and the view has yet to follow it.
+    stepped: bool,
     /// Where each canvas left was looked at, so that it opens there again.
     places: std::collections::HashMap<CanvasId, Place>,
 }
@@ -121,7 +123,7 @@ impl NodeCraftApp {
     pub(super) fn canvases_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
         let mut list = std::mem::take(&mut self.sheet.list);
         if !self.sheet.open {
-            self.sheet.list = List { left: list.left, places: list.places, ..List::default() };
+            self.sheet.list = List { left: list.left, stepped: list.stepped, places: list.places, ..List::default() };
             return;
         }
         let rows = self.listed_canvases();
@@ -438,12 +440,47 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Something else was changed since. Undo that first, then this.");
             return;
         }
-        match self.session.dispatch("edit.undo", &json!({})) {
-            Ok(_) => {
+        match self.step_history("edit.undo") {
+            Ok(()) => {
                 self.notice = None;
                 self.keep_canvas();
             }
+            // It can go once its run is over, so the button stays.
+            Err(error) if error.kind == ErrorKind::Busy => {
+                self.notice = self.notices.with_target(NoticeKind::Warning, sentence(&error.message), "Undo", Target::UndoCanvas(id));
+            }
             Err(error) => self.notice = self.notices.error(sentence(&error.message)),
+        }
+    }
+
+    /// Runs `edit.undo` or `edit.redo` as the person asked for it in this window: a canvas it brings back
+    /// is opened again, if it was open when it went.
+    pub(super) fn step_history(&mut self, command: &str) -> Result<(), Error> {
+        self.session.dispatch(command, &json!({}))?;
+        self.sheet.list.stepped = true;
+        Ok(())
+    }
+
+    /// Whether going to another canvas now would lose something typed or close an editor.
+    fn at_work(&self) -> bool {
+        self.editors.values().any(EditorState::has_uncommitted)
+            || self.bulk.has_uncommitted()
+            || self.sheet_drafts_pending()
+            || self.sheet.renaming.is_some()
+            || self.app_mode.is_some()
+            || self.mask_editor.is_some()
+            || self.layer_editor.is_some()
+            || self.deck_editor.is_some()
+            || self.timeline_editor.is_some()
+            || self.shader_editor.is_some()
+    }
+
+    /// Goes to canvas `id` from a notice about it.
+    pub(super) fn show_canvas(&mut self, id: CanvasId) {
+        if self.session.document().canvases().contains_key(&id) {
+            self.open_canvas(id);
+        } else {
+            self.notice = self.notices.warning("That canvas is no longer in the project.");
         }
     }
 
@@ -477,14 +514,18 @@ impl NodeCraftApp {
     }
 
     /// Keeps the view on a canvas that exists: the open one can go by an undo, an agent, or someone
-    /// sharing the project, and comes back by an undo.
+    /// sharing the project. When it comes back, the person's own undo goes back to it; if someone else
+    /// did that, or there is something under way here, the view stays and a notice offers it.
     pub(super) fn keep_canvas(&mut self) {
-        let document = self.session.document();
-        if let Some(left) = self.sheet.list.left
-            && document.canvases().contains_key(&left)
-        {
-            self.turn_to_canvas(left);
+        let stepped = std::mem::take(&mut self.sheet.list.stepped);
+        if let Some(left) = self.sheet.list.left.take_if(|left| self.session.document().canvases().contains_key(left)) {
             self.notices.retract(OPEN_REMOVED, &mut self.notice);
+            if stepped && !self.at_work() {
+                self.turn_to_canvas(left);
+            } else {
+                let text = format!("“{}” is back.", self.canvas_name(left));
+                self.notice = self.notices.with_target(NoticeKind::Info, text, "Open", Target::Canvas(left));
+            }
         }
         if self.session.document().canvases().contains_key(&self.canvas) {
             self.sheet.present = Some(self.canvas);

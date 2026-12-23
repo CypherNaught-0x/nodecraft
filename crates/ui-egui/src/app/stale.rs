@@ -156,7 +156,11 @@ impl NodeCraftApp {
             return self.open_ownership_review();
         }
         let stamp = (id == "canvas.stale").then(|| StaleSnapshot::capture(self));
-        let result = self.session.dispatch(id, &self.palette_command_params(id));
+        let result = if matches!(id, "edit.undo" | "edit.redo") {
+            self.step_history(id).map(|()| serde_json::Value::Null)
+        } else {
+            self.session.dispatch(id, &self.palette_command_params(id))
+        };
         let Some(mut stamp) = stamp else {
             return match result {
                 Ok(_) => {

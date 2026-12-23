@@ -966,7 +966,9 @@ over. A row (`bar_height`) has the kind's icon, the name and how many cards or r
 a row opens it, where it was last looked at while the project is open, and closes the panel. The **…** at its end, or a right click, has **Rename** (F2 on the row), **Duplicate** and
 **Remove**, each off with its reason when it can't be done. A name is typed in the row: Enter or leaving the field keeps it,
 Escape doesn't. Nothing is asked before a removal, since one undo step brings all of it back: the notice has **Undo**, as
-it has after a copy, and that button never takes back anything else. With more than eight there is a line to find one,
+it has after a copy, and that button never takes back anything else. If the open canvas goes, the window shows another.
+The person's own undo opens it again; when someone else brings it back, or something is being typed or edited, the view
+stays and a notice says so and offers **Open**. With more than eight there is a line to find one,
 which has the keyboard when the panel opens; Enter opens the first match. Only the rows in view are drawn.
 
 **Recovery copies** (from the project menu, under Copies and backups, or the palette; desktop only) is a question listing every copy of

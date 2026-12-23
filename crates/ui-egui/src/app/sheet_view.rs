@@ -446,7 +446,7 @@ impl NodeCraftApp {
         });
         if let Some(command) = command {
             // "Nothing to undo" is the engine refusing with a conflict: a state, not a fault.
-            self.notice = self.session.dispatch(command, &json!({})).err().and_then(|error| {
+            self.notice = self.step_history(command).err().and_then(|error| {
                 let kind = if error.kind == ErrorKind::Conflict { NoticeKind::Warning } else { NoticeKind::Error };
                 self.notices.notify(kind, error.message)
             });

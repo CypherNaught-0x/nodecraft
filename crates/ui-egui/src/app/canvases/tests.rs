@@ -269,11 +269,11 @@ fn a_canvas_opens_where_it_was_left() {
     assert!(middle(&h).distance(left) < 1.0, "{:?} is not {left:?}", middle(&h));
     assert_eq!(h.state().view.zoom, 0.5);
 
-    for command in ["canvas.remove", "edit.undo"] {
-        let params = if command == "edit.undo" { json!({}) } else { json!({"canvas": C}) };
-        h.state_mut().session.dispatch(command, &params).unwrap();
-        h.run_steps(4);
-    }
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().canvas, D);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
     assert_eq!(h.state().canvas, C);
     assert!(middle(&h).distance(left) < 1.0, "{:?} is not {left:?}", middle(&h));
 
@@ -290,7 +290,7 @@ fn a_removed_open_canvas_is_left_and_a_project_without_one_offers_a_new_one() {
     h.run_steps(4);
     assert_eq!(h.state().canvas, D);
     assert_eq!(notice(&h), "The canvas you had open was removed.");
-    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(4);
     assert_eq!(h.state().canvas, C);
     assert!(h.state().notices.is_empty(), "it is there again");
@@ -306,6 +306,71 @@ fn a_removed_open_canvas_is_left_and_a_project_without_one_offers_a_new_one() {
         app = h.into_state();
         app.session.dispatch("edit.undo", &json!({})).unwrap();
     }
+}
+
+/// A canvas someone else took away and put back is offered, never opened over what the person does
+/// meanwhile: what they are typing on another canvas stays, and so does the canvas.
+#[test]
+fn a_canvas_someone_else_brings_back_interrupts_nothing() {
+    let mut app = app();
+    let note = NodeId::from_bytes([7; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": D, "id": note, "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    let mut h = harness(app);
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().canvas, D);
+
+    let field = |h: &Harness<'static, NodeCraftApp>| {
+        [Role::TextInput, Role::MultilineTextInput]
+            .into_iter()
+            .find_map(|role| h.query_by_role_and_label(role, "Text").map(|node| (node.rect().center(), node.value().unwrap_or_default())))
+            .unwrap()
+    };
+    let at = field(&h).0;
+    click(&mut h, at, egui::PointerButton::Primary);
+    h.event(egui::Event::Text("a harbour at night".into()));
+    h.run_steps(4);
+    let typed = |h: &Harness<'static, NodeCraftApp>| h.state().editors.get(&note).is_some_and(EditorState::has_uncommitted);
+    assert!(typed(&h), "not on the card yet");
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(6);
+    assert!(h.state().session.document().canvases().contains_key(&C));
+    assert_eq!((h.state().canvas, field(&h).1.as_str(), typed(&h)), (D, "a harbour at night", true));
+    assert_eq!(notice(&h), "“Canvas” is back.");
+
+    // Going there is a press away, and what was typed is on its card by then.
+    press(&mut h, "Open");
+    assert_eq!(h.state().canvas, C);
+    let card = &h.state().session.document().canvases()[&D].nodes()[&note];
+    assert!(card.params.values().any(|value| matches!(value, nodecraft_types::Value::Text(text) if text == "a harbour at night")), "{:?}", card.params);
+
+    // Nor is one opened when nothing was under way: the person may be reading.
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    h.run_steps(4);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!((h.state().canvas, notice(&h)), (D, "“Canvas” is back."));
+    // It went again before the button was pressed.
+    h.state_mut().session.dispatch("edit.redo", &json!({})).unwrap();
+    press(&mut h, "Open");
+    assert_eq!((h.state().canvas, notice(&h)), (D, "That canvas is no longer in the project."));
+}
+
+/// The person's own undo doesn't take them away from an editor they have open either.
+#[test]
+fn an_undo_that_brings_a_canvas_back_leaves_an_open_editor_alone() {
+    let mut app = app();
+    let layers = NodeId::from_bytes([8; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": D, "id": layers, "kind": nodecraft_nodes::layers::ID, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    let mut h = harness(app);
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    h.run_steps(4);
+    h.state_mut().open_layer_editor(layers);
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert!(h.state().session.document().canvases().contains_key(&C), "undone");
+    assert!(h.state().canvas == D && h.state().layer_editor.is_some());
 }
 
 /// Every control of the panel is inside the window and named, at the smallest size and the largest
@@ -373,6 +438,11 @@ fn pictures_of_the_canvases_panel() {
         h.state_mut().remove_canvas(D);
         h.run_steps(8);
         save_both(&mut h, &folder, &format!("canvases-removed{at}"));
+        for (command, params) in [("canvas.remove", json!({"canvas": C})), ("edit.undo", json!({}))] {
+            h.state_mut().session.dispatch(command, &params).unwrap();
+            h.run_steps(8);
+        }
+        save_both(&mut h, &folder, &format!("canvases-back{at}"));
         let mut h = scene(project(true));
         save_both(&mut h, &folder, &format!("canvases-many{at}"));
         let mut h = scene(bare());

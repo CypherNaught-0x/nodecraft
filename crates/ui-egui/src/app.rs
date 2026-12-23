@@ -1821,7 +1821,7 @@ impl NodeCraftApp {
                 })
             };
             if let Some(command) = command {
-                if let Err(error) = self.session.dispatch(command, &json!({})) {
+                if let Err(error) = self.step_history(command) {
                     self.notice = self.notices.error(error.message);
                 } else {
                     self.notice = None;

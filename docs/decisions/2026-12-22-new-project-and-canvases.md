@@ -40,6 +40,11 @@ uses it; one nothing uses becomes a stub, exactly as `technique.remove` makes it
 was published from may go: the version is a copy of its own. A canvas too large for one undo step
 (16 MiB) is neither removed nor copied, rather than changed for good without a word.
 
+**Only the person's own undo moves their view.** When the open canvas goes, the window shows another. When it comes
+back by an undo or redo made in that window, it is opened again. When someone else or an agent brings it back, or
+something is typed and not yet applied or an editor is open, the view stays where it is and a notice offers **Open**:
+the canvas can return long after, and changing canvases closes editors and drops unapplied text.
+
 **Shared live, the last canvas can still go.** Two people may each remove one of the last two canvases
 at once. Both removals are valid where they are made, and refusing one on arrival would leave the two
 copies different. The project then has none; every window says so and offers a new one.
