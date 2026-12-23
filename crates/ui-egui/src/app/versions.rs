@@ -103,7 +103,8 @@ pub(super) fn date(ms: u64) -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 pub(super) fn date(ms: u64) -> Option<String> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
+    let date = js_sys::Date::new_0();
+    date.set_time(ms as f64);
     let month = usize::try_from(date.get_month()).ok().and_then(|month| MONTHS.get(month))?;
     Some(format!("{} {month} {}, {:02}:{:02}", date.get_date(), date.get_full_year(), date.get_hours(), date.get_minutes()))
 }
