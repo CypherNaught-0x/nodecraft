@@ -33,7 +33,7 @@ const UNKNOWN: NodeId = NodeId::from_bytes([4; 16]);
 const DEFAULT: NodeId = NodeId::from_bytes([5; 16]);
 
 fn step(node: NodeId, per_job: Result<Option<Money>, Unpriced>) -> StepQuote {
-    StepQuote { node, models: vec!["openai.fixture".into()], per_job, jobs: 1, jobs_known: true }
+    StepQuote { node, models: vec!["openai.fixture".into()], per_job, jobs: 1, jobs_known: true, up_to: false }
 }
 
 fn usd(micros: u64) -> Money {

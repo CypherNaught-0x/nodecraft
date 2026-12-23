@@ -59,6 +59,8 @@ pub struct StepQuote {
     /// Whether `jobs` is known. A paid step whose jobs are planned later (it waits on another
     /// step of the run) is an estimate: the driver checks budgets again before each job (#207).
     pub jobs_known: bool,
+    /// `per_job` is the most a job can cost, not its price: its provider bills what it measures.
+    pub up_to: bool,
 }
 
 impl StepQuote {
@@ -143,8 +145,9 @@ pub enum Scope {
 /// Why a run can't start under the caps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
-    /// The run (or one job, for `PerCall`) would go past the cap.
-    Over { scope: Scope, node: Option<NodeId>, limit: Money, would_be: Money },
+    /// The run (or one job, for `PerCall`) would go past the cap. `up_to`: `would_be` counts a
+    /// price that is only the most a job can cost, so the run could cost less.
+    Over { scope: Scope, node: Option<NodeId>, limit: Money, would_be: Money, up_to: bool },
     /// A capped run has a step whose price isn't known.
     Unknown { scope: Scope, node: NodeId },
     /// An amount is in a currency the cap isn't.
@@ -161,8 +164,9 @@ impl Block {
             Scope::ThisProject => "project",
         };
         match self {
-            Self::Over { scope, limit, would_be, .. } => {
-                format!("This would exceed the {} budget: {} of {}.", name(scope), format_money(*would_be), format_money(*limit))
+            Self::Over { scope, limit, would_be, up_to, .. } => {
+                let (would, most) = if *up_to { ("could", "up to ") } else { ("would", "") };
+                format!("This {would} exceed the {} budget: {most}{} of {}.", name(scope), format_money(*would_be), format_money(*limit))
             }
             Self::Unknown { scope, .. } => format!("A step's price isn't known yet, so the {} budget can't be checked.", name(scope)),
             Self::Currency { scope, limit, amount } => {
@@ -219,7 +223,7 @@ pub fn check(quote: &Quote, budgets: &Budgets, spent: &Spent) -> Result<Admissio
                 Ok(None) => {}
                 Ok(Some(amount)) if amount.currency != limit.currency => blocks.push(Block::Currency { scope: Scope::PerCall, limit, amount: *amount }),
                 Ok(Some(amount)) if amount.micros > limit.micros => {
-                    blocks.push(Block::Over { scope: Scope::PerCall, node: Some(step.node), limit, would_be: *amount });
+                    blocks.push(Block::Over { scope: Scope::PerCall, node: Some(step.node), limit, would_be: *amount, up_to: step.up_to });
                 }
                 Ok(Some(_)) => {}
             }
@@ -247,7 +251,9 @@ pub fn check(quote: &Quote, budgets: &Budgets, spent: &Spent) -> Result<Admissio
         let before = already.get(&limit.currency).copied().unwrap_or(Money::zero(limit.currency));
         let would_be = before.checked_add(run)?;
         if would_be.micros > limit.micros {
-            blocks.push(Block::Over { scope, node: None, limit, would_be });
+            let priced = |step: &&StepQuote| step.per_job.as_ref().is_ok_and(|price| price.is_some_and(|m| m.currency == limit.currency && m.micros > 0));
+            let up_to = quote.steps.iter().filter(|step| !step.runs_nothing()).filter(priced).any(|step| step.up_to);
+            blocks.push(Block::Over { scope, node: None, limit, would_be, up_to });
         }
     }
     let provisional =

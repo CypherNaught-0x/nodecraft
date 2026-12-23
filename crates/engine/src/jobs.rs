@@ -130,6 +130,8 @@ pub struct JobPrice {
     /// The project the run started in (#847), whose own cap the job is held to and charged in.
     /// Only an authorized run attaches one.
     pub(crate) project: Option<nodecraft_types::ProjectId>,
+    /// `estimate` is the most the job can cost, not its price.
+    pub(crate) up_to: bool,
 }
 
 /// What a finished job is charged as reported: the provider's own cost, or else its measured
@@ -161,7 +163,7 @@ impl JobPrice {
     /// apply. Like the estimate itself, this is the trusted host's statement; prices for an
     /// authorized run come from [`crate::run_cmds::AuthorizedRun::queued_job`].
     pub fn new(node: NodeId, model: String, estimate: Option<Money>) -> Self {
-        Self { node, model, estimate, ceiling: None, rates: None, project: None }
+        Self { node, model, estimate, ceiling: None, rates: None, project: None, up_to: false }
     }
     /// The run ceiling this price is bound to, if it came from an authorized run.
     pub fn ceiling(&self) -> Option<&crate::run_ceiling::RunCeiling> {
@@ -479,7 +481,8 @@ fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: boo
         return Ok(None);
     };
     if !resumed {
-        let step = StepQuote { node: price.node, models: vec![price.model.clone()], per_job: Ok(Some(estimate)), jobs: 1, jobs_known: true };
+        let step =
+            StepQuote { node: price.node, models: vec![price.model.clone()], per_job: Ok(Some(estimate)), jobs: 1, jobs_known: true, up_to: price.up_to };
         let quote = nodecraft_exec::cost::Quote { steps: vec![step], totals: [(estimate.currency, estimate)].into_iter().collect() };
         let blocks = check(&quote, &budgets, &log.spent_in(&budget.session, price.project)).map_err(|e| format!("{REFUSAL_PREFIX}{}", e.message))?.blocks;
         if let Some(block) = blocks.first() {
@@ -1585,6 +1588,7 @@ mod tests {
                 estimate: micros.map(usd),
                 ceiling: None,
                 rates: None,
+                up_to: false,
             }),
             bound: None,
             resume_only: false,
@@ -1600,6 +1604,17 @@ mod tests {
     }
 
     #[test]
+    fn a_job_refused_at_its_highest_price_says_so() {
+        let (_, budget) = budgeted(Some(10));
+        let target = nodecraft_types::ProviderTarget::default_instance("p").unwrap();
+        let attempt = Attempt { provider: target, key: "a".into(), base: "a".into() };
+        let price = JobPrice::new(NodeId::from_bytes([5; 16]), "test.img".into(), Some(usd(20)));
+        let refused = |up_to| reserve(&budget, &attempt, &JobPrice { up_to, ..price.clone() }, false, 1).unwrap_err();
+        assert_eq!(refused(true), "budget: This could exceed the session budget: up to 0.00002 USD of 0.00001 USD.");
+        assert_eq!(refused(false), "budget: This would exceed the session budget: 0.00002 USD of 0.00001 USD.");
+    }
+
+    #[test]
     fn the_run_ceiling_is_debited_once_and_credited_only_by_its_owner() {
         let (_, budget) = budgeted(None);
         let ceiling = crate::run_ceiling::RunCeiling::new([(nodecraft_types::Currency::USD, 20)].into(), 0);
@@ -1610,6 +1625,7 @@ mod tests {
             estimate: Some(usd(20)),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let target = nodecraft_types::ProviderTarget::default_instance("p").unwrap();
         let attempt = |key: &str| Attempt { provider: target.clone(), key: key.into(), base: key.into() };
@@ -1663,6 +1679,7 @@ mod tests {
             estimate: Some(usd(80)),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let target = nodecraft_types::ProviderTarget::default_instance("p").unwrap();
         let attempt = |key: &str| Attempt { provider: target.clone(), key: key.into(), base: key.into() };
@@ -1685,6 +1702,7 @@ mod tests {
             estimate: Some(usd(80)),
             ceiling: Some(ceiling),
             rates: None,
+            up_to: false,
         };
         let provider = Arc::new(Flaky { submits: AtomicU64::new(0), polls: AtomicU64::new(0), fail_polls: 0 });
         let mut queued = priced(provider.clone(), Some(80));
@@ -1719,6 +1737,7 @@ mod tests {
             estimate: estimate.map(usd),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let run_a = usd_ceiling(100, 0);
         reserve(&budget, &attempt("old"), &price(Some(80), &run_a), false, 1).unwrap().unwrap();
@@ -1775,6 +1794,7 @@ mod tests {
                 estimate: None,
                 ceiling: Some(ceiling.clone()),
                 rates: None,
+                up_to: false,
             };
             // (a) The adoption uses the count and (c) keeps the row's money.
             reserve(&budget, &attempt("old"), &unknown, true, 1).unwrap();
@@ -1812,6 +1832,7 @@ mod tests {
             estimate: Some(usd(micros)),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let legit = reserve(&budget, &attempt("legit"), &price(100), false, 1).unwrap().unwrap();
         for key in ["h1", "h2"] {

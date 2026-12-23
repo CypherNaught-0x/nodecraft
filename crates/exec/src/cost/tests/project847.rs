@@ -31,7 +31,7 @@ fn a_project_cap_sees_only_its_own_charges_and_the_total_counts_every_one() {
     let cap = Budgets { this_project: Some(usd(550_000)), ..Budgets::default() };
     assert_eq!(
         check(&priced, &cap, &log.spent_in("now", Some(A))).unwrap().blocks,
-        vec![Block::Over { scope: Scope::ThisProject, node: None, limit: usd(550_000), would_be: usd(620_000) }]
+        vec![Block::Over { scope: Scope::ThisProject, node: None, limit: usd(550_000), would_be: usd(620_000), up_to: false }]
     );
     assert_eq!(
         check(&priced, &cap, &log.spent_in("now", Some(A))).unwrap().blocks.first().unwrap().message(),
