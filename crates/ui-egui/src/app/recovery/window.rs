@@ -364,7 +364,7 @@ fn row(
         preview.show(ui, vec2(t.object_picture * 2.5, t.object_picture * 1.75), t);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = t.space_xs;
-            ui.add(egui::Label::new(egui::RichText::new(name).color(t.text).strong()).truncate());
+            ui.add(egui::Label::new(Role::Name.text(name, t.text)).truncate());
             match held {
                 Some(Ok(held)) => {
                     let changes = if held.changes == 1 { "1 unsaved change".to_owned() } else { format!("{} unsaved changes", held.changes) };
