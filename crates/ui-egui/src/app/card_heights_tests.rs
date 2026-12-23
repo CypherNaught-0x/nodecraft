@@ -118,10 +118,8 @@ pub(super) fn gallery(layout: CardLayout) -> NodeCraftApp {
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_cards_as_tall_as_what_they_show() {
     for (name, layout) in [("roomy", CardLayout::Roomy), ("compact", CardLayout::Compact)] {
-        pictured(&format!("heights-{name}"), Vec2::new(2200.0, 1900.0), gallery(layout), |h| {
-            let ctx = h.ctx.clone();
-            h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
-            h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(30.0, 100.0) };
+        pictured(&format!("heights-{name}"), Vec2::new(2260.0, 1900.0), gallery(layout), |h| {
+            h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(90.0, 100.0) };
             h.state_mut().selection.only(NodeId::from_bytes([2; 16]));
             h.run_steps(30);
         });
@@ -269,7 +267,7 @@ fn tidying_up_lets_the_cards_of_an_old_canvas_grow_and_moves_them_apart_in_one_s
         let canvas = app.canvas;
         let before = app.session.document().clone();
         let mut h = egui_kittest::Harness::builder().with_size(Vec2::new(1440.0, 900.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
-        h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(70.0, 170.0) };
+        h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(96.0, 170.0) };
         let node = NodeId::from_bytes([2; 16]);
         h.state_mut().selection.only(node);
         h.run_steps(5);

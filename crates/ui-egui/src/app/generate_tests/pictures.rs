@@ -99,7 +99,7 @@ fn film() -> NodeCraftApp {
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_whole_canvases() {
-    let view = CanvasView { zoom: 1.0, pan: Vec2::new(60.0, 140.0) };
+    let view = CanvasView { zoom: 1.0, pan: Vec2::new(96.0, 140.0) };
     for (theme, name) in [(ThemeKind::Dark, "canvas-dark"), (ThemeKind::Light, "canvas-light")] {
         save(name, WINDOW, theme, view, film(), |h| h.state_mut().selection.only(id(3)));
     }

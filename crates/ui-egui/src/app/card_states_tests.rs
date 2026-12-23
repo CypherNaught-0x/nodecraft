@@ -145,7 +145,7 @@ pub(super) fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
 fn look(name: &str, size: Vec2, zoom: f32, scale: f32, app: NodeCraftApp) {
     pictured(name, size, app, |h| {
         h.ctx.set_zoom_factor(scale);
-        h.state_mut().view = CanvasView { zoom, pan: Vec2::new(40.0, 100.0) };
+        h.state_mut().view = CanvasView { zoom, pan: Vec2::new(90.0, 100.0) };
         h.run_steps(30);
     });
 }
@@ -179,7 +179,7 @@ fn pictures_of_every_state() {
     for zoom in [1.0_f32, 0.7, 0.4, 0.15] {
         let (app, _) = all_states();
         let around = zoom.max(0.4);
-        look(&format!("states-{:.0}", zoom * 100.0), Vec2::new(1960.0 * around + 20.0, 1720.0 * around + 140.0), zoom, 1.0, app);
+        look(&format!("states-{:.0}", zoom * 100.0), Vec2::new(1960.0 * around + 70.0, 1720.0 * around + 140.0), zoom, 1.0, app);
     }
 }
 
@@ -189,7 +189,7 @@ fn shown(zoom: f32) -> (egui_kittest::Harness<'static, NodeCraftApp>, Vec<NodeId
         .with_max_steps(120)
         .with_size(Vec2::new(2000.0, 1900.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
-    h.state_mut().view = CanvasView { zoom, pan: Vec2::new(40.0, 100.0) };
+    h.state_mut().view = CanvasView { zoom, pan: Vec2::new(90.0, 100.0) };
     // Its pictures take a moment to read.
     for _ in 0..40 {
         h.step();

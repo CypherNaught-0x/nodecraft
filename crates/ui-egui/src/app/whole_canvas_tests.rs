@@ -109,9 +109,9 @@ fn everything() -> NodeCraftApp {
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_everything_at_once() {
     for (name, size, zoom, scale, pan) in [
-        ("whole-100", Vec2::new(1700.0, 1600.0), 1.0, 1.0, Vec2::new(40.0, 120.0)),
-        ("whole-70", Vec2::new(1240.0, 1200.0), 0.7, 1.0, Vec2::new(40.0, 120.0)),
-        ("whole-40", Vec2::new(760.0, 780.0), 0.4, 1.0, Vec2::new(40.0, 100.0)),
+        ("whole-100", Vec2::new(1750.0, 1600.0), 1.0, 1.0, Vec2::new(90.0, 120.0)),
+        ("whole-70", Vec2::new(1290.0, 1200.0), 0.7, 1.0, Vec2::new(90.0, 120.0)),
+        ("whole-40", Vec2::new(810.0, 780.0), 0.4, 1.0, Vec2::new(90.0, 100.0)),
         ("whole-15", Vec2::new(640.0, 400.0), 0.15, 1.0, Vec2::new(150.0, 90.0)),
         ("whole-small", Vec2::new(640.0, 400.0), 1.0, 1.0, Vec2::new(-150.0, -730.0)),
         ("whole-small-far", Vec2::new(640.0, 400.0), 0.4, 1.0, Vec2::new(40.0, 70.0)),
