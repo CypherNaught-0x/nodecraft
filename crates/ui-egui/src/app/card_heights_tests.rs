@@ -85,8 +85,10 @@ pub(super) fn gallery(layout: CardLayout) -> NodeCraftApp {
     g.add("source.image", "", &[], vec![]);
     let grade = g.add("image.grade", "Colour grade", &[], vec![]);
     // The wire it gets below gives it a picture.
-    let lowest = g.bottoms.into_iter().fold(0.0, f32::max);
-    g.bottoms = g.bottoms.map(|bottom| if layout == CardLayout::Compact && bottom == lowest { bottom + 200.0 } else { bottom });
+    let column = g.app.session.document().canvases()[&g.app.canvas].nodes()[&grade].pos.x / 360.0;
+    if layout == CardLayout::Compact {
+        g.bottoms[column as usize] += 200.0;
+    }
     g.add("image.grade", "Graded", &[], vec![wide.clone()]);
     g.add("image.crop", "", &[], vec![]);
     let answer = "The desert keeps its own time.\n\nBy noon the ridge has moved a hand's width, and nobody has seen it go. By dusk it has moved back.";
