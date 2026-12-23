@@ -13,14 +13,14 @@ impl NodeCraftApp {
         let Some(target) = canvas.nodes().get(&wiring.anchor.node) else { return (None, None, None) };
         let inputs = self.input_ports.get(target);
         let Some((index, input)) = inputs.iter().enumerate().find(|(_, input)| input.name == wiring.anchor.port) else { return (None, None, None) };
-        let rect = card_geometry(&self.painted, self.session.kinds(), target, t);
+        let rect = port_geometry(&self.painted, target, t);
         let end = noodle::anchor(rect, Side::Input, index, inputs.len());
         let mut rules = wire_rules::FromOutputs::new(canvas, self.session.kinds(), wiring, input.port_type);
         let mut accepts = |node: &Node, output: &nodecraft_graph::Port| rules.accepts(node, output);
         let origin = self.viewport.min;
         let world = self.view.to_world(origin, pointer);
         let reach = card::PORT_HIT / self.view.zoom + t.handle_radius;
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("wiring"))).with_clip_rect(self.viewport);
+        let painter = wiring_paint::painter(ui, self.viewport);
         let mut best: Option<(bool, f32, &Node, &nodecraft_graph::Port, Pos2)> = None;
         for (node, rect) in drop_targets(canvas, &self.painted) {
             for (index, output) in node.outputs.iter().enumerate() {

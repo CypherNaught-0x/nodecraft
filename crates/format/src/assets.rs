@@ -203,6 +203,7 @@ impl AssetStore {
                 | Change::SetCanvasTitle { .. }
                 | Change::SetCanvasPrivate { .. }
                 | Change::SetCanvasVariationCards { .. }
+                | Change::SetCanvasCardLayout { .. }
                 | Change::RemoveNode { .. }
                 | Change::MoveNode { .. }
                 | Change::MoveNodes { .. }

@@ -17,7 +17,8 @@ pub(super) struct Badges<'a> {
 impl Badges<'_> {
     /// Numbered badges on the noodles into each list input fed by more than one. Dragging a badge
     /// onto another's place returns the `edge.reorder` that moves it there; middle- or right-
-    /// dragging one pans the canvas, by the returned screen delta, as dragging a card does.
+    /// dragging one pans the canvas, by the returned screen delta, as dragging a card does. Between cards
+    /// too close for one it is only there under the pointer and while one of its input's is dragged.
     pub(super) fn show(
         self,
         ui: &egui::Ui,
@@ -43,12 +44,17 @@ impl Badges<'_> {
         let painter = ui.painter_at(viewport);
         let mut command = None;
         for (input, edges) in &groups {
-            let spots: Vec<(EdgeId, Pos2, Modality)> = edges
+            let spots: Vec<(EdgeId, Pos2, Modality, f32)> = edges
                 .iter()
-                .filter_map(|id| by_edge.get(id).map(|(curve, modality)| (*id, view.to_screen(viewport.min, noodle::point(curve, order::BADGE_AT)), *modality)))
+                .filter_map(|id| {
+                    let (curve, modality) = by_edge.get(id)?;
+                    let (at, room) = spot(curve, view, viewport.min, radius, t);
+                    Some((*id, at, *modality, room))
+                })
                 .collect();
-            for (index, (id, at, modality)) in spots.iter().enumerate() {
-                let rect = Rect::from_center_size(*at, Vec2::splat(radius * 2.0));
+            let moving = reordering.as_ref().is_some_and(|(moved, _)| moved == input);
+            for (index, (id, at, modality, room)) in spots.iter().enumerate() {
+                let rect = Rect::from_center_size(*at, Vec2::splat(room.clamp(LEAST, radius) * 2.0));
                 if !viewport.intersects(rect) {
                     continue;
                 }
@@ -69,6 +75,9 @@ impl Badges<'_> {
                 }
                 let dragging = reordering.as_ref().is_some_and(|(i, e)| i == input && e == id);
                 let centre = if dragging { pointer.unwrap_or(*at) } else { *at };
+                if *room < radius && !moving && !dragging && !response.hovered() {
+                    continue;
+                }
                 painter.circle(centre, radius, t.panel_fill, Stroke::new(t.port_stroke, t.wire(*modality)));
                 painter.text(centre, egui::Align2::CENTER_CENTER, format!("{}", index + 1), FontId::proportional(radius * t.badge_text_ratio), t.text);
                 if dragging && response.drag_stopped() {
@@ -88,4 +97,20 @@ impl Badges<'_> {
         }
         (command, pan)
     }
+}
+
+/// The least a badge without room takes the pointer in, from its middle.
+const LEAST: f32 = 2.0;
+
+/// Where on `curve` a badge of this `radius` stands, on screen, and how much room there is round it before
+/// it covers a dot at either end: near the input, or in the middle of a shorter wire.
+fn spot(curve: &[Pos2; 4], view: &CanvasView, origin: Pos2, radius: f32, t: &Tokens) -> (Pos2, f32) {
+    let [start, .., end] = curve.map(|point| view.to_screen(origin, point));
+    let dot = (t.port_radius * view.zoom).max(t.port_min_radius);
+    let at = |along: f32| {
+        let at = view.to_screen(origin, noodle::point(curve, along));
+        (at, at.distance(start).min(at.distance(end)) - dot)
+    };
+    let near = at(order::BADGE_AT);
+    if near.1 >= radius { near } else { at(0.5) }
 }

@@ -51,6 +51,11 @@ pub enum Change {
         canvas: CanvasId,
         cards: bool,
     },
+    /// Says how tall the cards of a canvas may be.
+    SetCanvasCardLayout {
+        canvas: CanvasId,
+        layout: crate::CardLayout,
+    },
     AddNode {
         canvas: CanvasId,
         node: Node,
@@ -615,6 +620,10 @@ impl Change {
             Self::SetCanvasVariationCards { canvas, cards } => {
                 let target = canvas_mut(project, *canvas)?;
                 Self::SetCanvasVariationCards { canvas: *canvas, cards: std::mem::replace(&mut target.variation_cards, *cards) }
+            }
+            Self::SetCanvasCardLayout { canvas, layout } => {
+                let target = canvas_mut(project, *canvas)?;
+                Self::SetCanvasCardLayout { canvas: *canvas, layout: std::mem::replace(&mut target.card_layout, *layout) }
             }
             Self::AddNode { canvas, node } => {
                 let target = canvas_mut(project, *canvas)?;

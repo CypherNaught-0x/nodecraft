@@ -119,10 +119,10 @@ pub(in crate::app) fn press_top(h: &mut Harness<'static, NodeCraftApp>, label: &
     press_at(h, pos, egui::PointerButton::Primary);
 }
 
-/// Right-clicks the picture card's header.
+/// Right-clicks the picture card, beside its picture.
 pub(in crate::app) fn menu(h: &mut Harness<'static, NodeCraftApp>) {
-    let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&PICTURE).unwrap());
-    press_at(h, rect.left_top() + Vec2::splat(6.0), egui::PointerButton::Secondary);
+    let at = crate::app::tests::card_grip(h.state(), PICTURE);
+    press_at(h, at, egui::PointerButton::Secondary);
 }
 
 pub(in crate::app) fn recipe_in(bytes: &[u8]) -> Option<String> {
@@ -471,7 +471,7 @@ fn offers_that_are_not_kept_are_said() {
     let offer = |n: usize| Offer {
         name: format!("fox-{n}.recipe.json"),
         node: None,
-        what: Ok(Rebuildable::Recipe { text: RECIPE.into(), models: vec![MODEL.into()], calls: 1, sources: false }),
+        what: Ok(Rebuildable::Recipe { text: RECIPE.into(), models: vec![MODEL.into()], calls: 1, sources: 0 }),
     };
     let at = nodecraft_graph::Position { x: 0.0, y: 0.0 };
     h.state_mut().offer_rebuilds((0..MAX_OFFERS).map(offer).collect(), 0, at);
@@ -495,4 +495,36 @@ fn rebuilt_cards_find_free_space_below_what_is_there() {
     assert!(at.x == 0.0 && at.y > 920.0 && at.y < 1000.0, "{at:?}");
     let wild = [Rect::from_min_size(Pos2::ZERO, Vec2::splat(f32::INFINITY)), Rect::NAN, card(0.0, f32::MAX)];
     let _ = free(Pos2::ZERO, size, &wild, 10.0);
+}
+
+/// Each call's card has the room the engine gives it, on both sides of the change to taller cards.
+#[test]
+fn rebuilt_cards_lie_on_nothing_that_is_there() {
+    for layout in [nodecraft_graph::CardLayout::Compact, nodecraft_graph::CardLayout::Roomy] {
+        let mut app = app(&png(), "image/png", false);
+        app.session.dispatch("canvas.set_card_layout", &json!({"canvas": C, "layout": layout})).unwrap();
+        let t = app.theme.tokens();
+        // As far below as two calls reached when their cards were lower.
+        let mut below =
+            app.session.kinds().get("generation.image").unwrap().descriptor().instantiate(NodeId::from_bytes([0xb1; 16]), &Default::default()).unwrap();
+        below.pos = nodecraft_graph::Position { x: 2000.0, y: 1150.0 };
+        app.session.dispatch("node.add", &json!({"canvas": C, "node": below})).unwrap();
+        let old: Vec<NodeId> = app.session.document().canvases()[&C].nodes().keys().copied().collect();
+        let mut recipe: Json = serde_json::from_str(RECIPE).unwrap();
+        let mut call = recipe["jobs"][0].clone();
+        call["inputs"][0]["text"] = json!("The same fox from behind");
+        recipe["jobs"].as_array_mut().unwrap().push(call);
+        let what = Rebuildable::Recipe { text: recipe.to_string(), models: vec![MODEL.into()], calls: 2, sources: 0 };
+        let offer = Offer { name: "fox.recipe.json".into(), node: None, what: Ok(what) };
+        app.offer_rebuilds(vec![offer], 0, nodecraft_graph::Position { x: 2000.0, y: 0.0 });
+        app.rebuild_offered(0);
+        let canvas = &app.session.document().canvases()[&C];
+        assert_eq!(canvas.nodes().len(), old.len() + 2, "{:?}", app.notice);
+        let rect = |id: &NodeId| super::super::payload_rect(&app.session, C, &canvas.nodes()[id], t);
+        let made: Vec<Rect> = canvas.nodes().keys().filter(|id| !old.contains(id)).map(rect).collect();
+        assert!(!made[0].intersects(made[1]), "{layout:?} {made:?}");
+        for old in old.iter().map(rect) {
+            assert!(made.iter().all(|made| !made.intersects(old)), "{layout:?} {made:?} {old:?}");
+        }
+    }
 }

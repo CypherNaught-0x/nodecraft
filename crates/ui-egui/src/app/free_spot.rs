@@ -89,9 +89,9 @@ impl NodeCraftApp {
 #[cfg(test)]
 pub(super) fn assert_placed(app: &NodeCraftApp, card: &nodecraft_graph::Node, wanted: Pos2) {
     let t = app.theme.tokens();
-    let rect = payload_rect(&app.session, card, t);
+    let rect = payload_rect(&app.session, app.canvas, card, t);
     let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-    let others: Vec<Rect> = canvas.nodes().values().filter(|node| node.id != card.id).map(|node| payload_rect(&app.session, node, t)).collect();
+    let others: Vec<Rect> = canvas.nodes().values().filter(|node| node.id != card.id).map(|node| payload_rect(&app.session, app.canvas, node, t)).collect();
     assert!(others.iter().all(|other| !other.intersects(rect)), "{rect:?} covers one of {others:?}");
     let there = Rect::from_center_size(wanted, rect.size()).expand(t.layout_gap * 0.5);
     if !others.iter().any(|other| other.intersects(there)) {

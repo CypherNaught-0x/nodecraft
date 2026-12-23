@@ -511,7 +511,7 @@ fn a_dropped_png_offers_its_recipe_or_its_comfyui_workflow() {
     assert_eq!(imported.skipped, []);
     assert_eq!(imported.nodes.len(), 7, "every picture is still added, and a recipe file isn't a card");
     let offers: Vec<_> = imported.offers.iter().map(|offer| (offer.name.as_str(), offer.node, &offer.what)).collect();
-    let offered = Ok(Rebuildable::Recipe { text: recipe.clone(), models: vec!["fixture.painter".into()], calls: 1, sources: false });
+    let offered = Ok(Rebuildable::Recipe { text: recipe.clone(), models: vec!["fixture.painter".into()], calls: 1, sources: 0 });
     assert_eq!(offers[0], ("made.png", Some(ids[1]), &offered));
     assert_eq!(offers[1], ("comfy.png", Some(ids[2]), &Ok(Rebuildable::Workflow(WORKFLOW.into()))));
     assert_eq!(offers[2], ("both.png", Some(ids[3]), &offered));

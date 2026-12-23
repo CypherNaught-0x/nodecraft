@@ -134,8 +134,7 @@ fn an_open_menu_does_not_fade_the_canvas() {
         assert!(h.get_by_role_and_label(Role::Button, "Fit all").accesskit_node().is_disabled());
         assert_eq!(icon_alpha(&h, "Fit all"), Some(255), "{kind:?}");
         assert!(icon_alpha(&h, "Fit selected").is_some_and(|alpha| alpha < 255), "{kind:?}");
-        let card = h.state().painted.get(&chain_id(2)).copied().unwrap();
-        let at = h.state().view.rect_to_screen(h.state().viewport.min, card).left_center() + Vec2::new(12.0, 0.0);
+        let at = crate::app::tests::card_grip(h.state(), chain_id(2));
         h.hover_at(at);
         h.drag_at(at);
         h.drop_at(at);

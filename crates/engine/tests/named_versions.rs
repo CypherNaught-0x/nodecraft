@@ -117,6 +117,26 @@ fn comparing_says_which_cards_were_added_removed_and_changed() {
     assert_eq!(between["lines"], since["lines"]);
 }
 
+/// How tall cards may be belongs to a canvas, so a version brings it back, and says so before.
+#[test]
+fn a_version_keeps_how_tall_its_cards_may_be() {
+    use nodecraft_graph::CardLayout;
+    let mut session = session();
+    let layout = |session: &Session| session.document().canvases()[&canvas()].card_layout();
+    assert_eq!(layout(&session), CardLayout::Compact, "a canvas from before stays as it was");
+    save(&mut session, FIRST, "First cut", 10);
+    session.dispatch("canvas.set_card_layout", &json!({"canvas":canvas(),"layout":"roomy"})).unwrap();
+    let since = session.dispatch("version.compare", &json!({"id":FIRST})).unwrap();
+    assert_eq!(since["same"], json!(false), "{since}");
+    save(&mut session, vid(2), "Second cut", 20);
+    for (version, expected) in [(FIRST, CardLayout::Compact), (vid(2), CardLayout::Roomy)] {
+        session.dispatch("version.restore", &json!({"id":version,"keep_current":false})).unwrap();
+        assert_eq!(layout(&session), expected);
+    }
+    session.dispatch("version.open", &json!({"id":FIRST,"discard_dirty":true})).unwrap();
+    assert_eq!(layout(&session), CardLayout::Compact, "opened as a copy too");
+}
+
 /// Cards are called what the canvas calls them, not all "Text".
 #[test]
 fn comparing_names_cards_as_their_titles_do() {

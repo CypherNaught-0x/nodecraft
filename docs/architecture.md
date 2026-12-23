@@ -212,6 +212,10 @@ Any error leaves the live document untouched. Apply returns a serializable inver
 applying that inverse returns redo. Node removal captures incident edges in one restore
 operation, preserving IDs and input order without expanding past the operation limit.
 
+A canvas has one optional field for how tall its cards may be, `card_layout` (`Canvas::card_layout`). A file
+without it, or with a value this version doesn't know, is `compact`, and it is written only when it is set, so
+an older project saves byte for byte as it was. Only `Change::SetCanvasCardLayout` changes it.
+
 Validation checks references, map keys, entity identity, port modalities/cardinality, input
 ordering and DAG structure. Cycle detection and value validation are iterative. Recursive
 values are checked before cloning, with depth/item/text limits; positions must be finite and
@@ -268,6 +272,12 @@ hover, selection highlights and uncommitted editor drafts. Cards read the engine
 node-kind descriptors directly. All accepted title, parameter and position edits dispatch commands;
 rendering never writes automatic titles into the document. Each card has a transformed egui layer
 so its schema widgets use world coordinates while pointer hit tests follow canvas pan/zoom.
+How large a card is and where its ports are follow from the document in one place each, and everything that
+asks (drawing, hit tests, wires, the map, arranging) goes through them: `card/layout.rs` for the height,
+`noodle::anchor` for a port, `card::place` and `card::position` between a node's saved position and its
+rectangle. The engine has no heights; commands that stack cards use the distances in
+`engine::card_layout_cmds`. See the decisions on [ports](decisions/2026-12-22-ports-sit-in-rows.md) and
+[heights](decisions/2026-12-22-cards-as-tall-as-what-they-show.md).
 
 Native dropped-file acquisition is a private shell service with one process-wide worker and one
 occupied request. It opens, checks metadata on, reads and closes the same file off the UI thread.

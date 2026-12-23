@@ -1,6 +1,6 @@
 use nodecraft_graph::{
-    Canvas, Change, Changeset, Comment, Edge, Endpoint, Field, Generation, MAX_CHANGES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, Node, Port, Position, Project, Skill,
-    SkillSource, Tag, Version,
+    Canvas, CardLayout, Change, Changeset, Comment, Edge, Endpoint, Field, Generation, MAX_CHANGES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, Node, Port, Position,
+    Project, Skill, SkillSource, Tag, Version,
 };
 use nodecraft_types::{Blake3, CanvasId, CommentId, EdgeId, FieldId, GenerationId, Modality, NodeId, PortType, ProjectId, SkillId, TagId, Value, VersionId};
 use proptest::prelude::*;
@@ -153,6 +153,7 @@ fn all_edit_types_and_annotation_stubs_are_reversible() {
             Change::SetCanvasTitle { canvas: canvas(), title: "Renamed".into() },
             Change::SetCanvasPrivate { canvas: canvas(), private: true },
             Change::SetCanvasVariationCards { canvas: canvas(), cards: true },
+            Change::SetCanvasCardLayout { canvas: canvas(), layout: CardLayout::Roomy },
             Change::PutField { canvas: canvas(), field: field.clone() },
             Change::PutTag { canvas: canvas(), tag: tag.clone() },
             Change::PutComment { canvas: canvas(), comment: comment.clone() },
@@ -426,7 +427,7 @@ fn versions_put_replace_and_remove_undoably_and_refuse_invalid_ones() {
 
 fn arbitrary_change() -> impl Strategy<Value = Change> {
     // Deliberately tiny ID pools generate missing references, collisions, cycles and reuse.
-    (0u8..33, 1u8..5, 1u8..5, 1u8..3, ".{0,16}").prop_map(|(op, n, other, c, text)| {
+    (0u8..34, 1u8..5, 1u8..5, 1u8..3, ".{0,16}").prop_map(|(op, n, other, c, text)| {
         let canvas = CanvasId::from_bytes([c; 16]);
         let id = node_id(n);
         let generation = GenerationId::from_bytes([n; 16]);
@@ -487,6 +488,7 @@ fn arbitrary_change() -> impl Strategy<Value = Change> {
             28 => Change::SetCanvasVariationCards { canvas, cards: other % 2 == 0 },
             29 => Change::RemoveSkill { id: SkillId::from_bytes([n; 16]) },
             30 | 31 => Change::PutVersion { version: version(n, text) },
+            32 => Change::SetCanvasCardLayout { canvas, layout: if other % 2 == 0 { CardLayout::Roomy } else { CardLayout::Compact } },
             _ => Change::RemoveVersion { id: VersionId::from_bytes([n; 16]) },
         }
     })

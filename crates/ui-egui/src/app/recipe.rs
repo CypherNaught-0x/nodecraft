@@ -7,6 +7,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use crate::{app::notices::NoticeKind, feedback, floating, ids, theme::Tokens};
 use egui::{Pos2, Rect, Vec2};
+use nodecraft_engine::card_layout_cmds::{CARD_STEP, LOW_SOURCE_STEP, source_step};
 use nodecraft_engine::comfy_workflow_cmds::NODES_UNREAD;
 use nodecraft_engine::recipe::{Offer, Rebuildable, SIDECAR};
 use nodecraft_format::export::{OldRecipe, RecipeOutcome};
@@ -28,8 +29,6 @@ pub(in crate::app) const MAX_PREVIEWS: usize = 32;
 const MAX_OFFERS: usize = 32;
 /// What `recipe.rebuild` leaves left of the first card for the cards it takes inputs from.
 const SOURCE_COLUMN: f32 = 400.0;
-/// How far `recipe.rebuild` puts each card below the last.
-const CARD_ROW: f32 = 560.0;
 
 #[derive(Default)]
 pub(super) struct Recipes {
@@ -375,21 +374,26 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let canvas = offered.canvas;
         let document = self.session.document();
-        let nodes = document.canvases().get(&canvas).map(|canvas| canvas.nodes());
-        let beside = offered.offer.node.and_then(|id| nodes.and_then(|nodes| nodes.get(&id))).map(|node| super::payload_rect(&self.session, node, t));
+        let Some(target) = document.canvases().get(&canvas) else { return };
+        let nodes = target.nodes();
+        let beside = offered.offer.node.and_then(|id| nodes.get(&id)).map(|node| super::payload_rect(&self.session, canvas, node, t));
         let start = beside.map_or(offered.at, |rect| rect.right_top() + Vec2::new(4.0 * t.card_padding, 0.0));
-        let (left, rows) = match what {
-            Rebuildable::Recipe { sources, calls, .. } => (if *sources { SOURCE_COLUMN } else { 0.0 }, *calls),
-            Rebuildable::Workflow(_) => (0.0, 1),
+        // As much as the engine will take, whose steps these are.
+        let (left, height) = match what {
+            Rebuildable::Recipe { sources, calls, .. } => {
+                let calls = CARD_STEP * (*calls).clamp(1, nodecraft_engine::recipe::MAX_JOBS) as f32;
+                (if *sources > 0 { SOURCE_COLUMN } else { 0.0 }, calls.max(source_step(target, LOW_SOURCE_STEP) * *sources as f32))
+            }
+            Rebuildable::Workflow(_) => (0.0, CARD_STEP),
         };
-        let size = Vec2::new(left + t.card_width, CARD_ROW * rows.clamp(1, nodecraft_engine::recipe::MAX_JOBS) as f32);
-        let taken: Vec<Rect> = nodes.into_iter().flat_map(|nodes| nodes.values()).map(|node| super::payload_rect(&self.session, node, t)).collect();
+        let size = Vec2::new(left + t.card_width, height);
+        let taken: Vec<Rect> = nodes.values().map(|node| super::payload_rect(&self.session, canvas, node, t)).collect();
         let first = free(start, size, &taken, t.card_padding) + Vec2::new(left, 0.0);
         let Some(id) = ids::node_id(document, ("rebuild", self.session.revision(), first.x.to_bits(), first.y.to_bits())) else {
             self.notice = self.notices.error("Couldn't allocate a node id; try again.");
             return;
         };
-        let at = json!({"x": first.x, "y": first.y});
+        let at = json!(crate::card::position(first, t));
         let title = clip(offered.offer.name.rsplit_once('.').map_or(offered.offer.name.as_str(), |(stem, _)| stem), 80);
         let (command, params) = match what {
             Rebuildable::Recipe { text, .. } => ("recipe.rebuild", json!({"canvas": canvas, "id": id, "at": at, "recipe": text})),
@@ -416,7 +420,7 @@ impl NodeCraftApp {
     fn show_rebuilt(&mut self, canvas: CanvasId, cards: &[NodeId]) {
         let t = self.theme.tokens();
         let nodes = self.session.document().canvases().get(&canvas).map(|canvas| canvas.nodes());
-        let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, node, t));
+        let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, canvas, node, t));
         let Some(bounds) = rects.reduce(|a, b| a.union(b)) else { return };
         let viewport = self.usable_canvas(t);
         if viewport.contains_rect(self.view.rect_to_screen(self.viewport.min, bounds)) {

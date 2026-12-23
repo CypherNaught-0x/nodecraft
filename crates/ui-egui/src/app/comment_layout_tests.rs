@@ -365,7 +365,7 @@ fn right_viewport_edge_never_clamps_a_projected_badge_back_over_the_output() {
             "coincident left fallbacks must not scatter into input hits: {badge:?}"
         );
     }
-    let output = crate::noodle::anchor(screen_body, crate::noodle::Side::Output, 0, 1);
+    let output = super::super::tests::port_at(h.state(), node, crate::noodle::Side::Output, "out");
     let before = h.state().session.document().clone();
     pointer(&mut h, output, true);
     let to = output + Vec2::new(-40.0, 30.0);
@@ -394,7 +394,7 @@ fn attached_marker_over_output_does_not_steal_the_real_wire_drag() {
         let id = CommentId::from_bytes([97; 16]);
         h.state_mut().session.dispatch("comment.create", &json!({"canvas":canvas,"id":id,"text":"Output overlap","node":node,"pos":offset})).unwrap();
         h.run();
-        let output = h.state().view.to_screen(h.state().viewport.min, crate::noodle::anchor(body, crate::noodle::Side::Output, 0, 1));
+        let output = super::super::tests::port_at(h.state(), node, crate::noodle::Side::Output, "out");
         let before = h.state().session.document().clone();
         pointer(&mut h, output, true);
         h.hover_at(output + Vec2::new(40.0, 30.0));
@@ -441,10 +441,9 @@ fn edge_projected_pin_stays_reachable_without_stealing_either_port_at_all_zoom_a
                 let label = format!("Discussion pin {id}");
                 let badge = h.get_by_role_and_label(Role::Button, &label).rect();
                 assert!(h.state().viewport.contains_rect(badge), "zoom={zoom}, dpi={pixels_per_point}, right={right_edge}: {badge:?}");
-                let body = h.state().view.rect_to_screen(h.state().viewport.min, world);
                 let before = h.state().session.document().clone();
-                for side in [crate::noodle::Side::Output, crate::noodle::Side::Input] {
-                    let port = crate::noodle::anchor(body, side, 0, 1);
+                for (side, name) in [(crate::noodle::Side::Output, "out"), (crate::noodle::Side::Input, "in")] {
+                    let port = super::super::tests::port_at(h.state(), node, side, name);
                     assert!(!badge.expand(h.state().theme.tokens().comment_marker_ring).contains(port));
                     pointer(&mut h, port, true);
                     h.hover_at(port + Vec2::new(if right_edge { -40.0 } else { 40.0 }, 30.0));

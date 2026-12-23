@@ -93,7 +93,7 @@ fn typed_clipboard_files_use_bounded_drop_acquisition_and_one_undo() {
     let tokens = h.state().theme.tokens();
     for node in &added {
         let expected = world + egui::vec2(if node.kind == "source.image" { tokens.card_width + tokens.card_padding * 4.0 } else { 0.0 }, 0.0);
-        let rect = super::super::payload_rect(&h.state().session, node, tokens);
+        let rect = super::super::payload_rect(&h.state().session, h.state().canvas, node, tokens);
         assert!((rect.center() - expected).length() < 1.0, "copied files use the same payload centering as native drops");
     }
     assert!(h.state().notice.is_none());
@@ -125,7 +125,7 @@ fn dropped_files_become_nodes_at_the_pointer_as_one_undo_step() {
     let t = *h.state().theme.tokens();
     for (index, kind) in ["source.text", "source.image"].into_iter().enumerate() {
         let node = added.iter().find(|node| node.kind == kind).unwrap();
-        let rect = super::super::payload_rect(&h.state().session, node, &t);
+        let rect = super::super::payload_rect(&h.state().session, h.state().canvas, node, &t);
         let expected = world + egui::Vec2::new(index as f32 * (t.card_width + t.card_padding * 4.0), 0.0);
         assert!((rect.center() - expected).length() < 1.0, "actual {kind} geometry must center under pointer/grid");
     }
@@ -295,7 +295,7 @@ fn a_dropped_pdf_becomes_a_pdf_card_showing_its_page_count() {
     let before = nodes(&h);
     let scratch = Scratch::new("pdf");
     let paper = scratch.write("paper.pdf", &nodecraft_media::pdf_fixture::pdf(&["BT /F1 12 Tf 20 150 Td (Hello) Tj ET", ""]));
-    drop_at(&mut h, Pos2::new(700.0, 150.0), &[paper]);
+    drop_at(&mut h, Pos2::new(700.0, 400.0), &[paper]);
     let added: Vec<_> = nodes(&h).into_iter().filter(|n| !before.iter().any(|b| b.id == n.id)).collect();
     let [document] = added.as_slice() else { panic!("one node: {:?}", h.state().notice) };
     assert_eq!(document.kind, nodecraft_nodes::document::SOURCE);
@@ -432,7 +432,7 @@ fn a_dropped_picture_offers_to_rebuild_its_cards() {
     assert!(h.state().selection.contains(card.id));
     let app = h.state();
     let t = app.theme.tokens();
-    let shown = app.view.rect_to_screen(app.viewport.min, crate::app::payload_rect(&app.session, &card, t));
+    let shown = app.view.rect_to_screen(app.viewport.min, crate::app::payload_rect(&app.session, app.canvas, &card, t));
     assert!(app.usable_canvas(t).contains_rect(shown), "clear of the bars: {shown:?} in {:?}", app.usable_canvas(t));
     let told = h.state().notice.clone().unwrap_or_default();
     assert!(told.starts_with("Added the card. Run it when you\u{2019}re ready.\nThe setting") && told.contains("gone"), "{told}");

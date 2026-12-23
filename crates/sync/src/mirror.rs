@@ -13,7 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use nodecraft_graph::assemble::{self, Assembled, CanvasPart, Part, Parts};
-use nodecraft_graph::{Canvas, CanvasKind, Comment, Edge, Field, Node, Position, Project, Skill, Tag};
+use nodecraft_graph::{Canvas, CanvasKind, CardLayout, Comment, Edge, Field, Node, Position, Project, Skill, Tag};
 use nodecraft_types::{CanvasId, CommentId, Error, ErrorKind, ProjectId, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -46,7 +46,13 @@ pub const SCHEMA: u32 = 1;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum CanvasEntry {
-    Header { title: String, kind: CanvasKind },
+    Header {
+        title: String,
+        kind: CanvasKind,
+        /// Not written while it is the default; a version from before it leaves it out.
+        #[serde(default, skip_serializing_if = "CardLayout::is_compact", deserialize_with = "CardLayout::read")]
+        card_layout: CardLayout,
+    },
     Frozen(Box<Canvas>),
 }
 
@@ -549,7 +555,7 @@ fn canvas_entry(canvas: &Canvas) -> CanvasEntry {
     if canvas.kind() == CanvasKind::Technique {
         CanvasEntry::Frozen(Box::new(canvas.clone()))
     } else {
-        CanvasEntry::Header { title: canvas.title().to_owned(), kind: canvas.kind() }
+        CanvasEntry::Header { title: canvas.title().to_owned(), kind: canvas.kind(), card_layout: canvas.card_layout() }
     }
 }
 
@@ -714,7 +720,7 @@ fn read<T: ReadTxn>(txn: &T) -> Result<Option<Read>, Error> {
             continue;
         };
         match serde_json::from_str::<CanvasEntry>(&value) {
-            Ok(CanvasEntry::Header { title, kind }) => parts.canvases.push(CanvasPart::Header { id: canvas, title, kind }),
+            Ok(CanvasEntry::Header { title, kind, card_layout }) => parts.canvases.push(CanvasPart::Header { id: canvas, title, kind, card_layout }),
             Ok(CanvasEntry::Frozen(frozen)) if frozen.id() == canvas => parts.canvases.push(CanvasPart::Frozen(frozen)),
             Ok(CanvasEntry::Frozen(_)) => bad.push((CANVASES, key)),
             Err(_) => newer.file(CANVASES, key, &value, &mut bad),
