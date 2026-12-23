@@ -155,6 +155,50 @@ fn a_project_that_has_the_version_uses_its_own() {
     assert_eq!(error.kind, ErrorKind::Conflict);
 }
 
+/// Going back frees a number, so a project's version 2 and the library's can be two things. Nothing is
+/// placed under the name of the other, and nothing of the project changes.
+#[test]
+fn a_version_that_only_shares_its_number_is_not_placed_as_the_librarys() {
+    let store = MemoryLibrary::default();
+    let mut a = publishing(&store);
+    a.dispatch("library.add", &json!({"canvas": V2})).unwrap();
+    a.dispatch("edit.undo", &json!({})).unwrap();
+    a.dispatch("node.param_set", &json!({"canvas": C, "id": id(2), "name": "replacement", "value": {"type": "text", "value": "horse"}})).unwrap();
+    let other = CanvasId::from_bytes([0x73; 16]);
+    let publish = json!({"canvas": C, "published": other, "seed": id(42), "technique": T, "name": "Swap",
+        "inputs": [{"node": id(1), "name": "Brief"}], "outputs": [{"node": id(2), "name": "Swapped"}], "params": [{"node": id(2), "param": "find", "name": "Find"}]});
+    assert_eq!(a.dispatch("technique.publish", &publish).unwrap()["version"], json!(2));
+
+    let before = a.document().clone();
+    let refused = a.dispatch("library.place", &place(2)).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Conflict);
+    assert!(refused.message.contains("this project has another version 2 of “Swap”"), "{}", refused.message);
+    assert_eq!(a.document(), &before);
+    // The two can be told apart by what the lists say, too.
+    let listed = a.dispatch("library.list", &json!({})).unwrap()["techniques"][0]["content"].clone();
+    let content = |canvas: CanvasId| json!(library::content(&a.document().canvases()[&canvas]));
+    assert_ne!(listed, content(other));
+
+    // Where it is the one the library has, the project's own is used.
+    let mut b = publishing(&store);
+    assert_eq!(b.dispatch("library.place", &place(2)).unwrap()["canvas"], json!(V2));
+    assert_eq!(b.dispatch("library.list", &json!({})).unwrap()["techniques"][0]["content"], json!(library::content(&b.document().canvases()[&V2])));
+}
+
+/// A copy has ids of its own and is still the same version, in the library and in a backup.
+#[test]
+fn a_copy_is_the_version_it_was_made_from() {
+    let store = MemoryLibrary::default();
+    publishing(&store).dispatch("library.add", &json!({"canvas": V1})).unwrap();
+    let mut b = empty(&store);
+    b.dispatch("library.place", &place(1)).unwrap();
+    assert_eq!(b.dispatch("library.add", &json!({"canvas": COPY})).unwrap()["added"], json!(false));
+    assert_eq!(
+        b.dispatch("library.place", &json!({"canvas": C, "technique": T, "version": 1, "id": id(51), "pos": {"x": 0.0, "y": 0.0}, "copy": V2})).unwrap()["canvas"],
+        json!(COPY)
+    );
+}
+
 #[test]
 fn placing_refuses_what_it_cant_do() {
     let store = MemoryLibrary::default();
