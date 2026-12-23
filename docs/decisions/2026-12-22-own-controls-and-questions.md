@@ -13,7 +13,9 @@ on now:
   A size never depends on the state, so nothing moves under the pointer.
 - **A question is laid out by `floating::ask`.** The main answer is at the far right and first for the
   Tab key, Cancel is beside it, and an answer that loses something stands `apart` at the far left. Only
-  one can: Changed on disk has two, and its Save anyway stands beyond Cancel. A question that merely
+  one can: Changed on disk has two, and its Save anyway stands beyond Cancel. Recover
+  unsaved work has two that come and go with the file, so they stand below Recover, never in each
+  other's place, and wait a second after they change by themselves. A question that merely
   confirms a loss that was asked for (Delete tag) has it as its main answer, in red. The
   row is laid out from the right, so the main answer is where the eye ends whatever the others say.
   What a run costs is in the facts box above the answers and again on the button that spends it. Which

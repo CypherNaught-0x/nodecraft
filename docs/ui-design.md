@@ -979,10 +979,14 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   its title, one or two sentences, what it is about in a quiet box (`floating::facts`: a price, the
   number of runs), then its `answers`. The main answer is at the far right, Cancel to its left as a
   `Quiet` button, and an answer that loses something is `apart`, at the far left: Discard, Reload,
-  Close without a copy, Cancel export and quit. Two cases differ. Changed on disk has a second one,
+  Close without a copy, Cancel export and quit. Three cases differ. Changed on disk has a second one,
   Save anyway, which replaces the other version: it stands beyond Cancel, never beside the main
-  answer. And where the question only confirms the one thing that was asked for (Discard and open,
-  Replace files, Delete tag), that thing is the main answer, in red (`DangerFinal`). A way back to
+  answer. Recover unsaved work has up to two, Discard these changes and Start from last save, which
+  come and go as the file does: they are on a line of their own below Recover, each in its own place
+  even while the other is away (one below the other in a narrow window), and can't be pressed for a
+  second after they change by themselves. And where the question only confirms the one thing that was
+  asked for (Discard and open, Replace files, Delete tag), that thing is the main answer, in red
+  (`DangerFinal`). A way back to
   the step before (Back to models) is `apart` as well. Answers are verbs ("Discard and open"), and one
   that can't be given says why on hover. A question taller than the window scrolls, answers included.
 - What a run costs is a list in the box: each card and its model at the left, its price at the right,

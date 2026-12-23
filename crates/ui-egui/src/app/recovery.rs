@@ -393,16 +393,87 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         if controls::button("Recover").look(Look::Primary).show(ui, t).clicked() {
             choice = Some(Choice::Recover);
         }
-        if last_save && controls::button("Start from last save").show(ui, t).clicked() {
-            choice = Some(Choice::StartFromLastSave);
-        }
-        // At the far end: the answers change when the file comes or goes, and deleting the work must
-        // never appear under a pointer that was about to press another one.
-        if discard && crate::floating::apart(ui, t, controls::button("Discard these changes").look(Look::Danger)).clicked() {
+        // Without a file there is nothing to go back to, now or while the question is open.
+        if offer.saved.is_none() && crate::floating::apart(ui, t, controls::button(DISCARD).look(Look::Danger)).clicked() {
             choice = Some(Choice::Discard);
         }
     });
+    if offer.saved.is_some() {
+        choice = lose_the_work(ui, last_save, discard, t).or(choice);
+    }
     choice
+}
+
+const DISCARD: &str = "Discard these changes";
+
+/// The answers that lose the work when it belongs to a file, on a line of their own below Recover.
+///
+/// They change while the question is open, when the file comes or goes, and deleting the work must
+/// never appear under a pointer that was about to press another answer. So each has a place of its
+/// own: discarding at the left, going back to the last save to the right of that place even while it is
+/// empty, and Recover further right than both. A window too narrow for that has them on two lines.
+/// Whatever the width, they can't be pressed in the moment after they change.
+fn lose_the_work(ui: &mut egui::Ui, last_save: bool, discard: bool, t: &Tokens) -> Option<Choice> {
+    let changed = just_changed(ui, (last_save, discard)).then_some("The file has just come or gone. Read the question again first");
+    let answer = |text: &'static str| controls::button(text).look(Look::Danger).enabled(changed);
+    let (go_back, delete) = (answer("Start from last save"), answer(DISCARD));
+    let place = delete.width(ui, t);
+    let beside = place + t.space_s + go_back.width(ui, t) <= ui.available_width();
+    let mut choice = None;
+    let add = |ui: &mut egui::Ui| {
+        if discard {
+            if delete.show(ui, t).clicked() {
+                choice = Some(Choice::Discard);
+            }
+        } else if beside {
+            let words = crate::type_roles::Role::Hint.text("Or lose the unsaved work:", t.text_muted);
+            ui.allocate_ui_with_layout(egui::vec2(place, t.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_width(place);
+                ui.add(egui::Label::new(words).truncate());
+            });
+        }
+        if last_save && go_back.show(ui, t).clicked() {
+            choice = Some(Choice::StartFromLastSave);
+        }
+    };
+    if beside {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            add(ui);
+        });
+    } else {
+        add(ui);
+    }
+    choice
+}
+
+/// Which answers the question showed, since when, and the last pass it did.
+type Answers = ((bool, bool), f64, u64);
+
+/// Where the question remembers which answers it showed.
+fn answers_id() -> egui::Id {
+    egui::Id::new("nodecraft.recovery.answers")
+}
+
+/// Whether the question showed other answers than `shown` less than a second ago. The first ones
+/// it opens with count at once.
+fn just_changed(ui: &egui::Ui, shown: (bool, bool)) -> bool {
+    const SETTLE: f64 = 1.0;
+    let id = answers_id();
+    let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+    // Last shown before the previous pass, it was another question.
+    let last = ui.data(|data| data.get_temp::<Answers>(id)).filter(|(_, _, at)| at.saturating_add(1) >= pass);
+    let since = match last {
+        None => f64::NEG_INFINITY,
+        Some((before, since, _)) if before == shown => since,
+        Some(_) => now,
+    };
+    ui.data_mut(|data| data.insert_temp::<Answers>(id, (shown, since, pass)));
+    let left = SETTLE - (now - since);
+    if left > 0.0 {
+        ui.ctx().request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or_default());
+    }
+    left > 0.0
 }
 
 impl NodeCraftApp {
@@ -496,6 +567,8 @@ impl NodeCraftApp {
             self.notice = self.notices.error(format!("The recovery folder couldn't be opened ({error})."));
         }
         if let Some(choice) = choice {
+            // Asked again after this, it is a new question.
+            ctx.data_mut(|data| data.remove::<Answers>(answers_id()));
             self.decide_recovery(choice);
         }
         {

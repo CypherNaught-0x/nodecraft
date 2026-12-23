@@ -1,6 +1,9 @@
 use super::*;
 use crate::app::storage::StorageSetup;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable},
+};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -658,6 +661,61 @@ fn an_answer_that_goes_away_under_the_pointer_never_becomes_discarding() {
     h.run();
     assert!(asked(&h), "nothing was answered");
     assert_eq!(dir.kept_files(), 1);
+}
+
+/// Going back to the last save loses the work, so it isn't beside Recover as the second best answer; and
+/// no two answers are ever above one another, whichever of them there are.
+#[test]
+fn start_from_last_save_stands_clear_of_recover_and_of_discarding() {
+    let dir = Scratch::new("apart");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    let place = |h: &Harness<'static, NodeCraftApp>, label: &str| h.get_by_label(label).rect();
+    let clear = |h: &Harness<'static, NodeCraftApp>, answers: &[&str]| {
+        let places: Vec<_> = answers.iter().map(|label| place(h, label)).collect();
+        for pair in places.windows(2) {
+            assert!(pair[0].right() < pair[1].left(), "{answers:?}: {places:?}");
+        }
+        let recover = places.last().unwrap();
+        assert!(places.iter().rev().skip(1).all(|other| other.top() >= recover.bottom()), "a line below Recover: {places:?}");
+    };
+    clear(&h, &["Start from last save", "Recover"]);
+    let start = place(&h, "Start from last save");
+    // Tried, and it doesn't open: now discarding is offered too.
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    h.get_by_label("Start from last save").click();
+    settle(&mut h);
+    clear(&h, &["Discard these changes", "Start from last save", "Recover"]);
+    assert_eq!(place(&h, "Start from last save").x_range(), start.x_range(), "it stays where it was");
+}
+
+/// In a window too narrow to give each its place side by side, the answer that has just appeared can't
+/// be pressed at once.
+#[test]
+fn in_a_narrow_window_an_answer_that_has_just_appeared_waits() {
+    let dir = Scratch::new("narrow-answer");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    h.set_size(egui::Vec2::new(320.0, 700.0));
+    h.run();
+    assert!(!h.get_by_label("Start from last save").accesskit_node().is_disabled(), "what it opens with counts at once");
+    std::fs::remove_file(dir.project()).unwrap();
+    watch_closely(&mut h);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label("Discard these changes").is_none() {
+        assert!(std::time::Instant::now() < deadline, "the question never changed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert!(h.get_by_label("Discard these changes").accesskit_node().is_disabled());
+    h.get_by_label("Discard these changes").click();
+    h.step();
+    assert!(asked(&h) && dir.kept_files() == 1, "nothing was answered");
+    h.run_steps(8);
+    h.get_by_label("Discard these changes").click();
+    settle(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(dir.kept_files(), 0);
 }
 
 /// A file on a disconnected drive isn't there, which doesn't mean there is no saved version; the
@@ -1590,4 +1648,30 @@ fn render_recovery_question_evidence() {
     let dir = Scratch::new("question-evidence-unreadable");
     std::fs::write(dir.journal(), b"not a journal at all").unwrap();
     drop(render(&dir, "recovery-unreadable.png", dark));
+}
+
+/// The question with each set of answers, in a common and in a small window.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_recovery_question() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    for (size, at) in [((1000.0, 700.0), ""), ((640.0, 400.0), "small-"), ((320.0, 600.0), "narrow-")] {
+        for (state, name) in [("saved", "recovery"), ("broken", "recovery-broken"), ("missing", "recovery-missing"), ("never", "recovery-unsaved")] {
+            let dir = Scratch::new(&format!("picture-{at}{state}"));
+            crash(&dir, state != "never");
+            match state {
+                "broken" => std::fs::write(dir.project(), b"not a NodeCraft project").unwrap(),
+                "missing" => std::fs::remove_file(dir.project()).unwrap(),
+                _ => {}
+            }
+            let mut h = launch(&dir, None);
+            if state == "broken" {
+                h.get_by_label("Start from last save").click();
+                settle(&mut h);
+            }
+            let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).wgpu();
+            let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+            crate::app::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), &format!("{at}{name}"));
+        }
+    }
 }
