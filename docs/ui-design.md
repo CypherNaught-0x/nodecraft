@@ -42,7 +42,7 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `danger` | `#fd827b` | `#be2323` | errors and failed states |
 | `danger_fill` / `_hover` / `_pressed` | `#cf3631` / `#d1403b` / `#b6302b` | `#be2323` / `#c12e2e` / `#a71f1f` | the last step of something that can't be undone; its text is `danger_ink`, white |
 | `current` | `#fffdf6` | `#0b3f63` | the light along a wire while its job runs |
-| `handle_fill` / `handle_glyph` | canvas / text | canvas / text | the `+` handle |
+| `handle_fill` | canvas | canvas | the Layer Editor's handles |
 | `marquee_fill` | `accent` at 10 % | `accent` at 10 % | box-select rectangle fill |
 | `mask_overlay` | `#4cc38a` at 60 % | `#1f9d63` at 60 % | the painted area in the mask editor, scaled by mask strength: a tool's colour over pictures, so it stays green |
 | `mention_fill` | `#2d2d33` | `#e2e2e6` | behind an `@` mention chip in a prompt being edited (text ≥ 7:1 against it) |
@@ -136,7 +136,7 @@ result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rat
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
 Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
-label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
+label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, port dot radius 5 in a recess of 9 (`socket_radius`), the `+` of an output 10 (`handle_radius`). Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. The title row is 36 high (`card_head_height`) and each row of ports 24 (`noodle::ROW`); a port takes the pointer on the whole height of its row, so adjacent ones stay apart at any zoom. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
 points across; the generation toolbar is 36 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
 120-wide model, aspect, references, result, status and button columns, the prompt taking the
 rest but never less than 240; Row settings opens at the right edge five control rows down; its
@@ -279,7 +279,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Shift-drag empty canvas | box select: cards the box touches join the selection (live while dragging); Escape cancels the box |
 | Click empty canvas, or Escape outside text fields | clear the selection (Escape closes an open menu or cancels a box select first) |
 | ⌘/Ctrl+A outside text fields | select every node on the canvas |
-| Drag from a card's `+` output | draw a noodle; compatible inputs get rings and an accepting hovered card gets a theme outline. Precise port hits keep priority. Elsewhere inside a card, drop onto its first free compatible input (a list may append), or the nearest compatible occupied input if all are taken. Connect with `edge.connect`, or replace the old noodle atomically with `edge.rewire`. One undo restores the graph; one output can fan out to many inputs. Refused card/overlay drops preserve a picked-up wire; only empty canvas disconnects it. See the [slot rule](decisions/2026-10-27-body-drop-wiring.md) |
+| Drag from a card's `+` output | draw a noodle; compatible inputs get rings and an accepting hovered card gets a theme outline. Precise port hits keep priority. On the row of a free compatible input it goes to that one. Elsewhere inside a card, drop onto its first free compatible input (a list may append), or the nearest compatible occupied input if all are taken. Connect with `edge.connect`, or replace the old noodle atomically with `edge.rewire`. One undo restores the graph; one output can fan out to many inputs. Refused card/overlay drops preserve a picked-up wire; only empty canvas disconnects it. See the [slot rule](decisions/2026-10-27-body-drop-wiring.md) |
 | Drag from a connected input | pick up its (last) noodle: drop it on another input to reroute (`edge.rewire`), or on empty canvas to disconnect |
 | Drag from an unconnected input | compatible outputs get a ring. Drop on an output to connect, or on empty canvas to choose a compatible upstream node. Its output side lands at the drop point; creation and connection are one `node.create_connected` undo step. Escape cancels without editing |
 | Escape while dragging a noodle | drop it without changing anything |
@@ -459,17 +459,24 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
 
 ## A card as an object
 
-From 55 % zoom up a card is one solid object: its title row, `card_head` over a hairline, then its body,
-`card_fill`, with two shadows under both. The title row takes the space above the body that a title always
-had and the first 8 points of the body's own margin, so card sizes, ports and saved positions are what they
-were; `card::object` is the whole of it and what is drawn round a card goes round that. Further out there is
-only the body, as a poster. See
-[the decision](decisions/2026-12-22-a-card-is-one-object.md).
+From 55 % zoom up a card is one solid object: its title row, `card_head` over a hairline, then its ports and
+what it holds on `card_fill`, with two shadows under all of it. `card::world_rect` is the whole card. It
+begins `card_lift` (18) above the node's saved position, so go through `card::place` and `card::position`.
+Further out it is a poster. See the decisions on
+[the object](decisions/2026-12-22-a-card-is-one-object.md) and
+[its ports](decisions/2026-12-22-ports-sit-in-rows.md).
 
 - **Title row.** A tile with the icon of what the card makes, in that type's colour (actions show sliders;
   Elements, Techniques, exports, folders and decks have an icon of their own), then the title as it is
   written. Its accessible name is **Rename** and that title. The row is a part of the card: click it to
   select, drag it to move, right-click it for the menu, double-click it to rename.
+- **Ports.** Under the title a row for each, 24 high: inputs on the left, outputs on the right of the same
+  rows (`card/ports.rs`). A row has the port's name, `text` when it is wired and `text_muted` when it isn't,
+  and beside an input what is wired to it: up to three 20-point pictures and "+2" for the rest, or the name
+  of the card it comes from. The dot sits on the card's edge in a half-round recess in the canvas's colour,
+  filled when wired and a ring when not, 4 points longer where a port takes several. An output opens to a
+  `+` under the pointer, with the focus, while it is dragged and while its card is selected. Nothing but the
+  order of the ports decides where they are (`noodle::anchor`).
 - **State.** What is said about a card stands at the right end of the title row, an icon in the state's
   colour and a word, and its detail where the result goes; nothing stands under a card
   ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). `app/card_states.rs` works it out
@@ -503,7 +510,7 @@ only the body, as a poster. See
   the card holds.
 - **On top.** Selecting a card brings it to the front, once. It stays there when it is let go, until another
   one is selected. Clicks, wire drops and running pictures all go by that same order.
-- **What it holds**, from the top, 8 points from the edge (`card/layout.rs` shares out the height a card has;
+- **What it holds**, under its ports, 8 points from the edge, or down to 4 on a card so low that a setting would be cut off (`card/layout.rs` shares out the height a card has;
   what is left over goes to the picture or the prompt, and room too small for a picture is left out):
   - **The slot:** the picture, clip, sound, answer or 3D view on `prompt_fill`, whole and never cropped; beside
     a picture of another shape that ground has a third of the picture's average colour in it, and a hairline
