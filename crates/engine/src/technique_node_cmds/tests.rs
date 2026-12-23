@@ -194,3 +194,25 @@ fn an_upgrade_that_changes_the_outputs_keeps_the_history_but_not_the_result() {
     s.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(placed(&s).unwrap().active, Some(id));
 }
+
+#[test]
+fn every_older_use_is_upgraded_in_one_step() {
+    let mut s = session_placed();
+    s.dispatch("technique.place", &json!({"canvas": C, "version": V1, "id": id(0x61), "pos": {"x": 0.0, "y": 200.0}})).unwrap();
+    s.dispatch("technique.place", &json!({"canvas": C, "version": V2, "id": id(0x62), "pos": {"x": 0.0, "y": 400.0}})).unwrap();
+    // One wired into the other: its wire comes off once, whichever end lost its port.
+    s.dispatch("edge.connect", &json!({"canvas": C, "edge": {"id": EdgeId::from_bytes([25; 16]), "from": {"node": PLACED, "port": "swapped"}, "to": {"node": id(0x61), "port": "brief"}, "order": 0}}))
+        .unwrap();
+    let before = s.document().clone();
+    let made = s.dispatch("technique.upgrade_all", &json!({"version": V2})).unwrap();
+    assert_eq!(made["nodes"].as_array().unwrap().len(), 2, "the one already on it stays: {made}");
+    assert_eq!((made["disconnected"].clone(), made["dropped_params"].clone()), (json!(2), json!(2)), "{made}");
+    let versions: Vec<u32> = [PLACED, id(0x61), id(0x62)]
+        .iter()
+        .map(|node| technique::interface(s.document().canvases().get(&C).unwrap().nodes().get(node).unwrap()).unwrap().version)
+        .collect();
+    assert_eq!(versions, [2, 2, 2]);
+    assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": V2})).unwrap_err().kind, ErrorKind::Conflict, "nothing older is left");
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.document(), &before);
+}

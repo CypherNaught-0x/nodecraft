@@ -279,6 +279,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "technique.show",
         "technique.place",
         "technique.upgrade",
+        "technique.upgrade_all",
         "technique.detach",
         "app.form",
         "app.input_set",

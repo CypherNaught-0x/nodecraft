@@ -130,7 +130,7 @@ pub struct TechniqueChange {
 }
 
 /// The cards that run `technique` on the project's own canvases.
-pub(super) fn uses(document: &Project, technique: TechniqueId) -> Vec<TechniqueUse> {
+pub(crate) fn uses(document: &Project, technique: TechniqueId) -> Vec<TechniqueUse> {
     placed(document, technique).map(|(canvas, node, pinned)| TechniqueUse { canvas, node: node.id, version: pinned.version }).take(MAX_USES).collect()
 }
 

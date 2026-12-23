@@ -26,6 +26,7 @@ mod lineage;
 use draft::draft as draft_run;
 pub use draft::{TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePortChoice, TechniqueSuggestion};
 use lineage::Last;
+pub(crate) use lineage::uses;
 pub use lineage::{TechniqueChange, TechniqueChangeKind, TechniquePart};
 
 /// Most jobs one run of a technique may make, counting each batch item: a published technique
@@ -550,7 +551,7 @@ fn run_check(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             "version": built.version,
             "since": last.map(|last| last.info.version),
             "changes": changes,
-            "uses": p.technique.map(|technique| lineage::uses(c.document, technique)).unwrap_or_default(),
+            "uses": p.technique.map(|technique| uses(c.document, technique)).unwrap_or_default(),
         }),
     })
 }

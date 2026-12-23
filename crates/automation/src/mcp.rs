@@ -141,6 +141,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "technique.remove",
     "technique.place",
     "technique.upgrade",
+    "technique.upgrade_all",
     "technique.detach",
     "app.form",
     "app.input_set",
