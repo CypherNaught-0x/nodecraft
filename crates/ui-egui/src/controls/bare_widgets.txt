@@ -2,7 +2,7 @@
 12 crates/ui-egui/src/app/app_mode.rs
 10 crates/ui-egui/src/app/deck_editor.rs
 3 crates/ui-egui/src/app/deck_presenter.rs
-4 crates/ui-egui/src/app/empty_canvas.rs
+3 crates/ui-egui/src/app/empty_canvas.rs
 16 crates/ui-egui/src/app/layer_editor.rs
 9 crates/ui-egui/src/app/mask_editor.rs
 7 crates/ui-egui/src/app/reader.rs
@@ -12,7 +12,6 @@
 8 crates/ui-egui/src/app/sheet_view/tools.rs
 16 crates/ui-egui/src/app/timeline_editor.rs
 8 crates/ui-egui/src/app/timeline_editor/captions.rs
-2 crates/ui-egui/src/app/topbar.rs
 11 crates/ui-egui/src/card.rs
 6 crates/ui-egui/src/card/generate.rs
 2 crates/ui-egui/src/card/listed.rs

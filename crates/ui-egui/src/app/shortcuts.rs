@@ -5,7 +5,7 @@ use super::*;
 use crate::controls;
 use crate::theme::Tokens;
 use crate::type_roles::Role;
-use nodecraft_engine::shell_view_cmds::{PALETTE, View};
+use nodecraft_engine::shell_view_cmds::PALETTE;
 
 pub(super) const PANEL_ID: &str = "nodecraft.shortcuts";
 
@@ -58,12 +58,9 @@ impl NodeCraftApp {
     }
 
     /// Opens what a `view.*` command asked for since the last frame.
-    fn open_asked_views(&mut self) {
-        match self.asked_views.take() {
-            Some(View::Shortcuts) => self.shortcuts_open = true,
-            Some(View::Palette) if self.on_sheet() => self.notice = self.notices.warning("Open a canvas to add nodes or run its commands."),
-            Some(View::Palette) => self.open_palette_in_middle(self.viewport),
-            None => {}
+    fn open_asked_views(&mut self, ctx: &egui::Context) {
+        if let Some(view) = self.asked_views.take() {
+            self.open_view(view, ctx);
         }
     }
 
@@ -75,11 +72,11 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
-        self.open_asked_views();
+        self.open_asked_views(ui.ctx());
     }
 
     pub(super) fn shortcuts_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
-        self.open_asked_views();
+        self.open_asked_views(ctx);
         if self.tool_escape.take_if(|tool| *tool == ToolEscape::Shortcuts).is_some() {
             self.shortcuts_open = false;
         }

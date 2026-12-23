@@ -532,9 +532,9 @@ fn file_chrome_is_separate_from_comments_at_narrow_and_regular_widths() {
             .with_size(Vec2::new(width, 700.0))
             .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), dir.app("journal"));
         settle(&mut h);
-        // File is the top bar's first entry (#1123), clear of Comments.
+        // File is the project bar (#1123), clear of Comments.
         let file = h.get_by_label("File").rect();
-        assert!(h.state().topbar_rect().contains_rect(file));
+        assert!(h.state().shell_frame().project.contains_rect(file));
         if let Some(comments) = h.query_by_role_and_label(egui::accesskit::Role::Button, "Comments") {
             assert!(!file.intersects(comments.rect()));
         }
@@ -1378,7 +1378,7 @@ fn file_menu_keeps_its_layout_at_both_sizes() {
             Harness::builder().with_step_dt(1.0 / 60.0).with_max_steps(120).with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
         settle(&mut h);
         h.run();
-        crate::app::panel_check::check_menu(&h, crate::app::topbar::file_popup_id(), &format!("File menu at {size:?}"));
+        crate::app::panel_check::check_menu(&h, crate::app::shell::project_menu::file_popup_id(), &format!("File menu at {size:?}"));
     }
 }
 

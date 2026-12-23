@@ -419,8 +419,8 @@ impl NodeCraftApp {
         // More must admit and preserve the editor before a row's lost_focus commit runs.
         // Capture its owner before constructing even the disabled chrome widget.
         let editor = (self.text_focused || canvas::text_input_focused(ui.ctx())).then(|| ui.ctx().memory(|m| m.focused()).or(self.last_text_focus)).flatten();
-        let chrome = self.topbar(ui);
-        if self.topbar.more.zip(ui.input(|i| i.pointer.interact_pos())).is_some_and(|(more, pointer)| more.contains(pointer))
+        let chrome = self.shell(ui);
+        if self.shell.more.zip(ui.input(|i| i.pointer.interact_pos())).is_some_and(|(more, pointer)| more.contains(pointer))
             && chrome
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released())
@@ -524,8 +524,9 @@ impl NodeCraftApp {
         ui.painter().rect_filled(viewport, 0.0, t.canvas_bg);
         let rows = self.sheet_rows();
         let title = self.session.document().canvases().get(&self.canvas).map(|canvas| line(canvas.title())).unwrap_or_default();
-        let top = t.card_padding * 4.0 + t.control_row_height * 2.0;
-        let area = Rect::from_min_max(viewport.min + Vec2::new(t.card_padding * 2.0, top), viewport.max - Vec2::splat(t.card_padding * 2.0));
+        // Beside the rail and below the bars.
+        let content = self.shell_frame().content;
+        let area = Rect::from_min_max(content.min + Vec2::splat(t.space_s), content.max - Vec2::splat(t.card_padding * 2.0));
         let mut actions = Vec::new();
         let selected: Vec<NodeId> = rows.rows.iter().map(|row| row.id).filter(|id| self.selection.contains(*id)).collect();
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
@@ -684,9 +685,9 @@ impl NodeCraftApp {
                 }
                 let gap = t.control_gap * 2.0;
                 ui.spacing_mut().item_spacing = Vec2::new(gap, t.control_gap);
-                // The prompt takes what the other columns leave, but never less than two of them.
+                // The prompt takes what the other columns leave, but never less than one and a half of them.
                 let fixed = t.sheet_index_width * 2.0 + t.sheet_column_width * 6.0 + gap * 8.0;
-                let prompt_width = (ui.available_width() - fixed).max(t.sheet_column_width * 2.0);
+                let prompt_width = (ui.available_width() - fixed).max(t.sheet_column_width * 1.5);
                 let widths = Columns { index: t.sheet_index_width, prompt: prompt_width, other: t.sheet_column_width };
                 ui.horizontal(|ui| {
                     for (label, width) in [

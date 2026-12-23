@@ -1,0 +1,394 @@
+//! Everything the bars, the rail and the project menu open: one list, whatever place each has in
+//! a window of this size.
+use super::super::*;
+use super::Room;
+use crate::icons::Icon;
+use nodecraft_engine::shell_view_cmds::View;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Entry {
+    File,
+    Tags,
+    Add,
+    Search,
+    Techniques,
+    Elements,
+    Sheets,
+    Comments,
+    Agent,
+    OpenApp,
+    Queue,
+    Share,
+    Budgets,
+    Keys,
+    #[cfg(not(target_arch = "wasm32"))]
+    Comfy,
+    Providers,
+    Automation,
+    Plugins,
+    Shortcuts,
+}
+
+/// Where an entry stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Place {
+    /// The project bar itself.
+    Project,
+    Rail,
+    /// The bar at the right.
+    Actions,
+    Menu(Group),
+}
+
+/// The parts of the project menu that hold entries, each after a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Group {
+    /// The rail's, in a window too small for the rail.
+    Tools,
+    Setup,
+    /// What the canvas shows, before the submenu for how it looks.
+    View,
+    Help,
+}
+
+impl Entry {
+    pub(in crate::app) fn icon(self) -> Icon {
+        match self {
+            Self::File => Icon::File,
+            Self::Tags => Icon::Tag,
+            Self::Add => Icon::Plus,
+            Self::Search => Icon::Search,
+            Self::Techniques => Icon::Technique,
+            Self::Elements => Icon::Elements,
+            Self::Sheets => Icon::Table,
+            Self::Comments => Icon::Comments,
+            Self::Agent => Icon::Agent,
+            Self::OpenApp => Icon::Apps,
+            Self::Queue => Icon::Queue,
+            Self::Share => Icon::Share,
+            Self::Budgets => Icon::Wallet,
+            Self::Keys => Icon::Key,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Comfy => Icon::Server,
+            Self::Providers => Icon::Cloud,
+            Self::Automation => Icon::Plug,
+            Self::Plugins => Icon::Plugin,
+            Self::Shortcuts => Icon::Keyboard,
+        }
+    }
+
+    pub(in crate::app) fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::Tags => "Tag filter",
+            Self::Add => "+ Add node",
+            Self::Search => "Search",
+            Self::Techniques => "Techniques",
+            Self::Elements => "Elements",
+            Self::Sheets => "Sheets",
+            Self::Comments => "Comments",
+            Self::Agent => "Agent",
+            Self::OpenApp => "Open as app",
+            Self::Queue => "Queue",
+            Self::Share => "Share",
+            Self::Budgets => "Budgets",
+            Self::Keys => "API keys",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Comfy => "ComfyUI",
+            Self::Providers => "Providers",
+            Self::Automation => "Automation",
+            Self::Plugins => "Plugins",
+            Self::Shortcuts => "Keyboard shortcuts",
+        }
+    }
+
+    pub(in crate::app) fn place(self, room: Room) -> Place {
+        match self {
+            Self::File => Place::Project,
+            Self::Add => Place::Rail,
+            Self::Search | Self::Techniques | Self::Elements | Self::Sheets | Self::Comments | Self::Agent => {
+                if room == Room::Tiny {
+                    Place::Menu(Group::Tools)
+                } else {
+                    Place::Rail
+                }
+            }
+            Self::OpenApp | Self::Queue | Self::Share => Place::Actions,
+            Self::Tags => Place::Menu(Group::View),
+            Self::Shortcuts => Place::Menu(Group::Help),
+            _ => Place::Menu(Group::Setup),
+        }
+    }
+}
+
+/// An entry as it is now.
+pub(in crate::app) struct Control {
+    pub entry: Entry,
+    pub enabled: bool,
+    /// It is off only while something else has the input, so it isn't dimmed.
+    pub waits: bool,
+    /// What it opens is open.
+    pub active: bool,
+    /// A few words that belong beside its name: how many jobs, how many matches, how full.
+    pub badge: Option<String>,
+    pub hint: String,
+}
+
+impl Control {
+    /// Draws the entry's control as `add` makes it, which is told whether to look switched off. Its
+    /// hint explains it whether or not it can be used now (#1113).
+    pub fn gate(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, bool) -> egui::Response) -> egui::Response {
+        if self.enabled {
+            return add(ui, false);
+        }
+        crate::stock::waiting(ui, true, |ui| ui.add_enabled_ui(false, |ui| add(ui, !self.waits)).inner)
+    }
+
+    pub fn hinted(&self, response: egui::Response) -> egui::Response {
+        response.on_hover_text(&self.hint).on_disabled_hover_text(&self.hint)
+    }
+
+    /// What a screen reader hears: the shortcut, the count and the warning are in it.
+    pub fn name(&self, ctx: &egui::Context) -> String {
+        let label = self.entry.label();
+        match (self.entry, &self.badge) {
+            (Entry::Search, _) => crate::shortcut::with_shortcut(ctx, label, "Command+F"),
+            (Entry::Queue, Some(badge)) => format!("{label} ({badge})"),
+            (Entry::File, Some(badge)) => format!("{label} (storage {badge})"),
+            _ => label.to_owned(),
+        }
+    }
+}
+
+impl NodeCraftApp {
+    pub(in crate::app) fn shell_entries(&mut self, ctx: &egui::Context) -> Vec<Control> {
+        use Entry::*;
+        let more = topbar::popup_id();
+        let sheet = self.on_sheet();
+        let search = self.search_context_scoped(ctx, Some(more));
+        let comments = self.discussion_context(ctx, Some(more));
+        let queue = self.queue_label();
+        let queue_badge = queue.as_deref().and_then(|label| label.strip_prefix("Queue (")).and_then(|label| label.strip_suffix(')')).map(str::to_owned);
+        let shell_enabled = self.palette.is_none()
+            && self.turn_into.is_none()
+            && self.model_choice.is_none()
+            && !self.model_frame_owned
+            && (!egui::Popup::is_any_open(ctx) || egui::Popup::is_id_open(ctx, more));
+        #[cfg(not(target_arch = "wasm32"))]
+        let (file_enabled, file_open) =
+            (self.recovery.is_none() && self.files.idle() && self.model_choice.is_none() && !self.model_frame_owned, self.files.menu_open());
+        #[cfg(target_arch = "wasm32")]
+        let (file_enabled, file_open) = (!self.web_files.blocking() && self.model_choice.is_none() && !self.model_frame_owned, self.web_files.menu_open);
+        let storage = self.storage_nearly_full();
+        let storage_badge = storage.map(|percent| format!("{percent}% full"));
+        let file_hint = storage.map_or_else(
+            || "Open, save and set up; finish a save or open first".to_owned(),
+            |percent| format!("This project's storage is {percent}% full. Choose Project storage… in this menu to see what makes room."),
+        );
+        let tags = self.tag_context_scoped(ctx, Some(more));
+        let tag_badge = tags.active.then(|| match tags.matches {
+            1 => "1 match".to_owned(),
+            matches => format!("{matches} matches"),
+        });
+        let adds = !sheet && self.can_add_nodes();
+        let mut entries = vec![
+            (File, file_enabled, file_open, storage_badge, file_hint),
+            (
+                Tags,
+                !sheet && tags.viewport_available && !tags.blocked,
+                tags.open,
+                tag_badge,
+                "Highlight the cards with chosen tags on this canvas; finish any active editor or gesture first".to_owned(),
+            ),
+            (
+                Add,
+                adds,
+                false,
+                None,
+                if sheet {
+                    "Open a canvas to add nodes".to_owned()
+                } else if adds {
+                    crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K")
+                } else {
+                    "You can look at this project but not change it".to_owned()
+                },
+            ),
+            (
+                Search,
+                !sheet && search.viewport_available && !search.blocked,
+                self.search.open,
+                None,
+                "Search this canvas; finish any active editor or gesture first".to_owned(),
+            ),
+            (Techniques, true, self.library.open, None, "Place a published technique or keep one in the library".to_owned()),
+            (
+                Elements,
+                self.session.enabled("library.elements", &json!({})).is_ok(),
+                self.element_library.open,
+                None,
+                "Place an Element saved in the library".to_owned(),
+            ),
+            (Sheets, true, self.sheet.open, None, "Switch canvas, or make a batch Generate sheet".to_owned()),
+            (Comments, !sheet && !comments.blocked, self.comments.open, None, "Discussions pinned to this canvas".to_owned()),
+        ];
+        if let Some(open) = self.agent_open() {
+            entries.push((Agent, true, open, None, crate::shortcut::with_shortcut(ctx, "Show or hide the agent", "Command+/")));
+        }
+        if self.selected_technique().is_some() {
+            entries.push((OpenApp, true, self.app_mode.is_some(), None, "Fill the selected technique's inputs and run it from a simple form".to_owned()));
+        }
+        entries.extend([
+            (Queue, queue.is_some(), self.queue_open, queue_badge, "Every job: status, provider, cost, cancel and retry".to_owned()),
+            (
+                Share,
+                self.sharing.is_some(),
+                self.sharing.as_ref().is_some_and(|sharing| sharing.panel.open),
+                None,
+                self.sharing.as_ref().map_or_else(|| "Live sharing is unavailable in this host".to_owned(), |sharing| sharing.chip()),
+            ),
+            (Budgets, true, self.budgets.open, None, "The most runs may spend per call, per session and in total".to_owned()),
+            (Keys, true, self.keys.open, None, "Add, check and remove provider keys".to_owned()),
+        ]);
+        #[cfg(not(target_arch = "wasm32"))]
+        entries.push((Comfy, self.comfy_nodes.is_some(), self.comfy_server.open, None, "Set up ComfyUI servers, check them and read their nodes".to_owned()));
+        if let Some(providers) = &self.browser_providers {
+            entries.push((Providers, true, providers.open, None, "ComfyUI and LiteLLM server addresses for this site".to_owned()));
+        }
+        if self.automation.installed() {
+            entries.push((Automation, true, self.automation.open, None, "Let AI agents on this computer connect over MCP".to_owned()));
+        }
+        entries.extend([
+            (
+                Plugins,
+                self.session.enabled("plugins.list", &json!({})).is_ok(),
+                self.plugin_panel.open,
+                None,
+                "Install, enable and grant plugin packages".to_owned(),
+            ),
+            (Shortcuts, true, self.shortcuts_open, None, "Every key and what it does".to_owned()),
+        ]);
+        let busy = |entry: Entry| match entry {
+            File => !file_enabled,
+            Tags => !sheet && tags.viewport_available && tags.blocked,
+            Search => !sheet && search.viewport_available && search.blocked,
+            Comments => !sheet && comments.blocked,
+            _ => false,
+        };
+        entries
+            .into_iter()
+            .map(|(entry, enabled, active, badge, hint)| Control {
+                entry,
+                enabled: enabled && shell_enabled,
+                waits: busy(entry) || (enabled && !shell_enabled),
+                active,
+                badge,
+                hint,
+            })
+            .collect()
+    }
+
+    /// Opens what an entry stands for, or closes it when it is open.
+    pub(in crate::app) fn open_entry(&mut self, entry: Entry, ctx: &egui::Context) {
+        match entry {
+            #[cfg(not(target_arch = "wasm32"))]
+            Entry::File => self.toggle_file_menu(ctx),
+            #[cfg(target_arch = "wasm32")]
+            Entry::File => self.web_files.menu_open = !self.web_files.menu_was_open,
+            Entry::Tags => {
+                let id = if self.tag_filter.open { "canvas.tag_filter_close" } else { "canvas.tag_filter_open" };
+                if let Err(error) = self.dispatch_tag_filter(ctx, id, &json!({})) {
+                    self.notice = self.notices.error(error.message);
+                }
+            }
+            Entry::Add => self.open_palette_in_middle(self.viewport),
+            Entry::Sheets => self.sheet.open = !self.sheet.open,
+            Entry::Techniques => self.toggle_techniques(),
+            Entry::Elements => self.toggle_elements(),
+            Entry::Agent => self.shell.agent_asked = true,
+            Entry::OpenApp => match self.selected_technique() {
+                Some(node) => self.open_app_mode(node),
+                None => self.notice = self.notices.warning(SELECT_TECHNIQUE),
+            },
+            Entry::Queue => self.queue_open = !self.queue_open,
+            Entry::Share => {
+                if let Some(sharing) = &mut self.sharing {
+                    sharing.panel.open = !sharing.panel.open;
+                }
+            }
+            Entry::Budgets => {
+                if self.budgets.open {
+                    self.budgets.open = false;
+                } else {
+                    self.budgets.open();
+                }
+            }
+            Entry::Keys => self.keys.open = !self.keys.open,
+            #[cfg(not(target_arch = "wasm32"))]
+            Entry::Comfy => self.comfy_server.open = !self.comfy_server.open,
+            Entry::Providers => {
+                if let Some(providers) = &mut self.browser_providers {
+                    providers.open = !providers.open;
+                }
+            }
+            Entry::Automation => self.automation.open = !self.automation.open,
+            Entry::Plugins => self.plugin_panel.open = !self.plugin_panel.open,
+            Entry::Search => {
+                self.search_focus_pending = true;
+                if let Err(error) = self.dispatch_search(ctx, "canvas.search_open", &json!({})) {
+                    self.search_focus_pending = false;
+                    self.notice = self.notices.error(error.message);
+                }
+            }
+            Entry::Comments => {
+                if let Err(error) = self.dispatch_comments(ctx, "canvas.comments_toggle", &json!({})) {
+                    self.notice = self.notices.error(error.message);
+                }
+            }
+            Entry::Shortcuts => self.shortcuts_open = !self.shortcuts_open,
+        }
+        ctx.request_repaint();
+    }
+
+    /// Opens what a `view.*` command asked for. Unlike an entry, a command never closes it, except
+    /// for the agent, whose command shows or hides it as its key does.
+    pub(in crate::app) fn open_view(&mut self, view: View, ctx: &egui::Context) {
+        let entry = match view {
+            View::Palette if self.on_sheet() => {
+                self.notice = self.notices.warning("Open a canvas to add nodes or run its commands.");
+                return;
+            }
+            View::Palette => Entry::Add,
+            View::Shortcuts => Entry::Shortcuts,
+            View::ProjectMenu => Entry::File,
+            View::Sheets => Entry::Sheets,
+            View::Techniques => Entry::Techniques,
+            View::Elements => Entry::Elements,
+            View::App => Entry::OpenApp,
+            View::Queue => Entry::Queue,
+            View::Share => Entry::Share,
+            View::Budgets => Entry::Budgets,
+            View::ApiKeys => Entry::Keys,
+            #[cfg(not(target_arch = "wasm32"))]
+            View::Comfy => Entry::Comfy,
+            #[cfg(target_arch = "wasm32")]
+            View::Comfy => return,
+            View::Providers => Entry::Providers,
+            View::Automation => Entry::Automation,
+            View::Plugins => Entry::Plugins,
+            View::Agent => Entry::Agent,
+        };
+        let state = self
+            .shell_entries(ctx)
+            .into_iter()
+            .find(|control| control.entry == entry)
+            .map(|control| (control.enabled || (control.waits && entry != Entry::File), control.active, control.hint));
+        match state {
+            Some((_, true, _)) if entry != Entry::Agent => {}
+            Some((false, _, why)) => self.notice = self.notices.warning(why),
+            _ => self.open_entry(entry, ctx),
+        }
+    }
+}
+
+/// Why **Open as app** can't be chosen in the palette.
+pub(in crate::app) const SELECT_TECHNIQUE: &str = "Select one Technique card first";

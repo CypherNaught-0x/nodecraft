@@ -127,10 +127,11 @@ pub struct Tokens {
     pub batch_review_cell: f32,
     pub search_width: f32,
     pub search_height: f32,
-    pub search_button_width: f32,
     /// The File menu's width (#1123): its entries, their shortcuts and a storage problem's text.
     pub file_menu_width: f32,
-    /// The narrowest menu of a few short choices, such as Appearance.
+    /// The project menu, whose rows carry shortcuts and states.
+    pub project_menu_width: f32,
+    /// The narrowest menu of a few short choices.
     pub choice_menu_width: f32,
     pub comments_height: f32,
     /// The shader editor window (#90): its width, its source area's height, a parameter name field's width.
@@ -144,7 +145,6 @@ pub struct Tokens {
     pub comment_marker_ring: f32,
     pub comment_marker_gap: f32,
     pub comment_marker_radius: u8,
-    pub comments_button_width: f32,
     /// The agent sidebar's width (#114): where it opens, and the narrowest it can be dragged.
     /// It never takes more than `agent_max_fraction` of the window (#1115).
     pub agent_width: f32,
@@ -165,7 +165,6 @@ pub struct Tokens {
     pub navigation_gap: f32,
     pub fit_padding: f32,
     pub layout_gap: f32,
-    pub layout_button_width: f32,
     pub minimap_node_min: f32,
 
     /// Distance between grid dots, at 100% zoom.
@@ -216,6 +215,15 @@ pub struct Tokens {
     pub control_height: f32,
     pub rail_height: f32,
     pub bar_height: f32,
+    /// A bar in a small window.
+    pub bar_height_small: f32,
+    /// The tool rail, and the rail of a small window.
+    pub rail_width: f32,
+    pub rail_width_small: f32,
+    /// Narrower or lower than this a window has room for the project bar, one bar of actions and
+    /// one button.
+    pub tiny_width: f32,
+    pub tiny_height: f32,
     /// Two shadows each, a tight one for contact and a wide one for height: under a card, and
     /// under a floating surface.
     pub shadow_card: [Shadow; 2],
@@ -478,8 +486,8 @@ pub const DARK: Tokens = Tokens {
     batch_review_cell: 96.0,
     search_width: 420.0,
     search_height: 128.0,
-    search_button_width: 130.0,
     file_menu_width: 260.0,
+    project_menu_width: 272.0,
     choice_menu_width: 180.0,
     comments_height: 500.0,
     shader_editor_width: 560.0,
@@ -491,7 +499,6 @@ pub const DARK: Tokens = Tokens {
     comment_marker_ring: 3.0,
     comment_marker_gap: 12.0,
     comment_marker_radius: 6,
-    comments_button_width: 110.0,
     agent_width: 360.0,
     agent_min_width: 280.0,
     agent_max_fraction: 0.5,
@@ -502,10 +509,9 @@ pub const DARK: Tokens = Tokens {
     minimap_hide_height: 480.0,
     minimap_height: 160.0,
     navigation_toolbar_height: 30.0,
-    navigation_margin: 16.0,
+    navigation_margin: 12.0,
     navigation_gap: 6.0,
     layout_gap: 64.0,
-    layout_button_width: 150.0,
     fit_padding: 24.0,
     minimap_node_min: 2.0,
     grid_spacing: 20.0,
@@ -540,6 +546,11 @@ pub const DARK: Tokens = Tokens {
     control_height: 32.0,
     rail_height: 36.0,
     bar_height: 44.0,
+    bar_height_small: 36.0,
+    rail_width: 48.0,
+    rail_width_small: 40.0,
+    tiny_width: 480.0,
+    tiny_height: 320.0,
     shadow_card: shadows((2, 3, 102), (10, 28, 115)),
     shadow_float: shadows((2, 6, 102), (16, 40, 115)),
     card_lift: 18.0,

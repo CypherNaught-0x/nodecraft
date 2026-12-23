@@ -63,10 +63,11 @@ fn the_add_node_button_stays_with_nodes_on_the_canvas_and_opens_the_palette() {
 }
 
 #[test]
-fn without_guidance_there_is_no_add_node_button() {
+fn without_guidance_the_tools_can_still_add_a_node() {
     let mut h = super::tests::harness();
     h.run();
-    assert!(h.query_by_label("+ Add node").is_none(), "programmatic and headless windows get no first-run chrome");
+    h.get_by_label("+ Add node");
+    assert!(h.query_by_label("Drag from + to connect to a model").is_none(), "programmatic and headless windows get no first-run guidance");
 }
 
 /// Opens the palette with "+ Add node", types `query` and takes the first row.

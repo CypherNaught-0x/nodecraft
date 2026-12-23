@@ -17,13 +17,15 @@ impl NodeCraftApp {
     pub fn is_navigation_command(id: &str) -> bool {
         matches!(id, "canvas.fit_all" | "canvas.fit_selection" | "canvas.minimap_toggle" | "canvas.prompt_overlays_toggle" | "canvas.pan_to")
     }
-    /// The canvas no floating chrome covers: below the application row, and above the minimap and
-    /// the "+ Add node" button.
+    /// The canvas no floating chrome covers: below the bars, right of the rail and above the minimap.
     pub(super) fn usable_canvas(&self, t: &Tokens) -> Rect {
         let mut usable = self.navigation.usable(self.viewport, t);
-        usable.min.y = usable.min.y.max(self.topbar_rect().bottom() + t.navigation_gap);
-        if let Some(button) = self.add_node_rect {
-            usable.max.y = usable.max.y.min(button.top() - t.navigation_gap);
+        let frame = self.shell_frame();
+        usable.min = usable.min.max(frame.content.min);
+        if frame.room == super::shell::Room::Tiny
+            && let Some(add) = frame.rail
+        {
+            usable.max.y = usable.max.y.min(add.top() - t.navigation_gap);
         }
         usable
     }
@@ -246,7 +248,7 @@ impl NodeCraftApp {
         // Area remembers the actual content-shrunk response bounds, not the panel's
         // maximum scrolling budget. Before its first draw retain conservative ownership.
         let panel = ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap_or_else(|| self.discussion_rect());
-        if discussion_press.is_some_and(|pos| self.comments_toolbar_rect().contains(pos) || self.comments.open && panel.contains(pos)) {
+        if discussion_press.is_some_and(|pos| self.shell_frame().pieces().any(|(_, rect)| rect.contains(pos)) || self.comments.open && panel.contains(pos)) {
             return false;
         }
         let context = self.navigation_context(ctx, "canvas.pan_to", &json!({"x":0,"y":0}));
@@ -618,8 +620,8 @@ mod tests {
         let decorated = crate::navigation::decorated(actual, app.theme.tokens());
         assert!(app.usable_canvas(app.theme.tokens()).contains_rect(app.view.rect_to_screen(app.viewport.min, decorated)));
     }
-    /// Every card, with its title and handles, is clear of the application row, the minimap and
-    /// the "+ Add node" button after Fit all and Fit selected.
+    /// Every card, with its title and handles, is clear of the bars, the rail and the minimap
+    /// after Fit all and Fit selected.
     #[test]
     fn fitted_cards_stay_clear_of_the_floating_chrome() {
         for (size, map) in [(Vec2::new(1440.0, 900.0), true), (Vec2::new(1440.0, 900.0), false), (Vec2::new(1000.0, 700.0), true)] {
@@ -640,14 +642,14 @@ mod tests {
                 let app = h.state();
                 let t = app.theme.tokens();
                 let overlay = crate::navigation::layout(app.viewport, map, t).overlay;
-                let button = app.add_node_rect.expect("the button is drawn");
-                let row = app.topbar_rect();
-                assert!(row.is_positive() && button.is_positive());
+                let frame = app.shell_frame();
                 for (id, rect) in &app.navigation.geometry.rects {
                     let card = app.view.rect_to_screen(app.viewport.min, crate::navigation::decorated(*rect, t));
                     assert!(app.viewport.contains_rect(card), "{command} {id:?} {card:?}");
-                    assert!(card.top() > row.bottom(), "{command} at {size:?}: {card:?} is under the row {row:?}");
-                    assert!(!card.intersects(overlay) && !card.intersects(button), "{command} at {size:?}: {card:?} {overlay:?} {button:?}");
+                    for (name, piece) in frame.pieces() {
+                        assert!(piece.is_positive() && !card.intersects(piece), "{command} at {size:?}: {card:?} is under {name} {piece:?}");
+                    }
+                    assert!(!card.intersects(overlay), "{command} at {size:?}: {card:?} {overlay:?}");
                 }
             }
         }
@@ -758,7 +760,7 @@ mod tests {
     fn active_box_gesture_cannot_be_stolen_by_the_minimap() {
         let mut h = harness();
         let original = h.state().view;
-        let from = Pos2::new(50.0, 180.0); // Clear canvas below the reserved Tag control.
+        let from = Pos2::new(120.0, 180.0); // Clear canvas beside the tools.
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.hover_at(from);
         h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });

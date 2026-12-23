@@ -444,6 +444,7 @@ mod server_token;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
+mod shell;
 mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
@@ -616,7 +617,7 @@ pub struct NodeCraftApp {
     splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
-    topbar: topbar::Topbar,
+    shell: shell::Shell,
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
@@ -658,8 +659,6 @@ pub struct NodeCraftApp {
     cache_clock: u64,
     next_gesture: u64,
     centred: bool,
-    /// Where the "+ Add node" button was last drawn, while it is.
-    add_node_rect: Option<Rect>,
     /// Media cards draw their prompt overlays (#321). `H` hides them for a clean board. View
     /// state only: it is never a document edit, a changeset or a saved setting, so a hidden
     /// overlay leaves `session.revision()` and undo/redo exactly as they were.
@@ -1257,7 +1256,6 @@ impl NodeCraftApp {
             Ok(json!({"accepted":true}))
         })?;
         let asked_views = nodecraft_engine::shell_view_cmds::Opened::default();
-        nodecraft_engine::shell_view_cmds::install(&mut session, asked_views.clone())?;
         let search_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&search_mailbox);
         session.register_host_service(nodecraft_engine::search_cmds::SERVICE, move |request| {
@@ -1289,7 +1287,7 @@ impl NodeCraftApp {
             Ok(serde_json::json!({"accepted":true}))
         })?;
         let copied = copy_result::register(&mut session)?;
-        Ok(Self {
+        let mut app = Self {
             theme: ThemeKind::default(),
             view: CanvasView::default(),
             session,
@@ -1384,7 +1382,7 @@ impl NodeCraftApp {
             split_shown: None,
             splitting: None,
             turn_into: None,
-            topbar: Default::default(),
+            shell: Default::default(),
             model_choice: None,
             run_confirm: None,
             viewer: None,
@@ -1413,7 +1411,6 @@ impl NodeCraftApp {
             cache_clock: 0,
             next_gesture: 0,
             centred: false,
-            add_node_rect: None,
             prompt_overlays: true,
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
@@ -1452,7 +1449,9 @@ impl NodeCraftApp {
             sheet: sheet_view::SheetView::default(),
             library: library_view::LibraryView::default(),
             element_library: element_library_view::ElementLibraryView::default(),
-        })
+        };
+        app.offer_views();
+        Ok(app)
     }
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
@@ -1463,6 +1462,7 @@ impl NodeCraftApp {
         next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
         next.recipes.include = self.recipes.include;
+        next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
         let mut discussions = std::mem::take(&mut self.comments);
@@ -1592,7 +1592,7 @@ impl NodeCraftApp {
         #[cfg(target_arch = "wasm32")]
         let file_menu_owns_input = self.web_file_menu(ui, t);
         if file_menu_owns_input {
-            topbar::clear_menu_input(ui.ctx());
+            shell::project_menu::clear_menu_input(ui.ctx());
         }
         if !self.centred {
             let home = self.home();
@@ -3556,6 +3556,10 @@ impl NodeCraftApp {
             }
             let params = self.palette_command_params(spec.id);
             if !palette::takes(spec, &params) {
+                continue;
+            }
+            if spec.id == nodecraft_engine::shell_view_cmds::View::App.id() && self.selected_technique().is_none() {
+                entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, shell::entries::SELECT_TECHNIQUE))));
                 continue;
             }
             match self.session.enabled(spec.id, &params) {

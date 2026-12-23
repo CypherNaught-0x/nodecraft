@@ -157,8 +157,7 @@ fn without_a_log_folder_its_entry_says_why() {
     let log = Diagnostics::default();
     log.keep_files(None);
     let mut h = harness(Vec2::new(1000.0, 700.0), ThemeKind::Dark, Some(log));
-    crate::app::topbar_tests::open_entry(&mut h, "File");
-    h.run();
+    crate::app::topbar_tests::reveal(&mut h, "Open log folder");
     let entry = h.get_by_label("Open log folder");
     assert!(entry.accesskit_node().is_disabled());
     entry.hover();

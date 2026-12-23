@@ -22,13 +22,12 @@ impl NodeCraftApp {
     pub(super) fn search_rect(&self) -> Rect {
         let t = self.theme.tokens();
         if !self.search.open {
-            return self.topbar.search.unwrap_or_else(|| self.topbar_rect());
+            return self.shell.search.unwrap_or(Rect::NOTHING);
         }
-        let width = t.search_width.min((self.viewport.width() - 2.0 * t.navigation_margin).max(1.0));
-        Rect::from_min_size(
-            Pos2::new(self.viewport.max.x - width - t.navigation_margin, self.topbar_rect().bottom() + t.navigation_gap),
-            Vec2::new(width, t.search_height),
-        )
+        let frame = self.shell_frame();
+        let right = frame.actions.right();
+        let width = t.search_width.min((right - self.panel_left()).max(1.0));
+        Rect::from_min_size(Pos2::new(right - width, frame.content.top()), Vec2::new(width, t.search_height))
     }
     pub(super) fn search_context(&mut self, ctx: &egui::Context) -> SearchContext {
         self.search_context_scoped(ctx, None)
@@ -497,8 +496,8 @@ mod tests {
     #[test]
     fn popup_and_existing_box_gesture_exclude_search_opening() {
         let mut h = harness();
-        // Begin on bare canvas below the new Comments toolbar.
-        let from = h.state().viewport.min + Vec2::new(30.0, 120.0);
+        // Begin on bare canvas beside the tools.
+        let from = h.state().viewport.min + Vec2::new(110.0, 120.0);
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.hover_at(from);
         h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });

@@ -74,18 +74,21 @@ pub(super) fn view_command(id: &str) -> bool {
 impl NodeCraftApp {
     pub(super) fn discussion_rect(&self) -> Rect {
         let t = self.theme.tokens();
-        let available_width = (self.viewport.width() - 2.0 * t.navigation_margin).max(1.0);
+        let frame = self.shell_frame();
+        let right = frame.actions.right();
+        let available_width = (right - self.panel_left()).max(1.0);
         let width = t.side_panel_width.min(if self.tag_filter.open { ((available_width - t.navigation_gap) / 2.0).max(1.0) } else { available_width });
-        let top = self.search_rect().bottom().max(self.topbar_rect().bottom()) + t.navigation_gap;
+        let top = if self.search.open { self.search_rect().bottom() + t.navigation_gap } else { frame.content.top() };
         let map_top = self.navigation.usable(self.viewport, t).bottom();
         // Prefer the space above navigation. A short viewport must still leave a usable
         // scrolling discussion panel; foreground hit ownership then protects the map below it.
         let bottom = if map_top - top >= 2.0 * t.card_padding + t.navigation_toolbar_height { map_top } else { self.viewport.bottom() - t.navigation_margin };
         let height = t.comments_height.min((bottom - top).max(1.0));
-        Rect::from_min_size(Pos2::new(self.viewport.right() - t.navigation_margin - width, top), Vec2::new(width, height))
+        Rect::from_min_size(Pos2::new(right - width, top), Vec2::new(width, height))
     }
+    #[cfg(test)]
     pub(super) fn comments_toolbar_rect(&self) -> Rect {
-        self.topbar.comments.unwrap_or_else(|| self.topbar_rect())
+        self.shell.comments.unwrap_or_else(|| self.shell_frame().actions)
     }
     pub(super) fn discussion_context(&self, ctx: &egui::Context, owner: Option<egui::Id>) -> CommentContext {
         let focused = ctx.memory(|m| m.focused());
@@ -96,7 +99,7 @@ impl NodeCraftApp {
                     || self.comments.marker_ids.contains(&id)
                     || ctx.read_response(id).is_some_and(|response| {
                         response.layer_id == egui::LayerId::new(egui::Order::Foreground, egui::Id::new("discussions_panel"))
-                            || response.layer_id == egui::LayerId::new(egui::Order::Foreground, egui::Id::new("comments_toolbar"))
+                            || response.layer_id == egui::LayerId::new(egui::Order::Foreground, egui::Id::new("nodecraft.shell.rail"))
                     })
             },
         );
@@ -482,7 +485,7 @@ impl NodeCraftApp {
             }
         }
         let available = !self.discussion_context(&ctx, None).blocked;
-        let exposed = self.topbar(ui);
+        let exposed = self.shell(ui);
         if !available
             && self.text_focused
             && !egui::Popup::is_any_open(&ctx)
@@ -1162,12 +1165,17 @@ mod tests {
     #[test]
     fn tag_controls_preserve_dirty_discussion_focus_and_replacement_keeps_orphan_identity() {
         let mut h = harness();
+        // The chip of an active filter is the button in the frame.
+        let ctx = h.ctx.clone();
+        h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags": [], "untagged": true})).unwrap();
+        h.run();
         compose(&mut h, "Unsaved UTF8 é discussion");
         let key = h.state().comments.editing.unwrap();
         let token = h.state().comments.drafts.get(&key).unwrap().session.clone();
         let before = h.state().session.document().clone();
         let owner = egui::Id::new("discussion_edit").with(key);
-        crate::app::topbar_tests::open_entry(&mut h, "Tag filter");
+        let chip = format!("Tag filter ({} matches)", h.state().tag_filter.results.len());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &chip).click();
         h.run();
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(owner));
         assert!(!h.state().tag_filter.open);

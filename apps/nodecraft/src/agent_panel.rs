@@ -185,13 +185,16 @@ impl AgentPanel {
     pub fn logic(&mut self, app: &mut NodeCraftApp, ctx: &egui::Context) {
         // A dialog keeps its keys: Cmd+/ and Esc mean nothing to the sidebar while one is open.
         let modal = ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx);
-        if !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
+        let key = !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash));
+        // Its button in the tool rail and its command in the palette ask the same.
+        if app.take_agent_toggle() || key {
             self.open = !self.open;
             // Only take focus that nobody else holds, so a half-typed edit elsewhere stays put.
             self.focus_input = self.open && ctx.memory(|m| m.focused()).is_none();
             let open = self.open;
             app.update_agent_settings(|s| s.open = open);
         }
+        app.set_agent_open(self.open);
         // Esc stops the agent only from the sidebar's own text field; elsewhere it keeps its
         // meaning (closing a dialog, cancelling a drag on the canvas).
         // egui drops focus as Esc arrives, so the input counts as focused if it was last frame.

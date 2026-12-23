@@ -110,3 +110,21 @@ fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {
     }
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// That a paid result waits is said on the window's frame at every size, never only in a menu.
+#[test]
+fn a_held_result_shows_on_the_frame_at_every_size() {
+    let mut h = scene(&last_session());
+    h.state_mut().queue_open = false;
+    let ctx = h.ctx.clone();
+    h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags": [], "untagged": true})).unwrap();
+    for size in [Vec2::new(1440.0, 900.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0), Vec2::new(320.0, 200.0), Vec2::new(230.0, 200.0)] {
+        h.set_size(size);
+        h.run_steps(6);
+        let bar = h.state().shell_frame().actions;
+        let more = h.query_by_role_and_label(Role::Button, "More").filter(|more| more.value().is_some_and(|value| value.contains("1 held")));
+        let said = h.query_by_role_and_label(Role::Button, "Queue (1 held)").or(more);
+        let said = said.unwrap_or_else(|| panic!("nothing says so at {size:?}")).rect();
+        assert!(bar.expand(0.6).contains_rect(said), "{size:?}: {said:?} in {bar:?}");
+    }
+}

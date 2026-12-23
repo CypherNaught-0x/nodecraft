@@ -132,10 +132,10 @@ fn an_open_menu_does_not_fade_the_canvas() {
         h.run_steps(6);
         assert!(h.query_by_label("Open recent").is_some(), "the menu is open");
         assert!(filled(&h, color) >= cards, "{kind:?}: {} of {cards} cards at full strength", filled(&h, color));
-        // Nor do the bars, which only wait; what is off for its own reasons stays dimmed.
+        // Nor does the map, which only waits; what is off for its own reasons stays dimmed.
         assert!(h.get_by_role_and_label(Role::Button, "Fit all").accesskit_node().is_disabled());
         let shown = |label: &str| text_color(&h, label).map(|color| color.a());
-        assert_eq!((shown("Search"), shown("Fit all")), (Some(255), Some(255)), "{kind:?}");
+        assert_eq!(shown("Fit all"), Some(255), "{kind:?}");
         assert!(shown("Fit selected").is_some_and(|alpha| alpha < 255), "{kind:?}");
         let card = h.state().painted.get(&chain_id(2)).copied().unwrap();
         let at = h.state().view.rect_to_screen(h.state().viewport.min, card).left_center() + Vec2::new(12.0, 0.0);

@@ -49,7 +49,7 @@ impl NodeCraftApp {
     }
 
     /// Can this window add nodes? A shared-room viewer who isn't editing gets no prompts to.
-    fn can_add_nodes(&self) -> bool {
+    pub(super) fn can_add_nodes(&self) -> bool {
         let probe = json!({"canvas": self.canvas, "id": NodeId::from_bytes([0; 16]), "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}});
         !matches!(self.session.enabled("node.create", &probe), Err(error) if error.kind == ErrorKind::Forbidden)
     }
@@ -58,7 +58,6 @@ impl NodeCraftApp {
     /// and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
-        self.add_node_rect = None;
         if !self.guidance {
             return;
         }
@@ -67,7 +66,6 @@ impl NodeCraftApp {
         if !self.can_add_nodes() {
             return;
         }
-        self.add_node_button(ui.ctx(), viewport, blocked, t);
         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
         if canvas.nodes().is_empty() {
             self.empty_hint(ui.ctx(), viewport, blocked, t);
@@ -95,30 +93,6 @@ impl NodeCraftApp {
         palette.anywhere = true;
         self.palette = Some(palette);
         self.turn_into = None;
-    }
-
-    /// The always-there way to add a node without double-clicking (#1119): a floating button in
-    /// the canvas's lower-left corner that opens the quick-add palette in the middle.
-    fn add_node_button(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
-        let mut add = false;
-        let button = egui::Area::new(egui::Id::new("nodecraft.add_node"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(viewport.left_bottom() + Vec2::new(t.card_padding, -t.card_padding))
-            .constrain_to(viewport)
-            .interactable(!blocked)
-            .show(ctx, |ui| {
-                crate::theme::bar_frame(t).inner_margin(t.card_padding * 0.5).show(ui, |ui| {
-                    add = ui
-                        .button("+ Add node")
-                        .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
-                        .clicked();
-                });
-            });
-        self.add_node_rect = Some(button.response.rect);
-        if add {
-            self.open_palette_in_middle(viewport);
-        }
     }
 
     /// The quiet panel in the middle of an empty canvas.

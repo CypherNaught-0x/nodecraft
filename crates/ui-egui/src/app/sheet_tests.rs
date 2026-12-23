@@ -255,7 +255,7 @@ fn run_all_quotes_every_row_in_one_price_then_records_each() {
 fn disabled_narrow_sheet_more_preserves_prompt_focus_and_uncommitted_text() {
     let mut h = scene(&["a fox"]);
     h.state_mut().open_canvas(S);
-    h.set_size(Vec2::new(480.0, 700.0));
+    h.set_size(Vec2::new(220.0, 700.0));
     h.run();
     let prompt = h.query_all_by_role(Role::MultilineTextInput).next().unwrap();
     prompt.focus();
@@ -342,13 +342,13 @@ fn press_only(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
 /// and showed nothing until a canvas was open again.
 #[test]
 fn every_top_bar_panel_opens_on_a_sheet() {
-    use super::topbar::Entry;
+    use super::shell::entries::Entry;
     let mut h = on_sheet(&["A red square"]);
     super::automation::tests::install_fake(h.state_mut());
     h.run();
     let ctx = h.ctx.clone();
     let mut opened = Vec::new();
-    let controls = h.state_mut().topbar_controls(&ctx);
+    let controls = h.state_mut().shell_entries(&ctx);
     for control in controls {
         // These open a menu, a part of the canvas or the technique form, not a panel.
         if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments) {

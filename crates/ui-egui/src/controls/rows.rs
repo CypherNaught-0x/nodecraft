@@ -117,6 +117,8 @@ pub struct MenuRow<'a> {
     pub say: Option<&'a str>,
     /// Something to know first, such as a price.
     pub detail: Option<&'a str>,
+    /// `detail` asks for something to be done.
+    pub alert: bool,
     /// The shortcut, as a person reads it.
     pub keys: Option<&'a str>,
     /// It opens another menu.
@@ -176,9 +178,10 @@ impl MenuRow<'_> {
             icon(Icon::Right, right - t.icon_size / 2.0);
             right -= t.icon_size + t.space_s;
         }
-        for galley in [self.keys.map(|text| keys(ui, t, text)), self.detail.map(|text| line(ui, text, Role::Hint.weight(400.0)))].into_iter().flatten() {
+        let detail = self.detail.map(|text| (line(ui, text, Role::Hint.weight(400.0)), if self.alert && !off { t.stale } else { quiet }));
+        for (galley, color) in [self.keys.map(|text| (keys(ui, t, text), quiet)), detail].into_iter().flatten() {
             right -= galley.size().x;
-            ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, quiet);
+            ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, color);
             right -= t.space_m;
         }
         let name = cut(ui, self.name, Role::Name.weight(500.0), (right - left).max(0.0));

@@ -111,21 +111,12 @@ impl NodeCraftApp {
     }
     pub(super) fn tag_rect(&self) -> Rect {
         let t = self.theme.tokens();
-        let available = (self.viewport.width() - 2.0 * t.navigation_margin).max(1.0);
-        let left = self.viewport.min.x + t.navigation_margin;
-        let width_limit = if self.tag_filter.open && self.comments.open { ((available - t.navigation_gap) / 2.0).max(1.0) } else { available };
-        let width = if self.tag_filter.open { t.tag_panel_width } else { t.search_button_width }
-            .min(width_limit)
-            .min((self.viewport.max.x - t.navigation_margin - left).max(1.0));
-        let top = if !self.tag_filter.open {
-            self.topbar_rect().top() + t.navigation_gap
-        } else if self.search.open {
-            self.search_rect().bottom() + t.navigation_gap
-        } else {
-            self.topbar_rect().bottom() + t.navigation_gap
-        };
-        let height =
-            if self.tag_filter.open { t.tag_panel_height } else { t.navigation_toolbar_height }.min((self.viewport.max.y - top - t.navigation_margin).max(1.0));
+        let frame = self.shell_frame();
+        let left = self.panel_left();
+        let available = (frame.actions.right() - left).max(1.0);
+        let width = t.tag_panel_width.min(if self.comments.open { ((available - t.navigation_gap) / 2.0).max(1.0) } else { available });
+        let top = if self.search.open { self.search_rect().bottom() + t.navigation_gap } else { frame.content.top() };
+        let height = t.tag_panel_height.min((self.viewport.max.y - top - frame.room.margin(t)).max(1.0));
         Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height))
     }
     fn tag_context(&mut self, ctx: &egui::Context) -> TagFilterContext {
@@ -239,7 +230,7 @@ impl NodeCraftApp {
             ctx.request_repaint();
         }
         if !self.tag_filter.open {
-            // Closed, the filter is the top bar's Tag filter entry (#1123); a filter still applies.
+            // Closed, the filter is in the project menu (#1123) and, while it applies, a chip beside the project bar.
             // The panel's area stays alive, empty and inert, so opening it keeps its place in the
             // stacking order instead of jumping above a popup opened before it.
             egui::Area::new(ui.id().with("tag_filter_overlay"))
@@ -657,6 +648,10 @@ mod tests {
     fn actual_disabled_button_preserves_dirty_parameter_and_title_and_restores_focus_policy() {
         for title in [false, true] {
             let mut h = harness();
+            // The chip of an active filter is the button in the frame.
+            let ctx = h.ctx.clone();
+            h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags": [], "untagged": true})).unwrap();
+            h.run();
             if title {
                 let rect = *h.state().painted.values().next().unwrap();
                 let point = h.state().view.rect_to_screen(h.state().viewport.min, rect).left_top() + Vec2::new(50.0, -12.0);
@@ -678,7 +673,7 @@ mod tests {
             let owner = h.ctx.memory(|m| m.focused()).unwrap();
             let policy = h.ctx.options(|o| o.input_options.surrender_focus_on);
             let original = h.state().session.document().clone();
-            let point = h.get_by_role_and_label(Role::Button, "Tag filter").rect().center();
+            let point = h.get_by_role_and_label(Role::Button, &format!("Tag filter ({} matches)", h.state().tag_filter.results.len())).rect().center();
             press_at(&mut h, point, egui::PointerButton::Primary);
             assert_eq!(h.ctx.memory(|m| m.focused()), Some(owner));
             assert!(!h.state().tag_filter.open);

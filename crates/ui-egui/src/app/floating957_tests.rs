@@ -98,9 +98,9 @@ fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
     assert_eq!(on_top(&h, overlap.center()), Some(crate::floating::layer(budgets())), "the last pressed panel is in front");
 
     // A menu always sits above panels, whichever was pressed last.
-    super::topbar_tests::reveal(&mut h, "Sheets");
-    assert!(egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
-    let menu = h.ctx.memory(|m| m.area_rect(topbar::popup_id())).unwrap();
+    super::topbar_tests::reveal(&mut h, "Budgets");
+    assert!(h.state().files.menu_open());
+    let menu = h.ctx.memory(|m| m.area_rect(shell::project_menu::file_popup_id())).unwrap();
     let shared = menu.intersect(b.union(k));
     assert!(shared.is_positive(), "the menu {menu:?} opens over the panels");
     assert_eq!(on_top(&h, shared.center()).map(|layer| layer.order), Some(egui::Order::Foreground));

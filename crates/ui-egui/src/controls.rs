@@ -287,6 +287,26 @@ fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, 
     response
 }
 
+/// A tool of the rail: an icon in a square of `side`. `lit` for the one that is used most, `on` while
+/// what it opens is open, `off` painted as what can't be used now.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tool(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, side: f32, lit: bool, on: bool, off: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), on, name));
+    if ui.is_rect_visible(rect) {
+        let look = if lit { Look::Primary } else { Look::Quiet };
+        let ink = if on && !off {
+            ui.painter().rect_filled(rect, t.control_radius, fill(ui, &response, t.control_fill, t.control_fill_hover, t.control_fill_pressed));
+            t.text
+        } else {
+            look.paint(ui, &response, rect, off, t)
+        };
+        icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_rail_size)), ink, t);
+        ring(ui, &response, rect, f32::from(t.control_radius), t);
+    }
+    response
+}
+
 /// What a [`chip`] shows.
 #[derive(Clone, Copy)]
 pub enum Chip<'a> {
@@ -579,7 +599,7 @@ fn state(ui: &Ui, response: &Response) -> State {
 }
 
 /// A control's ground, which fades to `over` as the pointer arrives and answers a press at once.
-fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
+pub(crate) fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
     let state = state(ui, response);
     let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, ui.style().animation_time);
     if state == State::Pressed { pressed } else { rest.lerp_to_gamma(over, near) }
@@ -611,7 +631,7 @@ fn wrapped(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
 }
 
 /// `text` on one line of at most `width`, ending in … when it is longer.
-fn cut(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
+pub(crate) fn cut(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.to_owned(), role.format(Color32::PLACEHOLDER));
     job.wrap = TextWrapping::truncate_at_width(width);
     ui.painter().layout_job(job)

@@ -1,7 +1,6 @@
 //! Small windows (#1115): at the desktop's smallest window, a small laptop window and a full one,
-//! the application row fits the window and only moves entries into More from its right, Search
-//! and Comments stay in the row, the navigation panel leaves the canvas mostly clear, and the
-//! panels and windows opened from the shell stay on the screen.
+//! the navigation panel leaves the canvas mostly clear, and the panels and windows opened from the
+//! shell stay on the screen. Where the bars and the rail are is in `shell::tests`.
 use super::panel_check::{check_menu, check_open_panels};
 use super::topbar_tests::open_entry;
 use super::*;
@@ -13,13 +12,6 @@ use egui_kittest::{
 
 /// The desktop app's smallest window, a small laptop window and its default window.
 const SIZES: [Vec2; 3] = [Vec2::new(640.0, 400.0), Vec2::new(800.0, 520.0), Vec2::new(1440.0, 900.0)];
-
-/// The row's entries in the headless shell, in row order: File and Tag filter lead it (#1123).
-const ENTRIES: [&str; 13] =
-    ["File", "Tag filter", "Sheets", "Techniques", "Elements", "Queue", "Share", "Budgets", "API keys", "ComfyUI", "Plugins", "Search (Ctrl+F)", "Comments"];
-
-/// The entries between Tag filter and Search, which leave the row first, from its right.
-const BODY: std::ops::Range<usize> = 2..11;
 
 fn harness(size: Vec2, kind: crate::theme::ThemeKind) -> Harness<'static, NodeCraftApp> {
     let mut app = NodeCraftApp::headless().unwrap();
@@ -33,104 +25,6 @@ fn harness(size: Vec2, kind: crate::theme::ThemeKind) -> Harness<'static, NodeCr
     );
     h.run();
     h
-}
-
-/// The row's own buttons: every entry it shows, and More.
-fn row_buttons(h: &Harness<'static, NodeCraftApp>) -> Vec<(&'static str, Rect)> {
-    ENTRIES.iter().chain(["More"].iter()).filter_map(|label| h.query_by_role_and_label(Role::Button, label).map(|node| (*label, node.rect()))).collect()
-}
-
-#[test]
-fn the_row_fits_and_overflows_from_its_right_at_every_size() {
-    for size in SIZES {
-        for kind in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
-            let h = harness(size, kind);
-            let what = format!("{size:?} {kind:?}");
-            let bar = h.state().topbar_rect();
-            let screen = h.ctx.content_rect();
-            assert!(screen.contains_rect(bar), "{what}: the row {bar:?} leaves the window {screen:?}");
-            let buttons = row_buttons(&h);
-            for (i, (label, rect)) in buttons.iter().enumerate() {
-                assert!(bar.contains_rect(*rect), "{what}: {label} {rect:?} overflows the row {bar:?}");
-                for (other, theirs) in buttons.iter().skip(i + 1) {
-                    assert!(!rect.intersect(*theirs).is_positive(), "{what}: {label} crosses {other}");
-                }
-            }
-            // File, Search and Comments keep their place in the row at every size here; this shell
-            // has no agent sidebar, which at 640 points would leave room for neither Search nor
-            // Comments. File is the last entry to leave (#1123).
-            let shown: Vec<&str> = buttons.iter().map(|(label, _)| *label).collect();
-            assert!(shown.contains(&"File") && shown.contains(&"Search (Ctrl+F)") && shown.contains(&"Comments"), "{what}: {shown:?}");
-            // Entries leave from the right: what the row keeps of the body is a prefix of its order,
-            // and Tag filter goes only once the body has.
-            let body = ENTRIES.get(BODY).unwrap();
-            let kept: Vec<&str> = body.iter().copied().filter(|label| shown.contains(label)).collect();
-            assert_eq!(kept, body.iter().take(kept.len()).copied().collect::<Vec<_>>(), "{what}");
-            assert!(shown.contains(&"Tag filter") || kept.is_empty(), "{what}: Tag filter left before the body {shown:?}");
-            let all = shown.contains(&"Tag filter") && kept.len() == body.len();
-            assert_eq!(shown.contains(&"More"), !all, "{what}: More appears only when something has no room");
-        }
-    }
-}
-
-/// The row keeps the canvas's margin on both sides at every width, with a count on an entry and
-/// with a panel open, and says what each of them needs exactly.
-#[test]
-fn the_row_keeps_its_margins_at_every_width() {
-    for (counted, open) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut h = harness(Vec2::new(640.0, 700.0), crate::theme::ThemeKind::Dark);
-        let t = h.state().theme.tokens();
-        if counted {
-            let ctx = h.ctx.clone();
-            h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags":[],"untagged":true})).unwrap();
-        }
-        h.state_mut().budgets.open = open;
-        for width in (640..=1440).step_by(16).map(|width| width as f32) {
-            h.set_size(Vec2::new(width, 700.0));
-            h.run_steps(3);
-            let (bar, viewport) = (h.state().topbar_rect(), h.state().viewport);
-            let what = format!("{width} wide, counted {counted}, open {open}: {bar:?}");
-            assert!((bar.right() - (viewport.right() - t.navigation_margin)).abs() < 0.6, "{what}");
-            assert!((bar.left() - viewport.left() - t.navigation_margin).abs() < 0.6, "{what}");
-            let buttons = row_buttons(&h);
-            assert!(!open || buttons.iter().any(|(label, _)| *label == "Budgets"), "{what}");
-            let last = buttons.iter().find(|(label, _)| *label == "Comments").unwrap().1;
-            assert!((bar.right() - last.right() - t.navigation_gap - t.stroke_hairline).abs() < 0.6, "{what}: Comments ends at {last:?}");
-        }
-    }
-}
-
-#[test]
-fn the_more_menu_holds_only_what_the_row_has_no_room_for() {
-    let mut h = harness(Vec2::new(800.0, 520.0), crate::theme::ThemeKind::Dark);
-    let row: Vec<&str> = row_buttons(&h).into_iter().map(|(label, _)| label).collect();
-    h.get_by_role_and_label(Role::Button, "More").click();
-    h.run();
-    let menu: Vec<&str> = ENTRIES.iter().copied().filter(|label| !row.contains(label)).collect();
-    assert!(!menu.is_empty());
-    let screen = h.ctx.content_rect();
-    for label in &menu {
-        let rect = h.get_by_role_and_label(Role::Button, label).rect();
-        assert!(screen.contains_rect(rect), "{label} {rect:?} leaves the window");
-    }
-    // Each entry is listed once: the row's entries aren't repeated in the menu.
-    for label in &row {
-        assert_eq!(h.query_all_by_role_and_label(Role::Button, label).count(), 1, "{label}");
-    }
-}
-
-#[test]
-fn an_open_panels_entry_stays_in_the_row() {
-    let mut h = harness(Vec2::new(800.0, 520.0), crate::theme::ThemeKind::Dark);
-    assert!(h.query_by_role_and_label(Role::Button, "Budgets").is_none(), "Budgets starts in More at this size");
-    open_entry(&mut h, "Budgets");
-    h.run_steps(12);
-    assert!(h.state().budgets.open);
-    let budgets = h.get_by_role_and_label(Role::Button, "Budgets");
-    assert!(h.state().topbar_rect().contains_rect(budgets.rect()), "the open panel's entry shows in the row");
-    for label in ["Search (Ctrl+F)", "Comments"] {
-        assert!(h.query_by_role_and_label(Role::Button, label).is_some(), "{label} keeps its place");
-    }
 }
 
 #[test]
@@ -185,44 +79,22 @@ fn toolbar_labels_fit_their_cells() {
 }
 
 #[test]
-fn fit_drops_entries_from_the_right_keeping_open_panels_then_search() {
+fn fit_drops_entries_from_the_right_keeping_open_panels() {
     use topbar::fit;
-    let widths = [100.0; 6];
-    let groups = [0, 0, 1, 1, 3, 3];
-    // Ranks as `Entry::rank` gives them: the body 0, an open panel's entry 1, Search and Comments 3.
-    let none = [0, 0, 0, 0, 3, 3];
+    let widths = [100.0; 4];
+    let none = [0; 4];
     // Everything fits: nothing moves.
-    assert_eq!(fit(&widths, &groups, &none, 50.0, 10_000.0, 6.0), vec![true; 6]);
-    // A little short: the rightmost non-tail entry goes first.
-    let shown = fit(&widths, &groups, &none, 50.0, 610.0, 6.0);
-    assert_eq!(shown, vec![true, true, true, false, true, true]);
+    assert_eq!(fit(&widths, &none, 50.0, 418.0, 6.0), vec![true; 4]);
+    // A little short: the rightmost entry goes first, and More needs room of its own.
+    assert_eq!(fit(&widths, &none, 50.0, 417.0, 6.0), vec![true, true, true, false]);
+    assert_eq!(fit(&widths, &none, 50.0, 360.0, 6.0), vec![true, true, false, false]);
     // An open panel's entry stays while others go.
-    let pinned = [0, 0, 0, 1, 3, 3];
-    assert_eq!(fit(&widths, &groups, &pinned, 50.0, 500.0, 6.0), vec![true, false, false, true, true, true]);
-    // With room for only More and one entry, Search stays and Comments goes.
-    assert_eq!(fit(&widths, &groups, &pinned, 50.0, 170.0, 6.0), vec![false, false, false, false, true, false]);
+    let pinned = [0, 0, 0, 1];
+    assert_eq!(fit(&widths, &pinned, 50.0, 300.0, 6.0), vec![true, false, false, true]);
     // With no room at all, More holds everything.
-    assert_eq!(fit(&widths, &groups, &none, 50.0, 10.0, 6.0), vec![false; 6]);
+    assert_eq!(fit(&widths, &pinned, 50.0, 10.0, 6.0), vec![false; 4]);
     // Hostile widths never panic.
-    let _ = fit(&[f32::NAN, f32::INFINITY], &[0], &[], 50.0, f32::NAN, 6.0);
-}
-
-/// #1123: File and Tag filter lead the row. Tag filter leaves after the body and open panels but
-/// before Comments and Search; File leaves last of all.
-#[test]
-fn fit1123_file_stays_longest_and_tag_filter_goes_before_search() {
-    use topbar::{Entry, fit};
-    let entries = [Entry::File, Entry::Tags, Entry::Sheets, Entry::Budgets, Entry::Search, Entry::Comments];
-    let ranks: Vec<u8> = entries.iter().map(|entry| entry.rank(*entry == Entry::Budgets)).collect();
-    assert_eq!(ranks, vec![4, 2, 0, 1, 3, 3]);
-    let widths = [100.0; 6];
-    let groups = [4, 4, 0, 1, 3, 3];
-    // Room for More and four entries: Sheets then Budgets (an open panel) go.
-    assert_eq!(fit(&widths, &groups, &ranks, 50.0, 520.0, 6.0), vec![true, true, false, false, true, true]);
-    // Room for More and three: Tag filter goes next.
-    assert_eq!(fit(&widths, &groups, &ranks, 50.0, 420.0, 6.0), vec![true, false, false, false, true, true]);
-    // Room for More and one: only File stays.
-    assert_eq!(fit(&widths, &groups, &ranks, 50.0, 170.0, 6.0), vec![true, false, false, false, false, false]);
+    let _ = fit(&[f32::NAN, f32::INFINITY], &[], 50.0, f32::NAN, 6.0);
 }
 
 #[test]
@@ -238,14 +110,13 @@ fn panels_and_windows_stay_on_screen_at_every_size() {
         }
         open_entry(&mut h, "File");
         h.run_steps(4);
-        check_menu(&h, topbar::file_popup_id(), &format!("File menu at {size:?}"));
+        check_menu(&h, shell::project_menu::file_popup_id(), &format!("File menu at {size:?}"));
         h.key_press(egui::Key::Escape);
         h.run();
     }
 }
 
-/// #1123: File, the top bar's first entry, opens the File menu below it at 640 × 400; Open recent
-/// lists the recent projects; Escape closes the menu and doesn't also clear the canvas selection.
+/// #1123: File, the project bar, opens the project menu below it at 640 × 400; Open recent lists the recent projects; Escape closes the menu and doesn't also clear the canvas selection.
 #[test]
 fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     let mut app = NodeCraftApp::headless().unwrap();
@@ -264,14 +135,14 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     let node = *h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().keys().next().unwrap();
     h.state_mut().selection.only(node);
     let file = h.get_by_role_and_label(Role::Button, "File").rect();
-    let bar = h.state().topbar_rect();
-    assert!(bar.contains_rect(file) && file.left() - bar.left() < 20.0, "File leads the row: {file:?} {bar:?}");
+    let bar = h.state().shell_frame().project;
+    assert!(bar.contains_rect(file), "File is the project bar: {file:?} {bar:?}");
     open_entry(&mut h, "File");
     h.run_steps(4);
     assert!(h.state().files.menu_open());
-    check_menu(&h, topbar::file_popup_id(), "File menu at 640 × 400");
+    check_menu(&h, shell::project_menu::file_popup_id(), "File menu at 640 × 400");
     let open = h.get_by_label("Open… (Ctrl+O)").rect();
-    let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
+    let menu = egui::AreaState::load(&h.ctx, shell::project_menu::file_popup_id()).unwrap().rect();
     assert!((menu.top() - bar.bottom() - 4.0).abs() < 0.6 && open.top() > menu.top(), "it opens just below the bar: {menu:?} {bar:?}");
     // Submenus are rows like the others: the words of all of them start in one column.
     for label in ["Open recent", "Appearance", "Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)"] {
@@ -296,17 +167,15 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     assert!(h.state().selection.nodes().contains(&node), "Escape closed the menu without reaching the canvas");
 }
 
-/// #1123: the Tag filter entry opens the existing tag panel below the row, and while a filter is
-/// active it carries the match count, in its badge and its accessible name.
+/// #1123: the Tag filter entry opens the existing tag panel below the bars, and while a filter is
+/// active a chip beside the project bar carries the match count, in words and in its accessible name.
 #[test]
 fn tags1123_the_tag_filter_entry_opens_the_panel_and_counts_matches() {
     let mut h = harness(SIZES[2], crate::theme::ThemeKind::Dark);
-    let entry = h.get_by_role_and_label(Role::Button, "Tag filter").rect();
-    assert!(h.state().topbar_rect().contains_rect(entry));
     open_entry(&mut h, "Tag filter");
     h.run();
     assert!(h.state().tag_filter.open);
-    assert!(h.state().tag_rect().top() >= h.state().topbar_rect().bottom(), "the panel opens below the row");
+    assert!(h.state().tag_rect().top() >= h.state().shell_frame().project.bottom(), "the panel opens below the bars");
     h.get_by_label("Tag filter · highlight matches");
     // The entry closes it again.
     open_entry(&mut h, "Tag filter");
@@ -320,8 +189,8 @@ fn tags1123_the_tag_filter_entry_opens_the_panel_and_counts_matches() {
     let matches = h.state().tag_filter.results.len();
     assert!(matches > 0);
     let name = format!("Tag filter ({matches} matches)");
-    let badged = h.get_by_role_and_label(Role::Button, &name).rect();
-    assert!(badged.width() > entry.width(), "the badge widens the entry");
+    let chip = h.get_by_role_and_label(Role::Button, &name).rect();
+    assert!(h.state().shell_frame().chip.unwrap().contains_rect(chip));
 }
 
 /// #1116: the Shared parameters panel stays pinned on the screen at 640 × 400; it closes when
@@ -347,20 +216,17 @@ fn dialogs1116_shared_parameters_stay_on_screen_and_go_with_the_selection() {
     assert!(h.query_by_role_and_label(Role::Window, "Shared parameters").is_none());
 }
 
-/// #1123: in a window too narrow even for File, File is in More, and its menu opens below More,
-/// on the screen.
+/// #1123: in the narrowest window the project bar is still there, and its menu opens below it, on
+/// the screen.
 #[test]
-fn file1123_from_more_opens_below_more() {
+fn file1123_is_there_in_the_narrowest_window() {
     let mut h = harness(Vec2::new(150.0, 400.0), crate::theme::ThemeKind::Dark);
-    assert!(h.query_by_role_and_label(Role::Button, "File").is_none(), "File has moved into More");
-    let more = h.get_by_role_and_label(Role::Button, "More").rect();
-    h.get_by_role_and_label(Role::Button, "More").click();
-    h.run();
+    let bar = h.get_by_role_and_label(Role::Button, "File").rect();
     open_entry(&mut h, "File");
     h.run_steps(4);
     assert!(h.state().files.menu_open());
-    check_menu(&h, topbar::file_popup_id(), "File menu from More at 150 × 400");
-    assert!(h.get_by_label("Open… (Ctrl+O)").rect().top() >= more.bottom(), "it opens below More");
+    check_menu(&h, shell::project_menu::file_popup_id(), "File menu at 150 × 400");
+    assert!(h.get_by_label("Open… (Ctrl+O)").rect().top() >= bar.bottom(), "it opens below the bar");
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(!h.state().files.menu_open());
@@ -385,8 +251,8 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
         let file = h.get_by_role_and_label(Role::Button, "File").rect();
         open_entry(&mut h, "File");
         h.run_steps(4);
-        check_menu(&h, topbar::file_popup_id(), &format!("File menu at {what}"));
-        let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
+        check_menu(&h, shell::project_menu::file_popup_id(), &format!("File menu at {what}"));
+        let menu = egui::AreaState::load(&h.ctx, shell::project_menu::file_popup_id()).unwrap().rect();
         assert!(menu.top() >= file.bottom() - 1.0, "{what}: the menu {menu:?} stays below File {file:?}");
         // At 200 % the menu has room for three rows under what is wrong with the storage, and scrolls.
         h.get_by_label("Open recent").scroll_to_me();

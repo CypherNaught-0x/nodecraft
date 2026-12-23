@@ -61,11 +61,11 @@ fn background_pan_and_right_drag_preserve_document() {
     let mut h = harness();
     let before = h.state().session.document().clone();
     let pan = h.state().view.pan;
-    h.drag_at(Pos2::new(50.0, 180.0));
+    h.drag_at(Pos2::new(120.0, 180.0));
     h.run();
-    h.hover_at(Pos2::new(150.0, 220.0));
+    h.hover_at(Pos2::new(220.0, 220.0));
     h.run();
-    h.drop_at(Pos2::new(150.0, 220.0));
+    h.drop_at(Pos2::new(220.0, 220.0));
     h.run();
     assert!((h.state().view.pan - pan - Vec2::new(100.0, 40.0)).length() < 1.0);
     let pan = h.state().view.pan;
@@ -131,8 +131,8 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
     h.run();
     assert_eq!(h.state().view.pan, pan);
-    // The Comments toolbar now occupies the top-left; this must remain bare canvas.
-    let blank = h.state().viewport.min + Vec2::new(30.0, 120.0);
+    // The tools stand at the left edge; this must remain bare canvas.
+    let blank = h.state().viewport.min + Vec2::new(110.0, 120.0);
     click(&mut h, blank);
     assert_eq!(node(h.state()).params.get("text"), Some(&Value::Text("Moonlit mountains".into())));
     assert_eq!(node(h.state()).pos, before.pos);
@@ -244,8 +244,8 @@ fn typed_controls_preserve_full_width_values_and_invalid_drafts() {
     assert_eq!(node(h.state()).params.get("count"), Some(&Value::Integer(Integer(i64::MIN))));
     assert_eq!(node(h.state()).params.get("seed"), Some(&Value::Unsigned(Unsigned(u64::MAX))));
     enter_text(&mut h, "count", "invalid");
-    // The Comments toolbar now occupies the top-left; this must remain bare canvas.
-    let blank = h.state().viewport.min + Vec2::new(30.0, 120.0);
+    // The tools stand at the left edge; this must remain bare canvas.
+    let blank = h.state().viewport.min + Vec2::new(110.0, 120.0);
     click(&mut h, blank);
     h.get_by_role_and_label(Role::CheckBox, "enabled").click();
     h.run();
@@ -548,8 +548,8 @@ fn nondefault_canvas_settings_apply_to_graph_backed_shell() {
     h.state_mut().theme = ThemeKind::Light;
     h.state_mut().canvas_prefs = settings.canvas.clone();
     assert_eq!(h.state().theme, ThemeKind::Light);
-    // Scroll over bare canvas, below the Comments toolbar.
-    h.hover_at(h.state().viewport.min + Vec2::new(30.0, 120.0));
+    // Scroll over bare canvas, beside the tools.
+    h.hover_at(h.state().viewport.min + Vec2::new(110.0, 120.0));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, 60.0),

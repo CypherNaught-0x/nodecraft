@@ -52,7 +52,11 @@ fn shown_rows(h: &Harness<'static, NodeCraftApp>, entries: &[palette::Entry]) ->
         .iter()
         .map(|entry| palette::row_name(&h.ctx, entry))
         .flat_map(|name| {
-            h.query_all_by_label(&name).filter(|n| n.accesskit_node().role() == Role::Button).map(|n| (n.rect().top(), name.clone())).collect::<Vec<_>>()
+            h.query_all_by_label(&name)
+                .filter(|n| n.accesskit_node().role() == Role::Button)
+                .filter(|n| menu.contains(n.rect().center()))
+                .map(|n| (n.rect().top(), name.clone()))
+                .collect::<Vec<_>>()
         })
         .filter(|(top, _)| *top >= menu.top() && *top < menu.bottom())
         .collect();
