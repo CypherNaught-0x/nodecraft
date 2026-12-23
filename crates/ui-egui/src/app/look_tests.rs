@@ -384,6 +384,7 @@ fn with_results() -> NodeCraftApp {
 fn pictures_of_the_results() {
     for_both("results", WINDOW, with_results, (Role::Button, "Previous result"), |h| h.run_steps(8));
     for_both("results-menu", WINDOW, with_results, (Role::Button, "Delete result"), |h| {
+        press(h, "Results: 3 of 5");
         let at = h.get_by_label("Result 2 of 5").rect().center();
         secondary(h, at);
     });
