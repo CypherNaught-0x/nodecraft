@@ -23,7 +23,8 @@ impl NodeCraftApp {
         // whole area, and the strip goes while a panel reaches into it (`cover_navigation`).
         let clear = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
         let opens = if clear >= t.card_width { clear.min(area.height()) } else { area.height() };
-        crate::floating::Bounds { area, opens, home: Pos2::new(home.max(area.left()).min(area.right()), begins.min(top)) }
+        let window = self.viewport.bottom() - frame.top.min(frame.content.top());
+        crate::floating::Bounds { area, opens, window, home: Pos2::new(home.max(area.left()).min(area.right()), begins.min(top)) }
     }
 
     /// Publishes [`Self::floating_bounds`]; call once a frame before drawing any panel.

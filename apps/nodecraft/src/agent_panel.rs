@@ -365,9 +365,9 @@ impl AgentPanel {
         egui::Panel::right("nodecraft-agent").frame(frame).resizable(true).default_size(default).size_range(range).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = t.space_s;
             let status = self.agent.status();
-            // A window too short for a panel's footer keeps only the message at the bottom: the rest
+            // A window too short for a list between fixed parts keeps only the message at the bottom: the rest
             // scrolls, down to what waits for an answer.
-            let short = !nodecraft_ui_egui::floating::has_footer(ui.ctx(), t);
+            let short = !nodecraft_ui_egui::floating::roomy(ui.ctx(), t);
             self.title(ui, status, &mut intents, t);
             if !short {
                 self.head(ui, status, &mut intents, t);

@@ -732,7 +732,7 @@ the canvas (#1115); the sidebar never goes below its minimum. Its header shows t
 Auto, `segmented`) and icons for Settings and Clear, then says what that mode does, the model, and
 what auto mode has accepted of its budget; notices are inline errors. What the person asked stands in
 a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
-bottom; in a window too short for a panel's footer only the message does, and the rest scrolls down to
+bottom; where the panel area is too low for that (`floating::roomy`) only the message does, and the rest scrolls down to
 the question. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, after a red
@@ -1067,10 +1067,11 @@ the same header, body and footer, its place and size from the shell, and is take
   on the right, a `hairline` divider below.
 - **Footer** (`Panel::show_with_footer`): the panel's main action and what it adds up to, laid out from
   the right below a divider. A quiet button there is drawn with `floating::flush`, so that its words end
-  where the content does. It stays while the body scrolls, except in a small panel area, where it
-  ends the body so that the body has room.
+  where the content does. It stays while the body scrolls, in small windows with less room around it. Only where
+  not even one row of the body would be left (`floating::has_footer`) does it end the body instead.
 - **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar stands in that margin, so
-  words never run under it and the content is as wide with it as without. Without a footer it scrolls to
+  words never run under it and the content is as wide with it as without. What scrolls away fades out within
+  the content's width, so that a docked panel's round corners stay clean. Without a footer it scrolls to
   the panel's bottom edge, with the margin after its last line. A body has one scroll bar: a long list
   in it draws the rows in sight with `controls::rows_in_view` instead of scrolling by itself.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.

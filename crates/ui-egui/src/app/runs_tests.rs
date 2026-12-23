@@ -783,10 +783,9 @@ fn a_stopped_card_can_be_continued_with_what_waited_for_it() {
     h.run();
     let last = h.get_by_role_and_label(Role::Button, super::generate::CONTINUE).rect();
     assert!(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 400.0)).contains_rect(last), "the last button can be reached: {last:?}");
-    // The scroll bar floats under the rows, not over the last one's button.
-    let retry = h.get_all_by_role_and_label(Role::Button, "Retry").map(|button| button.rect().bottom()).fold(0.0, f32::max);
-    let clear = h.get_by_role_and_label(Role::Button, "Clear finished").rect().top();
-    assert!(clear - retry >= h.ctx.global_style().spacing.scroll.bar_width, "no room for the scroll bar: {retry} {clear}");
+    // The rows scroll above the panel's own button, which stays in sight.
+    let clear = h.get_by_role_and_label(Role::Button, "Clear finished").rect();
+    assert!(last.bottom() <= clear.top() && clear.bottom() <= 400.0, "{last:?} {clear:?}");
     shoot(&mut h, "queue-stopped-cards-640x400-scrolled.png");
     click(&mut h, super::generate::CONTINUE);
     frames_until(&mut h, |app| app.run_confirm.is_some());
