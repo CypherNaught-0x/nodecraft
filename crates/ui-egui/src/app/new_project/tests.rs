@@ -29,6 +29,11 @@ fn only_unsaved_work_and_live_sharing_are_asked_about() {
     assert_eq!((shared.title(), shared.also().len()), ("Stop sharing and start a new project?", 0));
     assert_eq!(before(false, false, Some(false)).title(), "Leave the shared project?");
 
+    // The sharing can end while the question is up: nothing is said about it any more.
+    let ended = before(false, true, None);
+    let said = format!("{} {}", ended.title(), ended.words(true, true));
+    assert!(ended.title() == "Start a new project?" && !said.contains("haring") && !said.contains("others"), "{said}");
+
     // Without a file there is nothing to open again.
     let mut never_saved = before(true, false, None);
     never_saved.left.jobs = 1;

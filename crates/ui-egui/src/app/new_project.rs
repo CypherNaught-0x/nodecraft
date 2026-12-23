@@ -52,7 +52,9 @@ impl Before {
         match self.shared {
             _ if self.unsaved => "Save changes before starting a new project?",
             Some(false) => "Leave the shared project?",
-            _ => "Stop sharing and start a new project?",
+            Some(true) => "Stop sharing and start a new project?",
+            // The sharing ended, or the changes were saved, while the question was up.
+            None => "Start a new project?",
         }
     }
 
@@ -63,7 +65,8 @@ impl Before {
             _ if self.unsaved && can_save => format!("Save keeps the current project. Discard starts a new one without saving these changes{since}."),
             _ if self.unsaved => format!("Start a new project? This project's unsaved changes will be lost{since}."),
             Some(false) => "A new project takes its place in this window. The others keep working on it.".to_owned(),
-            _ => "A new project takes this one's place in this window. The others keep the project as it is now.".to_owned(),
+            Some(true) => "A new project takes this one's place in this window. The others keep the project as it is now.".to_owned(),
+            None => "A new project takes this one's place in this window. This one has no unsaved changes.".to_owned(),
         }
     }
 
