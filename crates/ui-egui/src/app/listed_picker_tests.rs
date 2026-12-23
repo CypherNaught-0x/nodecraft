@@ -199,3 +199,16 @@ fn render_option_picker_evidence() {
     }
     h.render().unwrap().save(path).unwrap();
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_option_list() {
+    use super::appearance::look_tests::{save_both, shell};
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (name, size) in [("options-1000", (1000.0, 700.0)), ("options-640", (640.0, 400.0))] {
+        let mut h = shell(scene(Some("checkpoint-4997.safetensors"), choices()), size.into(), crate::theme::ThemeKind::Dark);
+        open(&mut h);
+        h.run_steps(8);
+        save_both(&mut h, &folder, name);
+    }
+}

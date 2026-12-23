@@ -130,7 +130,7 @@ pub struct MenuRow<'a> {
     pub keys: Option<&'a str>,
     /// It opens another menu.
     pub submenu: bool,
-    /// That menu is open.
+    /// That menu is open, or the keyboard is on the row while the focus is elsewhere.
     pub open: bool,
     /// It is one of several choices, and whether it is the one in use: that has a check where the
     /// others have no icon.
