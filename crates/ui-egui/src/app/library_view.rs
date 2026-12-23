@@ -51,11 +51,11 @@ fn confirm_row(ui: &mut egui::Ui, question: &str, hint: &str, focus: &mut bool, 
     crate::floating::facts(ui, t, |ui| {
         ui.add(egui::Label::new(Role::Name.text(question, t.text)).wrap());
         controls::note(ui, t, hint);
-        controls::entry_buttons(ui, t, |ui| {
-            if controls::button("Remove").look(Look::DangerFinal).size(Size::Card).show(ui, t).clicked() {
+        crate::floating::answers(ui, t, |ui| {
+            if controls::button("Remove").look(Look::DangerFinal).show(ui, t).clicked() {
                 answer = Some(true);
             }
-            let keep = controls::button("Keep").size(Size::Card).show(ui, t);
+            let keep = controls::button("Keep").look(Look::Quiet).show(ui, t);
             if std::mem::take(focus) {
                 // It is taller than the row it stands for.
                 keep.scroll_to_me(None);
