@@ -1,7 +1,7 @@
 //! The project menu (#1123), whose button is the project bar and still answers to "File": the popup
 //! and the rows that the desktop's and the browser's menus share.
 use super::super::*;
-use super::entries::{Control, Entry, Group, Place};
+use super::entries::{Control, Entry, Group};
 use super::run_bar::Fold;
 use super::{Frame, Room};
 use crate::icons::Icon;
@@ -124,7 +124,7 @@ impl NodeCraftApp {
                 chosen.entry = Some(entry);
             }
         };
-        if controls.iter().any(|control| control.place(room, fold) == Place::Menu(Group::Tools)) {
+        if controls.iter().any(|control| control.listed(room, fold, Group::Tools)) {
             ui.separator();
             rows(ui, Group::Tools);
         }
@@ -179,7 +179,7 @@ impl NodeCraftApp {
 /// The rows of one group of entries, in the order of `controls`. Returns the one chosen.
 fn entry_rows(ui: &mut egui::Ui, controls: &[Control], (room, fold): (Room, Fold), group: Group, t: &Tokens) -> Option<Entry> {
     let mut chosen = None;
-    for control in controls.iter().filter(|control| control.place(room, fold) == Place::Menu(group)) {
+    for control in controls.iter().filter(|control| control.listed(room, fold, group)) {
         if entry_row(ui, control, t).clicked() {
             chosen = Some(control.entry);
         }
@@ -194,7 +194,7 @@ pub(in crate::app) fn entry_row(ui: &mut egui::Ui, control: &Control, t: &Tokens
         icon: Some(control.entry.icon()),
         name: control.entry.label(),
         say: Some(&name),
-        detail: control.badge.as_deref(),
+        detail: control.under_way.as_deref().or(control.badge.as_deref()),
         open: control.active,
         why_not: (!control.enabled).then_some(control.hint.as_str()),
         ..Default::default()

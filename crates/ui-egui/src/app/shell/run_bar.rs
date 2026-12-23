@@ -67,8 +67,22 @@ pub(in crate::app) struct Under {
 }
 
 impl Under {
-    pub(super) fn any(self) -> bool {
-        self.live + self.yours > 0
+    fn running(self) -> Option<String> {
+        (self.live > 0).then(|| format!("{} running", self.live))
+    }
+
+    fn needs_you(self) -> Option<String> {
+        match self.yours {
+            0 => None,
+            1 => Some("1 needs you".to_owned()),
+            n => Some(format!("{n} need you")),
+        }
+    }
+
+    /// All of it in words; `None` when there is nothing to say.
+    pub(super) fn words(self) -> Option<String> {
+        let said: Vec<String> = self.running().into_iter().chain(self.needs_you()).collect();
+        (!said.is_empty()).then(|| said.join(", "))
     }
 }
 
@@ -106,16 +120,12 @@ impl Says {
         let count = |n: usize| if fold >= Fold::Signs { String::new() } else { n.to_string() };
         let under = self.under;
         let mut parts = Vec::new();
-        if under.live > 0 {
-            let words = if short { count(under.live) } else { format!("{} running", under.live) };
+        if let Some(running) = under.running() {
+            let words = if short { count(under.live) } else { running };
             parts.push(Part { mark: Mark::Ring(under.done), words, alert: false });
         }
-        if under.yours > 0 {
-            let words = match (short, under.yours) {
-                (true, n) => count(n),
-                (false, 1) => "1 needs you".to_owned(),
-                (false, n) => format!("{n} need you"),
-            };
+        if let Some(needs_you) = under.needs_you() {
+            let words = if short { count(under.yours) } else { needs_you };
             parts.push(Part { mark: Mark::Icon(Icon::Warning), words, alert: true });
         }
         if parts.is_empty() {
@@ -371,10 +381,9 @@ fn queue(ui: &mut egui::Ui, says: &Says, control: &Control, name: &str, fold: Fo
     let worded = parts.iter().any(|part| !part.words.is_empty());
     let wide = parts_width(ui, &parts, fold, room, t);
     let (rect, response, ink) = ground(ui, wide, look(control.active), off, room, t);
-    let said = says.under.any().then(|| says.parts(Fold::Full).into_iter().map(|part| part.words).collect::<Vec<_>>().join(", "));
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::selected(egui::WidgetType::Button, control.enabled, control.active, name);
-        info.current_text_value = said.clone();
+        info.current_text_value = control.under_way.clone();
         info
     });
     let mut at = Pos2::new(rect.left() + padding(worded, fold, room, t), rect.center().y);

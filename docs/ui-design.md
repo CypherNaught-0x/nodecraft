@@ -816,7 +816,8 @@ nobody has settled ("1 needs you"). The spending log says which charges those ar
 queue's rows: one stays after **Clear finished** and after a restart, and goes when it is settled. A job that a
 provider refused without taking anything isn't counted; it stands in the queue as failed. A job that never had a price has
 no charge in the log, so its row speaks for it until it is cleared. The browser can't settle charges, so there the rows decide.
-These signs stay in the bar at every size. **Run changed** runs what is out of
+These signs stay in the bar at every size, one alone too; where the bar gives up its other entries, the project
+menu also lists Queue and says it in words. **Run changed** runs what is out of
 date on this canvas, as `run.changed`, with the same confirmation as ever. The price on it comes from the local
 read-only quote (`run_cmds::quote_ahead`), never from `run.estimate`, which sends inputs to providers;
 `shell::changed_price` asks for it once the document has rested, and the confirmation quotes again. It is

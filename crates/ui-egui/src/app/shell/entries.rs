@@ -137,6 +137,8 @@ pub(in crate::app) struct Control {
     pub active: bool,
     /// A few words that belong beside its name: how many jobs, how many matches, how full.
     pub badge: Option<String>,
+    /// What runs and what waits for a decision, in words: it keeps the entry in the bar at every size.
+    pub under_way: Option<String>,
     pub hint: String,
 }
 
@@ -144,7 +146,13 @@ impl Control {
     /// Where it stands in a window of this size, whose run bar says as much as `fold`. What runs and
     /// what waits for a decision is in the bar at every size.
     pub fn place(&self, room: Room, fold: Fold) -> Place {
-        if self.entry == Entry::Queue && self.badge.is_some() { Place::Actions } else { self.entry.place(room, fold) }
+        if self.under_way.is_some() { Place::Actions } else { self.entry.place(room, fold) }
+    }
+
+    /// Whether the project menu lists it in `group`. One that only stays in the bar for what is under
+    /// way is there as well: the bar may have no room for the number.
+    pub fn listed(&self, room: Room, fold: Fold, group: Group) -> bool {
+        self.entry.place(room, fold) == Place::Menu(group)
     }
 
     /// Draws the entry's control as `add` makes it, which is told whether to look switched off. Its
@@ -298,6 +306,7 @@ impl NodeCraftApp {
             Comments => !sheet && comments.blocked,
             _ => false,
         };
+        let mut under_way = self.under_way().words();
         entries
             .into_iter()
             .map(|(entry, enabled, active, badge, hint)| Control {
@@ -306,6 +315,7 @@ impl NodeCraftApp {
                 waits: busy(entry) || (enabled && !shell_enabled),
                 active,
                 badge,
+                under_way: if entry == Queue { under_way.take() } else { None },
                 hint,
             })
             .collect()

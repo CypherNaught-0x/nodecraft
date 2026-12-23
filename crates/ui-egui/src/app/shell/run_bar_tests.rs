@@ -285,6 +285,36 @@ fn a_failed_jobs_charge_is_open_until_it_is_settled() {
     assert_eq!(said_of_cost(&mut h), [None; 2], "nothing was taken");
 }
 
+/// The bar gives up words and entries, never the sign that money may have been taken, though nothing
+/// runs and no result is held. The project menu, which lists Queue then, says how many wait.
+#[test]
+fn an_open_charge_alone_keeps_its_sign_in_the_smallest_windows() {
+    let mut h = stopped(scene(making(image(slow()))));
+    for cleared in [false, true] {
+        if cleared {
+            h.state_mut().runs.as_mut().unwrap().clear_finished();
+        }
+        for (window, scale) in [(Vec2::new(640.0, 400.0), 1.0), (Vec2::new(320.0, 200.0), 1.0), (Vec2::new(900.0, 600.0), 2.0)] {
+            let what = format!("{window:?} at {scale}, cleared {cleared}");
+            h.set_size(window / scale);
+            h.run_steps(24);
+            let frame = h.state().shell_frame();
+            let sign = h.query_by_role_and_label(Role::Button, "Queue").unwrap_or_else(|| panic!("{what}: no sign"));
+            assert!(frame.actions.expand(0.6).contains_rect(sign.rect()), "{what}");
+            assert_eq!(sign.accesskit_node().value().as_deref(), Some("1 needs you"), "{what}");
+            if frame.fold < Fold::Few {
+                continue;
+            }
+            click(&mut h, "File");
+            h.run_steps(8);
+            let said: Vec<_> = h.query_all_by_role_and_label(Role::Button, "Queue").map(|node| node.accesskit_node().value()).collect();
+            assert_eq!(said, [Some("1 needs you".to_owned()), Some("1 needs you".to_owned())], "{what}: in the bar and in the menu");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(8);
+        }
+    }
+}
+
 /// As a person does after a look at the provider's records.
 fn settle_charge(h: &mut Harness<'static, NodeCraftApp>) {
     let session = &mut h.state_mut().session;
