@@ -65,7 +65,8 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         }
         let name = format!("{role:?} {:?}", node.accesskit_node().label().unwrap_or_default());
         // What a scroll area hides isn't on screen to cross anything.
-        let hidden = footer.is_some_and(|row| rect.bottom() > row.min && !(row.contains(rect.top()) && row.contains(rect.bottom())));
+        let hidden =
+            footer.is_some_and(|row| rect.bottom() > row.min && (!(row.contains(rect.top()) && row.contains(rect.bottom())) || scrolled_away(&h.ctx, &id)));
         if panel.contains_rect(rect) && !hidden {
             controls.push((name, rect, id, ancestors));
         }
@@ -84,6 +85,16 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         }
     }
     found
+}
+
+/// Whether none of the widget with the AccessKit id `id` can be reached: the body scrolled it to
+/// where the footer's own controls are.
+fn scrolled_away(ctx: &egui::Context, id: &str) -> bool {
+    ctx.viewport(|viewport| {
+        let widgets = &viewport.prev_pass.widgets;
+        let mut all = widgets.layers().flat_map(|(_, widgets)| widgets.iter());
+        all.find(|widget| id.ends_with(&format!("{:?})", widget.id.accesskit_id()))).is_some_and(|widget| !widget.interact_rect.is_positive())
+    })
 }
 
 /// Every floating panel open in `h` sits in the floating panel area with no crossing controls;
