@@ -32,7 +32,10 @@ one job twice; running such an item on the copy is therefore a new purchase, and
 
 **What a removal refuses, undo couldn't put right.** A canvas stays while a run goes there, while a job of
 an earlier session is followed for it and while results are held for it, since what was paid for would have
-nowhere to go. It stays when it is the last plain canvas. A Technique version stays while a card on any canvas
+nowhere to go. That holds for every step made here that would take the canvas away, whichever command makes it:
+undoing a copy, redoing a removal and restoring a version from before the canvas are refused with the same
+reason, and work again once nothing is under way there. (What someone sharing the project removes is taken in all
+the same, or the copies would differ; a result that then has no canvas is held.) It stays when it is the last plain canvas. A Technique version stays while a card on any canvas
 uses it; one nothing uses becomes a stub, exactly as `technique.remove` makes it. A plain canvas a Technique
 was published from may go: the version is a copy of its own. A canvas too large for one undo step
 (16 MiB) is neither removed nor copied, rather than changed for good without a word.

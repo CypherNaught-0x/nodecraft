@@ -232,17 +232,38 @@ fn undoable(canvas: &Canvas, what: &str) -> Result<(), Error> {
     ))
 }
 
+/// Refused while a run goes to `canvas` or results wait for it: what was paid for would have nowhere to go.
+fn paid_for(c: &Context<'_>, canvas: CanvasId) -> Result<(), Error> {
+    let message = match c.services.run_host_canvas(c.document.id(), canvas) {
+        Some(CanvasUse::Running) => "a run is still going on this canvas; stop it or wait until it has finished",
+        Some(CanvasUse::Followed) => "a job from an earlier session is still followed for this canvas; wait for its result, or cancel it in the queue panel",
+        Some(CanvasUse::Held) => "results are held for this canvas; keep, place or discard them in the queue panel first",
+        None => return Ok(()),
+    };
+    Err(Error::new(ErrorKind::Busy, message))
+}
+
+/// The same for every canvas `changes` would take away, whichever command makes them: undoing a copy,
+/// redoing a removal and restoring a version can, as `canvas.remove` does.
+pub(crate) fn takes_no_paid_canvas(c: &Context<'_>, changes: &Changeset) -> Result<(), Error> {
+    for change in &changes.changes {
+        let Change::RemoveCanvas { id } = change else { continue };
+        // One put back in the same step only changes.
+        if changes.changes.iter().any(|change| matches!(change, Change::AddCanvas { canvas } if canvas.id() == *id)) {
+            continue;
+        }
+        paid_for(c, *id).map_err(|error| {
+            let title = c.document.canvases().get(id).map_or("", |canvas| canvas.title().trim());
+            let which = if title.is_empty() { "a canvas this would take away".to_owned() } else { format!("“{title}”") };
+            Error::new(error.kind, format!("{which} has to stay for now: {}", error.message))
+        })?;
+    }
+    Ok(())
+}
+
 /// Why `canvas` has to stay for now, if it does.
 fn needed(c: &Context<'_>, canvas: &Canvas) -> Result<(), Error> {
-    let busy = |message: &str| Err(Error::new(ErrorKind::Busy, message));
-    match c.services.run_host_canvas(c.document.id(), canvas.id()) {
-        Some(CanvasUse::Running) => return busy("a run is still going on this canvas; stop it or wait until it has finished"),
-        Some(CanvasUse::Followed) => {
-            return busy("a job from an earlier session is still followed for this canvas; wait for its result, or cancel it in the queue panel");
-        }
-        Some(CanvasUse::Held) => return busy("results are held for this canvas; keep, place or discard them in the queue panel first"),
-        None => {}
-    }
+    paid_for(c, canvas.id())?;
     match canvas.kind() {
         CanvasKind::Canvas if c.document.canvases().values().filter(|other| other.kind() == CanvasKind::Canvas).count() <= 1 => {
             Err(Error::new(ErrorKind::Conflict, "a project keeps at least one canvas; add another before you remove this one"))

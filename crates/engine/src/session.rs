@@ -1944,6 +1944,7 @@ impl Session {
         };
         if !remote {
             self.access.permits(&forward)?;
+            crate::canvas_cmds::takes_no_paid_canvas(&context, &forward)?;
         }
         let bytes = history_bytes(&inverse)?;
         if imported && self.persistence.is_none() {

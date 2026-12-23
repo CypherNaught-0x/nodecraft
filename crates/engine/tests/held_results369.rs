@@ -195,7 +195,11 @@ fn fixture_of(limits: nodecraft_exec::run::RunLimits, catalog: Catalog) -> Fixtu
 
 /// Quotes and accepts a run of `node` alone.
 fn start(f: &mut Fixture, node: NodeId) {
-    let request = json!({"canvas":C,"mode":"selected","nodes":[node]});
+    start_on(f, C, node);
+}
+
+fn start_on(f: &mut Fixture, canvas: CanvasId, node: NodeId) {
+    let request = json!({"canvas":canvas,"mode":"selected","nodes":[node]});
     let q = f.session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
     let amounts: serde_json::Map<_, _> = q["totals"].as_object().unwrap().iter().map(|(currency, total)| (currency.clone(), total["micros"].clone())).collect();
@@ -630,6 +634,64 @@ fn a_canvas_stays_while_its_run_goes_and_while_a_result_is_held_for_it() {
     f.session.dispatch("run.held_discard", &json!({"id": view.id})).unwrap();
     f.session.dispatch("canvas.remove", &remove).unwrap();
     assert!(!f.session.document().canvases().contains_key(&C));
+}
+
+/// The commands that go back or forth take no such canvas away either (#1226): undoing a copy, redoing
+/// a removal, and restoring a version from before the canvas.
+#[test]
+fn undo_redo_and_a_restored_version_leave_a_canvas_its_run_and_its_held_result() {
+    let mut f = fixture();
+    let (other, copy) = (CanvasId::from_bytes([70; 16]), CanvasId::from_bytes([71; 16]));
+    let version = "00000000-0000-0000-0000-0000000000a7";
+    f.session.dispatch("canvas.create", &json!({"canvas": other})).unwrap();
+    f.session.dispatch("version.save", &json!({"id": version, "name": "Before the copy", "at_ms": 1})).unwrap();
+    f.session.dispatch("canvas.duplicate", &json!({"canvas": C, "copy": copy, "title": "Second try"})).unwrap();
+    let writer = |canvas: &Canvas| *canvas.nodes().iter().find(|(_, node)| node.kind == TEXT_KIND).unwrap().0;
+    let on_copy = writer(&f.session.document().canvases()[&copy]);
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(f.canned.clone())).unwrap();
+    for node in [WRITER, on_copy] {
+        routing.select(node, "mock", binding.target()).unwrap();
+    }
+    f.session.set_provider_routing(routing).unwrap();
+    let refused = |f: &mut Fixture, command: &str, params: serde_json::Value, says: &str| {
+        let before = f.session.document().clone();
+        for error in [f.session.enabled(command, &params).err(), f.session.dispatch(command, &params).err()] {
+            // Whether a version can be restored is worked out in full only when it is.
+            let Some(error) = error else {
+                assert_eq!(command, "version.restore");
+                continue;
+            };
+            assert_eq!(error.kind, nodecraft_types::ErrorKind::Busy, "{command}: {}", error.message);
+            assert!(error.message.contains("“") && error.message.contains(says), "{command}: {}", error.message);
+        }
+        assert_eq!(f.session.document(), &before, "{command}");
+    };
+    let restore = json!({"id": version, "keep_current": false});
+
+    f.canned.answer(vec![text("one"), text("two")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    start_on(&mut f, copy, on_copy);
+    refused(&mut f, "edit.undo", json!({}), "“Second try” has to stay for now: a run is still going");
+    until_sent(&mut f);
+    refused(&mut f, "edit.undo", json!({}), "a run is still going");
+    refused(&mut f, "version.restore", restore.clone(), "a run is still going");
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    refused(&mut f, "edit.undo", json!({}), "results are held for this canvas");
+    refused(&mut f, "version.restore", restore, "results are held for this canvas");
+    let id = f.host.held_results()[0].id;
+    f.session.dispatch("run.held_discard", &json!({"id": id})).unwrap();
+    f.session.dispatch("edit.undo", &json!({})).unwrap();
+    assert!(!f.session.document().canvases().contains_key(&copy), "nothing needs it any more");
+
+    // A removal taken back, and a run started before it is made again.
+    f.session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    f.session.dispatch("edit.undo", &json!({})).unwrap();
+    start(&mut f, WRITER);
+    refused(&mut f, "edit.redo", json!({}), "a run is still going");
+    drive(&mut f);
+    refused(&mut f, "edit.redo", json!({}), "results are held for this canvas");
 }
 
 /// A new project doesn't stop what the one before paid for, and never gets it (#1226): it is held

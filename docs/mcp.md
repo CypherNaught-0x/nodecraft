@@ -204,7 +204,8 @@ act on. Protocol mistakes (an unknown tool, malformed arguments) are JSON-RPC er
 `canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` manage the project's canvases, each
 as one undo step (#1226); rename, copy and removal take a sheet's id too. A copy keeps the results without
 running anything. A removal is refused while a run, a followed job or a held result needs the canvas, and
-for the project's last canvas; the error says which.
+for the project's last canvas; the error says which. While one of the three needs a canvas, `edit.undo`,
+`edit.redo` and `version.restore` don't take it away either.
 
 **Every command is classified.** Commands in `mcp::AGENT_COMMANDS` are listed and run. Commands
 in `mcp::HUMAN_ONLY` are neither: `keys.set` would pass an API key through the agent's context,
