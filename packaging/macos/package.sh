@@ -6,7 +6,10 @@
 #   $DIST/nodecraft-<version>-macos-<arch>.app.zip      the stapled NodeCraft.app, which the app
 #                                                       installs as an update (#540)
 #
-# Usage: packaging/macos/package.sh [--arch arm64] [--skip-build]
+# Usage: packaging/macos/package.sh [--arch arm64] [--build-only | --skip-build]
+#
+# --build-only compiles and stops there. The release workflow compiles that way first and packages
+# with --skip-build, so no dependency's build script runs in a step that has a signing secret.
 #
 # Apple Silicon only (docs/decisions/2026-12-18-macos-apple-silicon-only.md); `aarch64` is accepted
 # as another name for arm64.
@@ -24,14 +27,20 @@ HERE="$ROOT/packaging/macos"
 
 ARCH=arm64
 SKIP_BUILD=0
+BUILD_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
-    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
+    --build-only) BUILD_ONLY=1; shift ;;
+    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if [ "$SKIP_BUILD" = 1 ] && [ "$BUILD_ONLY" = 1 ]; then
+  echo "--build-only and --skip-build exclude each other" >&2
+  exit 2
+fi
 case "$ARCH" in
   arm64 | aarch64) ARCH=arm64 ;;
   *) echo "unknown --arch $ARCH (macOS builds are Apple Silicon only: arm64)" >&2; exit 2 ;;
@@ -40,6 +49,17 @@ TARGET=aarch64-apple-darwin
 
 # Keep in sync with LSMinimumSystemVersion in Info.plist.in.
 export MACOSX_DEPLOYMENT_TARGET=11.0
+
+# ---- build -------------------------------------------------------------------------------------
+if [ "$SKIP_BUILD" = 0 ]; then
+  (cd "$ROOT" && cargo build --release --locked -p nodecraft -p nodecraft-cli --target "$TARGET")
+fi
+if [ "$BUILD_ONLY" = 1 ]; then
+  echo "==> built NodeCraft $VERSION for macOS ($ARCH); package it with --skip-build"
+  exit 0
+fi
+
+# ---- package -----------------------------------------------------------------------------------
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 SHORT_VERSION="${VERSION%%-*}"
 WORK="$CARGO_TARGET_DIR/macos-package"
@@ -58,11 +78,6 @@ else
 fi
 
 echo "==> NodeCraft $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE"
-
-# ---- build -------------------------------------------------------------------------------------
-if [ "$SKIP_BUILD" = 0 ]; then
-  (cd "$ROOT" && cargo build --release --locked -p nodecraft -p nodecraft-cli --target "$TARGET")
-fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"

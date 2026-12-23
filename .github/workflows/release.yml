@@ -110,18 +110,22 @@ jobs:
       - name: Apply the version override
         if: inputs.version != ''
         run: cargo xtask version set "$NODECRAFT_VERSION"
+      # Built before any secret is in the environment or the keychain, so no dependency's build script
+      # finds one there.
+      - name: Build
+        run: packaging/macos/package.sh --arch arm64 --build-only
       - name: Import the signing certificate (skipped without secrets)
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: packaging/macos/import-cert.sh
-      - name: Build, sign, notarize
+      - name: Sign, notarize, package
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: packaging/macos/package.sh --arch arm64
+        run: packaging/macos/package.sh --arch arm64 --skip-build
       - name: Verify the artifacts as shipped
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -171,7 +175,12 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
-      - name: Build, sign (skipped without secrets), package
+      # Built before the signing secrets are in the environment, so no dependency's build script
+      # finds them there.
+      - name: Build
+        shell: pwsh
+        run: ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }} -BuildOnly
+      - name: Sign (skipped without secrets), package
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -182,7 +191,7 @@ jobs:
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
-        run: ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }}
+        run: ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }} -SkipBuild
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows-${{ matrix.arch }}
@@ -326,8 +335,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      # The whole tree: signing the update feed builds xtask.
+      # The whole tree: signing the update feed builds xtask. This job's token can write to the
+      # repository, so it isn't left on disk, where that build could read it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust (rust-toolchain.toml)
         run: rustup toolchain install --no-self-update
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
