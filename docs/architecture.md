@@ -323,6 +323,14 @@ snapshots all/active history or exact historical targets, uses the shared backgr
 worker and quit watch, and atomically publishes complete new media plus a provenance manifest
 without replacement. See the [workflow save decision](decisions/2026-10-27-workflow-result-saves.md)
 for bounds, cancellation and current Unix-only secure folder writes.
+`Effect::ZipExport` puts the same files into one ZIP (#1224): `export.results_zip` the workflow
+results with their manifest, `export.node_zip` what a card would write. They build on the folder
+exports' own selection, names, manifest and recipes, and need no folder grant, so they work on Windows
+too. The export worker streams each result from the asset store into a staged file that replaces
+the destination only when it is complete. Without a `path` the browser host adds one file for each
+`Session::step_export` to a ZIP in memory, up to `zip_export::BROWSER_LIMIT`. The ZIP writer is
+`nodecraft_format::media_zip`, which the timeline archive uses too. See the
+[ZIP decision](decisions/2026-12-22-results-as-one-zip.md).
 One entry failing reports that entry and lets the others run. Unlike `Effect::Export`,
 the batch does not bypass a pending file operation: it settles a pending save first and refuses to
 run while a project open is in flight. Both write stored bytes unchanged: conversion and

@@ -297,6 +297,16 @@ and background runner, and returns a receipt. `export.status` reports per-file p
 terminal actual-name/provenance-manifest outcome; `export.cancel` keeps completed batch files.
 Neither command changes active history, edits the graph or opens a dialog.
 
+The same files can be saved as one ZIP on every platform (#1224). `export.results_zip_plan` and
+`export.node_zip_plan` preview it and are agent-visible. Beside the folder previews' fields they
+return `bytes` (the media in it), `limit` (the most this host can put in a ZIP, or null), `fits`
+and `suggested_name`, and need no authorized folder. `export.results_zip` and `export.node_zip`
+write to an absolute `path` and are human-only. They take the same parameters as the folder
+commands, with `overwrite` (default false: an existing file is refused) and `background: true` to
+write on the export worker. `export.status` then reports `archive` (files and bytes done and in
+total). A ZIP that is cancelled or fails leaves nothing, and a file already at `path` stays until
+the new one is complete.
+
 **Keychain prompts:** `keys.status` reads the OS keychain. The first time `nodecraft-cli` reads a
 key the app stored, macOS can ask whether to allow it. Messages are handled one at a time, so the
 server waits until the prompt is answered.

@@ -878,7 +878,7 @@ same rows with a chevron (`stock::submenu`); Appearance is `choice_menu_width` w
 theme and motion in use. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
-control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Versions…, Project storage… and
+control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Versions…, Save workflow results…, Project storage… and
 Copy diagnostics…, with the same rules: while it is open the canvas gets no keys or clicks.
 
 **Recovery copies** (from the File menu or the palette, desktop only) is a question listing every copy of
@@ -989,7 +989,7 @@ and an entry the document no longer holds is unticked). The panel's
 footer then says in one row how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
 titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: **Export…** (the
-workflow-result save with the ticked results as targets, after a folder is picked; disabled for an
+workflow-result save with the ticked results as targets, to a folder or as a ZIP; disabled for an
 asset that is a card's own file rather than a result on this canvas) and **Save to My library**, or
 in My library **Remove from My library**. What is disabled says why.
 
@@ -1380,9 +1380,18 @@ The selected card's hover toolbar offers Save result; generation cards retain Do
 These actions share the existing `history.export` background file writer and its native dialog,
 which suggests the stored media's extension. Saving one file writes nothing beside it (except a
 recipe the person asked for, below) and does not edit the document or history selection. Save to folder passes the same exact historical
-selector to the workflow-result preview, manifest and worker (#966). Its existing secure folder
-writer currently supports macOS and Linux; other platforms explain the limitation before a
-folder can be chosen. Individual Save as remains available on desktop Windows.
+selector to the workflow-result preview, manifest and worker (#966). The secure folder writer
+supports macOS and Linux; where folders can't be written the menu has **Save as ZIP…** instead.
+Individual Save as remains available on desktop Windows.
+
+**Save workflow results** (`app/results_save.rs`) shows what would be saved before it asks where:
+which results, the filename pattern, the recipe switch, the number of files, their size and the
+first names. **Save to folder…** is the main button and **Save as ZIP…** stands beside it (#1224).
+On Windows and in the browser the ZIP is the main and only button; the browser's says **Download as
+ZIP**. A dismissed file dialog comes back to this window. The browser builds the ZIP in memory, so the
+window states the limit (256 MB), and disables the button with the reason when the results are larger.
+While a ZIP is made the window shows files and bytes done, **Cancel save** and "Nothing is saved
+if you cancel."; the quit question says the same.
 
 An **Export to folder** card (`media.export`, #746) is a sink: wire image, video, audio, 3D or
 document results into its ports, and its generated body shows the file-name pattern, what to do
@@ -1392,8 +1401,10 @@ native folder dialog; the only way to grant a folder) and **Export**, enabled on
 chosen. The folder is the window's view state for that card and never enters the project. Export
 writes on the background export worker behind a progress window with **Cancel export**; when it
 finishes, a notice says how many files were written, kept or failed and why. Running the canvas
-never exports. The browser build and non-Unix desktops show why export is unavailable instead of
-the buttons.
+never exports. **Save as ZIP…** below saves the same files, under the same names, as one ZIP and
+needs no folder (#1224). In it the "If a file exists" setting applies to two results that get the same
+name. On Windows and in the browser, which can't write a folder, it stands in place of the folder row
+and its buttons.
 
 **Include recipe** is one switch in three places: the Save menu of an image, Save workflow results
 and the Export to folder card. It stores how an image was made with it, inside a PNG or in a `<file
@@ -1407,8 +1418,8 @@ hint doesn't promise that every address or key in a prompt is found: the preview
 checks. After an export the notice says where the recipe went or why there is none; a recipe that
 couldn't be saved makes it a warning, and the image is saved either way. Saving over an image
 without a new recipe file removes the replaced image's, and the notice says that too. When no image was replaced, a
-recipe file already under the name stays, and the notice says that it may describe another image. The browser
-build has no switch yet: it doesn't export results. It does offer to rebuild dropped images.
+recipe file already under the name stays, and the notice says that it may describe another image. A ZIP
+stores recipes as a folder does, each `.recipe.json` beside its image.
 
 A dropped or pasted picture that says how it was made (a NodeCraft recipe or a ComfyUI workflow) is
 added as a picture as always. An offer in the notice corner then names what it found, with **Rebuild
