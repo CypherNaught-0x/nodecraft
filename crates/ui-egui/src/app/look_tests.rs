@@ -8,7 +8,7 @@ use super::*;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 
-type Shell = Harness<'static, NodeCraftApp>;
+pub(in crate::app) type Shell = Harness<'static, NodeCraftApp>;
 
 fn shell(app: NodeCraftApp, size: Vec2, kind: ThemeKind) -> Shell {
     let mut app = app;
@@ -70,6 +70,13 @@ fn for_both(name: &str, size: Vec2, app: impl Fn() -> NodeCraftApp, shows: (Role
         let there = h.query_all_by(|node| node.role() == role && node.label().unwrap_or_default().contains(words));
         assert!(there.count() > 0, "{name} doesn't show {shows:?}");
         save(&mut h, &format!("{name}-{theme}"));
+    }
+}
+
+/// [`for_both`] at the sizes a panel is judged at: beside the canvas, whole, and in the smallest window.
+pub(in crate::app) fn at_every_size(name: &str, app: impl Fn() -> NodeCraftApp, shows: (Role, &str), scene: impl Fn(&mut Shell)) {
+    for (size, at) in [(WINDOW, ""), (Vec2::new(1000.0, 1200.0), "-all"), (SMALL, "-small")] {
+        for_both(&format!("{name}{at}"), size, &app, shows, &scene);
     }
 }
 

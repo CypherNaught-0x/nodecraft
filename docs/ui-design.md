@@ -146,8 +146,6 @@ properties panels are 250 wide; a dragged layer snaps within 6 points of a guide
 handle sits 24 points above it. App mode's form is 640 wide, and its media and result
 thumbnails 120 across. The Timeline editor shares the Layer Editor's panel width; its clip track
 is 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
-The ComfyUI servers panel's jobs-at-once text field is `comfy_jobs_width` (48) wide,
-and its new-server name field is `comfy_name_width` (160) wide.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
 columns.

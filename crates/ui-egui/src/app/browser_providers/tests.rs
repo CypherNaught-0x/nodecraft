@@ -106,22 +106,18 @@ fn custom_endpoint_fields_come_from_the_provider_list_and_save_through_the_comma
 }
 
 #[test]
-#[ignore = "manual public-safe #721 evidence; requires NODECRAFT_REVIEW_EVIDENCE"]
-fn render_browser_provider_settings_evidence() {
-    let folder = std::path::PathBuf::from(std::env::var_os("NODECRAFT_REVIEW_EVIDENCE").unwrap());
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut app = app(Arc::new(Origin::default()));
-    app.browser_providers.as_mut().unwrap().open = true;
-    let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
-    crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
-    h.run();
-    h.render().unwrap().save(folder.join("before-provider-servers.png")).unwrap();
-    let providers = h.state_mut().browser_providers.as_mut().unwrap();
-    providers.comfyui = "http://127.0.0.1:8188".into();
-    providers.litellm = "https://proxy.example".into();
-    h.run();
-    click_shown(&mut h, Role::Button, "Save servers");
-    h.render().unwrap().save(folder.join("after-provider-servers.png")).unwrap();
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_provider_servers() {
+    let open = || {
+        let mut app = app(Arc::new(Origin::default()));
+        app.browser_providers.as_mut().unwrap().open = true;
+        app
+    };
+    crate::app::appearance::look_tests::at_every_size("provider-servers", open, (Role::Button, "Save servers"), |h| {
+        h.run_steps(8);
+        h.state_mut().browser_providers.as_mut().unwrap().comfyui = "http://gpu.example:8188".into();
+        h.run_steps(20);
+    });
 }
 
 /// Sending ComfyUI's token over plain HTTP is a choice made for one address, kept with it.

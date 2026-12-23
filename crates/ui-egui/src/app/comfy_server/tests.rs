@@ -3,6 +3,7 @@
 //! (and failing for the host `down`).
 use super::*;
 use crate::app::comfy_nodes::{ComfyNodesFetcher, Fetch};
+use crate::app::tests::click_shown;
 use crate::app::tests::harness;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -126,12 +127,10 @@ fn the_panel_adds_a_server_and_shows_its_health() {
     assert!(h.state().comfy_server.open);
     h.get_by_label("No server yet. Add one, such as a local ComfyUI, then check it.");
     assert!(h.get_by_label("Add and check").accesskit_node().is_disabled(), "nothing to add without an address");
-    h.get_by_role_and_label(Role::TextInput, "New server").click();
-    h.run();
+    click_shown(&mut h, Role::TextInput, "New server");
     h.event(egui::Event::Text("http://gpu-box:8188".into()));
     h.run();
-    h.get_by_label("Add and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Add and check");
     assert!(h.state().comfy_nodes.as_ref().unwrap().is_waiting());
     answered(&mut h);
     assert_eq!(servers(&h), [("gpu-box:8188".to_owned(), "http://gpu-box:8188".to_owned(), None)], "named after its address");
@@ -147,12 +146,10 @@ fn the_panel_adds_a_server_and_shows_its_health() {
     assert!(!h.get_by_label("Check").accesskit_node().is_disabled());
 
     // Editing the jobs at once turns Check into Save and check.
-    h.get_by_role_and_label(Role::TextInput, "Jobs at once").click();
-    h.run();
+    click_shown(&mut h, Role::TextInput, "Jobs at once");
     h.event(egui::Event::Text("1".into()));
     h.run();
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     assert_eq!(servers(&h)[0].2, Some(1));
 }
@@ -245,6 +242,8 @@ fn changing_one_server_leaves_another_servers_check_running() {
 }
 
 fn edit_address(h: &mut Harness<'static, NodeCraftApp>, row: usize, url: &str) {
+    h.query_all_by_role_and_label(Role::TextInput, "Address").nth(row).unwrap().scroll_to_me();
+    h.run_steps(24);
     let pos = h.query_all_by_role_and_label(Role::TextInput, "Address").nth(row).unwrap().rect().center();
     h.hover_at(pos);
     h.run();
@@ -274,8 +273,7 @@ fn editing_a_in_the_panel_queues_its_check_behind_b() {
     let ctx = h.ctx.clone();
     h.state_mut().tick_comfy_nodes(&ctx);
     edit_address(&mut h, 0, "http://a:8189");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     assert_eq!(servers(&h)[0].1, "http://a:8189");
     assert!(comfy_server_cmds::report(&h.state().session, "a").is_none());
     drop(held);
@@ -341,11 +339,9 @@ fn rapid_saves_of_one_server_share_one_pending_id_and_one_fetch() {
     let ctx = h.ctx.clone();
     h.state_mut().tick_comfy_nodes(&ctx);
     edit_address(&mut h, 0, "http://a:8189");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     edit_address(&mut h, 0, "http://a:8190");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     assert_eq!(servers(&h)[0].1, "http://a:8190");
     // Additional saves/checks of the same queued server reuse the accepted id rather
     // than exhausting the bounded queue or promising reports nobody can observe.
@@ -411,8 +407,7 @@ fn panel_action_preserves_unsaved_draft_in_another_row() {
     assert_eq!(servers(&h).len(), 1, "the unrelated row was removed through the panel");
     assert_eq!(h.state().comfy_server.rows[0].url, "http://a:8189");
     assert_eq!(servers(&h)[0].1, "http://a:8188", "the draft was not saved by the other action");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     assert_eq!(servers(&h)[0].1, "http://a:8189");
 }
@@ -465,25 +460,24 @@ fn a_comfy_cards_menu_picks_its_server() {
 }
 
 #[test]
-#[ignore = "manual public-safe capture; COMFY9_RENDER_DIR"]
-fn comfy9_server_visual() {
-    let out = std::path::PathBuf::from(std::env::var_os("COMFY9_RENDER_DIR").unwrap());
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_servers() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = Harness::builder()
-        .wgpu()
-        .with_size(egui::Vec2::new(1000.0, 800.0))
-        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap());
-    serve(&mut h, dir.path(), Arc::new(Mutex::new(Vec::new())), Arc::default());
-    h.state_mut().add_comfy_server("studio", "http://127.0.0.1:8188", "1").unwrap();
-    answered(&mut h);
-    h.state_mut().add_comfy_server("spare", "http://down:8188", "").unwrap();
-    answered(&mut h);
-    h.state_mut().comfy_server.open = true;
-    h.state_mut().notice = None;
-    for _ in 0..4 {
-        h.step();
-    }
-    h.render().unwrap().save(out.join("comfy864-servers-panel.png")).unwrap();
+    let plain = || NodeCraftApp::headless().unwrap();
+    crate::app::appearance::look_tests::at_every_size("comfy-servers", plain, (Role::Button, "Make default"), |h| {
+        serve(h, dir.path(), Arc::default(), Arc::default());
+        for server in ["studio", "spare"] {
+            let _ = h.state_mut().remove_comfy_server(server);
+        }
+        h.state_mut().add_comfy_server("studio", "http://127.0.0.1:8188", "1").unwrap();
+        answered(h);
+        h.state_mut().add_comfy_server("spare", "http://down:8188", "").unwrap();
+        answered(h);
+        h.state_mut().comfy_server.open = true;
+        h.run_steps(20);
+        h.state_mut().notice = None;
+        h.run_steps(8);
+    });
 }
 
 /// Sending a token over plain HTTP to a host that isn't local is asked for per address, and
@@ -499,26 +493,22 @@ fn an_unencrypted_address_asks_before_a_token_is_sent_there() {
     h.run();
     assert!(h.query_by_label(CHOICE).is_none(), "a private address needs no permission");
     let retype = |h: &mut Harness<'static, NodeCraftApp>, url: &str| {
-        h.get_by_role_and_label(Role::TextInput, "Address").click();
-        h.run();
+        click_shown(h, Role::TextInput, "Address");
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(url.into()));
         h.run();
     };
     retype(&mut h, "http://gpu.example:8188");
     h.get_by_label_contains("A token would be readable on the network");
-    h.get_by_label(CHOICE).click();
-    h.run();
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::CheckBox, CHOICE);
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     assert!(h.state().provider_settings().comfyui[0].allow_insecure_token);
     h.state_mut().store.as_mut().unwrap().flush().unwrap();
     assert!(open(Location::Dir(dir.path().to_path_buf())).0.get().providers.comfyui[0].allow_insecure_token, "kept in the settings file");
     // Another address starts without it.
     retype(&mut h, "http://other.example:8188");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     let server = h.state().provider_settings().comfyui[0].clone();
     assert_eq!((server.url.as_str(), server.allow_insecure_token), ("http://other.example:8188", false));
@@ -538,20 +528,17 @@ fn the_comfy_key_goes_to_a_server_only_when_its_turned_on() {
     let sent = |h: &Harness<'static, NodeCraftApp>| h.state().provider_settings().comfyui[0].send_comfy_key;
     assert!(!sent(&h), "off for a new server");
     assert!(h.query_by_label_contains("comfy.org credits").is_none());
-    h.get_by_label(CHOICE).click();
-    h.run();
+    click_shown(&mut h, Role::CheckBox, CHOICE);
     h.get_by_label_contains("Whoever runs this server can read the key");
     assert!(!sent(&h), "only once it's saved");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     assert!(sent(&h));
     h.state_mut().store.as_mut().unwrap().flush().unwrap();
     assert!(open(Location::Dir(dir.path().to_path_buf())).0.get().providers.comfyui[0].send_comfy_key, "kept in the settings file");
 
     let retype = |h: &mut Harness<'static, NodeCraftApp>, url: &str| {
-        h.get_by_role_and_label(Role::TextInput, "Address").click();
-        h.run();
+        click_shown(h, Role::TextInput, "Address");
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(url.into()));
         h.run();
@@ -560,8 +547,7 @@ fn the_comfy_key_goes_to_a_server_only_when_its_turned_on() {
     assert!(h.query_by_label(CHOICE).is_none(), "never offered where the key would be readable on the network");
     retype(&mut h, "https://gpu.example");
     assert!(h.query_by_label_contains("comfy.org credits").is_none(), "another address starts without it");
-    h.get_by_label("Save and check").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save and check");
     answered(&mut h);
     assert_eq!((h.state().provider_settings().comfyui[0].url.as_str(), sent(&h)), ("https://gpu.example", false));
     // Asked for anyway, it isn't kept for an address the key may not go to.

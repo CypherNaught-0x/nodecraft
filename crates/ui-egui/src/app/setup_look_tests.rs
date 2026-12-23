@@ -3,12 +3,6 @@ use super::*;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::secrets::{Account, MemoryStore, Secret, SecretStore, register_key_service};
 
-/// Scenes at the sizes a panel is judged at: beside the canvas, and in the smallest window.
-fn at_both_sizes(name: &str, app: impl Fn() -> NodeCraftApp, shows: (Role, &str), scene: impl Fn(&mut Shell)) {
-    for_both(name, WINDOW, &app, shows, &scene);
-    for_both(&format!("{name}-small"), SMALL, &app, shows, &scene);
-}
-
 /// Brings `label` into view and clicks it.
 fn click(h: &mut Shell, label: &str) {
     h.get_all_by_label(label).next().unwrap().scroll_to_me();
@@ -52,9 +46,7 @@ fn pictures_of_the_keys() {
         }
         click(h, "Remove");
     };
-    at_both_sizes("keys", with_keys, (Role::Button, "Confirm remove"), open);
-    let tall = Vec2::new(1000.0, 1200.0);
-    for_both("keys-all", tall, with_keys, (Role::Button, "Save address"), open);
+    at_every_size("keys", with_keys, (Role::Button, "Confirm remove"), open);
     for_both("keys-none", WINDOW, plain, (Role::Button, "Save"), |h| {
         h.state_mut().keys.open = true;
         h.run_steps(20);
@@ -96,15 +88,12 @@ fn pictures_of_the_plugins() {
         check(h);
         click(h, "LICENSE");
     });
-    let tall = Vec2::new(1000.0, 1200.0);
-    for (size, name) in [(WINDOW, "plugins"), (tall, "plugins-all"), (SMALL, "plugins-small")] {
-        for_both(name, size, with_plugins, (Role::Button, "Grant"), |h| {
-            open(h);
-            check(h);
-            click(h, "Install");
-            click(h, "Grant…");
-        });
-    }
+    at_every_size("plugins", with_plugins, (Role::Button, "Grant"), |h| {
+        open(h);
+        check(h);
+        click(h, "Install");
+        click(h, "Grant…");
+    });
 }
 
 #[test]
@@ -115,7 +104,7 @@ fn pictures_of_the_automation() {
         super::super::super::automation::tests::install_fake(&mut app);
         app
     };
-    at_both_sizes("automation", app, (Role::Button, "Copy command"), |h| {
+    at_every_size("automation", app, (Role::Button, "Copy command"), |h| {
         h.state_mut().automation.open = true;
         h.run_steps(8);
         click(h, "Enable MCP server");
