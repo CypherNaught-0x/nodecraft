@@ -50,6 +50,23 @@ fn a_restored_card_does_not_say_how_a_later_request_ended() {
     h.get_by_role_and_label(Role::Button, "Generate");
 }
 
+/// What a card asks for may stand on another one, wired into it.
+#[test]
+fn a_restored_card_does_not_say_how_a_request_with_another_wired_text_ended() {
+    const TEXT: NodeId = NodeId::from_bytes([96; 16]);
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    ask(&mut h, "node.create", json!({"canvas": C, "id": TEXT, "kind": "source.text", "pos": {"x": 40.0, "y": 420.0}}));
+    let write = |h: &mut _, text: &str| ask(h, "node.param_set", json!({"canvas": C, "id": TEXT, "name": "text", "value": Value::Text(text.into())}));
+    write(&mut h, "one thing");
+    let edge = json!({"id": EdgeId::from_bytes([95; 16]), "from": {"node": TEXT, "port": "out"}, "to": {"node": N, "port": "prompt"}, "order": 0});
+    ask(&mut h, "edge.connect", json!({"canvas": C, "edge": edge}));
+    ask(&mut h, "version.save", json!({"id": KEPT, "name": "Before"}));
+    write(&mut h, "something else");
+    never_started(&mut h);
+    ask(&mut h, "version.restore", json!({"id": KEPT}));
+    assert!(!stopped(&h), "{:?}", words(&h));
+}
+
 /// The version holds the card as it was when it was stopped.
 #[test]
 fn a_card_restored_as_it_was_when_it_stopped_still_says_so() {
