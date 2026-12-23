@@ -20,6 +20,22 @@ pub(super) fn forced(ui: &Ui) -> Option<State> {
     ui.data(|data| data.get_temp(state_id()))
 }
 
+/// Every test that draws a surface checks this: a bar, panel, menu or question has at most one main
+/// action. What is drawn straight onto the window is a page of samples.
+pub(super) fn only_primary(ui: &Ui, response: &Response) {
+    let layer = response.layer_id;
+    if layer == egui::LayerId::background() {
+        return;
+    }
+    let now = ui.ctx().cumulative_pass_nr();
+    let seen = ui.ctx().data_mut(|data| {
+        let last = data.get_temp_mut_or_default::<Option<(u64, egui::Id)>>(egui::Id::new(("only_primary", layer)));
+        last.replace((now, response.id))
+    });
+    let another = seen.filter(|(at, id)| *at == now && *id != response.id);
+    assert!(another.is_none(), "{layer:?} has two main actions: one is {:?}", response.rect);
+}
+
 pub(super) fn forced_focus(ui: &Ui) -> bool {
     ui.data(|data| data.get_temp(focus_id())).unwrap_or(false)
 }
@@ -713,4 +729,16 @@ fn pictures_of_lists_with_nothing_in_them() {
         h.run_steps(4);
         h.render().unwrap().save(std::path::Path::new(&dir).join(format!("blank-{name}.png"))).unwrap();
     }
+}
+
+#[test]
+#[should_panic(expected = "two main actions")]
+fn a_surface_with_two_main_actions_fails_its_tests() {
+    let mut h = Harness::builder().build_ui(|ui| {
+        egui::Area::new(egui::Id::new("surface")).show(ui.ctx(), |ui| {
+            button("Save").look(Look::Primary).show(ui, &crate::theme::DARK);
+            button("Share").look(Look::Primary).show(ui, &crate::theme::DARK);
+        });
+    });
+    h.run();
 }

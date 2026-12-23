@@ -200,6 +200,10 @@ const ICON_GAP: f32 = 6.0;
 impl Look {
     /// Paints the ground of a button in `rect` and says what colour is written on it.
     fn paint(self, ui: &Ui, response: &Response, rect: Rect, off: bool, t: &Tokens) -> Color32 {
+        #[cfg(test)]
+        if self == Self::Primary {
+            controls_tests::only_primary(ui, response);
+        }
         let framed = !matches!(self, Self::Quiet | Self::Danger);
         if off {
             if framed {
