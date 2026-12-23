@@ -188,6 +188,15 @@ pub trait Provider: MaybeSendSync {
         true
     }
 
+    /// Whether `handle`'s job could run, and be billed, once more if it were sent again under its
+    /// key, although [`Self::retry_ambiguous_submit`] allows that: the provider knows a key only for
+    /// as long as it remembers the job, as a ComfyUI server does until it restarts. Such a job isn't
+    /// sent again under its old key once the provider said it doesn't have it.
+    fn may_bill_again(&self, handle: &JobHandle) -> bool {
+        let _ = handle;
+        false
+    }
+
     /// How long one of its jobs may run before NodeCraft stops it, given the host's limit.
     /// `None`: as long as it takes, for a provider that runs on the user's own machine, where a
     /// long render is wanted and stopping it only loses work.

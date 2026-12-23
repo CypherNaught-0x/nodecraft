@@ -137,7 +137,13 @@ fn live_comfyui_imports_and_runs_the_examples() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/comfyui");
     let dir = tempfile::tempdir().unwrap();
     // The photo workflow needs a picture wired in, so it is only imported here.
-    for (name, files) in [("resize-photo.api", &[][..]), ("three-images.api", &["png"; 3]), ("noise-variations.ui", &["png"]), ("noise-clip.ui", &["mp4"])] {
+    for (name, files) in [
+        ("resize-photo.api", &[][..]),
+        ("three-images.api", &["png"; 3]),
+        ("soft-negative.ui", &["png"; 3]),
+        ("noise-variations.ui", &["png"]),
+        ("noise-clip.ui", &["mp4"]),
+    ] {
         let args = ImportArgs { workflow: examples.join(format!("{name}.json")), out: dir.path().join(format!("{name}.ncraft")), ..arguments(dir.path()) };
         let fetch = fetcher_with(nodecraft_engine::secrets::MemoryStore::default(), settings.clone(), "GPU").unwrap();
         let imported = import(&args, &settings, fetch).unwrap();

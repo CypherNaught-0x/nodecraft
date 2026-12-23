@@ -48,6 +48,9 @@ pub struct RunLimits {
     /// Off by default: each preview is a copy of what arrived, so only a host that shows them
     /// needs it.
     pub stream_previews: bool,
+    /// The run that sends the job was quoted as costing money, at a known price or not. Off by
+    /// default: an adapter that finds a job would spend money the quote didn't mention refuses it.
+    pub charged: bool,
 }
 
 impl Default for RunLimits {
@@ -60,6 +63,7 @@ impl Default for RunLimits {
             outlast_outages: false,
             stream_text: false,
             stream_previews: false,
+            charged: false,
         }
     }
 }
@@ -111,17 +115,21 @@ pub struct RunFailure {
     /// account. False when it couldn't be reached or put the request off (a rate limit, an
     /// overload), which says nothing about either.
     pub answered: bool,
+    /// Sent again under its key, the job could run and be billed once more
+    /// ([`Provider::may_bill_again`]): saying otherwise would be a promise nobody keeps. Also set
+    /// when this attempt cost nothing, for what an earlier one under the same key may have.
+    pub bills_again: bool,
 }
 
 impl RunFailure {
     fn before_submit(error: ProviderError) -> Self {
-        Self { error, handle: None, finished: false, uncertain: false, stopped: false, answered: false }
+        Self { error, handle: None, finished: false, uncertain: false, stopped: false, answered: false, bills_again: false }
     }
 
-    fn submit_failed(error: ProviderError, proven: bool) -> Self {
+    fn submit_failed(error: ProviderError, proven: bool, bills_again: bool) -> Self {
         // Stopped here meanwhile, it has no answer at all.
         let answered = !says_nothing(&error) && error.kind != ErrorKind::Cancelled;
-        Self { error, handle: None, finished: false, uncertain: !proven, stopped: false, answered }
+        Self { error, handle: None, finished: false, uncertain: !proven, stopped: false, answered, bills_again }
     }
 
     /// The handle of a job the provider may still finish, or has finished: following it later
@@ -208,7 +216,7 @@ async fn send(
         return Err(RunFailure::before_submit(ProviderError::new(ErrorKind::Cancelled, "cancelled before it started")));
     }
     let context = if limits.stream_text { crate::SubmitContext::streaming_text() } else { crate::SubmitContext::new() };
-    let context = context.with_previews(limits.stream_previews).with_poll_deadline(limits.deadline_ms);
+    let context = context.with_previews(limits.stream_previews).with_poll_deadline(limits.deadline_ms).with_charge(limits.charged);
     let (context, job, staged) = match sending {
         Sending::Fresh(job, stager) => (context.with_stager(stager), job, None),
         Sending::Replay(job, staged) => (context, job, Some(staged)),
@@ -231,13 +239,14 @@ async fn send(
     report_streamed(&context, &mut on_update);
     let handle = match submitted {
         // Cancelled while submitting: we can't know whether the provider accepted it.
-        None => return Err(RunFailure::submit_failed(ProviderError::new(ErrorKind::Cancelled, "cancelled while submitting"), false)),
+        None => return Err(RunFailure::submit_failed(ProviderError::new(ErrorKind::Cancelled, "cancelled while submitting"), false, context.bills_again())),
         Some(Err(e)) => {
+            let bills_again = context.bills_again();
             let proven = context.finish_error().is_some();
             if e.kind == ErrorKind::BlockedContent && !proven {
                 on_update(RunUpdate::Withheld);
             }
-            return Err(RunFailure::submit_failed(e, proven));
+            return Err(RunFailure::submit_failed(e, proven, bills_again));
         }
         Some(Ok(Submission::Finished(done))) => {
             return Ok(finished(done, &mut on_update));
@@ -268,8 +277,16 @@ pub async fn resume(
     limits: RunLimits,
     mut on_update: impl FnMut(RunUpdate),
 ) -> Result<Completed, RunFailure> {
-    let fail =
-        |error: ProviderError, answered: bool| RunFailure { error, handle: Some(handle.clone()), finished: false, uncertain: false, stopped: false, answered };
+    let bills_again = provider.may_bill_again(handle);
+    let fail = |error: ProviderError, answered: bool| RunFailure {
+        error,
+        handle: Some(handle.clone()),
+        finished: false,
+        uncertain: false,
+        stopped: false,
+        answered,
+        bills_again,
+    };
     let started = clock.now_ms();
     let running_limit = provider.job_deadline_ms(limits.deadline_ms);
     // When the provider first said the job runs: time in its queue isn't time the job took.

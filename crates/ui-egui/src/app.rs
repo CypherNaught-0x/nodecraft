@@ -434,6 +434,7 @@ mod result_save967;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
+mod run_pictures;
 mod runs;
 mod search;
 mod server_token;
@@ -578,6 +579,7 @@ pub struct NodeCraftApp {
     title: String,
     /// Image previews on cards (#386).
     previews: crate::preview::Previews,
+    run_pictures: run_pictures::RunPictures,
     /// Video posters and players on cards (#105).
     videos: crate::video::Videos,
     /// Waveforms and the one sound playing, on cards (#106).
@@ -1351,6 +1353,7 @@ impl NodeCraftApp {
             recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
+            run_pictures: Default::default(),
             videos: crate::video::Videos::default(),
             audios: crate::audio::Audios::default(),
             meshes: crate::mesh_view::Meshes::default(),
@@ -2017,6 +2020,10 @@ impl NodeCraftApp {
                 .filter(|node| node.kind == nodecraft_nodes::export::ID)
                 .filter_map(|node| Some((node.id, self.card_export_folder(node.id)?)))
                 .collect();
+            // Pictures of what running cards are making, painted over every card.
+            let mut run_pictures = Vec::new();
+            self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
+            let mut top_layer = None;
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))
             {
@@ -2203,6 +2210,7 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
+                    top_layer = Some(r.layer_id);
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
                     if node.kind == nodecraft_nodes::deck::ID && self.view.zoom >= card::BODY_MIN_ZOOM {
                         let inner = r.rect.shrink(t.card_padding);
@@ -2311,6 +2319,12 @@ impl NodeCraftApp {
                             && !canvas_blocks
                         {
                             stop = Some(node.id);
+                        }
+                        if self.view.zoom >= card::BODY_MIN_ZOOM
+                            && let Some(picture) = runs.picture(self.canvas, node.id)
+                        {
+                            let below = Pos2::new(r.rect.left(), text.bottom() + t.control_gap);
+                            run_pictures.extend(self.run_pictures.tile(ui.ctx(), &mut self.previews, node.id, picture, below, self.view.zoom, t));
                         }
                     }
                     if let Some(drift) = drift {
@@ -2588,6 +2602,12 @@ impl NodeCraftApp {
                             })
                             .map(|intent| (node.id, intent)),
                     );
+                }
+            }
+            if let Some(layer) = top_layer {
+                let painter = egui::Painter::new(ui.ctx().clone(), layer, tag_world_clip(&self.view, viewport, ui.clip_rect()));
+                for tile in &run_pictures {
+                    tile.paint(ui, &painter, &self.view, viewport.min, t);
                 }
             }
             // Noodles follow this frame's painted cards (drag previews, resolved heights). They are
@@ -4136,6 +4156,9 @@ mod reader_tests;
 mod recraft35_tests;
 #[cfg(test)]
 mod retired_model_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod run_pictures_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod runs_tests;

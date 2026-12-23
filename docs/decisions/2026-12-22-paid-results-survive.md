@@ -32,7 +32,8 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
   giving up; only the job's own deadline, a cancel or the provider's answer about the job ends it.
   The same goes for a job followed after a restart. Free jobs give up as before. A provider without
   a deadline (ComfyUI on your own machine, whose workflows can use paid partner nodes) is given up
-  on once it hasn't been reached for as long as a job may run elsewhere; the job is kept. The queue panel
+  on once it hasn't been reached for as long as a job may run elsewhere, in each of the scheduler's
+  attempts (an hour, three times); the job is kept. The queue panel
   says "Couldn't check on it, retrying" meanwhile, no longer that the connection was lost.
 - **A job that failed here but not at the provider is kept, for every provider.** The host keeps
   its handle and a digest of what was asked (`JobRequest`). A later run of the same card that asks

@@ -34,7 +34,7 @@ What each adapter's `cancel` does for a job that has finished, or finishes meanw
 | plugin providers (`broker`) | `Ok` for any 2xx | was lost, kept now; a `DELETE` reads the job first. The job is over once its status is one the template lists as failed, or `cancelled`, `canceled` or `aborted` |
 | `higgsfield` | an error once the job has started; `Ok` while queued | kept; one that starts all the same is kept now too |
 | `runway`, `seedance` | read the job first, an error once it has finished | kept |
-| `comfyui` | `Ok`: a job that has finished has nothing to stop, and only a queued or running one is touched | was lost, kept now |
+| `comfyui` | `Ok`: a job that has finished has nothing to stop, and only a queued or running one is touched. The same for a prompt whose partner nodes cost credits | was lost, kept now |
 | `bfl`, `deepgram`, `elevenlabs`, `gemini_images`, `gemini_llm`, `gemini_video`, `google_cloud` (images, speech, Veo), `huggingface`, `kling`, `magnific`, `meshy`, `openai_audio`, `openai_images`, `seedream`, `stability`, `tripo` | always an error: no way to stop a job | kept |
 | `llm` | `Ok`, but there is no job: it answers the request itself | nothing to lose |
 

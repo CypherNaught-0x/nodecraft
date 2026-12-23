@@ -78,13 +78,16 @@ pub struct QueueState {
 }
 
 impl QueueState {
+    /// Reads `/queue`. ComfyUI always sends both lists, empty or not: an answer without them isn't a
+    /// queue, let alone an empty one.
     pub fn parse(bytes: &[u8]) -> Result<Self, ComfyError> {
         let v: Value = crate::error::parse_json("/queue", bytes, MAX_HISTORY_BYTES)?;
         // Each entry is `[number, prompt_id, prompt, extra_data, outputs]`.
-        let ids = |k: &str| -> Vec<String> {
-            v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|e| e.get(1)?.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+        let ids = |k: &str| {
+            let list = v.get(k).and_then(Value::as_array).ok_or_else(|| ComfyError::Malformed { what: "/queue", message: format!("no {k} list") })?;
+            Ok(list.iter().filter_map(|e| e.get(1)?.as_str().map(str::to_owned)).collect())
         };
-        Ok(Self { running: ids("queue_running"), pending: ids("queue_pending") })
+        Ok(Self { running: ids("queue_running")?, pending: ids("queue_pending")? })
     }
 
     pub fn len(&self) -> usize {
@@ -120,10 +123,15 @@ pub struct HistoryEntry {
 
 impl HistoryEntry {
     /// Reads `/history/{prompt_id}`. `Ok(None)` means the server has no record yet (still queued
-    /// or running).
+    /// or running): ComfyUI then sends an object without that prompt. Every entry it sends has its
+    /// `outputs`, so an answer holding anything else (an error page's JSON) says nothing about it.
     pub fn parse(bytes: &[u8], prompt_id: &str) -> Result<Option<Self>, ComfyError> {
         let v: Value = crate::error::parse_json("/history", bytes, MAX_HISTORY_BYTES)?;
-        let Some(entry) = v.get(prompt_id) else { return Ok(None) };
+        let entries = v
+            .as_object()
+            .filter(|entries| entries.values().all(|entry| entry.get("outputs").is_some()))
+            .ok_or_else(|| ComfyError::Malformed { what: "/history", message: "not a list of finished prompts".into() })?;
+        let Some(entry) = entries.get(prompt_id) else { return Ok(None) };
         let status = entry.get("status");
         let mut budget = crate::progress_bounds::FileBudget::default();
         budget.charge(prompt_id.len().saturating_add(256))?;
@@ -201,7 +209,10 @@ mod tests {
         assert_eq!(q.pending, ["b", "c"]);
         assert_eq!(q.len(), 3);
         assert!(q.contains("c") && !q.contains("z"));
-        assert!(QueueState::parse(b"{}").unwrap().is_empty());
+        assert!(QueueState::parse(br#"{"queue_running":[],"queue_pending":[]}"#).unwrap().is_empty());
+        for page in [r#"{}"#, r#"{"error":"no tunnel here"}"#, r#"{"queue_running":[]}"#, r#"{"queue_running":[],"queue_pending":{}}"#, "[]", "<html>"] {
+            assert!(matches!(QueueState::parse(page.as_bytes()), Err(ComfyError::Malformed { .. })), "not a queue, so not an empty one: {page}");
+        }
     }
 
     #[test]
@@ -225,18 +236,21 @@ mod tests {
         assert!(!h.interrupted);
         let stopped = br#"{"p3":{"outputs":{},"status":{"status_str":"error","completed":false,"messages":[["execution_interrupted",{"prompt_id":"p3","node_id":"3","node_type":"KSampler"}]]}}}"#;
         assert!(HistoryEntry::parse(stopped, "p3").unwrap().unwrap().interrupted);
-        assert!(HistoryEntry::parse(b"[1]", "p").unwrap().is_none());
+        assert!(HistoryEntry::parse(b"{}", "p").unwrap().is_none());
+        for page in [r#"{"error":"no tunnel here"}"#, r#"{"error":{"outputs_url":1}}"#, r#"{"p":null}"#, "[1]", "[]", "null", "<html>"] {
+            assert!(matches!(HistoryEntry::parse(page.as_bytes(), "p"), Err(ComfyError::Malformed { .. })), "it doesn't say that p isn't there: {page}");
+        }
         assert!(HistoryEntry::parse(br#"{"p":{"outputs":5,"status":[]}}"#, "p").unwrap().is_some());
     }
     #[test]
     fn history_shares_file_and_metadata_budgets_across_node_outputs() {
         let files = vec![serde_json::json!({"filename":"a.png"}); crate::MAX_OUTPUT_FILES / 2 + 1];
         let body = serde_json::to_vec(&serde_json::json!({"p":{"outputs":{"1":{"images":files},"2":{"images":files}}}})).unwrap();
-        assert!(HistoryEntry::parse(&body, "p").is_err());
+        assert!(matches!(HistoryEntry::parse(&body, "p"), Err(ComfyError::OverLimit(_))));
         let body = serde_json::to_vec(
-            &serde_json::json!({"p":{"status":{"messages":[["execution_error",{"exception_message":"x".repeat(crate::MAX_RETAINED_METADATA_BYTES)}]]}}}),
+            &serde_json::json!({"p":{"outputs":{},"status":{"messages":[["execution_error",{"exception_message":"x".repeat(crate::MAX_RETAINED_METADATA_BYTES)}]]}}}),
         )
         .unwrap();
-        assert!(HistoryEntry::parse(&body, "p").is_err());
+        assert!(matches!(HistoryEntry::parse(&body, "p"), Err(ComfyError::OverLimit(_))));
     }
 }

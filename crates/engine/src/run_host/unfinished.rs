@@ -7,7 +7,8 @@
 //! Following a handle sends nothing, so it is kept for every provider. A job with no handle (its
 //! reply was lost on submit) is sent again under its old key, which only a provider that answers
 //! a key it knows with the job it already has allows; the runner says which
-//! ([`crate::jobs::Billed::resend`]).
+//! ([`crate::jobs::Billed::resend`]). A provider that knows a key only for as long as it remembers the
+//! job is asked under it too, but its card doesn't promise that this costs nothing.
 //!
 //! Some results can never be fetched: a download link that expired, a key for another account. A
 //! job whose provider answered [`MAX_ANSWERS`] times without giving its result is let go, and a
@@ -45,6 +46,9 @@ pub(super) enum Left {
     Unusable,
     /// It may have been accepted; its reply was lost.
     Lost,
+    /// The same, at a provider that knows a key only while it remembers the job (a ComfyUI
+    /// server's paid partner nodes): asking under it finds the job, or buys it.
+    LostUnlessKnown,
     /// It isn't asked for any more.
     GivenUp,
 }
@@ -57,13 +61,16 @@ impl Left {
                 "the provider may still finish it and charge for it; look for it in your account there before running it again"
             }
             Self::Unusable if headless => "it may have been charged; look for its result in your account at the provider before running it again",
-            Self::Lost if headless => "it may have been charged; look for it in your account at the provider before running it again",
+            Self::Lost | Self::LostUnlessKnown if headless => "it may have been charged; look for it in your account at the provider before running it again",
             Self::Accepted => "the provider may still finish it. Run this card again, unchanged, to get the result without paying twice",
             Self::Again => {
                 "the provider may still finish it. Run this card again, unchanged, to try for the result once more, or settle its charge under \"Charges that may have been billed\" and then run the card to buy a new one"
             }
             Self::Unusable => "it may have been charged. Run this card again, unchanged, to ask for its result once more without paying twice",
             Self::Lost => "it may have been charged. Run this card again, unchanged, to get its result without paying twice",
+            Self::LostUnlessKnown => {
+                "it may have been charged. Running this card again, unchanged, looks for it first, and sends it again only if the provider doesn't have it, which may cost a second time"
+            }
             Self::GivenUp => GIVEN_UP,
         }
     }
@@ -264,10 +271,11 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         Some(_) if billed.unusable => Left::Unusable,
         Some(_) if recalled.is_some() && template.estimate.is_some() => Left::Again,
         Some(_) => Left::Accepted,
+        None if billed.bills_again => Left::LostUnlessKnown,
         None => Left::Lost,
     };
     let priced = template.priced;
-    if !priced && left == Left::Lost {
+    if !priced && billed.handle.is_none() {
         return None;
     }
     let handle = billed.handle.unwrap_or_else(|| template.handle.clone());

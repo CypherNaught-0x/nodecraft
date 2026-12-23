@@ -29,6 +29,8 @@ const MAX_DETAIL_LINES: usize = 4;
 /// Largest preview of a sound kept (#875): as much as the largest speech reply read. A bigger
 /// one is dropped, and the job shows the one before.
 pub const MAX_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
+/// Largest preview picture kept: they are for a glance while the job runs.
+pub const MAX_PICTURE_BYTES: usize = 4 * 1024 * 1024;
 
 /// A job's identity in the host: its run (numbered in start order) and its id in that run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,6 +112,9 @@ pub struct JobView {
     /// The latest preview of a sound still arriving (#875), while the job runs. View state, like
     /// `partial`: never recorded, saved or undone; dropped when the job ends or tries again.
     pub preview: Option<AudioPreview>,
+    /// The latest picture of what the job is making, while it runs: a ComfyUI sampler's. View
+    /// state, like `preview`.
+    pub picture: Option<PicturePreview>,
     /// What a finished job made (#875), so a card knows the sound it shows is this job's take.
     pub made: Option<Made>,
     /// What the provider said about a result it only partly delivered: files too large to fetch,
@@ -157,6 +162,16 @@ pub struct AudioPreview {
     pub bytes: Arc<[u8]>,
 }
 
+/// A picture of a result still being made: small, rough, and never the result.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PicturePreview {
+    /// What the bytes sniff as, never what the provider claimed.
+    pub mime: &'static str,
+    /// The bytes' BLAKE3 digest, so an image cache keys it like an asset.
+    pub hash: Blake3,
+    pub bytes: Arc<[u8]>,
+}
+
 /// The result a job finished with (#875): the attempt that made it and the assets in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Made {
@@ -176,6 +191,12 @@ pub(crate) struct Preview {
     bytes: Arc<[u8]>,
 }
 
+impl std::fmt::Debug for PicturePreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PicturePreview").field("mime", &self.mime).field("hash", &self.hash).field("bytes", &self.bytes.len()).finish()
+    }
+}
+
 // Up to 32 MiB of sound: say how much, never every byte.
 impl std::fmt::Debug for AudioPreview {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -190,16 +211,24 @@ impl std::fmt::Debug for Preview {
 }
 
 impl Preview {
-    /// The playable sound in `update`'s `partial`, if it has one: bytes that sniff as audio, at
-    /// most [`MAX_PREVIEW_BYTES`]. Anything else (text, a link, an image) shows nothing.
+    /// The sound or picture in `update`'s `partial`, if it has one a card can show: bytes that
+    /// sniff as audio, at most [`MAX_PREVIEW_BYTES`], or as a common web image, at most
+    /// [`MAX_PICTURE_BYTES`]. Anything else (text, a link, a drawing or HDR image) shows nothing.
     pub(crate) fn of(update: &RunUpdate) -> Option<Self> {
         let RunUpdate::Progress(JobProgress::Running { partial: Some(Output::Bytes { bytes, .. }), .. }) = update else { return None };
         if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
             return None;
         }
-        let mime = nodecraft_media::sniff(bytes).map(|sniffed| sniffed.mime).filter(|mime| mime.starts_with("audio/"))?;
+        let mime = nodecraft_media::sniff(bytes).map(|sniffed| sniffed.mime)?;
+        if !(mime.starts_with("audio/") || is_picture(mime) && bytes.len() <= MAX_PICTURE_BYTES) {
+            return None;
+        }
         Some(Self { mime, hash: Blake3::from_bytes(*blake3::hash(bytes).as_bytes()), bytes: Arc::clone(bytes) })
     }
+}
+
+fn is_picture(mime: &str) -> bool {
+    matches!(mime, "image/jpeg" | "image/png" | "image/webp")
 }
 
 impl JobView {
@@ -225,6 +254,7 @@ impl JobView {
             partial_attempt: 0,
             unrefused_attempt: false,
             preview: None,
+            picture: None,
             made: None,
             note: None,
             detail: None,
@@ -554,6 +584,9 @@ impl RunJobs {
                 _ => None,
             };
             match report.preview.take() {
+                Some((attempt, Preview { mime, hash, bytes })) if running == Some(attempt) && is_picture(mime) => {
+                    view.picture = Some(PicturePreview { mime, hash, bytes });
+                }
                 Some((attempt, preview)) if running == Some(attempt) => {
                     let take = Take { job: view.key, attempt };
                     view.preview = Some(AudioPreview { take, mime: preview.mime, hash: preview.hash, bytes: preview.bytes });
@@ -602,6 +635,7 @@ impl RunJobs {
             view.unrefused_attempt |= view.sent && !refusal(cause_of(reason));
             view.state = JobState::Retrying { next_attempt, reason: bounded(reason) };
             view.preview = None;
+            view.picture = None;
             // The next attempt answers afresh, unless its text already arrived this pump.
             if view.partial_attempt < next_attempt {
                 view.partial = None;
@@ -648,6 +682,7 @@ impl RunJobs {
         // A sound is played from its result once it has one; a preview of one that never
         // finished isn't kept, so the recent jobs hold no audio.
         view.preview = None;
+        view.picture = None;
         if view.state != JobState::Done {
             view.made = None;
         }
@@ -722,6 +757,7 @@ mod tests {
             partial_attempt: 0,
             unrefused_attempt: false,
             preview: None,
+            picture: None,
             made: None,
             note: None,
             detail: None,
@@ -1025,22 +1061,63 @@ mod tests {
         bytes.into()
     }
 
+    fn png(len: usize) -> Arc<[u8]> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(len, 0);
+        bytes.into()
+    }
+
     fn preview_update(bytes: Arc<[u8]>, mime: &str) -> RunUpdate {
         RunUpdate::Progress(JobProgress::Running { fraction: None, message: None, partial: Some(Output::Bytes { mime: mime.into(), bytes }) })
     }
 
     #[test]
-    fn only_bounded_audio_makes_a_preview_and_its_mime_is_sniffed() {
+    fn only_a_bounded_sound_or_picture_makes_a_preview_and_its_mime_is_sniffed() {
         let sound = mp3(4096);
         let preview = Preview::of(&preview_update(Arc::clone(&sound), "image/png")).unwrap();
         assert_eq!(preview.mime, "audio/mpeg", "the bytes decide, not the claim");
         assert_eq!(preview.hash, Blake3::from_bytes(*blake3::hash(&sound).as_bytes()));
-        assert!(Preview::of(&preview_update(b"\x89PNG\r\n\x1a\nnot a sound at all".as_slice().into(), "audio/mpeg")).is_none());
+        assert_eq!(Preview::of(&preview_update(png(64), "audio/mpeg")).unwrap().mime, "image/png");
+        assert!(Preview::of(&preview_update(png(MAX_PICTURE_BYTES + 1), "image/png")).is_none(), "a picture is held to less than a sound");
+        assert!(Preview::of(&preview_update(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_slice().into(), "image/svg+xml")).is_none());
+        assert!(Preview::of(&preview_update(b"GIF89a\x01\0\x01\0\0\0\0".as_slice().into(), "image/gif")).is_none());
         assert!(Preview::of(&preview_update(Arc::from(Vec::new()), "audio/mpeg")).is_none());
         assert!(Preview::of(&preview_update(mp3(MAX_PREVIEW_BYTES + 1), "audio/mpeg")).is_none(), "capped");
         assert!(Preview::of(&RunUpdate::Text("hello".into())).is_none());
         let text = RunUpdate::Progress(JobProgress::Running { fraction: None, message: None, partial: Some(Output::Text("hi".into())) });
         assert!(Preview::of(&text).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_the_running_attempts_and_goes_when_it_ends_or_tries_again() {
+        let running = |attempt| JobState::Running { attempt, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
+        let mut jobs = RunJobs::default();
+        let mut reports = Reports::default();
+        let note =
+            |reports: &mut Reports, job, attempt, len| reports.note_preview(JobId(job), attempt, Preview::of(&preview_update(png(len), "image/png")).unwrap());
+        for job in [1, 2] {
+            jobs.live.insert(JobId(job), view(running(1)));
+        }
+        note(&mut reports, 1, 1, 100);
+        note(&mut reports, 1, 1, 200);
+        jobs.absorb_reports(&mut reports);
+        let shown = jobs.live[&JobId(1)].picture.clone().unwrap();
+        assert_eq!((shown.bytes.len(), shown.mime), (200, "image/png"), "the newest");
+        assert!(format!("{shown:?}").len() < 400, "says how much, never every byte");
+        assert_eq!((&jobs.live[&JobId(1)].preview, &jobs.live[&JobId(2)].picture), (&None, &None), "a picture is no sound, and only its own job's");
+        jobs.absorb_reports(&mut reports);
+        assert!(jobs.live[&JobId(1)].picture.is_some(), "it stays until a newer one comes");
+        jobs.retrying(JobId(1), 2, "timeout");
+        assert_eq!(jobs.live[&JobId(1)].picture, None, "a retry starts afresh");
+        jobs.started(JobId(1), 2);
+        note(&mut reports, 1, 1, 300);
+        jobs.absorb_reports(&mut reports);
+        assert_eq!(jobs.live[&JobId(1)].picture, None, "a late one of attempt 1 is dropped");
+        note(&mut reports, 1, 2, 400);
+        jobs.absorb_reports(&mut reports);
+        assert!(jobs.live[&JobId(1)].picture.is_some());
+        jobs.end(JobId(1), JobState::Done);
+        assert_eq!(jobs.ended[0].picture, None, "an ended job holds no picture");
     }
 
     #[test]

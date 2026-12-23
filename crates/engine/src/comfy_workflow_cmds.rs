@@ -198,6 +198,12 @@ pub fn token_in_clear(url: &str) -> bool {
     ServerUrl::parse(url).is_ok_and(|url| !url.may_send_key())
 }
 
+/// Whether the person may let the server at `url` have their Comfy key (`send_comfy_key`): never
+/// one it would reach unencrypted over a network that isn't theirs.
+pub fn may_have_comfy_key(url: &str) -> bool {
+    ServerUrl::parse(url).is_ok_and(|url| url.may_send_key())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}

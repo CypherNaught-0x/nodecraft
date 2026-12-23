@@ -27,8 +27,8 @@ gemini-llm = ["llm", "dep:base64"]
 # Direct Hugging Face text through the existing OpenAI-compatible chat client.
 huggingface = ["llm"]
 # ComfyUI servers (local or remote) through the `comfy` protocol crate, with live progress over
-# its WebSocket on the desktop.
-comfyui = ["dep:tungstenite"]
+# its WebSocket on the desktop, plain or with the TLS stack `reqwest` uses.
+comfyui = ["dep:tungstenite", "dep:native-tls", "dep:rustls", "dep:rustls-platform-verifier"]
 # Direct GPT Image generations and edits. Never enabled by a live-test environment variable.
 openai-images = ["dep:base64", "dep:blake3"]
 # Version-pinned predictions, polling, cancellation and bounded authenticated file downloads.
@@ -136,13 +136,15 @@ rig-core = { version = "=0.46.0", optional = true, default-features = false }
 # Windows ARM64, where aws-lc needs clang-cl); rustls with aws-lc on Linux; `fetch` in the browser.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["native-tls"] }
-# The Realtime API's wss:// socket, on the TLS stack and certificates reqwest already uses here.
+# The wss:// sockets of ComfyUI's progress and OpenAI's Realtime API, on the TLS stack and
+# certificates reqwest already uses here.
 native-tls = { version = "0.2.18", optional = true }
 [target.'cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["rustls"] }
+# The same for those sockets here, already in the tree through reqwest.
 rustls = { version = "0.23.46", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 rustls-platform-verifier = { version = "0.7.1", optional = true }
-# ComfyUI's progress socket (plain ws://; the browser build polls instead) and the Realtime API's.
+# ComfyUI's progress socket (the browser build polls instead) and the Realtime API's.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = { workspace = true, optional = true }
 # The clock for a stalled reply (feature `http`); reqwest already runs on it.
@@ -164,6 +166,14 @@ futures = { workspace = true, features = ["executor"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
+# A certificate made for the progress socket's TLS test.
+tempfile = { workspace = true }
+
+# The tests run the progress socket's rustls half on every platform. ring needs nothing more to
+# build there.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-platform-verifier = "0.7.1"
 
 # Integration tests: one binary, tests/it.rs, plus the ones that must run as their own binary.
 [[test]]

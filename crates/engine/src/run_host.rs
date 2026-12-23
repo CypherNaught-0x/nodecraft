@@ -895,7 +895,8 @@ impl RunHost {
     }
 
     /// Asks providers that can for previews of a sound while it arrives (#875), shown in
-    /// [`JobView::preview`]. Off by default: only a runner that plays them should pay for them.
+    /// [`JobView::preview`], and for pictures of an image being made, in [`JobView::picture`].
+    /// Off by default: only a runner that shows them should pay for them.
     pub fn with_previews(mut self, on: bool) -> Self {
         self.limits.stream_previews = on;
         self
