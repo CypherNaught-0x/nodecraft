@@ -75,6 +75,7 @@
               ],
               "settings": [
                 {
+                  "drawn": [],
                   "inputs": [
                     {
                       "role": "prompt",
@@ -157,6 +158,7 @@
               ],
               "settings": [
                 {
+                  "drawn": [],
                   "inputs": [
                     {
                       "role": "prompt",
