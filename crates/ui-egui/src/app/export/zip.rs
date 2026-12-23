@@ -48,8 +48,7 @@ pub(super) fn progress(ui: &mut egui::Ui, status: &ExportStatus, t: &Tokens) {
         ui.label(Role::Name.text("Waiting for the background worker…", t.text));
         return;
     };
-    let words =
-        format!("{} of {} • {} of {}", archive.completed_media, files(archive.total_media as u64), size(archive.copied_bytes), size(archive.total_bytes));
+    let words = format!("{} of {} • {} of {}", archive.completed_media, files(archive.total_media), size(archive.copied_bytes), size(archive.total_bytes));
     ui.label(Role::Name.text(words, t.text));
     let ratio = if archive.total_bytes == 0 { 0.0 } else { archive.copied_bytes as f64 / archive.total_bytes as f64 };
     controls::progress(ui, t, ratio as f32);

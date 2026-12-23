@@ -187,7 +187,7 @@ impl NodeCraftApp {
                         format!(
                             "{} of {} • {} written • {} failed",
                             progress.completed,
-                            super::zip::files(progress.total as u64),
+                            super::zip::files(progress.total.into()),
                             progress.written,
                             progress.failed
                         ),

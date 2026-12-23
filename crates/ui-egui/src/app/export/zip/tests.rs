@@ -471,9 +471,14 @@ fn a_cards_zip_can_be_cancelled_in_small_windows() {
 fn an_export_cards_buttons_stand_in_two_columns() {
     let h = show(app(&png(), "image/png", true));
     let at = |name: &str| h.get_by_label(name).rect();
-    let (export, choose, zip, preview) = (at("Export"), at("Choose folder…"), at("Save as ZIP…"), at(crate::app::PREVIEW_RECIPE));
+    let (zip, preview) = (at("Save as ZIP…"), at(crate::app::PREVIEW_RECIPE));
+    assert!(zip.right() < preview.left() && (zip.width() - preview.width()).abs() < 1.0);
+    // Windows has no row for a folder above it.
+    if crate::app::folder_saving_unavailable().is_some() {
+        return;
+    }
+    let (export, choose) = (at("Export"), at("Choose folder…"));
     for (above, below) in [(export, zip), (choose, preview)] {
         assert!((above.left() - below.left()).abs() < 1.0 && (above.width() - below.width()).abs() < 1.0, "{above:?} over {below:?}");
     }
-    assert!(export.right() < choose.left() && (export.width() - choose.width()).abs() < 1.0);
 }
