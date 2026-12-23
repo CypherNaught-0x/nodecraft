@@ -130,7 +130,9 @@ const OPEN: [Open; 11] = [
         h.state_mut().navigation.visible = true;
         h.state_mut().tag_filter.open = true;
     }),
-    ("the panel to publish with", |h| drop(h.state_mut().publish_canvas(None))),
+    ("the panel to publish with", |h| {
+        h.state_mut().publish_canvas(None);
+    }),
     // Where the dock would have the whole window, the later one stays.
     ("the panel to publish with, the queue and the map", |h| {
         h.state_mut().navigation.visible = true;
