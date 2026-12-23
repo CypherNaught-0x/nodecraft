@@ -3,6 +3,7 @@
 //! it was made. The engine builds, reads and checks recipes; this only asks and shows.
 use super::NodeCraftApp;
 use crate::controls::{self, Look, Size};
+use crate::icons::Icon;
 use crate::type_roles::Role;
 use crate::{app::notices::NoticeKind, feedback, floating, ids, theme::Tokens};
 use egui::{Pos2, Rect, Vec2};
@@ -495,7 +496,7 @@ fn free(start: Pos2, size: Vec2, taken: &[Rect], gap: f32) -> Pos2 {
 /// What a recipe holds, in words, then the stored text itself. Whether to look at the file again.
 fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) -> bool {
     let mut again = false;
-    let muted = |text: String| egui::RichText::new(text).color(t.text_muted);
+    let quiet = |ui: &mut egui::Ui, words: String| ui.add(egui::Label::new(Role::Hint.text(words, t.text_muted)).wrap());
     let recipe = &shown["recipe"];
     // Turning recipes off doesn't take this out, so it is said even then.
     for already in shown["already"].as_array().into_iter().flatten() {
@@ -514,56 +515,58 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) -> bool {
             }
             _ => "NodeCraft couldn\u{2019}t check what else this file holds. Every export keeps it, with or without a recipe.",
         };
-        ui.add(egui::Label::new(already).wrap());
+        feedback::sign(ui, t, Icon::Info, t.text_muted, already);
         again |= busy && controls::button("Check again").size(Size::Card).show(ui, t).clicked();
         ui.add_space(t.control_gap);
     }
     if recipe.is_null() {
-        ui.label("NodeCraft has no recipe for this image.");
+        ui.add(egui::Label::new(Role::Name.text("NodeCraft has no recipe for this image.", t.text)).wrap());
         let reason = shown["reason"].as_str().unwrap_or("it is unavailable");
-        ui.add(egui::Label::new(muted(format!("Why: {reason}. The image is still exported."))).wrap());
+        quiet(ui, format!("Why: {reason}. The image is still exported."));
         return again;
     }
     let size = shown["bytes"].as_u64().unwrap_or(0);
     let place =
         if shown["stored"] == "in_image" { "inside the PNG file".to_owned() } else { format!("in a small file beside the image, {}{SIDECAR}", clip(name, 80)) };
-    ui.add(egui::Label::new(muted(format!("Goes {place} ({size} bytes)."))).wrap());
+    quiet(ui, format!("Goes {place} ({size} bytes)."));
     for (index, job) in recipe["jobs"].as_array().into_iter().flatten().enumerate() {
         ui.add_space(t.control_gap);
         ui.push_id(index, |ui| {
-            egui::Grid::new("recipe_job").num_columns(2).spacing([t.card_padding, t.control_gap]).show(ui, |ui| {
-                let mut row = |label: &str, value: String| {
-                    ui.label(muted(clip(label, 40)));
-                    ui.add(egui::Label::new(clip(&value, 600)).wrap());
-                    ui.end_row();
-                };
-                row("Model", plain(&job["model"]));
-                row("Provider", plain(&job["provider"]));
-                if let Some(version) = job["catalog_version"].as_str() {
-                    row("Catalog version", clip(version, 12));
-                }
-                for input in job["inputs"].as_array().into_iter().flatten() {
-                    let value = match input["text"].as_str() {
-                        Some(text) => text.to_owned(),
-                        None => format!("{}, content hash {}", plain(&input["type"]), clip(&plain(&input["blake3"]), 12)),
+            floating::facts(ui, t, |ui| {
+                egui::Grid::new("recipe_job").num_columns(2).spacing([t.space_l, t.space_xs]).show(ui, |ui| {
+                    let mut row = |label: &str, value: String| {
+                        ui.label(Role::Hint.text(clip(label, 40), t.text_muted));
+                        ui.add(egui::Label::new(Role::Body.text(clip(&value, 600), t.text)).wrap());
+                        ui.end_row();
                     };
-                    row(&heading(&plain(&input["role"])), value);
-                }
-                for (name, value) in job["params"].as_object().into_iter().flatten() {
-                    row(&heading(name), plain(value));
-                }
-            });
+                    row("Model", plain(&job["model"]));
+                    row("Provider", plain(&job["provider"]));
+                    if let Some(version) = job["catalog_version"].as_str() {
+                        row("Catalog version", clip(version, 12));
+                    }
+                    for input in job["inputs"].as_array().into_iter().flatten() {
+                        let value = match input["text"].as_str() {
+                            Some(text) => text.to_owned(),
+                            None => format!("{}, content hash {}", plain(&input["type"]), clip(&plain(&input["blake3"]), 12)),
+                        };
+                        row(&heading(&plain(&input["role"])), value);
+                    }
+                    for (name, value) in job["params"].as_object().into_iter().flatten() {
+                        row(&heading(name), plain(value));
+                    }
+                });
+            })
         });
     }
     let left_out: Vec<&str> = shown["left_out"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
     if !left_out.is_empty() {
         ui.add_space(t.control_gap);
-        ui.add(egui::Label::new(muted(format!("Left out: {}.", left_out.join("; ")))).wrap());
+        quiet(ui, format!("Left out: {}.", left_out.join("; ")));
     }
     ui.add_space(t.control_gap);
-    egui::CollapsingHeader::new("Everything in it").id_salt("recipe_text").show(ui, |ui| {
+    egui::CollapsingHeader::new(Role::Label.text("Everything in it", t.text)).id_salt("recipe_text").show(ui, |ui| {
         let text = serde_json::to_string_pretty(recipe).unwrap_or_default();
-        ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap().selectable(true));
+        ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(t.label_size)).wrap().selectable(true));
     });
     again
 }
