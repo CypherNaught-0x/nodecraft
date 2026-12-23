@@ -1,5 +1,6 @@
 //! Floating panels (#957): real pointer events through the app for stacking, moving by the
-//! header and clamping after a window resize.
+//! header and clamping after a window resize. A panel opens in the dock; these are about those
+//! dragged out of it.
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
@@ -46,6 +47,14 @@ fn header(h: &Harness<'static, NodeCraftApp>, id: egui::Id) -> Pos2 {
     Pos2::new(rect.left() + t.card_padding + t.control_gap, rect.top() + t.card_padding + t.control_gap)
 }
 
+/// Opens a panel and drags it out of the dock.
+fn float(h: &mut Harness<'static, NodeCraftApp>, label: &str, id: egui::Id, by: Vec2) {
+    open(h, label);
+    let from = header(h, id);
+    drag(h, from, by);
+    assert!(h.state().shell.dock.holder().is_none(), "{label} floats");
+}
+
 fn click_at(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     h.drag_at(pos);
     h.run();
@@ -66,23 +75,23 @@ fn drag(h: &mut Harness<'static, NodeCraftApp>, from: Pos2, by: Vec2) {
 
 #[test]
 fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
-    let mut h = harness(480.0, 760.0);
+    let mut h = harness(900.0, 760.0);
     let document = h.state().session.document().clone();
-    open(&mut h, "Budgets");
-    open(&mut h, "API keys");
+    float(&mut h, "Budgets", budgets(), Vec2::new(-250.0, 10.0));
+    float(&mut h, "API keys", keys(), Vec2::new(-220.0, 80.0));
     let t = *h.state().theme.tokens();
     let (b, k) = (rect(&h, budgets()), rect(&h, keys()));
     let row = h.state().topbar_rect();
 
-    // Both open below the row that opened them, the newer one stepped below the older one's header.
+    // Both stay below the bars.
     for panel in [b, k] {
         assert!(panel.top() > row.bottom(), "{panel:?} opens below the application row {row:?}");
         assert!(h.ctx.content_rect().contains_rect(panel), "{panel:?} opens inside the window");
     }
-    assert!(k.top() >= b.top() + t.panel_cascade - 1.0, "the second panel {k:?} keeps the first one's header {b:?} in view");
+    assert!(k.top() >= b.top() + t.panel_cascade - 1.0, "the second panel {k:?} was put below the first one's header {b:?}");
     // The last opened is in front; each panel's close button is still the topmost thing under it.
     let overlap = b.intersect(k);
-    assert!(overlap.is_positive(), "the two panels overlap in this narrow window, so order matters");
+    assert!(overlap.is_positive(), "the two panels overlap, so order matters");
     assert_eq!(on_top(&h, overlap.center()), Some(crate::floating::layer(keys())));
     let closes: Vec<Rect> = h.get_all_by_role_and_label(Role::Button, "Close window").map(|node| node.rect()).collect();
     assert_eq!(closes.len(), 2);
@@ -114,7 +123,7 @@ fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
     drag(&mut h, from, Vec2::new(-4.0, 120.0));
     let moved = rect(&h, budgets());
     assert!((moved.min - (before.min + Vec2::new(-4.0, 120.0))).length() < 2.0, "{before:?} moved by its header to {moved:?}");
-    let body = moved.center();
+    let body = Pos2::new(moved.right() - 40.0, moved.bottom() - 12.0);
     drag(&mut h, body, Vec2::new(0.0, -80.0));
     assert_eq!(rect(&h, budgets()).min, moved.min, "dragging inside the body does not move the panel");
 
@@ -126,7 +135,7 @@ fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
 #[test]
 fn a_panel_stays_inside_the_window_after_a_resize() {
     let mut h = harness(1600.0, 900.0);
-    open(&mut h, "API keys");
+    float(&mut h, "API keys", keys(), Vec2::new(-20.0, 10.0));
     let before = rect(&h, keys());
     // Put it in the bottom-right corner, then shrink the window under it.
     let from = header(&h, keys());
@@ -153,8 +162,8 @@ fn a_panel_stays_inside_the_window_after_a_resize() {
 fn reopening_a_panel_over_an_open_one_keeps_both_headers_in_view() {
     let mut h = harness(1600.0, 900.0);
     let t = *h.state().theme.tokens();
-    open(&mut h, "Budgets");
-    open(&mut h, "API keys");
+    float(&mut h, "Budgets", budgets(), Vec2::new(-700.0, 10.0));
+    float(&mut h, "API keys", keys(), Vec2::new(-200.0, 60.0));
     let first = rect(&h, keys());
     let close_keys = h.get_all_by_role_and_label(Role::Button, "Close window").map(|node| node.rect()).find(|close| first.contains_rect(*close)).unwrap();
     click_at(&mut h, close_keys.center());
@@ -196,7 +205,7 @@ fn every_panel_resizes_from_its_bottom_right_corner_and_keeps_its_top_left() {
 #[test]
 fn opening_search_moves_a_panel_out_from_under_it_with_its_close_button_reachable() {
     let mut h = harness(1600.0, 900.0);
-    open(&mut h, "API keys");
+    float(&mut h, "API keys", keys(), Vec2::new(-1000.0, 10.0));
     let label = &crate::shortcut::with_shortcut(&h.ctx, "Search", "Command+F");
     open(&mut h, label);
     assert!(h.state().search.open);
@@ -219,9 +228,11 @@ fn opening_search_moves_a_panel_out_from_under_it_with_its_close_button_reachabl
 fn a_first_opening_steps_below_a_moved_panels_header() {
     let mut h = harness(1600.0, 900.0);
     let t = *h.state().theme.tokens();
-    open(&mut h, "Budgets");
-    let from = header(&h, budgets());
-    drag(&mut h, from, Vec2::new(0.0, 150.0));
+    // It floated before, so it opens where it was left.
+    float(&mut h, "API keys", keys(), Vec2::new(-100.0, 150.0));
+    let close = h.get_by_role_and_label(Role::Button, "Close window").rect().center();
+    click_at(&mut h, close);
+    float(&mut h, "Budgets", budgets(), Vec2::new(-100.0, 150.0));
     open(&mut h, "API keys");
     let (b, k) = (rect(&h, budgets()), rect(&h, keys()));
     let strip = Rect::from_min_max(b.min, Pos2::new(b.right(), b.top() + t.panel_cascade));
@@ -238,11 +249,11 @@ fn a_first_opening_steps_below_a_moved_panels_header() {
 /// own colour right below the bar.
 #[test]
 fn the_wide_shadows_of_the_bar_and_the_map_lie_below_panels() {
-    let mut h = harness(1000.0, 700.0);
+    let mut h = harness(1300.0, 800.0);
     open(&mut h, "Budgets");
     let t = *h.state().theme.tokens();
     let bar = h.state().topbar_rect();
-    let map = crate::navigation::layout(h.state().viewport, true, &t).overlay;
+    let map = crate::navigation::layout(h.state().beside_dock(), true, &t).overlay;
     let mut shapes = Vec::new();
     let mut left: Vec<_> = h.output().shapes.iter().rev().map(|clipped| clipped.shape.clone()).collect();
     while let Some(shape) = left.pop() {

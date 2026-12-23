@@ -2,7 +2,7 @@
 //! window, none of its controls overlaps another, and choosing its entry again closes it. Run at
 //! a narrow and a wide window, in both themes. Search and Discussions are pinned chrome rather
 //! than floating panels, and are checked as open and closed.
-use super::panel_check::overlaps;
+use super::panel_check::{overlaps, place_of};
 use super::topbar_tests::open_entry;
 use super::*;
 use egui_kittest::Harness;
@@ -52,8 +52,8 @@ fn every_top_bar_panel_opens_inside_the_window_without_overlaps_and_closes() {
                 choose(&mut h, label);
                 let opened: Vec<(egui::Id, Rect)> = crate::floating::shown(&h.ctx).into_iter().filter(|(id, _)| !before.contains(id)).collect();
                 let [(id, rect)] = opened.as_slice() else { panic!("{label} at {size:?} {kind:?} opened {} panels", opened.len()) };
-                // Inside the panel area: below the top bar, clear of pinned chrome.
-                let area = h.state().floating_bounds().area;
+                // In the dock, or in the panel area: below the bars, clear of pinned chrome.
+                let area = place_of(&h, *id);
                 assert!(area.expand(1.0).contains_rect(*rect), "{label} at {size:?} {kind:?}: {rect:?} leaves the panel area {area:?}");
                 let crossing = overlaps(&h, *id, *rect);
                 assert!(crossing.is_empty(), "{label} at {size:?} {kind:?}:\n{}", crossing.join("\n"));
@@ -78,8 +78,8 @@ fn panels_without_their_service_open_inside_the_window_without_overlaps_and_clos
                 h.run_steps(12);
                 let opened: Vec<(egui::Id, Rect)> = crate::floating::shown(&h.ctx).into_iter().filter(|(id, _)| !before.contains(id)).collect();
                 let [(id, rect)] = opened.as_slice() else { panic!("{label} at {size:?} {kind:?} opened {} panels", opened.len()) };
-                // Inside the panel area: below the top bar, clear of pinned chrome.
-                let area = h.state().floating_bounds().area;
+                // In the dock, or in the panel area: below the bars, clear of pinned chrome.
+                let area = place_of(&h, *id);
                 assert!(area.expand(1.0).contains_rect(*rect), "{label} at {size:?} {kind:?}: {rect:?} leaves the panel area {area:?}");
                 let crossing = overlaps(&h, *id, *rect);
                 assert!(crossing.is_empty(), "{label} at {size:?} {kind:?}:\n{}", crossing.join("\n"));

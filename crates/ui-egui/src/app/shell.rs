@@ -11,6 +11,7 @@ use super::*;
 use crate::theme::Tokens;
 
 mod changed_price;
+pub(super) mod dock;
 pub(super) mod entries;
 pub(super) mod project_bar;
 pub(super) mod project_menu;
@@ -71,6 +72,12 @@ pub(super) struct Wants {
     pub agent: bool,
     /// A sheet is open, where nothing can be added.
     pub sheet: bool,
+    /// The search on this canvas is open.
+    pub search: bool,
+    /// A panel is docked, and how wide it is to be.
+    pub dock: Option<f32>,
+    /// How much of the window's bottom a panel leaves to notices that found no other room.
+    pub strip: f32,
 }
 
 /// Where the pieces are.
@@ -85,7 +92,13 @@ pub(super) struct Frame {
     pub format: Option<Rect>,
     /// The tools; in the smallest windows the one button that adds a node.
     pub rail: Option<Rect>,
-    /// What the bars and the rail leave: panels, tables and free canvas start here.
+    /// Search, beside the button that opens it.
+    pub search: Option<Rect>,
+    /// The docked panel, beside the canvas or, in a small window, over all of it.
+    pub dock: Option<Rect>,
+    pub beside: bool,
+    /// What the bars, the rail and a dock beside the canvas leave: floating panels, tables and free
+    /// canvas are here.
     pub content: Rect,
 }
 
@@ -109,7 +122,8 @@ impl Frame {
         let chip = wants.chip.map(|_| bar(project.right() + gap, top, width(chip, right - project.right() - gap)));
         let actions = bar(right - actions, top, actions);
 
-        let rail = rail::rect(viewport, room, wants, t);
+        // A panel that fills the smallest window has the button's corner too.
+        let rail = rail::rect(viewport, room, wants, t).filter(|_| room != Room::Tiny || wants.dock.is_none() || dock::beside(viewport, t));
         let mut content = viewport;
         content.min.y = (project.bottom() + margin).min(viewport.bottom());
         if let Some(rail) = rail.filter(|_| room != Room::Tiny) {
@@ -125,14 +139,41 @@ impl Frame {
             content.min.y = (below.bottom() + margin).min(viewport.bottom());
             below
         });
-        Self { room, project, chip, actions, fold, format, rail, content }
+        let mut under = content;
+        let search = wants.search.then(|| {
+            let from = content.left().max(left);
+            // A dock beside the canvas is narrower than what is left, so it is never in the way.
+            let most = match wants.dock.map(|wanted| dock::place(viewport, room, content, wanted, wants.strip, t)) {
+                Some((dock, true)) => dock.left() - margin - from,
+                _ => right - from,
+            };
+            let size = Vec2::new(t.search_width.min(most.max(1.0)), t.search_height.min((viewport.bottom() - content.top()).max(1.0)));
+            Rect::from_min_size(Pos2::new(from, content.top()), size)
+        });
+        if let Some(search) = search.filter(|_| !dock::beside(viewport, t)) {
+            under.min.y = (search.bottom() + t.navigation_gap).min(viewport.bottom());
+        }
+        let (dock, beside) = wants.dock.map(|wanted| dock::place(viewport, room, under, wanted, wants.strip, t)).unzip();
+        let beside = beside == Some(true);
+        if let Some(dock) = dock.filter(|_| beside) {
+            content.max.x = (dock.left() - margin).max(content.left());
+        }
+        Self { room, project, chip, actions, fold, format, rail, search, dock, beside, content }
     }
 
     /// Every piece that is there, with what it is called in a test's message.
     pub(super) fn pieces(&self) -> impl Iterator<Item = (&'static str, Rect)> {
-        [("project", Some(self.project)), ("chip", self.chip), ("actions", Some(self.actions)), ("format", self.format), ("rail", self.rail)]
-            .into_iter()
-            .filter_map(|(name, rect)| rect.map(|rect| (name, rect)))
+        [
+            ("project", Some(self.project)),
+            ("chip", self.chip),
+            ("actions", Some(self.actions)),
+            ("format", self.format),
+            ("rail", self.rail),
+            ("search", self.search),
+            ("dock", self.dock),
+        ]
+        .into_iter()
+        .filter_map(|(name, rect)| rect.map(|rect| (name, rect)))
     }
 }
 
@@ -147,6 +188,9 @@ pub(super) struct Shell {
     /// The rail's buttons for Search and Comments, for what opens beside them.
     pub search: Option<Rect>,
     pub comments: Option<Rect>,
+    /// The button that opens the project menu, which is always there.
+    file: Option<egui::Id>,
+    pub dock: dock::Dock,
     /// What **Run changed** would cost.
     pub price: changed_price::ChangedPrice,
     /// Run changed was pressed: how many frames it has waited for an editor to hand in its text.
@@ -168,6 +212,7 @@ impl Shell {
     pub(super) fn keep_host(&mut self, before: &Self) {
         self.agent = before.agent;
         self.agent_asked = before.agent_asked;
+        self.dock.keep(&before.dock);
         (self.project, self.chip, self.actions, self.format) = (before.project, before.chip, before.actions, before.format);
     }
 }
@@ -191,6 +236,9 @@ impl NodeCraftApp {
             format: (!sheet && self.selection.len() >= 2).then_some(self.shell.format),
             agent: self.shell.agent.is_some(),
             sheet,
+            search: !sheet && self.search.open,
+            dock: self.shell.dock.want(t),
+            strip: self.notices.strip(),
         };
         Frame::lay(self.viewport, &wants, t)
     }
@@ -294,6 +342,9 @@ pub(super) fn bar(ui: &egui::Ui, id: egui::Id, rect: Rect, t: &Tokens, add: impl
     area.response.layer_id
 }
 
+#[cfg(test)]
+#[path = "shell/dock_tests.rs"]
+mod dock_tests;
 #[cfg(test)]
 #[path = "shell/tests.rs"]
 mod tests;

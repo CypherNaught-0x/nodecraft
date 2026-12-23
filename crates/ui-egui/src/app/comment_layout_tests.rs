@@ -156,8 +156,13 @@ fn small_windows_keep_discussions_clear_of_the_minimap_which_still_pans() {
         h.state_mut().search.open = true;
         h.state_mut().comments.open = true;
         h.run();
-        let layout = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens());
+        let layout = crate::navigation::layout(h.state().beside_dock(), true, h.state().theme.tokens());
         let panel = h.state().discussion_rect();
+        if !h.state().shell_frame().beside {
+            // It has all the room, and the map's row is away.
+            assert!(h.state().navigation.covered && h.query_by_label("Fit all").is_none(), "{size:?}");
+            continue;
+        }
         assert!(!panel.intersects(layout.overlay), "{size:?}: discussions {panel:?} cross navigation {:?}", layout.overlay);
         if !layout.map_shown {
             continue;
@@ -268,14 +273,21 @@ fn right_chrome_stacks_below_search_and_stays_disjoint_from_tags_at_small_sizes(
             assert!(h.state().comments.open, "real right-side button must own its click: size={size:?}, search={search}, notice={:?}", h.state().notice);
             h.state_mut().tag_filter.open = true;
             h.run();
-            let panel = h.state().discussion_rect();
             let actual = h.ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap();
             assert!(h.state().viewport.contains_rect(actual), "actual panel must fit: {actual:?}");
+            // Beside each other, or where there is only room for one the later one.
+            let beside = h.state().shell_frame().beside;
+            assert_eq!((h.state().tag_filter.open, h.state().comments.open), (true, beside), "size={size:?}");
+            if !beside {
+                h.state_mut().tag_filter.open = false;
+                h.run();
+                continue;
+            }
+            let panel = h.state().discussion_rect();
             assert!(!actual.intersects(h.state().tag_rect()));
             assert!(h.state().viewport.contains_rect(panel));
-            if size.y >= 800.0 {
-                assert!(panel.bottom() <= h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).bottom());
-            }
+            let map = crate::navigation::layout(h.state().beside_dock(), true, h.state().theme.tokens()).overlay;
+            assert!(!panel.intersects(map), "{panel:?} on the map {map:?}");
             assert!(!panel.intersects(h.state().tag_rect()));
             assert!(!panel.intersects(button) && panel.top() >= h.state().shell_frame().actions.bottom());
             assert!((panel.right() - h.state().shell_frame().actions.right()).abs() < 1.0);

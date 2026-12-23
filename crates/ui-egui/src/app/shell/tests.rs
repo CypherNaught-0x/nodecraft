@@ -74,7 +74,7 @@ fn no_piece_lies_on_another_at_any_size() {
             for actions in [[180.0, 150.0, 120.0, 100.0, 80.0, 40.0], [420.0, 360.0, 300.0, 180.0, 120.0, 40.0]] {
                 for format in [None, Some(150.0)] {
                     for agent in [false, true] {
-                        let wants = Wants { project, chip, actions, format, agent, sheet: false };
+                        let wants = Wants { project, chip, actions, format, agent, ..Default::default() };
                         for width in (480..=1500).step_by(20) {
                             for height in [320.0, 400.0, 479.0, 480.0, 700.0, 900.0] {
                                 let viewport = Rect::from_min_size(Pos2::new(7.0, 3.0), Vec2::new(width as f32, height));
@@ -88,7 +88,7 @@ fn no_piece_lies_on_another_at_any_size() {
     }
     // Hostile measures and windows never panic.
     for bad in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
-        let wants = Wants { project: want(bad, bad), chip: Some(want(bad, bad)), actions: [bad; 6], format: Some(bad), agent: true, sheet: false };
+        let wants = Wants { project: want(bad, bad), chip: Some(want(bad, bad)), actions: [bad; 6], format: Some(bad), agent: true, ..Default::default() };
         for size in [Vec2::ZERO, Vec2::splat(1.0), Vec2::new(60.0, 900.0), Vec2::splat(700.0)] {
             let _ = Frame::lay(Rect::from_min_size(Pos2::ZERO, size), &wants, t);
         }

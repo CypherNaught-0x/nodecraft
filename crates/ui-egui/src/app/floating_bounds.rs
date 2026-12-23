@@ -1,34 +1,26 @@
-//! The shell's panel area for floating panels (#957): below the bars, right of the rail and clear of
-//! open Search and Discussions. View state only; see `crate::floating` and `shell::Frame`.
+//! The shell's panel area for floating panels (#957): below the bars, right of the rail, left of the
+//! dock and clear of open Search. View state only; see `crate::floating` and `shell::Frame`.
 use super::*;
 
 impl NodeCraftApp {
-    /// Where floating panels may sit this frame. Open Search and Discussions are pinned chrome above
-    /// panels, so the area leaves them clear and clamping moves a panel out from under them rather than hiding its header.
+    /// Where floating panels may sit this frame. Open Search is pinned chrome above panels, so the area
+    /// leaves it clear and clamping moves a panel out from under it rather than hiding its header.
     pub(super) fn floating_bounds(&self) -> crate::floating::Bounds {
         let t = self.theme.tokens();
         let frame = self.shell_frame();
         let mut top = frame.content.top();
-        let mut right = self.viewport.right();
-        let mut home = frame.actions.right();
-        if !self.on_sheet() {
-            if self.search.open {
-                top = top.max(self.search_rect().bottom() + t.navigation_gap);
-            }
-            if self.comments.open {
-                let left = self.discussion_rect().left() - t.navigation_gap;
-                right = right.min(left);
-                home = home.min(left);
-            }
+        let home = frame.actions.right().min(frame.content.right());
+        if let Some(search) = frame.search {
+            top = top.max(search.bottom() + t.navigation_gap);
         }
         let top = top.min(self.viewport.bottom());
-        let right = right.max(frame.content.left());
+        let right = frame.content.right().max(frame.content.left());
         // Notices that found no other room; never more than half of what there is.
         let strip = self.notices.strip().min((self.viewport.bottom() - top) / 2.0);
         let area = Rect::from_min_max(Pos2::new(frame.content.left(), top), Pos2::new(right, self.viewport.bottom() - strip));
         // A window too short to leave a panel useful room above the minimap's strip gives it the
         // whole area, and the strip goes while a panel reaches into it (`cover_navigation`).
-        let clear = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
+        let clear = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
         let opens = if clear >= t.card_width { clear.min(area.height()) } else { area.height() };
         crate::floating::Bounds { area, opens, home: Pos2::new(home.max(area.left()).min(area.right()), top) }
     }
@@ -36,6 +28,9 @@ impl NodeCraftApp {
     /// Publishes [`Self::floating_bounds`]; call once a frame before drawing any panel.
     pub(super) fn publish_floating_bounds(&self, ctx: &egui::Context) {
         crate::floating::set_bounds(ctx, self.floating_bounds());
+        let frame = self.shell_frame();
+        let dock = self.shell.dock.holder().zip(frame.dock);
+        crate::floating::set_dock(ctx, dock.map(|(panel, rect)| crate::floating::Dock { id: panel.id(), rect, beside: frame.beside }));
         crate::floating::set_lent(ctx, self.notices.strip() > 0.0);
     }
 
@@ -45,12 +40,13 @@ impl NodeCraftApp {
     /// before the canvas is drawn, and again once the panels are (`drawn`), which asks for another
     /// frame when that changed.
     pub(super) fn cover_navigation(&mut self, ctx: &egui::Context, drawn: bool) {
-        let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, self.theme.tokens()).overlay;
+        let overlay = crate::navigation::layout(self.beside_dock(), self.navigation.visible, self.theme.tokens()).overlay;
         let frame = self.shell_frame();
+        let filled = frame.dock.is_some() && !frame.beside;
         // In the smallest windows the button that adds a node stands in the other corner.
         let corner = frame.rail.filter(|_| frame.room == super::shell::Room::Tiny);
         let reached = || [Some(overlay), corner].into_iter().flatten().any(|rect| crate::floating::reaches(ctx, rect, !drawn));
-        let covered = !self.on_sheet() && (self.notices.strip() > 0.0 || reached());
+        let covered = !self.on_sheet() && (filled || self.notices.strip() > 0.0 || reached());
         if !drawn {
             self.navigation.covered = covered;
         } else if self.navigation.covered != covered {

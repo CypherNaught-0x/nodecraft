@@ -113,8 +113,7 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let frame = self.shell_frame();
         let left = self.panel_left();
-        let available = (frame.actions.right() - left).max(1.0);
-        let width = t.tag_panel_width.min(if self.comments.open { ((available - t.navigation_gap) / 2.0).max(1.0) } else { available });
+        let width = t.tag_panel_width.min((frame.actions.right().min(frame.content.right()) - left).max(1.0));
         let top = if self.search.open { self.search_rect().bottom() + t.navigation_gap } else { frame.content.top() };
         let height = t.tag_panel_height.min((self.viewport.max.y - top - frame.room.margin(t)).max(1.0));
         Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height))

@@ -430,8 +430,10 @@ impl NodeCraftApp {
         self.show_update_banner(ui, viewport, t);
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
+        self.arrange_dock(ui.ctx());
         self.publish_floating_bounds(ui.ctx());
         self.shared_panels(ui.ctx(), t);
+        self.dock_drawn(ui.ctx());
     }
 
     /// The document keys a sheet keeps: save and open, and undo and redo outside a text field.

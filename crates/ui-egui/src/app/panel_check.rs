@@ -97,14 +97,21 @@ fn scrolled_away(ctx: &egui::Context, id: &str) -> bool {
     })
 }
 
-/// Every floating panel open in `h` sits in the floating panel area with no crossing controls;
+/// Where panel `id` belongs: in the dock when that is its, else in the floating panel area.
+pub(super) fn place_of(h: &Harness<'static, NodeCraftApp>, id: egui::Id) -> Rect {
+    let app = h.state();
+    let docked = app.shell.dock.holder().filter(|panel| panel.id() == id).and(app.shell_frame().dock);
+    docked.unwrap_or(app.floating_bounds().area)
+}
+
+/// Every floating panel open in `h` sits in the floating panel area, or in the dock if it is docked, with no crossing controls;
 /// `what` names the case in a failure. Call it on a settled harness (after `run`), so no panel
 /// that closed a frame ago is still listed.
 pub(super) fn check_open_panels(h: &Harness<'static, NodeCraftApp>, what: &str) {
-    let area = h.state().floating_bounds().area;
     let shown = crate::floating::shown(&h.ctx);
     assert!(!shown.is_empty(), "{what}: no floating panel is open");
     for (id, rect) in shown {
+        let area = place_of(h, id);
         assert!(area.expand(1.0).contains_rect(rect), "{what}: {rect:?} leaves the panel area {area:?}");
         let crossing = overlaps(h, id, rect);
         assert!(crossing.is_empty(), "{what}:\n{}", crossing.join("\n"));

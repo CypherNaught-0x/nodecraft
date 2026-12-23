@@ -299,6 +299,8 @@ impl Default for Navigation {
 pub struct OverlayInput<'a> {
     pub view: CanvasView,
     pub viewport: Rect,
+    /// What of it the row and the map have the corner of: less than all beside a docked panel.
+    pub corner: Rect,
     pub selection: &'a Selection,
     pub all_enabled: bool,
     pub selection_enabled: bool,
@@ -358,6 +360,7 @@ impl Navigation {
         let OverlayInput {
             view,
             viewport,
+            corner,
             selection,
             all_enabled,
             selection_enabled,
@@ -370,7 +373,7 @@ impl Navigation {
             canvas_gesture,
             tokens: t,
         } = input;
-        let layout = layout(viewport, self.visible, t);
+        let layout = layout(corner, self.visible, t);
         let mut actions = Vec::new();
         let visible = view.visible_world(viewport);
         let shapes = self.shapes(preview, hidden, collapsed);
@@ -378,7 +381,7 @@ impl Navigation {
         let domain = node_bounds.map_or(visible, |nodes| if valid_rect(visible) { nodes.union(visible) } else { nodes });
         let mapping = self.drag.or_else(|| if layout.map_shown { Mapping::new(domain, layout.map.shrink(t.navigation_gap)) } else { None });
         let pointer = ui.input(|i| i.pointer.interact_pos());
-        if self.drag.is_none() && press_admitted.unwrap_or_else(|| self.press_pending(ui.ctx(), viewport, pan_enabled, t)) {
+        if self.drag.is_none() && press_admitted.unwrap_or_else(|| self.press_pending(ui.ctx(), corner, pan_enabled, t)) {
             self.drag = mapping;
             self.pointer_owned = self.drag.is_some();
         }
@@ -444,7 +447,7 @@ impl Navigation {
                     }
                 }
                 // A map hidden for space has nothing to toggle; the zoom badge and Fit stay.
-                let room_for_map = crate::navigation::layout(viewport, true, t).map_shown;
+                let room_for_map = crate::navigation::layout(corner, true, t).map_shown;
                 let buttons: Vec<_> = [
                     (if self.visible { "Hide map" } else { "Show map" }, "canvas.minimap_toggle", toggle_enabled),
                     ("Fit all", "canvas.fit_all", all_enabled),

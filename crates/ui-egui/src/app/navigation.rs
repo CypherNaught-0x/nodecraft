@@ -17,11 +17,20 @@ impl NodeCraftApp {
     pub fn is_navigation_command(id: &str) -> bool {
         matches!(id, "canvas.fit_all" | "canvas.fit_selection" | "canvas.minimap_toggle" | "canvas.prompt_overlays_toggle" | "canvas.pan_to")
     }
+    /// The canvas without the panel docked beside it, whose lower right corner the map and its row keep.
+    pub(super) fn beside_dock(&self) -> Rect {
+        let frame = self.shell_frame();
+        match frame.dock.filter(|_| frame.beside) {
+            Some(dock) => self.viewport.with_max_x(dock.left().max(self.viewport.left())),
+            None => self.viewport,
+        }
+    }
     /// The canvas no floating chrome covers: below the bars, right of the rail and above the minimap.
     pub(super) fn usable_canvas(&self, t: &Tokens) -> Rect {
-        let mut usable = self.navigation.usable(self.viewport, t);
+        let mut usable = self.navigation.usable(self.beside_dock(), t);
         let frame = self.shell_frame();
         usable.min = usable.min.max(frame.content.min);
+        usable.max.x = usable.max.x.min(frame.content.max.x);
         if frame.room == super::shell::Room::Tiny
             && let Some(add) = frame.rail
         {
@@ -33,7 +42,7 @@ impl NodeCraftApp {
     /// short for that, everything above the minimap, so fitting stays available there.
     fn fit_area(&self, t: &Tokens) -> Rect {
         let clear = self.usable_canvas(t);
-        if clear.height() > 2.0 * fit_padding(t) { clear } else { self.navigation.usable(self.viewport, t) }
+        if clear.height() > 2.0 * fit_padding(t) { clear } else { self.navigation.usable(self.beside_dock(), t) }
     }
     /// The world point that 100% zoom puts in the middle of the canvas: the middle of the cards,
     /// or a little above it when the topmost card would otherwise sit under the application row
@@ -237,23 +246,20 @@ impl NodeCraftApp {
         if !self.navigation.visible || !ctx.input(|i| i.pointer.primary_pressed()) {
             return false;
         }
-        // Right-side discussion chrome may cover the minimap in a short viewport. Its
+        // A panel that fills a small window covers the minimap. Its
         // foreground press must not also admit a map pan before the overlays are drawn.
-        let discussion_press = ctx.input(|input| {
+        let press = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
                 _ => None,
             })
         });
-        // Area remembers the actual content-shrunk response bounds, not the panel's
-        // maximum scrolling budget. Before its first draw retain conservative ownership.
-        let panel = ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap_or_else(|| self.discussion_rect());
-        if discussion_press.is_some_and(|pos| self.shell_frame().pieces().any(|(_, rect)| rect.contains(pos)) || self.comments.open && panel.contains(pos)) {
+        if press.is_some_and(|pos| self.shell_frame().pieces().any(|(_, rect)| rect.contains(pos))) {
             return false;
         }
         let context = self.navigation_context(ctx, "canvas.pan_to", &json!({"x":0,"y":0}));
         let pan = self.navigation_enabled_with_context(context, "canvas.pan_to", &json!({"x":0,"y":0})).is_ok() && !self.navigation.geometry.error;
-        self.navigation.press_pending(ctx, self.viewport, pan, self.theme.tokens())
+        self.navigation.press_pending(ctx, self.beside_dock(), pan, self.theme.tokens())
     }
     pub(super) fn navigation_overlay(&mut self, ui: &mut egui::Ui, press_admitted: Option<bool>) -> bool {
         // Decide ownership/availability before consuming any key. An editor, popup,
@@ -303,6 +309,7 @@ impl NodeCraftApp {
             crate::navigation::OverlayInput {
                 view: self.view,
                 viewport: self.viewport,
+                corner: self.beside_dock(),
                 selection: &self.selection,
                 all_enabled: all,
                 selection_enabled: selected,

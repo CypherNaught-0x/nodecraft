@@ -1584,6 +1584,7 @@ impl NodeCraftApp {
         let viewport = ui.max_rect();
         self.viewport = viewport;
         self.hand_in_text(ui.ctx());
+        self.arrange_dock(ui.ctx());
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
         self.cover_navigation(ui.ctx(), false);
@@ -2869,8 +2870,10 @@ impl NodeCraftApp {
         self.bulk.finish_frame(ui.ctx());
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
+        self.arrange_dock(ui.ctx());
         self.publish_floating_bounds(ui.ctx());
         self.shared_panels(ui.ctx(), t);
+        self.dock_drawn(ui.ctx());
         self.comfy_mapping_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
@@ -3227,7 +3230,7 @@ impl NodeCraftApp {
         if !canvas::valid_rect(usable) {
             return None;
         }
-        let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay;
+        let overlay = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay;
         let screen = ui.input(|i| i.pointer.hover_pos()).filter(|p| self.viewport.contains(*p) && !overlay.contains(*p)).unwrap_or_else(|| usable.center());
         let world = self.view.to_world(self.viewport.min, screen);
         world.is_finite().then_some(world)

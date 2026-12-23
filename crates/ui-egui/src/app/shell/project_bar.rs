@@ -129,6 +129,7 @@ impl NodeCraftApp {
                     info.current_text_value = Some(said.clone());
                     info
                 });
+                self.shell.file = Some(response.id);
                 paint(ui, &response, rect, words, frame.room, control.active, off, t);
                 response
             });

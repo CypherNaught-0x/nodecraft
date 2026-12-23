@@ -20,14 +20,7 @@ impl NodeCraftApp {
         egui::Id::new("canvas_search_query").with(self.canvas)
     }
     pub(super) fn search_rect(&self) -> Rect {
-        let t = self.theme.tokens();
-        if !self.search.open {
-            return self.shell.search.unwrap_or(Rect::NOTHING);
-        }
-        let frame = self.shell_frame();
-        let right = frame.actions.right();
-        let width = t.search_width.min((right - self.panel_left()).max(1.0));
-        Rect::from_min_size(Pos2::new(right - width, frame.content.top()), Vec2::new(width, t.search_height))
+        self.shell_frame().search.or(self.shell.search).unwrap_or(Rect::NOTHING)
     }
     pub(super) fn search_context(&mut self, ctx: &egui::Context) -> SearchContext {
         self.search.bind_session(&mut self.session);
@@ -173,14 +166,9 @@ impl NodeCraftApp {
             crate::navigation::decorated(body, t)
         };
         let padding = t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius;
-        let mut regions = vec![self.navigation.usable(self.viewport, t)];
-        // At most three overlays and four cuts each: bounded64 candidate rectangles.
-        // Keep side space when a tall discussion panel leaves no full-width bottom strip.
-        for obstacle in
-            [self.search.open.then(|| self.search_rect()), self.tag_filter.open.then(|| self.tag_rect()), self.comments.open.then(|| self.discussion_rect())]
-                .into_iter()
-                .flatten()
-        {
+        let mut regions = vec![self.navigation.usable(self.beside_dock(), t)];
+        // At most two overlays and four cuts each: 16 candidate rectangles.
+        for obstacle in [self.search.open.then(|| self.search_rect()), self.tag_filter.open.then(|| self.tag_rect())].into_iter().flatten() {
             let obstacle = obstacle.expand(t.navigation_gap);
             let mut next_regions = Vec::new();
             for region in regions {

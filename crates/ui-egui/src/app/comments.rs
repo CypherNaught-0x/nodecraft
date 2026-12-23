@@ -72,19 +72,9 @@ pub(super) fn view_command(id: &str) -> bool {
     matches!(id, "comment.compose" | "comment.open" | "canvas.comments_toggle")
 }
 impl NodeCraftApp {
+    /// Where the discussions are drawn: in the dock, which is theirs while they are open.
     pub(super) fn discussion_rect(&self) -> Rect {
-        let t = self.theme.tokens();
-        let frame = self.shell_frame();
-        let right = frame.actions.right();
-        let available_width = (right - self.panel_left()).max(1.0);
-        let width = t.side_panel_width.min(if self.tag_filter.open { ((available_width - t.navigation_gap) / 2.0).max(1.0) } else { available_width });
-        let top = if self.search.open { self.search_rect().bottom() + t.navigation_gap } else { frame.content.top() };
-        let map_top = self.navigation.usable(self.viewport, t).bottom();
-        // Prefer the space above navigation. A short viewport must still leave a usable
-        // scrolling discussion panel; foreground hit ownership then protects the map below it.
-        let bottom = if map_top - top >= 2.0 * t.card_padding + t.navigation_toolbar_height { map_top } else { self.viewport.bottom() - t.navigation_margin };
-        let height = t.comments_height.min((bottom - top).max(1.0));
-        Rect::from_min_size(Pos2::new(right - width, top), Vec2::new(width, height))
+        self.shell_frame().dock.unwrap_or(Rect::NOTHING)
     }
     #[cfg(test)]
     pub(super) fn comments_toolbar_rect(&self) -> Rect {
@@ -710,12 +700,15 @@ impl NodeCraftApp {
             }
         }
 
-        if self.comments.open {
+        // Opened in this frame, they have the dock from the next.
+        if self.comments.open && self.shell.dock.holder() == Some(shell::dock::Dockable::Comments) {
             let rect = self.discussion_rect();
             let panel =
                 egui::Area::new(egui::Id::new("discussions_panel")).order(egui::Order::Foreground).movable(false).fixed_pos(rect.min).constrain(false).show(
                     &ctx,
                     |ui| {
+                        // Dragging its edge is a gesture too, which switches off what is in the panel.
+                        let edge = ui.new_child(egui::UiBuilder::new());
                         if !available {
                             crate::stock::inert(ui);
                         }
@@ -1012,6 +1005,7 @@ impl NodeCraftApp {
                             }
                         };
                         let closed = crate::floating::fixed(ui, rect, ["Comments · Local", "Close comments"], t, body, footer);
+                        crate::floating::dock_edge(&edge, t);
                         if closed {
                             answered = Some(Action::Close);
                         }
@@ -1020,9 +1014,6 @@ impl NodeCraftApp {
                         }
                     },
                 );
-            if !egui::Popup::is_any_open(&ctx) && panel.response.rect.intersects(crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay) {
-                ctx.move_to_top(panel.response.layer_id);
-            }
             blocked |= ctx.pointer_interact_pos().is_some_and(|pos| panel.response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(panel.response.layer_id));
         }
         if !available
@@ -1485,7 +1476,8 @@ mod more_tests {
     }
     #[test]
     fn displaced_open_panel_pin_tracks_pointer_and_releases_without_jump() {
-        for (width, zoom, pinned) in [(1100.0, 1.0, false), (1100.0, 2.0, true), (420.0, 0.5, true)] {
+        // In a window too small for a panel beside the canvas, the panel hides the pins.
+        for (width, zoom, pinned) in [(1100.0, 1.0, false), (1100.0, 2.0, true), (780.0, 0.5, true)] {
             let base = harness();
             let canvas = base.state().canvas;
             let app = NodeCraftApp::from_session(Session::new(base.state().session.document().clone()).unwrap(), canvas).unwrap();
@@ -1493,7 +1485,11 @@ mod more_tests {
             h.state_mut().view.zoom = zoom;
             h.run();
             let id = CommentId::from_bytes([9; 16]);
+            h.state_mut().comments.open = true;
+            h.run();
             let target = h.state().discussion_rect().min + Vec2::new(80.0, 80.0);
+            h.state_mut().comments.close();
+            h.run();
             let world = h.state().view.to_world(h.state().viewport.min, target);
             let node = pinned.then_some(NodeId::from_bytes([3; 16]));
             let node_pos = node.map(|id| h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap().pos).unwrap_or_default();
@@ -1511,7 +1507,7 @@ mod more_tests {
             h.get_by_role_and_label(Role::Button, &label).click();
             h.run();
             assert_eq!(h.state().session.document(), &original);
-            let direction = if width < 500.0 { 1.0 } else { -1.0 };
+            let direction = -1.0;
             for cancel in [true, false] {
                 let from = h.get_by_role_and_label(Role::Button, &label).rect().center();
                 h.hover_at(from);

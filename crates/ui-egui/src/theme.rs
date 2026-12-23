@@ -206,6 +206,10 @@ pub struct Tokens {
     pub object_picture: f32,
     /// How wide a panel of rows opens, such as the queue.
     pub side_panel_width: f32,
+    /// How narrow and how wide a person can make the dock, and the canvas it always leaves.
+    pub dock_min_width: f32,
+    pub dock_max_width: f32,
+    pub dock_canvas_width: f32,
     /// The widest a tooltip gets before it wraps.
     pub tooltip_width: f32,
     /// Heights: an icon button on a card, a card's rows, controls in panels and dialogs, the rail
@@ -540,6 +544,9 @@ pub const DARK: Tokens = Tokens {
     object_row_low: 52.0,
     object_picture: 40.0,
     side_panel_width: 360.0,
+    dock_min_width: 320.0,
+    dock_max_width: 480.0,
+    dock_canvas_width: 200.0,
     tooltip_width: 320.0,
     icon_button_height: 24.0,
     card_row_height: 28.0,

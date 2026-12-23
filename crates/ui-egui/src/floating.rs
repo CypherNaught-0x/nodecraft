@@ -12,6 +12,10 @@
 //! [`question`] (an `egui::Modal`: Enter takes the primary action, Escape cancels); a *tool* the
 //! person works alongside is a [`panel`], or [`pinned`] for the fixed Shared parameters panel.
 //! This module is the only place that builds an `egui::Window`.
+//!
+//! One panel at a time is *docked* ([`Dock`]): it fills a place at the right of the window instead of
+//! floating, can be made wider at its left edge, and floats once its header is dragged away. Which one
+//! it is, and where its place is, the shell decides (`app/shell/dock.rs`); this module draws it.
 use egui::{Align2, Context, Id, Pos2, Rect, Vec2};
 
 use crate::controls;
@@ -27,8 +31,10 @@ pub const PANEL_ORDER: egui::Order = egui::Order::Middle;
 /// Where a panel first opens, relative to the shell's [`Bounds::home`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Home {
-    /// Its top-right corner at `home`: the panels the application row opens.
+    /// The dock, or, floating, its top-right corner at `home`: the panels the bars and menus open.
     RightTop,
+    /// Its top-right corner at `home`, never in the dock: a wide tool used beside its card.
+    Beside,
     /// Its top edge centred in the panel area at `home`'s height: viewers and reviews.
     CenterTop,
 }
@@ -63,6 +69,88 @@ pub fn set_bounds(ctx: &Context, bounds: Bounds) {
 /// keeps a panel as low as it once had to be, so afterwards each gets its height back.
 pub fn set_lent(ctx: &Context, lent: bool) {
     ctx.data_mut(|data| data.insert_temp(bounds_id().with("lent"), lent));
+}
+
+/// The place at the right of the window for one panel, and whose it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dock {
+    pub id: Id,
+    pub rect: Rect,
+    /// It stands beside the canvas, so it can be made wider and dragged away. In a small window it
+    /// fills what the bars leave.
+    pub beside: bool,
+}
+
+/// What a person did with the dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DockMove {
+    /// Dragged this panel out of it by its header.
+    Undock(Id),
+    /// Put this floating panel into it.
+    Dock(Id),
+    /// Dragged its edge, to this width.
+    Width(f32),
+}
+
+fn dock_id() -> Id {
+    Id::new("nodecraft.floating.dock")
+}
+
+/// Publishes whose the dock is this frame, if anyone's.
+pub fn set_dock(ctx: &Context, dock: Option<Dock>) {
+    ctx.data_mut(|data| data.insert_temp(dock_id(), dock));
+}
+
+/// The dock, `None` in a host that has none.
+fn dock(ctx: &Context) -> Option<Option<Dock>> {
+    ctx.data(|data| data.get_temp::<Option<Dock>>(dock_id()))
+}
+
+fn docked(ctx: &Context, id: Id) -> Option<Dock> {
+    dock(ctx).flatten().filter(|dock| dock.id == id)
+}
+
+/// Whether a docked panel has all the room below the bars.
+pub fn filled(ctx: &Context) -> bool {
+    dock(ctx).flatten().is_some_and(|dock| !dock.beside)
+}
+
+/// What was done with the dock since this was last asked.
+pub fn take_dock_move(ctx: &Context) -> Option<DockMove> {
+    ctx.data_mut(|data| data.remove_temp::<Option<DockMove>>(dock_id())).flatten()
+}
+
+fn dock_move(ctx: &Context, moved: DockMove) {
+    ctx.data_mut(|data| data.insert_temp(dock_id(), Some(moved)));
+    ctx.request_repaint();
+}
+
+/// Gives the keyboard to panel `id`'s close button when it is next drawn, unless something other than
+/// `from` has taken it by then.
+pub fn focus_header(ctx: &Context, id: Id, from: Option<Id>) {
+    ctx.data_mut(|data| data.insert_temp(id.with("nodecraft.floating.focus"), from));
+}
+
+fn take_focus(id: Id, close: &egui::Response) {
+    let ctx = &close.ctx;
+    if let Some(from) = ctx.data_mut(|data| data.remove_temp::<Option<Id>>(id.with("nodecraft.floating.focus")))
+        && ctx.memory(|m| m.focused()).is_none_or(|focused| Some(focused) == from)
+    {
+        close.request_focus();
+    }
+}
+
+/// The left edge of the docked panel `ui` is in, which makes it wider or narrower.
+pub(crate) fn dock_edge(ui: &egui::Ui, t: &Tokens) {
+    let Some(dock) = docked(ui.ctx(), ui.layer_id().id).filter(|dock| dock.beside) else { return };
+    let strip = dock.rect.with_max_x(dock.rect.left() + t.space_xs * 1.5);
+    let response = ui.interact(strip, dock.id.with("nodecraft.floating.edge"), egui::Sense::drag());
+    let response = response.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos().filter(|pos| pos.is_finite())
+    {
+        dock_move(ui.ctx(), DockMove::Width(dock.rect.right() - pointer.x));
+    }
 }
 
 /// This frame's panel area; a host that never published one gets the whole window.
@@ -139,7 +227,7 @@ fn header_height_id(id: Id) -> Id {
 /// bottom padding and stroke). Never negative.
 pub fn body_room(ctx: &Context, id: Id, t: &Tokens) -> f32 {
     let above = ctx.data(|data| data.get_temp::<f32>(header_height_id(id))).filter(|height| height.is_finite()).unwrap_or(t.panel_cascade);
-    let area = bounds(ctx, t).area;
+    let area = docked(ctx, id).map_or_else(|| bounds(ctx, t).area, |dock| dock.rect);
     (area.height() - above - padding(area, t) - t.stroke_hairline).max(0.0)
 }
 
@@ -191,6 +279,11 @@ fn frame(area: Rect, t: &Tokens) -> egui::Frame {
     crate::theme::panel_frame(t).inner_margin(margin)
 }
 
+/// How tall a docked panel would be if it floated.
+fn natural_id(id: Id) -> Id {
+    id.with("nodecraft.floating.natural")
+}
+
 fn moved_id(id: Id) -> Id {
     id.with("nodecraft.floating.moved")
 }
@@ -207,6 +300,9 @@ pub struct Panel<'open> {
     toggle: Option<Toggle<'open>>,
     vscroll: bool,
     opens: f32,
+    dock: Option<Dock>,
+    /// It floats, but could be docked.
+    docks: bool,
     t: Tokens,
 }
 
@@ -250,7 +346,7 @@ impl<'open> Panel<'open> {
 
     /// The tallest the panel may be, so it can open below the control that opened it.
     pub fn max_height(mut self, height: f32) -> Self {
-        if height.is_finite() && height > 0.0 {
+        if height.is_finite() && height > 0.0 && self.dock.is_none() {
             self.window = self.window.max_height(height);
         }
         self
@@ -297,27 +393,28 @@ impl<'open> Panel<'open> {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
         add_footer: Option<impl FnOnce(&mut egui::Ui)>,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        let Panel { window, id, title, hint, open, mut toggle, vscroll, opens: _, t } = self;
+        let Panel { window, id, title, hint, open, mut toggle, vscroll, opens: _, dock, docks, t } = self;
         if open.as_deref() == Some(&false) {
             return None;
         }
         let area = bounds(ctx, &t).area;
         let (below, inside) = if tight(area, &t) { (None, add_footer.filter(|_| vscroll)) } else { (add_footer, None) };
         let mut close = false;
+        let mut natural = 0.0_f32;
         let (height, gave) = (id.with("nodecraft.floating.height"), id.with("nodecraft.floating.gave"));
         let lent = ctx.data(|data| data.get_temp::<bool>(bounds_id().with("lent"))).unwrap_or(false);
         let before = ctx.data(|data| data.get_temp::<f32>(height).filter(|_| data.get_temp::<bool>(gave) == Some(true)));
         ctx.data_mut(|data| data.insert_temp(gave, lent));
         let window = match before {
-            Some(before) if !lent => window.min_height((before + t.stroke_hairline * 2.0).min(area.height())),
+            Some(before) if !lent && dock.is_none() => window.min_height((before + t.stroke_hairline * 2.0).min(area.height())),
             _ => window,
         };
-        let shown = window.show(ctx, |ui| {
-            if !lent {
+        let content = |ui: &mut egui::Ui| {
+            if !lent && dock.is_none() {
                 let full = ui.max_rect().height();
                 ui.ctx().data_mut(|data| data.insert_temp(height, full));
             }
-            close = panel_header(ui, id, [&title, &hint], toggle.as_mut(), open.is_some(), &t);
+            close = panel_header(ui, id, [&title, &hint], toggle.as_mut(), open.is_some(), docks, &t);
             let add_all = |ui: &mut egui::Ui| {
                 let added = add_contents(ui);
                 if let Some(add_footer) = inside {
@@ -356,16 +453,40 @@ impl<'open> Panel<'open> {
                 })
                 .inner
             };
+            if dock.is_some() {
+                natural = ui.min_rect().height() + footer;
+                // At the end of the place it fills, not below the last row.
+                ui.add_space((ui.available_height() - footer).max(0.0));
+            }
             #[cfg(test)]
             let top = ui.cursor().top() + t.stroke_hairline + t.space_s;
             let height = footer_below(ui, &t, add_footer);
+            if dock.is_some() && (height - footer).abs() > 0.5 {
+                ui.ctx().request_repaint();
+            }
             #[cfg(test)]
             ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id).with("row"), (top, ui.cursor().top() - t.space_s)));
             if height.is_finite() {
                 ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id), height));
             }
             added
+        };
+        let shown = window.show(ctx, |ui| {
+            if dock.is_none() {
+                return content(ui);
+            }
+            // It has the size of its place whatever it holds.
+            let room = ui.max_rect();
+            let mut place = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()));
+            let added = content(&mut place);
+            dock_edge(&place, &t);
+            ui.advance_cursor_after_rect(room);
+            added
         });
+        if let Some(dock) = dock {
+            let natural = if natural > 0.0 { natural } else { dock.rect.height() / 2.0 };
+            ctx.data_mut(|data| data.insert_temp(natural_id(id), natural));
+        }
         if close && let Some(open) = open {
             *open = false;
             ctx.request_repaint();
@@ -449,13 +570,15 @@ pub(crate) fn fixed(
         let place = Rect::from_center_size(Pos2::new(right - side / 2.0, row.center().y), Vec2::splat(side));
         let closed =
             controls::icon_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(place)), t, Icon::Close, close, None, controls::Size::Panel, false);
+        take_focus(ui.layer_id().id, &closed);
         let room = ui.max_rect().height() - (ui.cursor().top() - top);
         let below = t.stroke_hairline + t.space_s * 2.0 + t.control_height;
         match footer {
             Some(footer) if room - below - t.space_m >= t.bar_height * 2.0 => {
                 scrolled(ui, room - below - t.space_m, t, add);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(t.space_m);
+                let left = room - below - (ui.cursor().top() - top - (ui.max_rect().height() - room));
+                ui.add_space(left.max(t.space_m));
                 footer_below(ui, t, footer);
             }
             footer => to_the_end(ui, t, |ui| {
@@ -466,6 +589,7 @@ pub(crate) fn fixed(
                 }
             }),
         }
+        ui.expand_to_include_y(top + ui.max_rect().height());
         closed.clicked()
     });
     shown.inner
@@ -491,8 +615,8 @@ fn divider(ui: &egui::Ui, y: f32, t: &Tokens) {
 /// it, the close button (AccessKit "Close window") on the right, and a divider below. The title is
 /// painted, not a label: the window's own AccessKit node already carries it. Returns whether the
 /// close button was pressed.
-fn panel_header(ui: &mut egui::Ui, id: Id, words: [&str; 2], toggle: Option<&mut Toggle<'_>>, closable: bool, t: &Tokens) -> bool {
-    let buttons = usize::from(closable) + usize::from(toggle.is_some());
+fn panel_header(ui: &mut egui::Ui, id: Id, words: [&str; 2], toggle: Option<&mut Toggle<'_>>, closable: bool, docks: bool, t: &Tokens) -> bool {
+    let buttons = usize::from(closable) + usize::from(docks) + usize::from(toggle.is_some());
     let row = header_row(ui, words, buttons, t);
     let side = t.card_row_height;
     // The last one's sign lines up with the content's edge; the button around it reaches into the margin.
@@ -503,7 +627,12 @@ fn panel_header(ui: &mut egui::Ui, id: Id, words: [&str; 2], toggle: Option<&mut
         let mut place = ui.new_child(egui::UiBuilder::new().id(id.with(name)).max_rect(rect));
         controls::icon_button(&mut place, t, icon, label, None, controls::Size::Panel, on)
     };
-    let closed = closable && button("nodecraft.floating.close", Icon::Close, "Close window", false).clicked();
+    let closed = closable && {
+        let close = button("nodecraft.floating.close", Icon::Close, "Close window", false);
+        take_focus(id, &close);
+        close.clicked()
+    };
+    let dock = docks && button("nodecraft.floating.dock", Icon::Dock, "Dock panel", false).clicked();
     if let Some(toggle) = toggle {
         let response = button("nodecraft.floating.toggle", toggle.icon, toggle.name, *toggle.on);
         // An icon button says when it is on; this one also that it could be.
@@ -513,6 +642,9 @@ fn panel_header(ui: &mut egui::Ui, id: Id, words: [&str; 2], toggle: Option<&mut
         }
     }
     let right = if buttons == 0 { row.right() } else { right };
+    if dock {
+        dock_move(ui.ctx(), DockMove::Dock(id));
+    }
     header_drag(ui, id, ui.cursor().top(), right);
     closed
 }
@@ -576,6 +708,9 @@ fn header_drag(ui: &mut egui::Ui, id: Id, bottom: f32, right: f32) {
         return;
     };
     ctx.data_mut(|data| data.insert_temp(moved_id(id), drag));
+    if docked(&ctx, id).is_some_and(|dock| dock.beside) && (drag.to - drag.start).length() > ui.spacing().interact_size.y / 4.0 {
+        dock_move(&ctx, DockMove::Undock(id));
+    }
     if held.map(|held| held.to) != Some(drag.to) {
         // The move is applied before the next pass lays the window out.
         ctx.request_repaint();
@@ -858,13 +993,40 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
     shown.retain(|(shown, _)| *shown != id);
     shown.push((id, pass));
     ctx.data_mut(|data| data.insert_temp(shown_id(), shown));
+    let title: egui::WidgetText = title.into();
+    let title = title.text().to_owned();
+    if let Some(dock) = docked(ctx, id) {
+        ctx.data_mut(|data| data.remove::<Placing>(placing_id(id)));
+        let window = egui::Window::new(title.clone())
+            .id(id)
+            .title_bar(false)
+            .order(PANEL_ORDER)
+            .collapsible(false)
+            .movable(false)
+            .pivot(Align2::LEFT_TOP)
+            .fixed_rect(dock.rect)
+            .constrain_to(dock.rect)
+            .frame(frame(bounds.area, t));
+        return Panel {
+            window,
+            id,
+            title,
+            hint: String::new(),
+            open: None,
+            toggle: None,
+            vscroll: true,
+            opens: bounds.opens,
+            dock: Some(dock),
+            docks: false,
+            t: *t,
+        };
+    }
+    let docks = home == Home::RightTop && dock(ctx).is_some();
     // A header drag in progress, applied before the window lays out (and is clamped).
     let moved = ctx.data(|data| data.get_temp::<Drag>(moved_id(id))).map(|drag| drag.to).filter(|to| to.is_finite());
 
     // egui's own window move is off: it would also claim drags that start in the body. The pivot
     // is the top-left corner, so a non-movable window resizes from its right and bottom edges.
-    let title: egui::WidgetText = title.into();
-    let title = title.text().to_owned();
     // The header is the panel's own (`panel_header`): egui's title bar centres its title.
     let window = egui::Window::new(title.clone())
         .id(id)
@@ -878,6 +1040,11 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
         .constrain_to(bounds.area)
         .pivot(Align2::LEFT_TOP)
         .frame(frame(bounds.area, t));
+    // Out of the dock it is as tall as what it holds, not as its place was, so it can be moved about.
+    let window = match ctx.data_mut(|data| data.remove_temp::<f32>(natural_id(id))) {
+        Some(natural) if natural.is_finite() => window.max_height(natural.max(t.card_width).min(bounds.area.height() * 0.75)),
+        _ => window,
+    };
     let remembered = egui::AreaState::load(ctx, id);
     let size = remembered.and_then(|state| state.size).filter(|size| size.is_finite() && size.x > 0.0 && size.y > 0.0);
     let placing = ctx.data(|data| data.get_temp::<Placing>(placing_id(id)));
@@ -896,6 +1063,8 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
                 toggle: None,
                 vscroll: true,
                 opens: bounds.opens,
+                dock: None,
+                docks,
                 t: *t,
             };
         }
@@ -923,13 +1092,13 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
         Some(pos) => window.current_pos(pos),
         None => window,
     };
-    Panel { window, id, title, hint: String::new(), open: None, toggle: None, vscroll: true, opens: bounds.opens, t: *t }
+    Panel { window, id, title, hint: String::new(), open: None, toggle: None, vscroll: true, opens: bounds.opens, dock: None, docks, t: *t }
 }
 
 /// A panel's top-left corner at its home, for a panel of `size`.
 fn home_corner(home: Home, bounds: &Bounds, size: Vec2) -> Pos2 {
     match home {
-        Home::RightTop => Pos2::new(bounds.home.x - size.x, bounds.home.y),
+        Home::RightTop | Home::Beside => Pos2::new(bounds.home.x - size.x, bounds.home.y),
         Home::CenterTop => Pos2::new(bounds.area.center().x - size.x / 2.0, bounds.home.y),
     }
 }
