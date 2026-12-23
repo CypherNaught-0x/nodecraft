@@ -418,3 +418,6 @@ fn pictures_of_the_selection() {
 
 #[path = "setup_look_tests.rs"]
 mod setup;
+
+#[path = "library_look_tests.rs"]
+mod library;

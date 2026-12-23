@@ -4,7 +4,6 @@
 1 crates/ui-egui/src/app/batch_review.rs
 10 crates/ui-egui/src/app/deck_editor.rs
 3 crates/ui-egui/src/app/deck_presenter.rs
-12 crates/ui-egui/src/app/element_library_view.rs
 4 crates/ui-egui/src/app/empty_canvas.rs
 3 crates/ui-egui/src/app/file_dialogs.rs
 16 crates/ui-egui/src/app/layer_editor.rs
