@@ -316,7 +316,9 @@ impl NodeCraftApp {
                         action = Some(id);
                     }
                 }
-                let status = if self.search.draft.len() > MAX_QUERY_BYTES {
+                let status = if self.search.draft.is_empty() {
+                    String::new()
+                } else if self.search.draft.len() > MAX_QUERY_BYTES {
                     "Query exceeds 1024 UTF-8 bytes".to_owned()
                 } else if self.search.scanning {
                     format!("Searching… {} nodes checked, {} matches", self.search.scanned_nodes, self.search.results.len())

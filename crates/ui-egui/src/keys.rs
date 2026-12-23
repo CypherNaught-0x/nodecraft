@@ -607,11 +607,13 @@ impl KeysPanel {
     }
 }
 
-/// A sentence that explains, as wide as the panel opens: a wider panel doesn't wrap it into fewer
-/// lines, which would make the panel shorter under the pointer that widens it.
+/// A sentence that explains, in a floating panel as wide as that opens: a wider one doesn't wrap it into
+/// fewer lines, which would make the panel shorter under the pointer that widens it.
 fn explain(ui: &mut egui::Ui, t: &Tokens, text: &str) {
     ui.scope(|ui| {
-        ui.set_max_width(ui.available_width().min(t.side_panel_width - t.space_l * 2.0));
+        if !crate::floating::in_dock(ui) {
+            ui.set_max_width(ui.available_width().min(t.side_panel_width - t.space_l * 2.0));
+        }
         controls::note(ui, t, text);
     });
 }

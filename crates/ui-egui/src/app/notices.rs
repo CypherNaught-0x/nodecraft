@@ -414,7 +414,7 @@ impl Notices {
                 let fits = controls::width_of(ui, &notice.text, Type::Body.weight(400.0)) + chrome + aside <= width;
                 let room = (width - chrome - if fits { aside } else { 0.0 }).max(t.icon_size);
                 // The sign, the button and the first line of the words share a middle.
-                let over = |height: f32| ((t.icon_button_height - height) / 2.0).max(0.0);
+                let over = |height: f32| ((t.card_row_height - height) / 2.0).max(0.0);
                 let act = |ui: &mut egui::Ui| notice.action.as_ref().map(|action| (&action.target, button(action.label).show(ui, t)));
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -431,7 +431,11 @@ impl Notices {
                         })
                         .inner;
                     let action = below.or_else(|| if fits { act(ui) } else { None });
-                    let close = controls::icon_button(ui, t, Icon::Close, DISMISS, None, Size::Card, false);
+                    let close = ui.vertical(|ui| {
+                        ui.add_space(over(t.icon_button_height));
+                        controls::icon_button(ui, t, Icon::Close, DISMISS, None, Size::Card, false)
+                    });
+                    let close = close.inner;
                     (label, action, close)
                 })
             });

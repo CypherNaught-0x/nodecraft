@@ -726,6 +726,7 @@ impl NodeCraftApp {
                             ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
                             crate::stock::live_ui(ui, available, |ui| {
                                 ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = t.space_s;
                                     let small = |words: &'static str| controls::button(words).size(Size::Card);
                                     if small("Pin on canvas").icon(Icon::Plus).show(ui, t).clicked() {
                                         action = Some(Action::Compose(None));
