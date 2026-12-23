@@ -1368,8 +1368,7 @@ fn the_keys_button_opens_the_keys_panel() {
     assert!(!h.state().keys.open);
     crate::app::topbar_tests::reveal(&mut h, "API keys");
     assert!(h.query_by_label("API keys").is_some());
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     assert!(h.state().keys.open);
     assert!(h.query_by_label("No keys yet.").is_some(), "headless: no accounts in settings");
@@ -1484,8 +1483,7 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
     let ctx = h.ctx.clone();
     h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
     h.run();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     h.get_by_label("openai").click();
     h.run();
@@ -2016,8 +2014,7 @@ fn oversized_and_missing_media_pastes_are_refused() {
 #[test]
 fn a_paste_while_the_keys_panel_is_open_never_reaches_the_document() {
     let mut h = harness();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     assert!(h.state().keys.open);
     let before = h.state().session.document().clone();
@@ -3894,8 +3891,7 @@ fn minimap_real_double_click_never_opens_palette() {
 #[test]
 fn quick_add_yields_over_actual_keys_window_without_text_focus() {
     let mut h = harness();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     let key_label = h.get_by_label("Account").rect();
     let at = key_label.left_center() - Vec2::new(5.0, 0.0);

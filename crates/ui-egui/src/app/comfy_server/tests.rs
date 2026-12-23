@@ -121,8 +121,7 @@ fn the_panel_adds_a_server_and_shows_its_health() {
     for _ in 0..3 {
         h.step();
     }
-    crate::app::topbar_tests::reveal(&mut h, "ComfyUI");
-    h.get_by_label("ComfyUI").click();
+    crate::app::topbar_tests::open_entry(&mut h, "ComfyUI");
     h.run();
     assert!(h.state().comfy_server.open);
     h.get_by_label("No server yet. Add one, such as a local ComfyUI, then check it.");

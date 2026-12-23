@@ -35,8 +35,7 @@ fn on_top(h: &Harness<'static, NodeCraftApp>, pos: Pos2) -> Option<egui::LayerId
 
 /// Clicks a top-bar entry the way a person does, through More when the row is collapsed.
 fn open(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
-    super::topbar_tests::reveal(h, label);
-    h.get_by_role_and_label(Role::Button, label).click();
+    super::topbar_tests::open_entry(h, label);
     h.run();
 }
 

@@ -285,8 +285,7 @@ pub(super) mod tests {
         let fake = Rc::new(RefCell::new(Fake::default()));
         let mut h = harness(&fake);
         h.run();
-        crate::app::topbar_tests::reveal(&mut h, "Automation");
-        h.get_by_label("Automation").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Automation");
         h.run();
         assert!(h.state().automation.open);
         assert!(h.query_by_label_contains("Running at").is_none(), "off by default");

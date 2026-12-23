@@ -45,8 +45,7 @@ fn server_panel_saves_through_commands_and_a_reload_reads_the_same_origin() {
     let origin = Arc::new(Origin::default());
     let mut h = harness(app(Arc::clone(&origin)));
     h.run();
-    crate::app::topbar_tests::reveal(&mut h, "Providers");
-    h.get_by_label("Providers").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Providers");
     h.run();
     assert!(h.query_by_label_contains("CORS").is_some());
     assert!(h.query_by_label_contains("LiteLLM models are not available yet").is_some());

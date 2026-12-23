@@ -265,8 +265,7 @@ fn right_chrome_stacks_below_search_and_stays_disjoint_from_tags_at_small_sizes(
                 assert!(app.search_rect().top() >= app.topbar_rect().bottom() + app.theme.tokens().navigation_gap - 1.0);
             }
             let view = h.state().view;
-            crate::app::topbar_tests::reveal(&mut h, "Comments");
-            h.get_by_role_and_label(Role::Button, "Comments").click();
+            crate::app::topbar_tests::open_entry(&mut h, "Comments");
             h.run();
             assert_eq!(h.state().view, view, "Comments click must not also pan the minimap");
             assert!(h.state().comments.open, "real right-side button must own its click: size={size:?}, search={search}, notice={:?}", h.state().notice);

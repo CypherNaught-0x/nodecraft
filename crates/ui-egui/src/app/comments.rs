@@ -1115,7 +1115,7 @@ mod tests {
         let token = h.state().comments.drafts.get(&key).unwrap().session.clone();
         let before = h.state().session.document().clone();
         let owner = egui::Id::new("discussion_edit").with(key);
-        h.get_by_role_and_label(Role::Button, "Tag filter").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Tag filter");
         h.run();
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(owner));
         assert!(!h.state().tag_filter.open);

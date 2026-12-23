@@ -50,8 +50,7 @@ fn templates952_shipped_app_form_opens_through_the_actual_selected_technique_but
     let mut h = harness(app);
     h.run();
     h.run();
-    crate::app::topbar_tests::reveal(&mut h, "Open as app");
-    h.get_by_label("Open as app").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Open as app");
     h.run();
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
     assert!(h.query_by_label("Subject").is_some());

@@ -13,8 +13,7 @@ fn png(shade: u8) -> Vec<u8> {
 }
 
 fn open_assets(h: &mut Harness<'static, NodeCraftApp>) {
-    crate::app::topbar_tests::reveal(h, "Techniques");
-    h.get_by_label("Techniques").click();
+    crate::app::topbar_tests::open_entry(h, "Techniques");
     h.run();
     h.get_by_label("Assets").click();
     h.run();

@@ -19,8 +19,7 @@ fn canvas<'a>(h: &'a Harness<'static, NodeCraftApp>) -> &'a nodecraft_graph::Can
 
 /// Opens the Library on `tab`.
 fn open(h: &mut Harness<'static, NodeCraftApp>, tab: &str) {
-    crate::app::topbar_tests::reveal(h, "Techniques");
-    h.get_by_label("Techniques").click();
+    crate::app::topbar_tests::open_entry(h, "Techniques");
     h.run();
     h.get_by_label(tab).click();
     h.run();

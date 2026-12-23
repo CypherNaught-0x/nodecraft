@@ -63,14 +63,14 @@ fn an_idle_window_asks_for_no_repaint() {
     h.run();
     assert_still(&mut h, "the pointer resting on a button");
 
-    h.get_by_role_and_label(Role::Button, "File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     h.run_steps(4);
     assert!(h.query_by_label("Open recent").is_some());
     assert_still(&mut h, "an open menu");
     h.key_press(egui::Key::Escape);
     h.run();
 
-    h.get_by_role_and_label(Role::Button, "Queue").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Queue");
     h.run();
     assert_still(&mut h, "an open panel");
 
@@ -128,7 +128,7 @@ fn an_open_menu_does_not_fade_the_canvas() {
         let color = kind.tokens().card_fill;
         let cards = filled(&h, color);
         assert!(cards >= 3, "{kind:?}: {cards} cards");
-        h.get_by_role_and_label(Role::Button, "File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         h.run_steps(6);
         assert!(h.query_by_label("Open recent").is_some(), "the menu is open");
         assert!(filled(&h, color) >= cards, "{kind:?}: {} of {cards} cards at full strength", filled(&h, color));
@@ -213,7 +213,7 @@ fn the_file_menu_sets_the_look() {
     let mut h = chain_harness();
     h.run();
     for (choice, theme, less) in [("Light theme", ThemeKind::Light, false), ("Less motion", ThemeKind::Light, true), ("Dark theme", ThemeKind::Dark, true)] {
-        h.get_by_role_and_label(Role::Button, "File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Appearance").click();
         h.run_steps(3);

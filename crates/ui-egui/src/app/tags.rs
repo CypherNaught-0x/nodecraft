@@ -441,8 +441,7 @@ mod tests {
             assert!(!h.state().tag_rect().intersects(rect), "{name}: {rect:?}");
         }
         assert!(h.state_mut().comments_enabled(&ctx, "canvas.comments_toggle", &json!({})).is_ok());
-        crate::app::topbar_tests::reveal(&mut h, "Comments");
-        h.get_by_role_and_label(Role::Button, "Comments").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Comments");
         h.run();
         assert!(h.state().comments.open && h.state().tag_filter.open);
     }
@@ -546,7 +545,7 @@ mod tests {
     #[test]
     fn actual_filter_button_opens_and_unrelated_editor_prevents_focus_theft() {
         let mut h = harness();
-        h.get_by_role_and_label(Role::Button, "Tag filter").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Tag filter");
         h.run();
         assert!(h.state().tag_filter.open);
         h.key_press(egui::Key::Escape);

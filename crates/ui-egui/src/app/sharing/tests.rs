@@ -387,8 +387,7 @@ fn the_share_chip_opens_the_panel() {
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app(&opened));
     h.run();
     use egui_kittest::kittest::Queryable;
-    crate::app::topbar_tests::reveal(&mut h, "Share");
-    h.get_by_label("Share").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Share");
     h.run();
     assert!(h.state().sharing.as_ref().unwrap().panel.open);
     h.get_by_label("Join a shared project in a new window");
@@ -504,7 +503,6 @@ fn what_isnt_a_token_is_said_and_stays_to_be_put_right() {
 #[test]
 #[ignore = "manual public-safe capture; SHARE_RENDER_DIR"]
 fn share_token_visual() {
-    use egui_kittest::kittest::Queryable;
     let dir = std::path::PathBuf::from(std::env::var_os("SHARE_RENDER_DIR").unwrap());
     let opened = Rc::new(RefCell::new(Vec::new()));
     for (theme, name) in [(crate::theme::ThemeKind::Dark, "share-token-dark.png"), (crate::theme::ThemeKind::Light, "share-token-light.png")] {
@@ -518,8 +516,7 @@ fn share_token_visual() {
             .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
         crate::theme::apply(&h.ctx, theme);
         h.run();
-        crate::app::topbar_tests::reveal(&mut h, "Share");
-        h.get_by_label("Share").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Share");
         for _ in 0..4 {
             h.run();
         }
@@ -556,8 +553,7 @@ fn the_share_panel_says_a_projects_soul_ids_work_only_on_the_account_that_traine
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app(&opened));
     h.run();
     use egui_kittest::kittest::Queryable;
-    crate::app::topbar_tests::reveal(&mut h, "Share");
-    h.get_by_label("Share").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Share");
     h.run();
     let note = "This project uses Higgsfield Soul IDs";
     assert!(h.query_by_label_contains(note).is_none(), "no Soul IDs, no note");
@@ -580,9 +576,7 @@ fn soul180_share_visual() {
         .with_max_steps(60)
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
     h.run();
-    use egui_kittest::kittest::Queryable;
-    crate::app::topbar_tests::reveal(&mut h, "Share");
-    h.get_by_label("Share").click();
+    crate::app::topbar_tests::open_entry(&mut h, "Share");
     for _ in 0..4 {
         h.run();
     }
