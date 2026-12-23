@@ -136,7 +136,7 @@ fn actual_role_filter_keeps_incompatible_models_visible_but_disabled() {
     h.run();
     let label = nodecraft_catalog::Catalog::builtin().unwrap().get("fal.flux-schnell").unwrap().label.clone();
     assert!(h.query_by_label(&label).is_none(), "selectable-only is on by default and hides the incompatible model");
-    h.get_by_label("Selectable only").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model").get_by_label("All").click();
     h.run();
     assert!(h.get_by_label(&label).accesskit_node().is_disabled());
     h.key_press(egui::Key::Enter);
@@ -216,7 +216,7 @@ fn router949_model_picker_matches_all_direct_candidate_states_and_headless_check
             let mut h = Harness::builder().with_size(Vec2::new(1200.0, 900.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
             theme::apply(&h.ctx, theme);
             h.run();
-            h.get_by_label("Selectable only").click();
+            h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model").get_by_label("All").click();
             h.run();
             let states: Vec<_> = MODELS
                 .iter()
@@ -248,6 +248,19 @@ fn a_picker_failure_shows_in_the_picker_panel_that_keeps_its_layout() {
     crate::app::panel_check::check_open_panels(&h, "Choose a model, with a failure");
 }
 
+/// At the size the app opens in, the list used to go on under the map, which lies over the panels.
+#[test]
+fn the_picker_opens_above_the_map() {
+    for size in [Vec2::new(1000.0, 700.0), Vec2::new(1440.0, 900.0)] {
+        let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
+        h.run();
+        open_small(&mut h);
+        let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).overlay;
+        let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model").rect();
+        assert!(window.bottom() < map.top(), "{size:?}: {window:?} reaches the map {map:?}");
+    }
+}
+
 /// A real Generate 3D card: the list takes the window's height, shows only what the card can use,
 /// and says how much it left out.
 #[test]
@@ -262,8 +275,9 @@ fn a_3d_cards_picker_fills_its_window_with_the_models_it_can_use() {
     crate::app::panel_check::check_open_panels(&h, "Choose a model for a 3D card");
     let tokens = h.state().theme.tokens();
     let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model");
-    assert!(window.rect().height() >= tokens.model_picker_height, "{:?}", window.rect());
-    window.get_by_label_contains("choices are hidden because they can't be used here");
+    let opens = tokens.model_picker_height.min(h.state().floating_bounds().opens);
+    assert!(window.rect().height() >= opens - 1.0, "{:?}", window.rect());
+    window.get_by_label_contains("models don't fit this card.");
     let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
     let shown: Vec<_> = catalog.card_models().filter(|model| window.query_by_label(&model.label).is_some()).collect();
     assert!(!shown.is_empty());
@@ -281,7 +295,7 @@ fn assert_highlight_in_view(h: &Harness<'static, NodeCraftApp>, what: &str) {
     let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
     let label = &catalog.get(&id).unwrap().label;
     let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model");
-    let list = window.rect().with_min_y(window.get_by_label("Selectable only").rect().bottom());
+    let list = window.rect().with_min_y(window.get_by_label("All").rect().bottom());
     let row = window.query_by_label(label).unwrap_or_else(|| panic!("{what}: {label} isn't drawn")).rect();
     assert!(list.contains_rect(row), "{what}: {label} at {row:?} isn't in {list:?}");
 }
@@ -332,7 +346,7 @@ fn the_picker_fits_and_settles_in_a_strongly_scaled_window() {
             let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model");
             let search = window.get_by_role(egui::accesskit::Role::TextInput).rect();
             assert!(window.rect().contains_rect(search), "{what}: the search at {search:?}");
-            let toggle = window.get_by_label("Selectable only").rect();
+            let toggle = window.get_by_label("All").rect();
             assert!(window.rect().contains_rect(toggle) && search.right() <= toggle.left(), "{what}: {search:?} then {toggle:?}");
             assert!(window.rect().bottom() - toggle.bottom() > theme::DARK.card_padding + theme::DARK.body_size, "{what}: a line of the list shows");
             assert!(h.state().floating_bounds().area.expand(1.0).contains_rect(window.rect()), "{what}: {:?}", window.rect());

@@ -25,8 +25,10 @@ pub(super) struct ModelChoice {
     error: Option<String>,
     /// The ComfyUI server entry under review, applied with `comfy.models.use` (#970).
     server_model: Option<(String, String)>,
-    /// The picker's "Selectable only", kept through a review and a rebuild.
+    /// Whether the picker lists only what fits, and whether it shows details, kept through a review
+    /// and a rebuild.
     selectable_only: bool,
+    details: bool,
     /// Which read of the default ComfyUI server the picker's server section shows.
     server_read: ServerRead,
 }
@@ -128,7 +130,12 @@ impl NodeCraftApp {
         }
         let kind = kind.ok_or_else(|| invalid("selected model node is unavailable"))?;
         let today = self.session.today();
+        let made = self.session.kinds().get(kind)?.descriptor().outputs.first().map(|port| port.port_type.modality);
         let mut picker = ModelPicker::for_targets(snapshot.run_catalog().catalog(), |model| {
+            // Said first: what one that makes something else takes doesn't matter.
+            if let Some(wanted) = made.filter(|made| model.modes.iter().all(|mode| mode.output != *made)) {
+                return Err(nodecraft_catalog::Mismatch::Output { wanted }.message());
+            }
             if model.retired(today) {
                 return Err(snapshot.run_catalog().catalog().retirement_notice(model, today).unwrap_or_default());
             }
@@ -141,6 +148,11 @@ impl NodeCraftApp {
             picker = picker.with_server(server_section(listed, can_refresh, kind, &snapshot, &captures), snapshot.run_catalog().catalog());
         }
         drop(captures);
+        let used = |id: &NodeId| match live.nodes().get(id)?.params.get(nodecraft_nodes::generation::MODEL)? {
+            Value::Text(model) => Some(model.clone()),
+            _ => None,
+        };
+        picker = picker.with_current(exact_ids.iter().filter_map(used).collect(), exact_ids.len());
         self.selection.replace(exact_ids.iter().copied().collect());
         self.model_choice = Some(ModelChoice {
             stamp: snapshot.stamp(),
@@ -153,6 +165,7 @@ impl NodeCraftApp {
             error: None,
             server_model: None,
             selectable_only: picker.selectable_only(),
+            details: picker.details(),
             step: Step::Picking(Box::new(picker)),
             server_read: self.server_read(),
         });
@@ -240,6 +253,7 @@ impl NodeCraftApp {
         let mut refresh = matches!(choice.step, Step::Picking(_)) && !choice.stale && choice.server_read != self.server_read();
         if let Step::Picking(picker) = &choice.step {
             choice.selectable_only = picker.selectable_only();
+            choice.details = picker.details();
         }
         let mut back = false;
         let mut apply = false;
@@ -416,7 +430,7 @@ impl NodeCraftApp {
             // Back from a review the search starts afresh; the toggle stays.
             let carried = match &choice.step {
                 Step::Picking(picker) => picker.carried(),
-                Step::Review(_) => Carried { query: String::new(), selectable_only: choice.selectable_only, highlighted: None },
+                Step::Review(_) => Carried { query: String::new(), selectable_only: choice.selectable_only, details: choice.details, highlighted: None },
             };
             match self.open_model_picker(choice.canvas, choice.nodes.clone(), self.session.revision()) {
                 Ok(()) => {
@@ -480,7 +494,8 @@ fn server_section(
                 (None, Some(model)) => format!("Runs through the built-in {} workflow", model.label),
                 (None, None) => String::new(),
             };
-            entries.push(ServerEntry { group: group.id.clone(), name: entry.name, detail, unavailable });
+            let current = group.id == comfy_models::CHECKPOINTS && listed.current.iter().any(|card| card.checkpoint == entry.name);
+            entries.push(ServerEntry { group: group.id.clone(), name: entry.name, detail, unavailable, current });
         }
         groups.push(ServerGroup { label: group.label, entries, more: group.more });
     }

@@ -1,5 +1,5 @@
 //! Three first-party Stability families, selectable with their real roles and dated rates.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 struct View {
     catalog: Catalog,
@@ -38,7 +38,7 @@ fn stability36_picker_selects_image_audio_and_mesh_with_per_call_rates_in_both_t
             let wiring = if output == Modality::Mesh { Wiring::new(output).with(Modality::Image, 1) } else { Wiring::new(output).with_inline_prompt() };
             let mut h = scene(Harness::builder(), theme, true, wiring);
             assert_eq!(price_label(h.state().catalog.get(id).unwrap()), rate);
-            assert!(h.query_all_by_label_contains(rate).next().is_some());
+            assert!(facts(&h, label).contains(&rate.replace(" /", ", per")));
             h.get_by_label(label).click();
             h.run();
             assert_eq!(h.state().outcome, Outcome::Chosen(id.into()));

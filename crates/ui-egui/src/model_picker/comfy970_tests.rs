@@ -1,7 +1,10 @@
 //! The server section's rows (#970): placed with the catalog's ComfyUI cards, searched with
 //! them, and chosen only when available.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 fn model(id: &str, provider: &str, label: &str) -> String {
     format!(
@@ -39,6 +42,7 @@ fn section() -> ServerSection {
         name: name.into(),
         detail: "Runs as Local with this checkpoint".into(),
         unavailable: unavailable.map(str::to_owned),
+        current: name.starts_with("juggernaut"),
     };
     ServerSection {
         server: Some("studio".into()),
@@ -63,7 +67,7 @@ fn picker(catalog: &Catalog) -> ModelPicker {
     ModelPicker::for_targets(catalog, |_| Ok(())).unwrap().with_server(section(), catalog)
 }
 
-/// The picker with "Selectable only" off, so the unavailable entries show too.
+/// The picker listing "All", so the unavailable entries show too.
 fn showing_all(catalog: &Catalog) -> ModelPicker {
     let mut picker = picker(catalog);
     picker.set_selectable_only(false, catalog);
@@ -96,7 +100,7 @@ fn server_rows_follow_the_catalogs_comfyui_cards() {
     assert!(picker.retained_text_bytes() > "juggernaut.safetensors".len());
 }
 
-/// "Selectable only" drops the unavailable LoRA and its emptied group, never the warning about a
+/// "Fits" drops the unavailable LoRA and its emptied group, never the warning about a
 /// missing checkpoint; an unavailable workflow goes the same way.
 #[test]
 fn selectable_only_covers_the_server_entries_and_workflows() {
@@ -199,7 +203,7 @@ fn pointer_chooses_an_available_entry_and_never_an_unavailable_one() {
     h.run();
     h.get_by_label("From ComfyUI server \"studio\"");
     h.get_by_label("Missing on the server: gone.safetensors");
-    h.get_by_label("3 more not listed");
+    assert_eq!(h.get_by_label("LoRAs").accesskit_node().description().as_deref(), Some("3 more not listed"));
     h.get_by_label("detail.safetensors").click();
     h.run();
     assert_eq!(h.state().outcome, Outcome::Open, "an unavailable LoRA is never chosen");
@@ -212,13 +216,17 @@ fn pointer_chooses_an_available_entry_and_never_an_unavailable_one() {
     assert!(h.query_by_label("detail.safetensors").is_none() && h.query_by_label("LoRAs").is_none());
     h.get_by_label("No matching models");
     h.get_by_label("Missing on the server: gone.safetensors");
-    h.get_by_label("Selectable only").click();
+    h.get_by_label("All").click();
     h.run();
     h.get_by_label("detail.safetensors");
-    h.get_by_label("Unavailable: A LoRA can't run on its own.");
+    let lora = h.get_by_label("detail.safetensors");
+    assert!(lora.accesskit_node().is_disabled());
+    assert_eq!(lora.accesskit_node().value().as_deref(), Some("A LoRA can't run on its own."), "the reason is in the row");
 
     let mut h = harness("juggernaut");
     h.run();
+    let facts = h.get_by_label("juggernaut.safetensors").accesskit_node().value().unwrap_or_default();
+    assert_eq!(facts, "In use, Runs as Local with this checkpoint, Free");
     h.get_by_label("juggernaut.safetensors").click();
     h.run();
     assert_eq!(h.state().outcome, Outcome::ServerModel { group: "checkpoints".into(), name: "juggernaut.safetensors".into() });

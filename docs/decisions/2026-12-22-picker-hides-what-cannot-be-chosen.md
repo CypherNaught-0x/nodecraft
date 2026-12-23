@@ -16,3 +16,7 @@ can were hard to find among the ones that can't.
 Rows are as tall as their content. A row outside the view takes up the height it had when it was
 last drawn, or that of the last row of its kind, so a server listing thousands of LoRAs doesn't
 cost a layout of each on every frame.
+
+Since the picker's rows became `controls::ObjectRow` the filter is **Fits | All** and its line, with
+**Show why**, stands below the list. What it does is unchanged. Every row now has one height, so the
+last paragraph's bookkeeping is gone ([decision](2026-12-22-rows-and-the-bare-widget-count.md)).

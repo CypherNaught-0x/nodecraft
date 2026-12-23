@@ -312,24 +312,33 @@ keep the editable text control and Refresh guidance. Reset is disabled without a
 A generation card with no model yet says **No model chosen** and offers **Choose model…**; only a
 saved model the catalog no longer has is called unavailable.
 
-The model picker (**Choose model…**, or **Change model…** once there is one) groups catalog models
-by provider, each group shaded (`canvas_bg`, which differs from the panel in both themes) with a
-`control_gap` after it. It opens `model_picker_height` tall the first time, then at the size it
-was left, and its list takes the window's height. **Selectable only**, on each time the picker
-opens, hides what can't be chosen for the card: catalog models, server entries and imported
-workflows alike. A line above the list says how many choices it hides; turning it off shows them
-disabled, with the reason. The toggle sits beside the search and the explanatory lines scroll with
-the list, so a small window keeps room for all three. The highlighted row, which Enter chooses, is
-scrolled into view when the picker opens and after an arrow key, a search or the toggle.
+The model picker (**Choose model…**, or **Change model…** once there is one) lists catalog models
+under the names of their providers. It opens `model_picker_width` × `model_picker_height`, above the
+map where the window has room for that, then at the size it was left, and its list takes the window's
+height. A model is one `ObjectRow`: its name and what it is for, its rate and usual time at the right,
+an outline and **In use** on the card's own. A click anywhere on the row chooses it. A rate that is
+only the start of a price says "From", one that is a limit "Up to", and the unit is below the figure;
+the words the provider's rate has in full are in the details.
+
+The **Model details** button in the header opens a pane under the list about the highlighted row: the
+provider and the model's ID, the whole rate and the day it was checked, the description, limits and
+what it takes. The highlight follows the pointer when it moves, and the keyboard.
+
+**Fits | All** beside the search is on **Fits** each time the picker opens, which hides what can't be
+chosen for the card: catalog models, server entries and imported workflows alike. A line below the
+list says how many that are, and **Show why** there, or **All**, lists them switched off with the
+reason in their second line. The other line says that rates are not a quote. In a window too low for
+a footer both are the end of the list. The highlighted row, which Enter chooses, is scrolled into view
+when the picker opens and after an arrow key, a search or a change of the filter.
 
 After the catalog's ComfyUI cards it shows a section headed **From ComfyUI server "name"**
 (#970). That section lists what the default server's last read reports, by type: checkpoints,
 LoRAs, VAEs, text encoders, diffusion models and upscalers. Only Generate image cards show it.
-The heading says the list comes from the server, not the catalog, and **Refresh server models**
-reads the server again. The open picker rebuilds the section, keeping the search text,
-**Selectable only** and the highlighted choice, when a read lands or the default server
-changes; a list that can't be read says why in the heading row, in the `danger` colour. With
-**Selectable only** off, entries the app can't run are listed, disabled, with the reason on the
+The heading says the list comes from the server, not the catalog, and **Refresh** beside it
+reads the server again. The open picker rebuilds the section, keeping the search text, the filter,
+the details and the highlighted choice, when a read lands or the default server
+changes; a list that can't be read says why under the heading, in the `danger` colour. With
+**All**, entries the app can't run are listed, switched off, with the reason on the
 row. A runnable entry whose fit is a guess shows its warning instead of the workflow it runs
 through. The arrow keys and Enter reach server rows as well as catalog models. A checkpoint on
 the card that the server doesn't list shows as **Missing on the server**, in the `stale` token

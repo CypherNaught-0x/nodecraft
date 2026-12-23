@@ -1,6 +1,9 @@
-//! Model comparison remains usable without hovering, including a narrow window.
+//! Model comparison works without a tooltip, including in a narrow window.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 struct View {
     catalog: Catalog,
     picker: ModelPicker,
@@ -29,18 +32,24 @@ fn scene(builder: egui_kittest::HarnessBuilder<View>, theme: crate::theme::Theme
     h
 }
 #[test]
-fn catalog963_descriptions_and_selection_tiers_are_visible_in_both_themes_and_narrow_windows() {
+fn catalog963_descriptions_are_in_the_rows_and_selection_tiers_in_the_details() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         for width in [1100.0, 320.0] {
             let mut h = scene(Harness::builder(), theme, width);
-            assert_eq!(h.query_all_by_label_contains("Selection tier 4/5").count(), 2);
-            assert!(h.query_all_by_label_contains("editorial priority").next().is_some());
             for id in ["openai-images.flare", "openai-images.sunburst"] {
                 let model = h.state().catalog.get(id).unwrap();
-                let description = h.get_by_label(&model.description);
-                assert!(description.rect().right() <= width, "description extends outside the window");
-                assert!(h.get_by_label(&model.label).rect().right() <= width, "choice extends outside the window");
+                let row = h.get_by_label(&model.label);
+                assert!(row.rect().right() <= width, "choice extends outside the window");
+                assert!(row.accesskit_node().value().is_some_and(|facts| facts.starts_with(&model.description)), "what it is good at is in its row");
             }
+            assert!(h.query_by_label_contains("Selection tier").is_none(), "the rest is behind the header's button");
+            h.get_by_label("Model details").click();
+            h.run();
+            assert_eq!(h.query_all_by_label_contains("Selection tier 4/5").count(), 1, "of the highlighted one");
+            let help = h.get_by_label_contains("editorial priority");
+            assert!(help.rect().right() <= width, "it wraps inside the window");
+            h.get_by_label("Model details").click();
+            h.run();
             h.get_by_label("GPT Image 2.5 Flare").click();
             h.run();
             assert_eq!(h.state().outcome, Outcome::Chosen("openai-images.flare".into()));

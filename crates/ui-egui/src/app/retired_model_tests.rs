@@ -90,7 +90,7 @@ fn a_switched_off_model_cannot_be_picked() {
     h.run();
     assert!(h.query_by_label("OpenAI speech").is_none(), "it is no longer offered");
     // The list of everything has its row with the reason, and clicking it does nothing.
-    click(&mut h, "Selectable only");
+    click(&mut h, "All");
     h.run();
     shot(&mut h, "retired-picker");
     click(&mut h, "OpenAI speech");

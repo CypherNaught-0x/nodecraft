@@ -1,5 +1,5 @@
 //! Topaz UI evidence uses the actual catalog at each source revision.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 
 struct Scene {
@@ -46,7 +46,7 @@ fn topaz37_actual_picker_has_the_one_block_rate_and_selects_in_both_themes() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         let mut h = scene(Harness::builder(), theme);
         assert_eq!(price_label(h.state().catalog.get("fal.topaz-precision").unwrap()), "0.08 USD / call");
-        assert!(h.query_all_by_label_contains("0.08 USD / call").next().is_some());
+        assert!(facts(&h, "Topaz Precision Standard V2 (fal)").contains("0.08 USD, per call"));
         h.get_by_label("Topaz Precision Standard V2 (fal)").click();
         h.run();
         assert_eq!(h.state().outcome, Outcome::Chosen("fal.topaz-precision".into()));

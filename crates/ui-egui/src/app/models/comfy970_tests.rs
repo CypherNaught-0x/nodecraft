@@ -111,8 +111,8 @@ fn loras_are_grouped_and_shown_unavailable_with_their_reason() {
     search(&mut h, "detail_tweaker");
     assert!(picker(&h).query_by_label("detail_tweaker.safetensors").is_none(), "an entry that can't be chosen is hidden by default");
     picker(&h).get_by_label("No matching models");
-    picker(&h).get_by_label_contains("1 choice is hidden because it can't be used here.");
-    picker(&h).get_by_label("Selectable only").click();
+    picker(&h).get_by_label("1 model doesn't fit this card.");
+    picker(&h).get_by_label("All").click();
     h.run();
     picker(&h).get_by_label("LoRAs");
     let lora = picker(&h).get_by_label("detail_tweaker.safetensors");
@@ -122,7 +122,8 @@ fn loras_are_grouped_and_shown_unavailable_with_their_reason() {
     h.run();
     assert!(matches!(h.state().model_choice.as_ref().unwrap().step, Step::Picking(_)), "an unavailable entry can't be chosen");
     assert_eq!(h.state().session.document(), &before);
-    assert!(picker(&h).query_all_by_label_contains("Unavailable: A LoRA").next().is_some(), "the reason is shown, not hidden");
+    let facts = picker(&h).get_by_label("detail_tweaker.safetensors").accesskit_node().value().unwrap_or_default();
+    assert!(facts.starts_with("A LoRA"), "the reason is shown, not hidden: {facts}");
 }
 
 #[test]
@@ -158,13 +159,13 @@ fn the_open_picker_follows_a_refresh_and_a_new_default() {
     assert!(picker(&h).query_by_label("brand_new.safetensors").is_none(), "another default's list isn't shown");
 }
 
-/// "Selectable only" belongs to the open picker, so a rebuild keeps it with the search text, and
+/// "Fits" or "All" belongs to the open picker, so a rebuild keeps it with the search text, and
 /// so does going back from a review.
 #[test]
 fn selectable_only_survives_a_refresh_and_a_review() {
     let mut h = harness("openai-images.sunburst", None);
     search(&mut h, "safetensors");
-    picker(&h).get_by_label("Selectable only").click();
+    picker(&h).get_by_label("All").click();
     h.run();
     picker(&h).get_by_label("LoRAs");
     h.key_press(egui::Key::ArrowDown);

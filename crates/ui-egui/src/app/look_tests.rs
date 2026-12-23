@@ -156,7 +156,35 @@ fn pictures_of_the_questions_and_the_picker() {
         h.key_press(egui::Key::Enter);
         h.run_steps(20);
     };
-    for_both("model-picker", WINDOW, ui_scale_tests::app, (Role::CheckBox, ""), open_picker);
+    for_both("model-picker", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), open_picker);
+    for (name, size) in [("model-picker-tall", Vec2::new(1440.0, 900.0)), ("model-picker-small", SMALL)] {
+        for_both(name, size, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+            let app = h.state();
+            let id = *app.painted.keys().next().unwrap();
+            let (canvas, revision) = (app.canvas, app.session.revision());
+            h.state_mut().open_model_picker(canvas, vec![id], revision).unwrap();
+            h.run_steps(20);
+        });
+    }
+    for_both("model-picker-details", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+        open_picker(h);
+        h.event(egui::Event::Text("black forest".into()));
+        h.run_steps(8);
+        h.get_by_label("Model details").click();
+        h.run_steps(20);
+    });
+    for_both("model-picker-all", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+        open_picker(h);
+        h.event(egui::Event::Text("openai".into()));
+        h.run_steps(8);
+        h.get_by_label("Show why").click();
+        h.run_steps(20);
+    });
+    for_both("model-picker-none", WINDOW, ui_scale_tests::app, (Role::RadioGroup, ""), |h| {
+        open_picker(h);
+        h.event(egui::Event::Text("no such model".into()));
+        h.run_steps(8);
+    });
     for_both("question", WINDOW, ui_scale_tests::app, (Role::Dialog, ""), review);
     for (percent, at) in [(130, "130"), (200, "200")] {
         let size = |h: &mut Shell| {
