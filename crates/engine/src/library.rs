@@ -172,6 +172,24 @@ pub fn entry(canvas: &Canvas) -> Result<Canvas, Error> {
     checked(Canvas::technique(canvas.id(), canvas.title(), info, nodes, canvas.edges().values().cloned().collect())?)
 }
 
+/// What a version says and does, without its ids: a copy in another project has its own. Examples
+/// and where its cards stand are left out.
+fn content(canvas: &Canvas) -> Vec<String> {
+    let card = |id: &nodecraft_types::NodeId| {
+        canvas.nodes().get(id).map(|node| json!([node.kind, node.title, node.params, node.config]).to_string()).unwrap_or_default()
+    };
+    let mut said: Vec<String> = canvas.nodes().keys().map(card).collect();
+    said.extend(canvas.edges().values().map(|edge| json!([card(&edge.from.node), edge.from.port, card(&edge.to.node), edge.to.port, edge.order]).to_string()));
+    said.sort();
+    if let Some(info) = canvas.technique_info() {
+        let port = |port: &nodecraft_graph::TechniquePort| json!([port.name, port.description, card(&port.node), port.port, port.port_type, port.key]).to_string();
+        said.push(json!([info.name, info.description, info.category, info.tags]).to_string());
+        said.extend(info.inputs.iter().chain(&info.outputs).map(port));
+        said.extend(info.params.iter().map(|param| json!([param.name, param.description, card(&param.node), param.param, param.key]).to_string()));
+    }
+    said
+}
+
 /// What the library says about one version.
 pub fn summary(canvas: &Canvas) -> Json {
     let Some(info) = canvas.technique_info() else { return Json::Null };
@@ -344,9 +362,21 @@ pub fn handle(store: &dyn LibraryStore, shelf: &Shelf, request: &Json) -> Result
             let canvas: Canvas = serde_json::from_str(&canvas).map_err(|_| invalid("malformed technique version"))?;
             let canvas = checked(canvas)?;
             let described = summary(&canvas);
+            // Undoing, going back to an earlier version of the project or publishing from a copy of
+            // it frees a number, so the one here can be of something else. It is never replaced.
+            if let Some(info) = canvas.technique_info()
+                && let Some(here) = library.get(info.id, info.version)
+                && content(here) != content(&canvas)
+            {
+                let message = format!(
+                    "your library already has another version {} of “{}”. Publish these cards again to give them the next number, then add that.",
+                    info.version, info.name
+                );
+                return Err(Error::new(ErrorKind::Conflict, message));
+            }
             let full = library.versions.len() >= MAX_LIBRARY_VERSIONS;
             if !library.insert(canvas) {
-                // A version number names one content, so the one already there is this one.
+                // The one already there is this one.
                 return Ok(json!({"added": false, "technique": described}));
             }
             if full {

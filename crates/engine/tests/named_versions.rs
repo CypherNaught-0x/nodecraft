@@ -336,3 +336,69 @@ fn an_opened_copy_is_unsaved_work_until_it_is_saved() {
     let (applied, ..) = left("saved", &|session| drop(session.dispatch("file.save_as", &json!({"location": file})).unwrap()));
     assert_eq!(applied, 0, "nothing to offer");
 }
+
+/// Techniques published since a version was kept go when it is restored, with the cards that use
+/// them, and come back whole with the project that was here before: keys, origins and all.
+#[test]
+fn published_techniques_go_and_come_back_with_the_version_that_holds_them() {
+    use nodecraft_graph::{Canvas, Change, Project};
+    use nodecraft_types::{CanvasId, ProjectId, TechniqueId};
+    let mut project = Project::new(ProjectId::from_bytes([0; 16]), "Cards").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(canvas(), "Canvas") }.apply(&mut project).unwrap();
+    let mut session =
+        Session::with_storage(Snapshot { project, assets: AssetStore::default(), epoch: 0 }, Box::new(MemoryStorage::default())).unwrap();
+    nodecraft_engine::library::install(&mut session, Box::new(nodecraft_engine::library::MemoryLibrary::default())).unwrap();
+    for (id, kind, name, value) in [(1, "source.text", "text", "Lisbon"), (2, "text.template", "template", "Greetings from {{1}}")] {
+        session.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(id),"kind":kind,"pos":{"x":f64::from(id) * 300.0,"y":0}})).unwrap();
+        session.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(id),"name":name,"value":{"type":"text","value":value}})).unwrap();
+    }
+    let wire = json!({"id":nodecraft_types::EdgeId::from_bytes([3; 16]),"from":{"node":node_id(1),"port":"out"},"to":{"node":node_id(2),"port":"values"},"order":0});
+    session.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":wire})).unwrap();
+    let (card, used, by_hand) = (TechniqueId::from_bytes([0x7e; 16]), node_id(9), node_id(8));
+    let (first, second, other) = (CanvasId::from_bytes([0x71; 16]), CanvasId::from_bytes([0x72; 16]), CanvasId::from_bytes([0x73; 16]));
+    let publish = |session: &mut Session, published: CanvasId, input: &str, key: Json| {
+        let mut fields = json!({"canvas":canvas(),"published":published,"seed":published,"technique":card,"name":"Greeting",
+            "inputs":[{"node":node_id(1),"name":input}],"outputs":[{"node":node_id(2),"name":"Text"}]});
+        if key.is_string() {
+            fields["inputs"][0]["key"] = key;
+        }
+        session.dispatch("technique.publish", &fields).unwrap()["version"].clone()
+    };
+    assert_eq!(publish(&mut session, first, "Place", Json::Null), json!(1));
+    session.dispatch("technique.place", &json!({"canvas":canvas(),"version":first,"id":used,"pos":{"x":900,"y":0}})).unwrap();
+    session.dispatch("node.create", &json!({"canvas":canvas(),"id":by_hand,"kind":"source.text","pos":{"x":600,"y":300}})).unwrap();
+    let wire = json!({"id":nodecraft_types::EdgeId::from_bytes([4; 16]),"from":{"node":by_hand,"port":"out"},"to":{"node":used,"port":"place"},"order":0});
+    session.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":wire})).unwrap();
+    save(&mut session, FIRST, "First cut", 10);
+
+    assert_eq!(publish(&mut session, second, "Town", json!("place")), json!(2));
+    session.dispatch("technique.upgrade_all", &json!({"version":second})).unwrap();
+    session.dispatch("library.add", &json!({"canvas":second})).unwrap();
+    let changed = session.document().clone();
+    let pinned = |session: &Session| nodecraft_nodes::technique::interface(&session.document().canvases()[&canvas()].nodes()[&used]).unwrap().version;
+
+    let done = session.dispatch("version.restore", &json!({"id":FIRST,"at_ms":20})).unwrap();
+    assert!(session.document().canvases().contains_key(&first) && !session.document().canvases().contains_key(&second));
+    assert_eq!(pinned(&session), 1);
+    // The next version still starts from the cards the last one was made from, and counts its use.
+    let next = session.dispatch("technique.draft", &json!({"canvas":canvas(),"technique":card})).unwrap();
+    assert_eq!((&next["version"], &next["missing"], &next["draft"]["inputs"][0]["node"]), (&json!(1), &json!([]), &json!(node_id(1))), "{next}");
+    let said = session.dispatch("technique.check", &next["draft"]).unwrap();
+    assert_eq!((&said["ok"], &said["version"], &said["changes"], said["uses"].as_array().unwrap().len()), (&json!(true), &json!(2), &json!([]), 1), "{said}");
+    assert_eq!(session.enabled("technique.place", &json!({"canvas":canvas(),"version":second,"id":node_id(7),"pos":{"x":0,"y":0}})).unwrap_err().kind, ErrorKind::NotFound);
+
+    // The number is free in this project again. The library kept the other version 2, and says so.
+    assert_eq!(publish(&mut session, other, "City", json!("place")), json!(2));
+    let refused = session.dispatch("library.add", &json!({"canvas":other})).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Conflict);
+    assert!(refused.message.contains("another version 2 of “Greeting”"), "{}", refused.message);
+    session.dispatch("technique.upgrade_all", &json!({"version":other})).unwrap();
+
+    // What was here before comes back as it was, renamed input and all.
+    session.dispatch("version.restore", &json!({"id":done["kept"],"at_ms":30})).unwrap();
+    assert_eq!(session.document().canvases(), changed.canvases());
+    assert_eq!(pinned(&session), 2);
+    assert_eq!(session.document().canvases()[&second].technique_info().unwrap().inputs[0].key.as_deref(), Some("place"));
+    let again = session.dispatch("library.add", &json!({"canvas":second})).unwrap();
+    assert_eq!(again["added"], json!(false), "it is the one the library has: {again}");
+}
