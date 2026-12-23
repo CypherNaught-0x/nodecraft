@@ -80,6 +80,22 @@ fn a_selected_card_comes_to_the_front_and_stays_there() {
 }
 
 #[test]
+fn a_card_that_comes_into_view_arrives_under_the_selected_one() {
+    let (mut h, back, front) = overlapping();
+    let canvas = h.state().canvas;
+    let node = h.state().session.document().canvases()[&canvas].nodes()[&front].clone();
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": canvas, "id": front})).unwrap();
+    h.state_mut().selection.only(back);
+    h.run();
+    let late = NodeId::from_bytes([99; 16]);
+    let node = Node { id: late, ..node };
+    h.state_mut().session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    h.run();
+    assert!(body(&h, back).intersects(body(&h, late)));
+    assert!(place(&h, back) > place(&h, late));
+}
+
+#[test]
 fn the_title_row_is_a_part_of_its_card() {
     let (mut h, back, _) = overlapping();
     let (t, app) = (h.state().theme.tokens(), h.state());

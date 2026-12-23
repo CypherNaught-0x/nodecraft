@@ -554,7 +554,8 @@ pub struct NodeCraftApp {
     /// World rectangles painted this frame: authoritative for selection, noodle anchors,
     /// port drop targets and scoped host geometry, independent of schema-cache eviction.
     painted: BTreeMap<NodeId, Rect>,
-    /// The selected cards that have come to the front since they were selected: it happens once.
+    /// The selected cards that have come to the front since they were selected: it happens once, and
+    /// again when another card comes into view.
     raised: BTreeSet<NodeId>,
     input_ports: input_ports::Cache,
     wiring: Option<Wiring>,
@@ -2022,7 +2023,9 @@ impl NodeCraftApp {
             // Selected cards draw last. What lies on top is the order of their layers: see `raised`.
             let selected = self.selection.clone();
             self.raised.retain(|id| selected.contains(*id));
-            self.painted.clear();
+            let painted_before = std::mem::take(&mut self.painted);
+            // A card that comes into view for the first time arrives on top of all others.
+            let mut arrived = false;
             let prompt_wired: BTreeSet<NodeId> =
                 canvas.edges().values().filter(|edge| edge.to.port == nodecraft_nodes::generation::PROMPT).map(|edge| edge.to.node).collect();
             let connected_wires = card::connected::incoming(canvas);
@@ -2236,7 +2239,9 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
-                    if selected.contains(node.id) && self.raised.insert(node.id) {
+                    if !selected.contains(node.id) {
+                        arrived |= !painted_before.contains_key(&node.id);
+                    } else if self.raised.insert(node.id) || arrived {
                         ui.ctx().move_to_top(r.layer_id);
                     }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
