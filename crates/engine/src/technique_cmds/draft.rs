@@ -1,8 +1,8 @@
 //! `technique.draft`: what publishing a selection would most likely mean, for a person or an agent
 //! to change and hand to `technique.check` and `technique.publish`. The cards nothing is made
-//! from here are outputs, the sources feeding them inputs (of sources alone, what is made from them), and a prompt typed on a generation card
-//! a setting; the names are the cards' own. For a technique published before, it is the last
-//! version again, on the cards its copies were made from.
+//! from here are outputs, the sources feeding them inputs (of sources alone, what is made from
+//! them), and a prompt typed on a generation card a setting; the names are the cards' own. For a
+//! technique published before, it is the last version again, on the cards its copies were made from.
 use super::{Last, called, source};
 use crate::commands::{Context, Effect, Phase, invalid, params};
 use nodecraft_graph::{Canvas, MAX_TECHNIQUE_NAME_BYTES, MAX_TECHNIQUE_PORTS, Node, Technique, upstream_of};
@@ -220,11 +220,13 @@ fn port_name(c: &Context<'_>, node: &Node, port: &nodecraft_graph::Port) -> Stri
     bounded(&own.unwrap_or_else(|| words(&port.name)))
 }
 
-fn port_choices<'n>(c: &Context<'_>, nodes: impl Iterator<Item = &'n Node>) -> Vec<TechniquePortChoice> {
+/// The outputs of `nodes`: the first [`MAX_CHOICES`], and all of the cards `kept` names.
+fn port_choices<'n>(c: &Context<'_>, nodes: impl Iterator<Item = &'n Node>, kept: &Kept<'_>) -> Vec<TechniquePortChoice> {
     nodes
         .flat_map(|node| node.outputs.iter().map(move |port| (node, port)))
-        .take(MAX_CHOICES)
-        .map(|(node, port)| TechniquePortChoice {
+        .enumerate()
+        .filter(|(at, (node, _))| *at < MAX_CHOICES || kept.contains_key(&node.id))
+        .map(|(_, (node, port))| TechniquePortChoice {
             node: node.id,
             port: port.name.clone(),
             name: port_name(c, node, port),
@@ -240,19 +242,37 @@ fn is_source(c: &Context<'_>, node: &Node) -> bool {
     c.kinds.get(&node.kind).is_ok_and(|kind| kind.descriptor().category == Category::Source)
 }
 
+fn generates(c: &Context<'_>, node: &Node) -> bool {
+    c.kinds.get(&node.kind).is_ok_and(|kind| kind.descriptor().category == Category::Generation)
+}
+
+/// What a draft uses, by card: the names of its settings, of which a card used for a port alone has
+/// none. It is always among the choices, which are otherwise suggestions: they end somewhere, and
+/// leave out what a card doesn't show at the moment.
+type Kept<'a> = BTreeMap<NodeId, Vec<&'a str>>;
+
 /// The parameters of cards that make something, those people change most first.
-fn param_choices(c: &Context<'_>, nodes: &[&Node], fed: &BTreeSet<(NodeId, &str)>) -> Vec<TechniqueParamChoice> {
+fn param_choices(c: &Context<'_>, nodes: &[&Node], fed: &BTreeSet<(NodeId, &str)>, kept: &Kept<'_>) -> Vec<TechniqueParamChoice> {
     let mut found = Vec::new();
-    for node in nodes.iter().filter(|node| !is_source(c, node)) {
+    let mut suggested = 0usize;
+    for node in nodes {
+        let kept: &[&str] = kept.get(&node.id).map_or(&[], Vec::as_slice);
+        let suggests = suggested < MAX_CHOICES && !is_source(c, node);
+        if kept.is_empty() && !suggests {
+            continue;
+        }
         let Ok(instance) = c.kinds.get(&node.kind).and_then(|kind| kind.resolve_instance(node)) else { continue };
-        let Ok(resolved) = instance.params.resolve(&node.params, false) else { continue };
-        for spec in instance.params.params.iter().filter(|spec| resolved.visible.contains(&spec.name) && !matches!(spec.control, ParamControl::Asset { .. })) {
-            if found.len() >= MAX_CHOICES {
-                return found;
-            }
-            // A prompt that comes in through a wire is what the wired card says.
-            if spec.name == nodecraft_nodes::generation::PROMPT && fed.contains(&(node.id, spec.name.as_str())) {
-                continue;
+        let resolved = instance.params.resolve(&node.params, false).ok();
+        for spec in &instance.params.params {
+            if !kept.contains(&spec.name.as_str()) {
+                // A prompt that comes in through a wire is what the wired card says.
+                let wired = spec.name == nodecraft_nodes::generation::PROMPT && fed.contains(&(node.id, spec.name.as_str()));
+                let shown =
+                    resolved.as_ref().is_some_and(|resolved| resolved.visible.contains(&spec.name)) && !matches!(spec.control, ParamControl::Asset { .. });
+                if !suggests || suggested >= MAX_CHOICES || wired || !shown {
+                    continue;
+                }
+                suggested = suggested.saturating_add(1);
             }
             found.push(TechniqueParamChoice {
                 node: node.id,
@@ -260,7 +280,7 @@ fn param_choices(c: &Context<'_>, nodes: &[&Node], fed: &BTreeSet<(NodeId, &str)
                 name: bounded(&spec.label),
                 card: called(c.kinds, node),
                 label: spec.label.clone(),
-                example: match (&spec.control, resolved.values.get(&spec.name)) {
+                example: match (&spec.control, resolved.as_ref().map_or(&node.params, |resolved| &resolved.values).get(&spec.name)) {
                     (ParamControl::Choice { options }, Some(Value::Text(value))) => {
                         options.iter().find(|option| &option.value == value).map(|option| option.label.clone())
                     }
@@ -296,7 +316,7 @@ fn technique_name(c: &Context<'_>, canvas: &Canvas, whole: bool, outputs: &[&Tec
     }
 }
 
-/// The nodes of `ids` on `canvas` as they are read: from left to right, then downwards.
+/// The nodes of `ids` on `canvas` as they are read: from the top down, and from left to right.
 fn in_order(canvas: &Canvas, ids: impl IntoIterator<Item = NodeId>) -> Vec<&Node> {
     let mut nodes: Vec<&Node> = ids.into_iter().filter_map(|id| canvas.nodes().get(&id)).collect();
     nodes.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y).then(a.pos.x.total_cmp(&b.pos.x)).then(a.id.cmp(&b.id)));
@@ -357,12 +377,34 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
     let ends = |node: &Node| scope.contains(&node.id) && !goes_on.contains(&node.id) && !node.outputs.is_empty() && !is_source(c, node);
     // What ends here is offered first.
     let (first, rest): (Vec<&Node>, Vec<&Node>) = offered.iter().copied().partition(|node| ends(node));
-    let outputs = port_choices(c, first.iter().chain(&rest).copied());
     let ending: BTreeSet<NodeId> = first.iter().map(|node| node.id).collect();
+    let mut kept = Kept::new();
+    match last {
+        Some(last) => {
+            for port in last.info.inputs.iter().chain(&last.info.outputs) {
+                kept.extend(last.origin(port.node).map(|node| (node, Vec::new())));
+            }
+            for param in &last.info.params {
+                if let Some(node) = last.origin(param.node) {
+                    kept.entry(node).or_default().push(&param.param);
+                }
+            }
+        }
+        // Prompts typed on the cards that generate something.
+        None => {
+            for id in upstream_of(canvas, ending.iter().copied()) {
+                let generates = canvas.nodes().get(&id).is_some_and(|node| generates(c, node));
+                if generates && !fed_ports.contains(&(id, nodecraft_nodes::generation::PROMPT)) {
+                    kept.insert(id, vec![nodecraft_nodes::generation::PROMPT]);
+                }
+            }
+        }
+    }
+    let outputs = port_choices(c, first.iter().chain(&rest).copied(), &kept);
     let traced = upstream_of(canvas, offered.iter().map(|node| node.id));
     let traced = in_order(canvas, traced);
-    let inputs = port_choices(c, traced.iter().copied().filter(|node| !fed.contains(&node.id)));
-    let params = param_choices(c, &traced, &fed_ports);
+    let inputs = port_choices(c, traced.iter().copied().filter(|node| !fed.contains(&node.id)), &kept);
+    let params = param_choices(c, &traced, &fed_ports, &kept);
 
     let draft = match last {
         Some(last) => return Ok(again(p, canvas, last, inputs, outputs, params)),
@@ -378,13 +420,10 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
                 .collect();
             let name = technique_name(c, canvas, whole, &ended, offered.first().copied());
             let outs = ended.into_iter().map(|choice| port_of(choice, &mut taken)).collect();
-            let generates = |id: NodeId| {
-                canvas.nodes().get(&id).and_then(|node| c.kinds.get(&node.kind).ok()).is_some_and(|kind| kind.descriptor().category == Category::Generation)
-            };
             let mut taken = BTreeSet::new();
             let settings = params
                 .iter()
-                .filter(|choice| choice.param == nodecraft_nodes::generation::PROMPT && made_from.contains(&choice.node) && generates(choice.node))
+                .filter(|choice| choice.param == nodecraft_nodes::generation::PROMPT && made_from.contains(&choice.node) && kept.contains_key(&choice.node))
                 .take(MAX_TECHNIQUE_PORTS)
                 .map(|choice| TechniqueDraftParam {
                     node: choice.node,

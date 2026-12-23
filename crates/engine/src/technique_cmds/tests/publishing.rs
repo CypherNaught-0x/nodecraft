@@ -13,7 +13,7 @@ fn draft(s: &mut Session, params: Json) -> TechniqueSuggestion {
 /// Sends a draft on as it is.
 fn check_draft(s: &mut Session, draft: &TechniqueSuggestion) -> Json {
     let said = s.dispatch("technique.check", &serde_json::to_value(&draft.draft).unwrap()).unwrap();
-    let found = technique_cmds::check(s, &draft.draft).unwrap();
+    let found = technique_cmds::check(s, &draft.draft, &Default::default()).unwrap();
     let price = found.price.as_ref().map(|price| (price.totals.len(), price.complete, price.up_to));
     let priced = |price: &Json| (price["totals"].as_object().unwrap().len(), price["complete"] == json!(true), price["up_to"] == json!(true));
     assert_eq!(price, said["price"].is_object().then(|| priced(&said["price"])));
@@ -167,16 +167,6 @@ fn an_empty_card_is_named_where_it_is_shown() {
     assert!(found[0].message.starts_with("Image is empty."), "{found:?}");
 }
 
-#[test]
-fn a_prompt_that_mentions_a_card_is_not_frozen_without_it() {
-    let kinds = kinds();
-    let mut node = write(&kinds, 3);
-    node.params.insert("prompt".into(), Value::Text(format!("like {}", nodecraft_nodes::mention::token("Fox", id(5)))));
-    assert!(super::super::mentions_a_card(&node));
-    node.params.insert("prompt".into(), Value::Text("like @Fox".into()));
-    assert!(!super::super::mentions_a_card(&node), "an Element is mentioned by name and comes along");
-}
-
 /// The fixture published once from its draft with a setting, and placed with something wired into
 /// its input, a wire on its output and a value of its own.
 fn published_and_used() -> Session {
@@ -297,5 +287,72 @@ fn a_version_published_before_origins_were_kept_is_matched_by_its_cards() {
     let mut s = Session::with_registries(project, Registry::builtins().unwrap(), kinds()).unwrap();
     let next = draft(&mut s, json!({"canvas": C, "technique": T}));
     assert_eq!((next.missing.len(), next.draft.inputs[0].node, next.draft.outputs[0].node), (0, id(1), id(3)));
+    assert_eq!(check_draft(&mut s, &next)["changes"], json!([]));
+}
+
+#[test]
+fn a_setting_that_is_hidden_now_is_still_one_in_the_next_version() {
+    let mut s = session();
+    let set = |s: &mut Session, name: &str, value: &str| {
+        s.dispatch("node.param_set", &json!({"canvas": C, "id": id(6), "name": name, "value": {"type": "text", "value": value}})).unwrap();
+    };
+    set(&mut s, "text", "fox | dog");
+    set(&mut s, "split", "separator");
+    set(&mut s, "separator", "|");
+    let mut params = publish_params(V1, 40);
+    params["inputs"] = json!([]);
+    params["outputs"] = json!([{"node": id(8)}]);
+    params["params"] = json!([{"node": id(6), "param": "split", "name": "Split"}, {"node": id(6), "param": "separator", "name": "Between"}]);
+    s.dispatch("technique.publish", &params).unwrap();
+    // The card shows its separator only while it splits at one.
+    set(&mut s, "split", "line");
+    let next = draft(&mut s, json!({"canvas": C, "technique": T}));
+    assert!(next.missing.is_empty(), "{:?}", next.missing);
+    let kept: Vec<(&str, Option<&str>)> = next.draft.params.iter().map(|param| (param.name.as_str(), param.key.as_deref())).collect();
+    assert_eq!(kept, [("Split", Some("split")), ("Between", Some("between"))]);
+    let offered = next.params.iter().find(|choice| choice.node == id(6) && choice.param == "separator").unwrap();
+    assert_eq!(offered.example.as_deref(), Some("|"), "and it can be put back once it is taken out");
+    let checked = check_draft(&mut s, &next);
+    assert_eq!(checked["ok"], json!(true), "{checked}");
+    assert!(checked["changes"].as_array().unwrap().iter().all(|change| change["change"] == json!("edited")), "{checked}");
+    // A setting nobody chose is still not suggested while it is hidden.
+    let fresh = draft(&mut s, json!({"canvas": C}));
+    assert!(!fresh.params.iter().any(|choice| choice.param == "separator"));
+}
+
+#[test]
+fn settings_inputs_and_outputs_far_down_a_large_canvas_are_kept() {
+    let kinds = kinds();
+    let far = |n: u16, mut node: Node| {
+        let [high, low] = n.to_be_bytes();
+        let mut bytes = [0xee; 16];
+        (bytes[0], bytes[1]) = (high, low);
+        node.id = NodeId::from_bytes(bytes);
+        node.pos.y = f32::from(n) * 100.0;
+        (node.id, Change::AddNode { canvas: C, node })
+    };
+    let (source, fox) = far(900, text(&kinds, 1, "far down"));
+    let (last, end) = far(901, write(&kinds, 2));
+    let mut changes: Vec<Change> = (100..350).map(|n| far(n, write(&kinds, 2)).1).collect();
+    changes.extend((400..650).map(|n| far(n, text(&kinds, 1, "a text")).1));
+    let edge = Edge {
+        id: EdgeId::from_bytes([0x35; 16]),
+        from: Endpoint { node: source, port: "out".into() },
+        to: Endpoint { node: last, port: "in".into() },
+        order: 0,
+    };
+    changes.extend([fox, end, Change::Connect { canvas: C, edge }]);
+    let mut s = session_with(changes);
+    let mut params = publish_params(V1, 40);
+    params["inputs"] = json!([{"node": source, "name": "Subject"}]);
+    params["outputs"] = json!([{"node": last, "name": "Caption"}]);
+    params["params"] = json!([{"node": last, "param": "style", "name": "Tone"}]);
+    s.dispatch("technique.publish", &params).unwrap();
+    let next = draft(&mut s, json!({"canvas": C, "technique": T}));
+    assert!(next.missing.is_empty(), "{:?}", next.missing);
+    assert_eq!(next.draft.params.iter().map(|param| (param.node, param.name.as_str())).collect::<Vec<_>>(), [(last, "Tone")]);
+    assert_eq!(next.params.len(), 201, "the others end somewhere");
+    assert!(next.params.iter().any(|choice| choice.node == last) && next.inputs.iter().any(|choice| choice.node == source));
+    assert!(next.outputs.iter().any(|choice| choice.node == last));
     assert_eq!(check_draft(&mut s, &next)["changes"], json!([]));
 }
