@@ -12,7 +12,11 @@ unless `discard_dirty` says so, and never opens a dialog. It is one of the comma
 it closes the project the person has open. Being shared live is said before it ends.
 A Technique being filled in to publish is in no file, so a new or opened project waits until it is published or cancelled, as
 for a shader that isn't applied. It is not a third thing to discard in the question: that would lose it by a button about
-something else.
+something else. The same holds for one set aside because its canvas was removed. When that canvas is back, the notice's
+**Show it** opens it there; when it isn't, there is nothing to show it on, and the notice offers **Discard it** instead. Nothing
+typed goes without one of these. Recent projects, a kept version, the project of a restored backup and reloading a file that
+something else changed ask the same (`ready_to_leave`). The browser asks once more when a chosen file arrives, because the page can be used
+while its file field is open; the file isn't kept then and is chosen again.
 A program that needs an empty project starts a session of its own.
 
 **Canvases are changed by commands.** `canvas.create`, `canvas.rename`, `canvas.duplicate` and
@@ -23,6 +27,11 @@ The Sheets panel is the Canvases panel, with sheets in the same list. Its place 
 (`view.sheets`) keep their ids, so a kept layout and scripts go on working, and the palette still finds "Sheets".
 Removing asks nothing, since undo takes it back; the notice's Undo button only undoes that removal. "Import folder…" moved into the
 project menu's "Copies and backups", which made the room for New project in a window 720 high.
+
+**New canvases are roomy, copies are as they were.** A canvas made here and a new project's first one let every card be
+as tall as what it shows ([card heights](2026-12-22-cards-as-tall-as-what-they-show.md)): nothing was arranged on them yet. A copy
+keeps the setting of its original, since its cards stand where they stood there, and an undone removal brings it back with
+the rest. A sheet is shown as a table, where it makes no difference.
 
 **A copy owes nothing to its original.** Everything on it gets an id derived from the copy's id, in the
 order of the old ids, because rows, wires at one place and mentions fall back on that order. An id written
@@ -43,7 +52,9 @@ reason, and work again once nothing is under way there. (What someone sharing th
 the same, or the copies would differ; a result that then has no canvas is held.) It stays when it is the last plain canvas. A Technique version stays while a card on any canvas
 uses it; one nothing uses becomes a stub, exactly as `technique.remove` makes it. A plain canvas a Technique
 was published from may go: the version is a copy of its own. What was being filled in to publish from a removed canvas is
-kept for as long as the project is open, and comes back with the canvas. A canvas too large for one undo step
+kept for as long as the project is open, and comes back with the canvas. The notice says both. It takes the place of a publish panel
+nobody changed when the person goes back to that canvas. Another panel being filled in, one open for another canvas or an
+editor stays, and a notice says that this one waits. A canvas too large for one undo step
 (16 MiB) is neither removed nor copied, rather than changed for good without a word.
 
 **Only the person's own undo moves their view.** When the open canvas goes, the window shows another. When it comes

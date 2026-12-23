@@ -16,6 +16,11 @@ const FIND_FROM: usize = 8;
 /// Said when the open canvas is gone.
 const OPEN_REMOVED: &str = "The canvas you had open was removed.";
 
+/// Said when the canvas that was open is there again, and the view stays where it is.
+pub(super) fn is_back(title: &str) -> String {
+    format!("“{title}” is back.")
+}
+
 /// What the panel is in the middle of.
 #[derive(Default)]
 pub(super) struct List {
@@ -89,7 +94,7 @@ impl NodeCraftApp {
     }
 
     /// What canvas `id` is called, on one line.
-    fn canvas_name(&self, id: CanvasId) -> String {
+    pub(super) fn canvas_name(&self, id: CanvasId) -> String {
         match self.session.document().canvases().get(&id) {
             Some(canvas) if !canvas.title().trim().is_empty() => line(canvas.title()),
             Some(canvas) if canvas.kind() == CanvasKind::Sheet => "Untitled sheet".to_owned(),
@@ -430,7 +435,8 @@ impl NodeCraftApp {
             return false;
         }
         self.leave_missing_canvas();
-        let with = if self.set_publishing_aside() { " What you filled in to publish from it comes back with it." } else { "" };
+        let with =
+            if self.set_publishing_aside() { " What you filled in to publish from it is kept while this project is open, and comes back with it." } else { "" };
         self.notice = self.notices.with_target(NoticeKind::Success, format!("“{title}” is removed.{with}"), "Undo", Target::UndoCanvas(id));
         true
     }
@@ -524,7 +530,7 @@ impl NodeCraftApp {
             if stepped && !self.at_work() {
                 self.turn_to_canvas(left);
             } else {
-                let text = format!("“{}” is back.", self.canvas_name(left));
+                let text = is_back(&self.canvas_name(left));
                 self.notice = self.notices.with_target(NoticeKind::Info, text, "Open", Target::Canvas(left));
             }
         }

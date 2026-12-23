@@ -343,7 +343,7 @@ impl NodeCraftApp {
             ctx.request_repaint();
             return false;
         }
-        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
+        if self.fields_uncommitted() {
             self.notice = self.notices.warning(if id == "file.new" {
                 "Finish or discard the current field edits before starting a new project."
             } else {
@@ -492,9 +492,11 @@ impl NodeCraftApp {
         self.after_file_open();
         self.remember_project(&path);
     }
-    /// Opens the project a backup held, as choosing its file would.
-    pub(super) fn open_restored(&mut self, path: PathBuf) {
-        self.choose_open(path, Stamp::capture(self));
+    /// Opens the project at `path`, one opened before or one a backup held, as choosing its file would.
+    pub(super) fn open_another(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.ready_to_leave(ctx, "opening a project") {
+            self.choose_open(path, Stamp::capture(self));
+        }
     }
     fn choose_open(&mut self, path: PathBuf, stamp: Stamp) {
         if let Err(error) = admitted(&path, false) {
@@ -544,11 +546,7 @@ impl NodeCraftApp {
             self.notice = self.notices.error(message);
             return;
         }
-        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = self.notices.warning("Finish or discard the current field edits before opening a copy.");
-            return;
-        }
-        if !self.panels_applied() || !self.commit_mesh_views(ctx, true) {
+        if !self.ready_to_leave(ctx, "opening a copy") {
             return;
         }
         self.files.own_frame(ctx);
@@ -861,7 +859,11 @@ impl NodeCraftApp {
                             self.start_picker(stamp, Purpose::Save { then_open: changed.then_open });
                         }
                         Some(ChangedAnswer::SaveAnyway) => self.start_file_save(changed.save_as, changed.then_open, stamp, true),
-                        Some(ChangedAnswer::Reload) => self.open_selected(changed.file, true),
+                        Some(ChangedAnswer::Reload) => {
+                            if self.ready_to_leave(ctx, "opening a project") {
+                                self.open_selected(changed.file, true);
+                            }
+                        }
                         Some(ChangedAnswer::Cancel) => {}
                         None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Changed(changed) }),
                     }
@@ -1127,11 +1129,7 @@ impl NodeCraftApp {
             && self.files.pending.is_none()
             && !self.file_busy(ui.ctx())
         {
-            if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-                self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
-            } else if self.panels_applied() {
-                self.choose_open(path, Stamp::capture(self));
-            }
+            self.open_another(path, ui.ctx());
         }
         if clear || remove.is_some() {
             if clear {

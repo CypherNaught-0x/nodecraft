@@ -9,7 +9,6 @@
 //! still asks first, since recovery is a safety net, not a save.
 use super::NodeCraftApp;
 use super::web_journal::{Journal, WebRecovery};
-use crate::card::EditorState;
 use crate::controls::{self, Look};
 use nodecraft_format::{AssetStore, MAX_ARCHIVE_BYTES, ProjectStorage, Snapshot, StorageLocation};
 use nodecraft_types::{Error, ErrorKind};
@@ -296,7 +295,7 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Wait for the current save or open to finish.");
             return false;
         }
-        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
+        if self.fields_uncommitted() {
             self.notice = self.notices.warning(if id == "file.new" {
                 "Finish or discard the current field edits before starting a new project."
             } else {
@@ -343,6 +342,8 @@ impl NodeCraftApp {
         match self.web_files.phase.take() {
             Some(Phase::Opening(mut future)) => match poll(&mut future, ctx) {
                 Poll::Pending => self.web_files.phase = Some(Phase::Opening(future)),
+                // Something typed here since a file was asked for comes first; it can be picked again.
+                Poll::Ready(Ok(Some(_))) if !self.ready_to_leave(ctx, "opening a project") => {}
                 Poll::Ready(Ok(Some(picked))) if self.web_unsaved() => self.web_files.phase = Some(Phase::Confirm(picked)),
                 // Nothing here would be lost.
                 Poll::Ready(Ok(Some(picked))) => self.web_open(picked, true),

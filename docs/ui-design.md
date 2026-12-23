@@ -1010,7 +1010,9 @@ is shared live it always asks, since a new one ends that here. The question also
 results are held for this project, and how to get them. It stays when results or others' edits come in, and
 says that they are among what Discard would lose. Without a question, a notice says the same about jobs and results
 afterwards. Unapplied field edits, an unapplied shader, a Technique being filled in and a file operation under way hold it
-back, as they do Open; for the shader and the Technique the notice has a button that goes there. Workflow results
+back, as they do Open, Open recent, a kept version opened as a copy, **Open the project** after restoring a backup, and Reload; for the shader and
+the Technique the notice has a button that goes there. A Technique whose canvas was removed can't be shown: that notice has
+**Discard it**, and nothing is let go without it. In the browser this is looked at again when the chosen file arrives. Workflow results
 or a card's export being saved to a folder or a ZIP go on to the end; any other export stops and says so, as when a project is opened.
 
 ### Canvases panel
@@ -1138,8 +1140,9 @@ Going back to a named version of the project, or undoing, can take away what the
 closes with its version. The next version of a Technique that was never published there becomes a new one, with
 what was typed.
 
-The panel closes when the canvas it is for is removed. What was filled in by hand comes back with that canvas, which the
-notice says; it waits while something is typed or edited on another one. A copied canvas is no source of what
+The panel closes when the canvas it is for is removed. What was filled in by hand is kept while the project is open and comes back with
+that canvas, which the notice says. Back on that canvas it takes the place of a panel nobody changed; it waits while another panel is open
+elsewhere, or something is typed or edited there, and a notice says so and offers **Show it**. A copied canvas is no source of what
 was published from its original: publishing it makes a new Technique. Where the source is gone, there is no **Publish new
 version…**.
 

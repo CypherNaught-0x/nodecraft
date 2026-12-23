@@ -89,6 +89,22 @@ impl Before {
 }
 
 impl NodeCraftApp {
+    /// Whether a card, a sheet or the bulk panel holds an edit that isn't in the project yet.
+    pub(super) fn fields_uncommitted(&self) -> bool {
+        self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending()
+    }
+
+    /// Whether another project can take this one's place without losing what is typed here and isn't in
+    /// the project: a field's edit, or what is in a panel. Else a notice says what comes first. `doing` is
+    /// what was asked for, as "opening a project".
+    pub(super) fn ready_to_leave(&mut self, ctx: &egui::Context, doing: &str) -> bool {
+        if self.fields_uncommitted() {
+            self.notice = self.notices.warning(format!("Finish or discard the current field edits before {doing}."));
+            return false;
+        }
+        self.panels_applied() && self.commit_mesh_views(ctx, true)
+    }
+
     /// The open project as `file.new` would leave it, which has work no file holds if `unsaved`.
     pub(super) fn before_new(&self, unsaved: bool) -> Before {
         Before {

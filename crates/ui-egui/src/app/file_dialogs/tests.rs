@@ -1594,6 +1594,17 @@ fn saving_out_of_a_changed_file_question_mentions_unapplied_shader_changes() {
         assert_eq!(h.state().unapplied_shader().map(|(_, node)| node), Some(shader), "{choice} keeps what was typed");
     }
 }
+/// Reload discards the project's unsaved changes, which it says, and not what is typed in a panel as well.
+#[test]
+fn reloading_a_changed_file_waits_for_what_is_being_filled_in() {
+    let dir = Scratch::new("changed-draft");
+    let (mut h, _, _) = changed_on_disk(&dir, vec![]);
+    crate::app::publish_technique::tests::fill_in(h.state_mut(), "Tides");
+    h.get_by_label("Reload").click();
+    settle(&mut h);
+    assert!(holds(h.state(), 61) && h.state().publishing.is_some(), "nothing is lost");
+    assert_eq!(h.state().notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."));
+}
 /// Enter takes the answer that loses nothing; Escape saves nothing and keeps the edits.
 #[test]
 fn enter_saves_a_copy_and_escape_leaves_a_changed_file_question() {
@@ -1853,7 +1864,10 @@ fn the_question_before_a_new_project_goes_on_about_the_project_as_it_is_now() {
 fn a_new_project_waits_for_field_edits_and_for_a_save_that_worked() {
     let dir = Scratch::new("new-held-back");
     let mut app = dir.app("journal");
-    add(&mut app, 45);
+    // Below the card whose field is typed in.
+    let mut node = nodecraft_graph::Node::new(NodeId::from_bytes([45; 16]), "source.text");
+    node.pos.y = 600.0;
+    app.session.dispatch("node.add", &json!({"canvas": app.canvas, "node": node})).unwrap();
     stub(&mut app, vec![None]);
     let expected = app.session.document().clone();
     let mut h = harness(app);

@@ -146,6 +146,13 @@ fn open_from_menu(h: &mut App, cards: &[NodeId]) {
     assert!(h.state().publishing.is_some(), "{:?}", h.state().notice);
 }
 
+/// Opens the panel for all of the open canvas with `name` typed in it, for tests of what must not lose that.
+pub(in crate::app) fn fill_in(app: &mut NodeCraftApp, name: &str) {
+    assert!(app.publish_canvas(None), "{:?}", app.notice);
+    let Some(super::Publishing { stage: Stage::Fill(form), .. }) = &mut app.publishing else { panic!("the panel is being filled in") };
+    form.of.name = name.into();
+}
+
 fn versions(h: &App) -> Vec<(TechniqueId, u32, String, CanvasId)> {
     let canvases = h.state().session.document().canvases().values();
     let mut all: Vec<_> = canvases.filter_map(|canvas| canvas.technique_info().map(|info| (info.id, info.version, info.name.clone(), canvas.id()))).collect();
@@ -1405,7 +1412,10 @@ fn what_was_filled_in_goes_and_comes_back_with_its_canvas() {
     assert!(h.state_mut().remove_canvas(C));
     h.run_steps(8);
     assert!(h.state().publishing.is_none() && h.state().canvas == other && !has(&h, Role::Window, "Publish as Technique"));
-    assert_eq!(h.state().notice.as_deref(), Some("“Postcards” is removed. What you filled in to publish from it comes back with it."));
+    assert_eq!(
+        h.state().notice.as_deref(),
+        Some("“Postcards” is removed. What you filled in to publish from it is kept while this project is open, and comes back with it.")
+    );
     // Nothing is in the way of publishing from another canvas meanwhile.
     assert!(!h.state_mut().publish_canvas(None), "it is empty");
     click(&mut h, "Undo");
@@ -1428,6 +1438,151 @@ fn what_was_filled_in_goes_and_comes_back_with_its_canvas() {
     h.run_steps(8);
     assert_eq!(h.state().notice.as_deref(), Some("“Postcards” is removed."));
     assert!(h.state().publishing.is_none() && h.state().publishing_aside.is_empty());
+}
+
+/// What was filled in for “Canvas” in a saved project, and “Moods” beside it with a card to publish as well.
+fn two_canvases() -> (App, CanvasId) {
+    let other = CanvasId::from_bytes([0x5f; 16]);
+    let mut app = postcard();
+    app.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    app.session.dispatch("canvas.create", &json!({"canvas": other, "title": "Moods"})).unwrap();
+    let mut mood = app.session.kinds().get("text.template").unwrap().instantiate_instance(named(9), Default::default(), &Default::default()).unwrap();
+    mood.title = "Mood".into();
+    app.session.dispatch("node.add", &json!({"canvas": other, "node": mood})).unwrap();
+    let mut h = harness(app);
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": "moods.ncraft"})).unwrap();
+    open_from_menu(&mut h, &[PLACE, LINE]);
+    retype(&mut h, "Name", "Harbour card");
+    assert!(!h.state().session.file_status().dirty, "what is typed there is no change of the project");
+    (h, other)
+}
+
+const HELD: &str = "A Technique you are filling in isn't published yet. Publish or cancel it first.";
+const HELD_GONE: &str =
+    "A Technique you are filling in isn't published yet, and its canvas was removed. Bring the canvas back, or discard what you filled in first.";
+
+fn new_project(h: &mut App) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    h.run_steps(8);
+}
+
+/// The panel of another canvas that nobody changed neither hides what is set aside nor lets a new project
+/// take it: in a saved project nothing else would ask.
+#[test]
+fn what_was_set_aside_comes_back_over_a_panel_nobody_changed() {
+    let (mut h, other) = two_canvases();
+    let project = h.state().session.document().id();
+    assert!(h.state_mut().remove_canvas(C));
+    h.run_steps(8);
+    assert!(h.state().canvas == other && h.state_mut().publish_canvas(None), "{:?}", h.state().notice);
+    h.run_steps(8);
+    assert_ne!(value(&h, "Name"), "Harbour card");
+    // The person's own undo goes back to the canvas, and what was typed is there.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(12);
+    assert_eq!((h.state().canvas, value(&h, "Name").as_str()), (C, "Harbour card"), "{:?}", h.state().notice);
+    assert!(h.state().publishing_aside.is_empty());
+    assert!(!h.state().session.file_status().dirty);
+
+    // Removed from beside another canvas, which stays open: a notice says that it is back.
+    h.state_mut().open_canvas(other);
+    h.run_steps(8);
+    assert!(h.state_mut().remove_canvas(C));
+    h.run_steps(8);
+    assert!(h.state_mut().publish_canvas(None));
+    h.run_steps(8);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(8);
+    assert_eq!(h.state().canvas, other, "someone else brought it back, so the view stays");
+    assert_eq!(h.state().notice.as_deref(), Some("“Canvas” is back, with what you filled in to publish from it."));
+    // A new project waits for it, and opening another panel for that canvas would find it too.
+    new_project(&mut h);
+    assert_eq!((h.state().session.document().id(), h.state().notice.as_deref()), (project, Some(HELD)));
+    h.get_all_by_role_and_label(Role::Button, "Show it").last().unwrap().click();
+    h.run_steps(20);
+    assert_eq!((h.state().canvas, value(&h, "Name").as_str()), (C, "Harbour card"));
+
+    click(&mut h, "Cancel");
+    new_project(&mut h);
+    assert_ne!(h.state().session.document().id(), project, "nothing is left to lose");
+}
+
+/// While another one is being filled in, or an editor is open elsewhere, it is said to wait, once.
+#[test]
+fn what_was_set_aside_waits_for_what_the_person_is_doing_and_says_so() {
+    let (mut h, other) = two_canvases();
+    h.state_mut().open_canvas(other);
+    h.run_steps(8);
+    let gone_and_back = |h: &mut App, meanwhile: &dyn Fn(&mut App)| {
+        assert!(h.state_mut().remove_canvas(C));
+        h.run_steps(8);
+        meanwhile(h);
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+        h.run_steps(8);
+    };
+    gone_and_back(&mut h, &|h| {
+        assert!(h.state_mut().publish_canvas(None));
+        h.run_steps(8);
+        retype(h, "Name", "Mood line");
+    });
+    let said = "“Canvas” is back. What you filled in to publish from it opens once you publish or cancel this one.";
+    assert_eq!((value(&h, "Name").as_str(), h.state().notice.as_deref()), ("Mood line", Some(said)));
+    h.state_mut().show_publishing(C);
+    h.run_steps(8);
+    assert_eq!(value(&h, "Name"), "Mood line", "neither replaces the other");
+    assert!(says(&h, "It has changes of yours."), "{:?}", h.state().notice);
+    click(&mut h, "Cancel");
+    assert_eq!(value(&h, "Name"), "Harbour card", "its turn");
+
+    // An editor that is open on another canvas isn't closed for it.
+    let shader = named(8);
+    h.state_mut()
+        .session
+        .dispatch("node.create", &json!({"canvas": other, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 600}}))
+        .unwrap();
+    gone_and_back(&mut h, &|h| {
+        h.state_mut().open_shader_editor(shader);
+        h.run_steps(8);
+    });
+    assert!(h.state().shader_editor.is_some() && h.state().publishing.is_none(), "{:?}", h.state().notice);
+    assert_eq!(h.state().notice.as_deref(), Some("“Canvas” is back, with what you filled in to publish from it."));
+    new_project(&mut h);
+    assert_eq!(h.state().notice.as_deref(), Some(HELD));
+    // Publishing from that canvas again finds it as well.
+    h.state_mut().open_canvas(C);
+    h.state_mut().publish_canvas(None);
+    h.run_steps(8);
+    assert_eq!(value(&h, "Name"), "Harbour card");
+}
+
+/// Its canvas is still gone when a new project is asked for: what was typed goes only when the person says so.
+#[test]
+fn what_was_set_aside_is_only_let_go_by_the_person() {
+    let (mut h, other) = two_canvases();
+    let project = h.state().session.document().id();
+    assert!(h.state_mut().remove_canvas(C));
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    h.run_steps(8);
+    for key in [egui::Key::N, egui::Key::O] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        h.run_steps(8);
+        assert_eq!((h.state().session.document().id(), h.state().notice.as_deref()), (project, Some(HELD_GONE)), "{key:?}");
+    }
+    // Back before the button is pressed: it is there to be finished, so nothing is let go.
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.state_mut().discard_publishing(&[C]);
+    h.run_steps(8);
+    assert_eq!(value(&h, "Name"), "Harbour card");
+
+    assert!(h.state_mut().remove_canvas(C));
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    h.run_steps(8);
+    new_project(&mut h);
+    click(&mut h, "Discard it");
+    assert!(h.state().publishing_aside.is_empty() && h.state().canvas == other);
+    assert_eq!(h.state().notice.as_deref(), Some("What you filled in is discarded."));
+    new_project(&mut h);
+    assert_ne!(h.state().session.document().id(), project, "{:?}", h.state().notice);
 }
 
 /// A copy is no source of what was published from its original: published from, it makes a Technique of
