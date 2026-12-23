@@ -42,7 +42,7 @@ pub use listed::Listed;
 pub(crate) use settings::control_with_mode;
 pub use settings::folder_summary;
 pub use slot::grid_lines;
-pub(crate) use slot::show_image;
+pub(crate) use slot::{mat, show_image};
 pub use title::title;
 
 pub const BODY_MIN_ZOOM: f32 = 0.55;

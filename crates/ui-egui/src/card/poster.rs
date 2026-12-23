@@ -93,6 +93,10 @@ pub(super) fn show(
         let faint = if bypassed { t.bypass_picture } else { 1.0 };
         let shape = egui::epaint::RectShape::filled(card, t.card_radius, egui::Color32::WHITE.gamma_multiply(faint));
         painter.add(shape.with_texture(*texture, crop(card.size(), *size)));
+        if !bypassed {
+            // A picture of the canvas's colour still ends somewhere.
+            painter.rect_stroke(card, t.card_radius, egui::Stroke::new(t.stroke_hairline / zoom, t.card_edge), egui::StrokeKind::Inside);
+        }
         if named {
             fade(&painter, card, (NAME_ROW * 2.0 / zoom).min(card.height()), f32::from(t.card_radius), t.chip_fill);
         }

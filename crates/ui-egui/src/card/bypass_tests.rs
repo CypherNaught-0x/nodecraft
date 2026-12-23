@@ -46,7 +46,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
             let picture = scene.picture.get_or_insert_with(|| {
                 ui.ctx().load_texture("picture", egui::ColorImage::filled([16, 9], egui::Color32::from_rgb(200, 90, 60)), egui::TextureOptions::LINEAR)
             });
-            let picture = crate::preview::Preview::Ready { texture: picture.id(), size: [1600, 900], source_size: [1600, 900] };
+            let picture = crate::preview::Preview::Ready { texture: picture.id(), size: [1600, 900], source_size: [1600, 900], mean: egui::Color32::GRAY };
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
             for (node, bypassed, editor) in &mut scene.cards {
                 let descriptor = scene.kinds.get(&node.kind).unwrap().descriptor();

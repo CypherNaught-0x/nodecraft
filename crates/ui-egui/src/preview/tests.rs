@@ -667,3 +667,14 @@ fn a_newly_visible_card_drawn_first_does_not_evict_textures_still_on_screen() {
     });
     assert_eq!(reads, 0);
 }
+
+#[test]
+fn a_picture_has_an_average_colour_unless_one_can_see_through_it() {
+    let image = |pixels: Vec<Color32>| ColorImage::new([pixels.len(), 1], pixels);
+    let (red, blue) = (Color32::from_rgb(200, 0, 0), Color32::from_rgb(0, 0, 100));
+    assert_eq!(mean(&image([red, blue].repeat(8))), Color32::from_rgb(100, 0, 50));
+    assert_eq!(mean(&image(vec![Color32::WHITE; 100_000])), Color32::WHITE, "a sample is enough");
+    let cut_out = [vec![Color32::WHITE; 50], vec![Color32::TRANSPARENT; 50]].concat();
+    assert_eq!(mean(&image(cut_out)), Color32::TRANSPARENT);
+    assert_eq!(mean(&image(Vec::new())), Color32::TRANSPARENT);
+}

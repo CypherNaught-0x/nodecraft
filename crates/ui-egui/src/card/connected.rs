@@ -165,7 +165,7 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, thumbs: &[Thumb], count: usize
         painter.rect_filled(rect, t.card_radius / 2, t.canvas_bg);
         let mut label = format!("Connected {} {} of {total}", thumb.kind.name(), i.saturating_add(1));
         match thumb.preview {
-            Some(crate::preview::Preview::Ready { texture, size, source_size }) => {
+            Some(crate::preview::Preview::Ready { texture, size, source_size, .. }) => {
                 painter.image(texture, rect, cover(size), egui::Color32::WHITE);
                 label.push_str(&format!(", {}×{}", source_size[0], source_size[1]));
             }

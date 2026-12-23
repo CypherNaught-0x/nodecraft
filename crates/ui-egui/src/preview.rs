@@ -31,7 +31,7 @@
 //! This is a cache ownership limit, not a process memory limit: the decoder's own working memory
 //! (bounded separately by its decoding limits), egui's copy of the pixels while it uploads them, the GPU
 //! driver's allocations and the encoded bytes being read are not counted.
-use egui::{ColorImage, TextureHandle, TextureOptions};
+use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 use nodecraft_media::{Limits, decode_image, thumbnail};
 use nodecraft_types::Blake3;
 use std::collections::HashMap;
@@ -161,6 +161,7 @@ enum Entry {
         texture: TextureHandle,
         size: [u32; 2],
         source_size: [u32; 2],
+        mean: Color32,
         bytes: usize,
         used: u64,
     },
@@ -175,7 +176,8 @@ enum Entry {
 /// What a card can show for its image right now.
 #[derive(Clone, Copy)]
 pub enum Preview {
-    Ready { texture: egui::TextureId, size: [u32; 2], source_size: [u32; 2] },
+    /// `mean`: its average colour, for what lies beside it; clear for a picture one can see through.
+    Ready { texture: egui::TextureId, size: [u32; 2], source_size: [u32; 2], mean: Color32 },
     Pending,
     Unavailable(&'static str),
 }
@@ -215,6 +217,21 @@ fn decode_unguarded(bytes: &[u8], edge: u32, page: u32) -> Result<DecodedPreview
     let size =
         [usize::try_from(thumb.width()).map_err(|_| "Can't preview this image")?, usize::try_from(thumb.height()).map_err(|_| "Can't preview this image")?];
     Ok(DecodedPreview { image: ColorImage::from_rgba_unmultiplied(size, thumb.rgba()), source_size: [meta.width, meta.height] })
+}
+
+/// The average colour of `image`, from at most a few thousand of its pixels.
+fn mean(image: &ColorImage) -> Color32 {
+    let step = (image.pixels.len() / 4096).max(1);
+    let (mut sum, mut count) = ([0u64; 4], 0u64);
+    for pixel in image.pixels.iter().step_by(step) {
+        for (sum, part) in sum.iter_mut().zip(pixel.to_array()) {
+            *sum = sum.saturating_add(u64::from(part));
+        }
+        count = count.saturating_add(1);
+    }
+    let [r, g, b, a] = sum.map(|sum| u8::try_from(sum / count.max(1)).unwrap_or(u8::MAX));
+    // More than a soft edge of it is clear: what is behind it is meant to show.
+    if a < 250 { Color32::TRANSPARENT } else { Color32::from_rgb(r, g, b) }
 }
 
 /// The most texture a decode at `edge` pixels can produce: thumbnails and PDF pages fit within
@@ -540,6 +557,7 @@ impl Previews {
     fn finish(&mut self, ctx: &egui::Context, key: Key, allowed: usize, result: Result<DecodedPreview, &'static str>) {
         match result {
             Ok(DecodedPreview { image, source_size }) => {
+                let mean = mean(&image);
                 let bytes = image.size[0].saturating_mul(image.size[1]).saturating_mul(4);
                 // Never more than was admitted, nor past the budget: a decoder that ignored its
                 // edge is a failure, not a reason to overrun.
@@ -548,7 +566,7 @@ impl Previews {
                 }
                 let size = [u32::try_from(image.size[0]).unwrap_or(u32::MAX), u32::try_from(image.size[1]).unwrap_or(u32::MAX)];
                 let texture = ctx.load_texture(format!("preview-{:?}-{}-{}", key.0, key.1, key.2), image, TextureOptions::LINEAR);
-                self.put(key, Entry::Ready { texture, size, source_size, bytes, used: self.clock });
+                self.put(key, Entry::Ready { texture, size, source_size, mean, bytes, used: self.clock });
             }
             Err(why) => self.fail(key, why),
         }
@@ -660,9 +678,9 @@ impl Previews {
         let (hash, _, page) = wanted;
         let (clock, now) = (self.clock, self.now);
         match self.entries.get_mut(&wanted) {
-            Some(Entry::Ready { texture, size, source_size, used, .. }) => {
+            Some(Entry::Ready { texture, size, source_size, mean, used, .. }) => {
                 *used = clock;
-                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size };
+                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean };
             }
             Some(Entry::Failed { why, used, seen }) => {
                 (*used, *seen) = (clock, now);
@@ -674,9 +692,9 @@ impl Previews {
         // first, so making room for the sharper one can't evict it.
         let mut show = None;
         for bucket in sizes.iter().rev() {
-            if let Some(Entry::Ready { texture, size, source_size, used, .. }) = self.entries.get_mut(&(hash, *bucket, page)) {
+            if let Some(Entry::Ready { texture, size, source_size, mean, used, .. }) = self.entries.get_mut(&(hash, *bucket, page)) {
                 *used = clock;
-                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size });
+                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean });
                 break;
             }
         }
@@ -684,7 +702,7 @@ impl Previews {
         let started = if self.entries.contains_key(&wanted) || busy { Start::Tried } else { self.start(ctx, wanted, source) };
         match self.entries.get(&wanted) {
             // Decoded inline just now.
-            Some(Entry::Ready { texture, size, source_size, .. }) => Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size },
+            Some(Entry::Ready { texture, size, source_size, mean, .. }) => Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean },
             Some(Entry::Failed { why, .. }) => show.unwrap_or(Preview::Unavailable(why)),
             Some(Entry::Pending { .. }) => show.unwrap_or(Preview::Pending),
             // Nothing started: the data is missing, the cache is full, or decoding is busy until a

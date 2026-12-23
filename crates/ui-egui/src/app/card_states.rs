@@ -350,14 +350,14 @@ pub(super) fn sketch(
     let edge = area.width() * zoom * ui.ctx().pixels_per_point();
     // While the next picture decodes the last one stays, which has the same shape.
     let shape_id = egui::Id::new(("run picture shape", node));
-    if let crate::preview::Preview::Ready { source_size, .. } = previews.request(ui.ctx(), picture.hash, edge, || Some(picture.bytes.to_vec())) {
-        ui.data_mut(|data| data.insert_temp(shape_id, source_size));
+    if let crate::preview::Preview::Ready { source_size, mean, .. } = previews.request(ui.ctx(), picture.hash, edge, || Some(picture.bytes.to_vec())) {
+        ui.data_mut(|data| data.insert_temp(shape_id, (source_size, mean)));
     }
-    let [width, height] = ui.data(|data| data.get_temp::<[u32; 2]>(shape_id))?;
+    let ([width, height], mean) = ui.data(|data| data.get_temp::<([u32; 2], egui::Color32)>(shape_id))?;
     let shape = Vec2::new(width.max(1) as f32, height.max(1) as f32);
     let shown = shape * (area.width() / shape.x).min(area.height() / shape.y);
     let tile = tiles.tile(ui.ctx(), previews, node, picture, area.center() - shown / 2.0, zoom, &own)?;
-    ui.painter().rect_filled(area, t.control_radius, t.prompt_fill);
+    ui.painter().rect_filled(area, t.control_radius, card::mat(mean, t));
     // A card draws in the canvas's own coordinates.
     tile.paint(ui, ui.painter(), &CanvasView { zoom: 1.0, pan: Vec2::ZERO }, Pos2::ZERO, &own);
     Some(Rect::from_center_size(area.center(), shown))

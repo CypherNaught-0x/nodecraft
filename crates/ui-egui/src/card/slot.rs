@@ -201,13 +201,12 @@ fn picture(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid:
     use crate::preview::Preview;
     let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
     let said = match image {
-        Preview::Ready { texture, size, source_size } => {
+        Preview::Ready { texture, size, source_size, mean } => {
             let fitted = whole(area, *size);
-            if fitted.width() + 1.0 < area.width() || fitted.height() + 1.0 < area.height() {
-                ground(ui.painter(), area, t);
-            }
             let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-            rounded(&painter, fitted, t.control_radius.into(), *texture);
+            beside(&painter, area, fitted, *mean, t);
+            rounded(&painter, fitted, corners(area, fitted, t), *texture);
+            edge(&painter, area, t);
             let [w, h] = *source_size;
             if let Some((rows, columns, full)) = grid {
                 draw_grid(&painter, fitted, rows, columns, full.unwrap_or(*source_size), t);
@@ -233,6 +232,35 @@ fn whole(area: Rect, size: [u32; 2]) -> Rect {
     let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
     let scale = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale))
+}
+
+/// The ground beside a picture of the average colour `mean`: the slot's own with a third of that in it,
+/// so that the two read as one thing and the picture stays the brighter.
+pub(crate) fn mat(mean: egui::Color32, t: &Tokens) -> egui::Color32 {
+    // A see-through picture lies on the slot's ground, and a bypassed card has no grounds.
+    let clear = egui::Color32::TRANSPARENT;
+    if mean == clear || t.prompt_fill == clear { t.prompt_fill } else { t.prompt_fill.lerp_to_gamma(mean, 0.35) }
+}
+
+/// What a picture that doesn't fill its slot, or can be seen through, has behind it.
+fn beside(painter: &egui::Painter, area: Rect, picture: Rect, mean: egui::Color32, t: &Tokens) {
+    if picture.width() + 1.0 < area.width() || picture.height() + 1.0 < area.height() || mean == egui::Color32::TRANSPARENT {
+        ground(painter, area, t);
+        painter.rect_filled(area, t.control_radius, mat(mean, t));
+    }
+}
+
+/// The corners of a `picture` in its slot: round only where they are the slot's.
+fn corners(area: Rect, picture: Rect, t: &Tokens) -> egui::CornerRadius {
+    let [left, right] = [picture.left() < area.left() + 1.0, picture.right() > area.right() - 1.0];
+    let [top, bottom] = [picture.top() < area.top() + 1.0, picture.bottom() > area.bottom() - 1.0];
+    let round = |here: bool| if here { t.control_radius } else { 0 };
+    egui::CornerRadius { nw: round(left && top), ne: round(right && top), sw: round(left && bottom), se: round(right && bottom) }
+}
+
+/// The edge of a slot with a picture, which is seen where the picture has the colour of the card.
+fn edge(painter: &egui::Painter, area: Rect, t: &Tokens) {
+    painter.rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.card_edge), StrokeKind::Inside);
 }
 
 fn rounded(painter: &egui::Painter, rect: Rect, corners: egui::CornerRadius, texture: egui::TextureId) {
@@ -290,7 +318,7 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
     let response = ui.interact(area, ui.id().with("image").with((0, 0)), Sense::hover());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     match image {
-        Preview::Ready { texture, size, source_size } => {
+        Preview::Ready { texture, size, source_size, .. } => {
             let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
             let scale = (area.width() / w).min(area.height() / h);
             let fitted = Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale));
@@ -334,8 +362,8 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     ground(ui.painter(), area, t);
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let fitted = whole(above, *size);
-    let corner = if fitted.width() + 1.0 < above.width() { 0 } else { t.control_radius };
-    rounded(&painter, fitted, egui::CornerRadius { nw: corner, ne: corner, sw: 0, se: 0 }, *texture);
+    rounded(&painter, fitted, corners(area, fitted, t), *texture);
+    edge(&painter, area, t);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Video, {}", clock(*duration_us))));
     let controls = controls.shrink2(Vec2::new(t.space_xs, 0.0));
     let mut row = ui.new_child(egui::UiBuilder::new().id_salt("video_controls").max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));

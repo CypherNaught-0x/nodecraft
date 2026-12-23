@@ -456,7 +456,9 @@ only the body, as a poster. See
   one is selected. Clicks, wire drops and running pictures all go by that same order.
 - **What it holds**, from the top, 8 points from the edge (`card/layout.rs` shares out the height a card has;
   what is left over goes to the picture or the prompt, and room too small for a picture is left out):
-  - **The slot:** the picture, clip, sound, answer or 3D view on `prompt_fill`, whole and never cropped; while
+  - **The slot:** the picture, clip, sound, answer or 3D view on `prompt_fill`, whole and never cropped; beside
+    a picture of another shape that ground has a third of the picture's average colour in it, and a hairline
+    (`card_edge`) ends a white or black one; while
     there is none, the icon of its type and a few words. What is missing is said there too, such as a file
     that isn't found.
   - **Settings,** a row each: the model first, then the kind's parameters from its schema. A slider's whole
