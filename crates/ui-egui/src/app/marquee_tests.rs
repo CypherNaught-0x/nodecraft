@@ -227,11 +227,11 @@ fn raw_undo_and_marquee_release_uses_current_revision_geometry() {
     let canvas = h.state().canvas;
     let id = NodeId::from_bytes([3; 16]);
     let node = h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap();
-    let original = payload_rect(&h.state().session, node, h.state().theme.tokens());
+    let original = payload_rect(&h.state().session, h.state().canvas, node, h.state().theme.tokens());
     h.state_mut().session.dispatch("node.move", &json!({"canvas":canvas,"id":id,"pos":{"x":0.0,"y":100.0}})).unwrap();
     h.step();
     let node = h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap();
-    let lower = payload_rect(&h.state().session, node, h.state().theme.tokens());
+    let lower = payload_rect(&h.state().session, h.state().canvas, node, h.state().theme.tokens());
     // The malformed instance uses the actual compact placeholder, not its declared tall schema.
     let held_y = (original.bottom() + lower.bottom()) * 0.5;
     assert!(held_y > original.bottom() && held_y < lower.bottom());

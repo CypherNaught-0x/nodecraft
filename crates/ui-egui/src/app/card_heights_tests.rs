@@ -1,0 +1,197 @@
+//! How tall cards are on canvases of both kinds, on projects as they are saved, and pictures of it.
+use super::card_surface_tests::pictured;
+use super::*;
+use nodecraft_graph::CardLayout;
+use nodecraft_types::{AssetRef, GenerationId, MediaMeta};
+
+/// A gradient with a disc, of any shape.
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let mut rgba = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let (fx, fy) = (x as f32 / width as f32, y as f32 / height as f32);
+            let disc = (x as f32 - width as f32 * 0.6).hypot(y as f32 - height as f32 * 0.4) < width.min(height) as f32 * 0.16;
+            let color = if disc { [250, 214, 150] } else { [(60.0 + 150.0 * fy) as u8, (70.0 + 60.0 * fx) as u8, (130.0 - 50.0 * fy) as u8] };
+            rgba.extend(color.into_iter().chain([255]));
+        }
+    }
+    nodecraft_media::encode_png(width, height, &rgba, &Default::default()).unwrap()
+}
+
+struct Gallery {
+    app: NodeCraftApp,
+    next: u8,
+    bottoms: [f32; 6],
+}
+
+impl Gallery {
+    fn new(layout: CardLayout) -> Self {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let canvas = app.canvas;
+        let old: Vec<_> = app.session.document().canvases()[&canvas].nodes().keys().copied().collect();
+        for id in old {
+            app.session.dispatch("node.remove", &json!({"canvas": canvas, "id": id})).unwrap();
+        }
+        app.session.dispatch("canvas.set_card_layout", &json!({"canvas": canvas, "layout": layout})).unwrap();
+        Self { app, next: 0, bottoms: [0.0; 6] }
+    }
+
+    fn image(&mut self, width: u32, height: u32) -> Value {
+        let hash = self.app.session.import_asset(&picture(width, height)).unwrap();
+        Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta { width: Some(width), height: Some(height), ..Default::default() } })
+    }
+
+    /// In the column with the most room, with these results.
+    fn add(&mut self, kind: &str, title: &str, params: &[(&str, Value)], results: Vec<Value>) -> NodeId {
+        self.next += 1;
+        let (id, canvas) = (NodeId::from_bytes([self.next; 16]), self.app.canvas);
+        let values = params.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+        let mut node = self.app.session.kinds().get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+        node.title = title.into();
+        let (column, bottom) = self.bottoms.iter_mut().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        node.pos = nodecraft_graph::Position { x: 360.0 * column as f32, y: *bottom };
+        self.app.session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+        for (n, value) in results.into_iter().enumerate() {
+            let made = nodecraft_graph::Generation::new(GenerationId::from_bytes([self.next.wrapping_mul(16).wrapping_add(n as u8 + 1); 16]), vec![value]);
+            self.app.session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": id, "generation": made}]})).unwrap();
+        }
+        let node = &self.app.session.document().canvases()[&canvas].nodes()[&id];
+        *bottom += payload_rect(&self.app.session, canvas, node, self.app.theme.tokens()).height() + 40.0;
+        id
+    }
+}
+
+fn text(words: &str) -> Value {
+    Value::Text(words.into())
+}
+
+fn gallery(layout: CardLayout) -> NodeCraftApp {
+    let mut g = Gallery::new(layout);
+    let model = ("model", text("openai-images.sunburst"));
+    let prompt = ("prompt", text("Same ridge, ten minutes later. Keep the haze."));
+    let long = (
+        "prompt",
+        text(
+            "A wide view over dunes at dusk, low sun behind the ridge, long shadows, thin haze over the valley, nobody in the frame. Keep the colours calm and leave room at the top for a title.\n\nNo birds.",
+        ),
+    );
+    let (wide, square, tall) = (g.image(720, 480), g.image(480, 480), g.image(400, 600));
+    g.add("generation.image", "New", std::slice::from_ref(&model), vec![]);
+    g.add("generation.image", "Landscape", &[model.clone(), prompt.clone()], vec![wide.clone(), wide.clone(), wide.clone()]);
+    g.add("generation.image", "Square", &[model.clone(), long.clone()], vec![square.clone()]);
+    g.add("generation.image", "Upright", &[model, prompt], vec![tall.clone()]);
+    g.add("source.image", "Picture, wide", &[("asset", wide.clone())], vec![]);
+    g.add("source.image", "Picture, upright", &[("asset", tall)], vec![]);
+    g.add("source.image", "", &[], vec![]);
+    let grade = g.add("image.grade", "Colour grade", &[], vec![]);
+    // The wire it gets below gives it a picture.
+    let lowest = g.bottoms.into_iter().fold(0.0, f32::max);
+    g.bottoms = g.bottoms.map(|bottom| if layout == CardLayout::Compact && bottom == lowest { bottom + 200.0 } else { bottom });
+    g.add("image.grade", "Graded", &[], vec![wide.clone()]);
+    g.add("image.crop", "", &[], vec![]);
+    let answer = "The desert keeps its own time.\n\nBy noon the ridge has moved a hand's width, and nobody has seen it go. By dusk it has moved back.";
+    g.add("generation.text", "Narration", std::slice::from_ref(&long), vec![text(answer), text("Short.")]);
+    g.add("generation.text", "New text", &[], vec![]);
+    g.add("generation.audio", "Voice", &[("prompt", text("The desert keeps its own time."))], vec![]);
+    g.add("generation.video", "", &[], vec![]);
+    let words = g.add("source.text", "Mood", &[("text", text("Dunes at dusk, low sun behind the ridge."))], vec![]);
+    g.add("source.text", "Story", &[("text", text(&"The wind draws lines on the sand and takes them back. ".repeat(12)))], vec![]);
+    let join = g.add("text.concat", "", &[], vec![]);
+    g.add("structure.router", "", &[], vec![]);
+    g.add("media.export", "", &[], vec![]);
+    g.add("source.document", "", &[], vec![]);
+    g.add("source.audio", "", &[], vec![]);
+    g.add("source.folder", "", &[], vec![]);
+    let canvas = g.app.canvas;
+    for (n, (from, to)) in [(NodeId::from_bytes([5; 16]), grade), (words, join)].into_iter().enumerate() {
+        let nodes = g.app.session.document().canvases()[&canvas].nodes();
+        let (out, into) = (nodes[&from].outputs[0].name.clone(), nodes[&to].inputs[0].name.clone());
+        let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([n as u8 + 1; 16]), "from": {"node": from, "port": out}, "to": {"node": to, "port": into}, "order": 0});
+        g.app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+    }
+    g.app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_cards_as_tall_as_what_they_show() {
+    for (name, layout) in [("roomy", CardLayout::Roomy), ("compact", CardLayout::Compact)] {
+        pictured(&format!("heights-{name}"), Vec2::new(2200.0, 1900.0), gallery(layout), |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
+            h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(30.0, 100.0) };
+            h.state_mut().selection.only(NodeId::from_bytes([2; 16]));
+            h.run_steps(30);
+        });
+    }
+}
+
+/// Where the bottom edges of all cards of a project are, and where they were.
+fn bottoms(app: &mut NodeCraftApp, canvas: CanvasId) -> Vec<(String, f32, f32)> {
+    app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
+    let t = app.theme.tokens();
+    let scene = &app.session.document().canvases()[&canvas];
+    let wires = card::Wires::of(scene);
+    let edge = |node: &Node| {
+        let admitted = admission::admit_uncached(&app.session, node);
+        let before = node.pos.y + card::height_before(node, &admission::basis(Some(scene), Some(&wires), node, admitted.as_ref()), t);
+        (format!("{} in {}", node.kind, scene.title()), app.navigation.geometry.rects[&node.id].bottom(), before)
+    };
+    scene.nodes().values().map(edge).collect()
+}
+
+#[test]
+fn no_card_of_a_template_reaches_lower_than_it_did() {
+    let mut seen = 0;
+    for entry in nodecraft_engine::templates::entries().unwrap() {
+        let mut app = NodeCraftApp::headless().unwrap();
+        app.session.dispatch("template.add", &json!({"id": entry.id})).unwrap();
+        assert_eq!(app.session.document().canvases()[&entry.canvas].card_layout(), CardLayout::Compact, "it was arranged before cards could be taller");
+        for (name, now, before) in bottoms(&mut app, entry.canvas) {
+            assert!(now <= before + 0.01, "{name}: {now}, before {before}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 50, "{seen}");
+}
+
+#[test]
+fn no_card_of_a_canvas_with_results_and_wires_reaches_lower_than_it_did() {
+    let mut app = gallery(CardLayout::Compact);
+    let canvas = app.canvas;
+    for (name, now, before) in bottoms(&mut app, canvas) {
+        assert!(now <= before + 0.01, "{name}: {now}, before {before}");
+    }
+}
+
+/// The cap a saved canvas rests on is what cards measured when it was arranged. A token that changes must
+/// not change it.
+#[test]
+fn what_cards_measured_is_remembered() {
+    let app = NodeCraftApp::headless().unwrap();
+    let t = app.theme.tokens();
+    let of = |kind: &str| {
+        let kind = app.session.kinds().get(kind).unwrap();
+        let node = kind.instantiate_instance(NodeId::from_bytes([1; 16]), Default::default(), &Default::default()).unwrap();
+        card::height_before(&node, &card::Basis::on(None, None, &node, Some(kind.descriptor()), None, None), t)
+    };
+    let kinds = ["source.text", "source.image", "image.grade", "structure.router", "text.concat", "media.export", "generation.audio", "structure.deck"];
+    assert_eq!(kinds.map(of), [141.0, 82.0, 564.0, 64.0, 681.0, 333.0, 475.0, 401.0]);
+}
+
+#[test]
+fn a_new_canvas_has_room_for_what_its_cards_show_and_an_old_one_can_be_given_it() {
+    let app = NodeCraftApp::headless().unwrap();
+    assert_eq!(app.session.document().canvases()[&app.canvas].card_layout(), CardLayout::Roomy);
+    let upright = NodeId::from_bytes([6; 16]);
+    let height = |app: &NodeCraftApp| {
+        let node = &app.session.document().canvases()[&app.canvas].nodes()[&upright];
+        payload_rect(&app.session, app.canvas, node, app.theme.tokens()).height()
+    };
+    let mut app = gallery(CardLayout::Compact);
+    let low = height(&app);
+    app.session.dispatch("canvas.set_card_layout", &json!({"canvas": app.canvas, "layout": "roomy"})).unwrap();
+    assert!(height(&app) > low + 100.0, "an upright picture has all of its height: {low} -> {}", height(&app));
+    app.session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(height(&app), low);
+}

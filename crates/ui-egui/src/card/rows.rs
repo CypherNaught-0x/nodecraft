@@ -221,6 +221,36 @@ fn asset(ui: &mut egui::Ui, label: &str, modality: Modality, value: Option<&Valu
     remove.clicked().then_some(None)
 }
 
+/// The file a source holds, on the free part of its port's row, whose middle is at `y`: what it is, and a way to
+/// let it go.
+pub(super) fn beside_port(
+    ui: &mut egui::Ui,
+    room: egui::Rangef,
+    y: f32,
+    spec: &ParamSpec,
+    value: Option<&Value>,
+    editable: bool,
+    t: &Tokens,
+) -> Option<Option<Value>> {
+    let ParamControl::Asset { modality } = &spec.control else { return None };
+    let said = held(*modality, value);
+    let side = Vec2::splat(t.icon_button_height);
+    let mut job = egui::text::LayoutJob::single_section(said.clone(), Role::Hint.format(t.text_muted));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((room.span() - side.x - t.space_xs).max(0.0));
+    let words = ui.painter().layout_job(job);
+    let place = Rect::from_min_size(Pos2::new(room.min, y - words.size().y / 2.0), words.size());
+    let response = ui.interact(place, ui.id().with(("held", &spec.name)), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said.as_str()));
+    ui.painter().galley(place.min, words, t.text_muted);
+    response.on_hover_text(said.as_str());
+    let button = Rect::from_center_size(Pos2::new(place.right() + t.space_xs + side.x / 2.0, y), side);
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("remove").max_rect(button));
+    if !editable {
+        child.disable();
+    }
+    controls::icon_button(&mut child, t, crate::icons::Icon::Trash, "Remove", None, controls::Size::Card, false).clicked().then_some(None)
+}
+
 /// What an asset is, in a few words.
 pub(super) fn held(modality: Modality, value: Option<&Value>) -> String {
     let Some(Value::Media(asset)) = value else {

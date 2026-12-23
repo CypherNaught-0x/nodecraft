@@ -175,6 +175,7 @@ impl NodeCraftApp {
             Ok(Imported::default())
         } else {
             let t = self.theme.tokens();
+            let heights = self.card_heights();
             nodecraft_engine::import::import_files_positioned(
                 &mut self.session,
                 pending.canvas,
@@ -183,7 +184,7 @@ impl NodeCraftApp {
                 &incoming,
                 &new_ids,
                 &[],
-                &|node, kinds| Self::creation_position(node, kinds, t),
+                &|node, kinds| Self::creation_position(node, kinds, heights, t),
             )
         };
         match result {

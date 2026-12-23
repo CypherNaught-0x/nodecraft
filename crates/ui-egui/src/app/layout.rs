@@ -1,7 +1,7 @@
 //! Live geometry capability for one atomic engine layout command. No graph edits in the UI.
 use super::*;
 use crate::icons::Icon;
-use nodecraft_engine::layout_cmds::{LayoutContext, requested_nodes};
+use nodecraft_engine::layout_cmds::{LayoutContext, requested_card_layout, requested_nodes};
 use nodecraft_graph::layout::Extent;
 use serde_json::Value as Json;
 // Consume a disabled toolbar's pointer input before *any* widgets are built, including
@@ -71,8 +71,18 @@ fn passive_toolbar(ctx: &egui::Context) {
     ctx.add_plugin(PassiveToolbarInput::default());
 }
 impl NodeCraftApp {
+    /// How tall the shown canvas lets its cards be.
+    pub(super) fn card_heights(&self) -> nodecraft_graph::CardLayout {
+        self.session.document().canvases().get(&self.canvas).map(nodecraft_graph::Canvas::card_layout).unwrap_or_default()
+    }
     /// Measure a fully resolved import payload; no config defaults are copied into the UI.
-    pub(super) fn creation_position(node: &Node, kinds: &nodecraft_nodes::Registry, t: &Tokens) -> nodecraft_graph::Position {
+    /// `heights` are those of the canvas it comes to.
+    pub(super) fn creation_position(
+        node: &Node,
+        kinds: &nodecraft_nodes::Registry,
+        heights: nodecraft_graph::CardLayout,
+        t: &Tokens,
+    ) -> nodecraft_graph::Position {
         let kind = kinds.get(&node.kind).ok();
         let descriptor = kind.and_then(|kind| kind.resolve_instance(node).ok());
         let descriptor = descriptor.as_deref().filter(|d| d.inputs == node.inputs && d.outputs == node.outputs);
@@ -83,7 +93,7 @@ impl NodeCraftApp {
         } else {
             None
         };
-        let size = card::world_size_with_roles(node, descriptor, roles.as_ref(), t);
+        let size = card::size(node, &card::Basis::on(None, None, node, descriptor, roles.as_ref(), None).laid_out(heights), t);
         card::position(Pos2::new(node.pos.x, node.pos.y) - size * 0.5, t)
     }
     /// Previews the command's pure construction, then publishes it once at the free spot nearest
@@ -91,7 +101,7 @@ impl NodeCraftApp {
     pub(super) fn centered_command(&mut self, command: &str, params: &mut Json, id: NodeId) -> Result<Json, Error> {
         let node = self.session.preview_created_node(command, params, id)?;
         let t = self.theme.tokens();
-        let size = payload_rect(&self.session, &node, t).size();
+        let size = payload_rect(&self.session, self.canvas, &node, t).size();
         let centre = self.free_spot(Pos2::new(node.pos.x, node.pos.y), size);
         params["pos"] = json!(card::position(centre - size * 0.5, t));
         let result = self.session.dispatch(command, params)?;
@@ -102,10 +112,21 @@ impl NodeCraftApp {
 }
 impl NodeCraftApp {
     /// `nodes` names what to measure instead of the selection (an agent's explicit list, #360).
-    fn layout_context(&mut self, ctx: &egui::Context, owner: Option<egui::Id>, nodes: Option<Vec<NodeId>>) -> LayoutContext {
-        self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
+    fn layout_context(&mut self, ctx: &egui::Context, owner: Option<egui::Id>, params: &Json) -> LayoutContext {
+        let nodes = requested_nodes(params);
         let t = self.theme.tokens();
         let blocked = self.layout_busy(ctx) || (egui::Popup::is_any_open(ctx) && !owner.is_some_and(|id| egui::Popup::is_id_open(ctx, id)));
+        // Measured for the heights the cards are to have.
+        let card_layout = requested_card_layout(params).unwrap_or_else(|| self.card_heights());
+        let own = card_layout == self.card_heights();
+        let geometry = if own {
+            &mut self.navigation.geometry
+        } else {
+            self.navigation.tidied.heights = Some(card_layout);
+            &mut self.navigation.tidied
+        };
+        geometry.refresh(&mut self.session, self.canvas, self.theme);
+        let sizes = &geometry.sizes;
         let mut extents = Vec::new();
         let mut selection = Vec::new();
         let wanted = nodes.unwrap_or_else(|| self.selection.nodes().iter().copied().collect());
@@ -115,7 +136,7 @@ impl NodeCraftApp {
         {
             selection = wanted;
             for id in &selection {
-                if let (Some(node), Some(size)) = (scene.nodes().get(id), self.navigation.geometry.sizes.get(id)) {
+                if let (Some(node), Some(size)) = (scene.nodes().get(id), sizes.get(id)) {
                     let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.inputs.is_empty(), !node.outputs.is_empty());
                     extents.push(Extent {
                         id: *id,
@@ -137,7 +158,7 @@ impl NodeCraftApp {
             selection,
             extents,
             gap: f64::from(t.layout_gap),
-            card_layout: self.session.document().canvases().get(&self.canvas).map(nodecraft_graph::Canvas::card_layout).unwrap_or_default(),
+            card_layout,
             blocked,
         }
     }
@@ -147,7 +168,7 @@ impl NodeCraftApp {
         self.layout_enabled_scoped(ctx, params, None)
     }
     pub(super) fn layout_enabled_scoped(&mut self, ctx: &egui::Context, params: &Json, owner: Option<egui::Id>) -> Result<(), Error> {
-        let host = self.layout_context(ctx, owner, requested_nodes(params));
+        let host = self.layout_context(ctx, owner, params);
         let old = self.session.swap_resource(Some(host));
         let result = self.session.enabled("canvas.auto_format", params);
         self.session.swap_resource(old);
@@ -157,7 +178,7 @@ impl NodeCraftApp {
         self.dispatch_layout_scoped(ctx, params, None)
     }
     fn dispatch_layout_scoped(&mut self, ctx: &egui::Context, params: &Json, owner: Option<egui::Id>) -> Result<Json, Error> {
-        let host = self.layout_context(ctx, owner, requested_nodes(params));
+        let host = self.layout_context(ctx, owner, params);
         let old = self.session.swap_resource(Some(host));
         let result = self.session.dispatch("canvas.auto_format", params);
         self.session.swap_resource(old);
@@ -168,7 +189,7 @@ impl NodeCraftApp {
     }
     /// What Format selection would do, measured with the same fresh geometry as dispatch.
     pub(super) fn layout_impact(&mut self, ctx: &egui::Context, params: &Json) -> Result<nodecraft_engine::impact::Impact, Error> {
-        let host = self.layout_context(ctx, None, requested_nodes(params));
+        let host = self.layout_context(ctx, None, params);
         let old = self.session.swap_resource(Some(host));
         let result = self.session.impact("canvas.auto_format", params);
         self.session.swap_resource(old);
@@ -194,7 +215,7 @@ impl NodeCraftApp {
             || self.navigation.drag.is_some()
     }
     pub(super) fn layout_base_available(&mut self, ctx: &egui::Context) -> bool {
-        let host = self.layout_context(ctx, None, None);
+        let host = self.layout_context(ctx, None, &Json::Null);
         // Used only inside the card's verified context menu. Its actual root ID is checked
         // separately there, then checked again at scoped dispatch.
         !self.layout_busy(ctx) && host.selection.len() >= 2 && host.extents.len() == host.selection.len()
@@ -211,7 +232,7 @@ impl NodeCraftApp {
         }
         let popup = egui::Id::new("format_selection_popup");
         let owned_before = egui::Popup::is_id_open(&ctx, popup);
-        let host = self.layout_context(&ctx, Some(popup), None);
+        let host = self.layout_context(&ctx, Some(popup), &Json::Null);
         let can_open = !host.blocked && host.selection.len() >= 2 && host.extents.len() == host.selection.len();
         let mut mode = None;
         let t = self.theme.tokens();
@@ -384,7 +405,7 @@ mod tests {
                 let mut app = app();
                 app.view.zoom = zoom;
                 let ctx = egui::Context::default();
-                let host = app.layout_context(&ctx, None, None);
+                let host = app.layout_context(&ctx, None, &Json::Null);
                 let mut headless = Session::new(app.session.document().clone()).unwrap();
                 // An explicit headless host supplies the same reference-world metrics.
                 headless.swap_resource(Some(host));
@@ -572,12 +593,12 @@ mod tests {
     fn geometry_replacement_same_document_and_revision_cannot_reuse_old_session_cache() {
         let mut app = app();
         let ctx = egui::Context::default();
-        app.layout_context(&ctx, None, None);
+        app.layout_context(&ctx, None, &Json::Null);
         let before = app.navigation.geometry.rects[&id(3)];
         let mut document = app.session.document().clone();
         Change::MoveNode { canvas: app.canvas, id: id(3), pos: nodecraft_graph::Position { x: 90_000.0, y: 50_000.0 } }.apply(&mut document).unwrap();
         app.session = Session::new(document).unwrap();
-        app.layout_context(&ctx, None, None);
+        app.layout_context(&ctx, None, &Json::Null);
         assert_ne!(app.navigation.geometry.rects[&id(3)], before);
         assert_eq!(app.navigation.geometry.rects[&id(3)].min.x, 90_000.0);
     }
@@ -666,7 +687,7 @@ mod tests {
         let mut h = harness();
         let ctx = h.ctx.clone();
         let params = json!({"mode":"grid"});
-        let mut old = h.state_mut().layout_context(&ctx, None, None);
+        let mut old = h.state_mut().layout_context(&ctx, None, &Json::Null);
         old.blocked = true;
         h.state_mut().session.swap_resource(Some(old));
         assert!(h.state_mut().dispatch_layout(&ctx, &json!({"mode":"bad"})).is_err());
@@ -914,7 +935,7 @@ mod tests {
         assert!(!app.text_focused);
         assert!(app.drag.is_none() && app.marquee.is_none());
         assert!(!app.navigation.pointer_owned && app.navigation.drag.is_none());
-        let mut prior = app.layout_context(ctx, None, None);
+        let mut prior = app.layout_context(ctx, None, &Json::Null);
         prior.gap = 80.0;
         prior.blocked = false;
         app.session.swap_resource(Some(prior.clone()));
@@ -1032,7 +1053,7 @@ mod tests {
         for mode in ["grid", "layered"] {
             let mut app = app();
             let ctx = egui::Context::default();
-            let plain = app.layout_context(&ctx, None, None).extents;
+            let plain = app.layout_context(&ctx, None, &Json::Null).extents;
             let canvas = app.canvas;
             app.session
                 .dispatch(
@@ -1041,7 +1062,7 @@ mod tests {
                 "id":"29292929-2929-4929-8929-292929292929","outputs":[{"type":"text","value":"Public layout history"}]}}]}),
                 )
                 .unwrap();
-            let history = app.layout_context(&ctx, None, None).extents;
+            let history = app.layout_context(&ctx, None, &Json::Null).extents;
             let before = plain.iter().find(|e| e.id == id(3)).unwrap();
             let after = history.iter().find(|e| e.id == id(3)).unwrap();
             assert!(after.height > before.height);
@@ -1063,7 +1084,7 @@ mod tests {
             assert_eq!(app.dispatch_layout(&ctx, &request).unwrap(), json!({"moved":0}));
             assert_eq!(app.session.revision(), revision);
             app.session.dispatch("history.clear", &json!({"canvas":canvas,"id":id(3)})).unwrap();
-            let cleared = app.layout_context(&ctx, None, None).extents;
+            let cleared = app.layout_context(&ctx, None, &Json::Null).extents;
             assert_eq!(cleared.iter().find(|e| e.id == id(3)).unwrap().height, before.height);
         }
     }

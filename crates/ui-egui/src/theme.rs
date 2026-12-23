@@ -601,7 +601,7 @@ pub const DARK: Tokens = Tokens {
     title_min_screen_px: 9.5,
     handle_min_screen_radius: 5.0,
     handle_stroke: 1.5,
-    preview_chars: 256,
+    preview_chars: 480,
     text_rows: 6,
     wire_width: 2.0,
     wire_width_selected: 3.5,

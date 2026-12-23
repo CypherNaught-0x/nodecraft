@@ -171,12 +171,15 @@ fn role_owned_count_does_not_reserve_a_second_parameter_row() {
     let descriptor = admitted.descriptor.as_ref();
     let mut without_duplicate = descriptor.clone();
     without_duplicate.params.params.retain(|spec| spec.name != count);
-    let expected = card::world_size(node, Some(&without_duplicate), app.theme.tokens());
-    let conservative = card::world_size(node, Some(descriptor), app.theme.tokens());
-    assert!(conservative.y - expected.y >= 40.0, "this contract discriminates the duplicated count row");
+    let canvas = app.session.document().canvases().get(&C).unwrap();
+    let t = app.theme.tokens();
+    let size = |descriptor, roles| card::size(node, &card::Basis::on(Some(canvas), None, node, Some(descriptor), roles, Some(&admitted.visible)), t);
+    let expected = size(&without_duplicate, Some(&admitted.roles));
+    let conservative = size(descriptor, None);
+    assert!(conservative.y - expected.y >= t.card_row_height, "this contract discriminates the duplicated count row");
     let painted = app.painted.get(&N).unwrap().size();
     assert_eq!(painted, expected, "the composer owns the admitted count parameter, so its row must not be reserved again");
-    assert_eq!(payload_rect(&app.session, node, app.theme.tokens()).size(), expected);
+    assert_eq!(payload_rect(&app.session, app.canvas, node, app.theme.tokens()).size(), expected);
 }
 
 #[test]
@@ -189,31 +192,29 @@ fn semantic_count_geometry_agrees_across_admission_navigation_and_import() {
     let admitted = admission::admit_uncached(&app.session, &node).unwrap();
     assert_eq!(admitted.roles.count.as_deref(), Some("unusual_batch_total"));
     let t = app.theme.tokens();
-    let expected = card::world_size_with_roles(&node, Some(&admitted.descriptor), Some(&admitted.roles), t);
-    let fallback = card::world_size(&node, Some(&admitted.descriptor), t);
-    assert!(fallback.y - expected.y >= 40.0);
-    assert_eq!(card::world_size_with_roles(&node, Some(&admitted.descriptor), None, t), fallback);
-    assert_eq!(card::world_size_with_roles(&node, Some(&admitted.descriptor), Some(&card::Roles::default()), t), fallback);
+    let canvas = app.session.document().canvases().get(&C).unwrap();
+    let size = |node: &Node, roles| card::size(node, &card::Basis::on(Some(canvas), None, node, Some(&admitted.descriptor), roles, Some(&admitted.visible)), t);
+    let expected = size(&node, Some(&admitted.roles));
+    let fallback = size(&node, None);
+    assert!(fallback.y - expected.y >= t.card_row_height, "{fallback} {expected}");
+    let none = card::Roles::default();
+    assert_eq!(size(&node, Some(&none)), fallback);
     for value in ["1", "2", "4"] {
         let mut changed = node.clone();
         changed.params.insert("unusual_batch_total".into(), Value::Text(value.into()));
         changed.pos = nodecraft_graph::Position { x: 1_000_000.0, y: -1_000_000.0 };
-        assert_eq!(
-            card::world_size_with_roles(&changed, Some(&admitted.descriptor), Some(&admitted.roles), t),
-            expected,
-            "count edits and positions cannot move logical port anchors"
-        );
+        assert_eq!(size(&changed, Some(&admitted.roles)), expected, "count edits and positions cannot move logical port anchors");
     }
     drop(admitted);
     assert_eq!(app.painted.get(&N).unwrap().size(), expected);
-    assert_eq!(payload_rect(&app.session, &node, t).size(), expected);
+    assert_eq!(payload_rect(&app.session, app.canvas, &node, t).size(), expected);
     let mut cache = admission::GeometryCache::default();
     cache.prepare(&mut app.session, C, app.theme);
     assert_eq!(cache.rect(&app.session, &node, t).size(), expected);
     app.navigation.geometry.refresh(&mut app.session, C, app.theme);
     assert_eq!(app.navigation.geometry.rects.get(&N).unwrap().size(), expected);
     assert_eq!(app.navigation.geometry.sizes.get(&N), Some(&expected), "formatting consumes this same logical size");
-    let position = NodeCraftApp::creation_position(&node, app.session.kinds(), t);
+    let position = NodeCraftApp::creation_position(&node, app.session.kinds(), app.card_heights(), t);
     assert_eq!(
         position,
         nodecraft_graph::Position { x: node.pos.x - expected.x * 0.5, y: node.pos.y - expected.y * 0.5 + t.card_lift },
@@ -233,13 +234,14 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
     for ownership in [None, Some(roles)] {
         let node = node.clone();
         let descriptor = descriptor.clone();
+        let visible = descriptor.params.params.iter().map(|spec| spec.name.clone()).collect::<BTreeSet<_>>();
         let mut editor = card::EditorState::default();
         let mut h = Harness::builder().with_size(Vec2::new(1200.0, 850.0)).with_max_steps(120).build_ui_state(
             move |ui, body: &mut Rect| {
                 let card = card::CardView {
                     descriptor: Some(&descriptor),
                     inputs: &descriptor.inputs,
-                    visible: None,
+                    visible: Some(&visible),
                     enabled: None,
                     preview_pos: None,
                     images: (vec![], 0),
@@ -277,7 +279,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
         h.run();
         heights.push(h.state().height());
     }
-    assert!(heights[0] - heights[1] >= 40.0, "the same contract without ownership conservatively retains the raw count row");
+    assert!(heights[0] - heights[1] >= theme::DARK.card_row_height, "the same contract without ownership conservatively retains the raw count row");
 }
 
 #[test]

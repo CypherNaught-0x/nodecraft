@@ -96,7 +96,7 @@ fn the_active_chip_stays_in_sight_however_many_results() {
 }
 
 fn screen_rect(app: &NodeCraftApp) -> Rect {
-    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, card(app), app.theme.tokens()))
+    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, card(app), app.theme.tokens()))
 }
 
 #[test]
@@ -175,12 +175,12 @@ fn the_context_menu_deletes_and_extracts_and_clear_is_undoable() {
 }
 
 #[test]
-fn a_card_grows_by_the_strip_only_when_it_has_results() {
+fn a_card_grows_by_the_chip_for_its_results_only_when_it_has_some() {
     let empty = harness();
     let t = *empty.state().theme.tokens();
-    let before = payload_rect(&empty.state().session, card(empty.state()), &t).height();
+    let before = payload_rect(&empty.state().session, empty.state().canvas, card(empty.state()), &t).height();
     let h = with_results(1);
-    let after = payload_rect(&h.state().session, card(h.state()), &t).height();
-    let two_native_rows = crate::history::ROWS as f32 * (t.body_size + t.control_gap);
-    assert_eq!(after - before, two_native_rows + t.control_gap * 2.0);
+    let after = payload_rect(&h.state().session, h.state().canvas, card(h.state()), &t).height();
+    // The strip itself is in the popover the chip opens.
+    assert_eq!(after - before, crate::card::states::CHIP + t.control_gap);
 }

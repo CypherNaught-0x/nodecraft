@@ -28,6 +28,8 @@ pub fn folder_summary(node: &Node) -> String {
     if selected == stored { format!("{stored} {kind}{from}") } else { format!("{selected} of {stored} {kind}{from}") }
 }
 
+/// The least and the most lines a card that holds nothing but a text has room for.
+const SOLE_LINES: [usize; 2] = [4, 10];
 /// Said on hover by a model's row while its model is fixed.
 const MODEL_FIXED: &str = "The model can't be changed here right now";
 /// Between a card's name for a folder and what it says about it.
@@ -56,16 +58,49 @@ pub(super) struct Settings<'a> {
     pub model: Option<&'a str>,
     /// The card has a composer, which owns some of the parameters.
     pub composer: bool,
-    /// The parameter the composer's footer has room for.
+    /// The parameter that is the composer's footer's.
     pub in_footer: Option<&'a str>,
     /// The file the card has no value for yet, which its empty slot says.
     pub missing: Option<&'a ParamSpec>,
+    /// The file it holds, which the row of its port says.
+    pub held: Option<&'a ParamSpec>,
     pub outdated: bool,
     pub export_folder: Option<&'a str>,
     pub include_recipe: bool,
 }
 
 impl<'a> Settings<'a> {
+    /// Those `node` has on that `basis`, which knows the parameters it shows; nothing is known about its lists,
+    /// its plugin and its folder.
+    pub fn of(node: &'a Node, basis: &Basis<'a>) -> Self {
+        let Basis { descriptor, roles, visible, layout, .. } = *basis;
+        let composer = descriptor.filter(|d| generate::has_composer(node, d));
+        let mut settings = Self {
+            node,
+            descriptor,
+            roles,
+            visible,
+            enabled: None,
+            listed: None,
+            lists: None,
+            model: None,
+            composer: composer.is_some(),
+            in_footer: composer.and_then(|d| composer::aspect(d, roles, visible)).map(|spec| spec.name.as_str()),
+            missing: None,
+            held: None,
+            outdated: false,
+            export_folder: None,
+            include_recipe: false,
+        };
+        let file = |empty: bool| settings.rows().find(|spec| matches!(spec.control, ParamControl::Asset { .. }) && settings.value(spec).is_none() == empty);
+        // A source has the left half of its first row of ports to spare.
+        let row = node.inputs.is_empty() && descriptor.is_some_and(|d| d.inputs.is_empty() && !d.outputs.is_empty());
+        let held = file(false).filter(|_| row);
+        let missing = file(true).filter(|_| layout == nodecraft_graph::CardLayout::Roomy);
+        (settings.held, settings.missing) = (held, missing);
+        settings
+    }
+
     /// The parameters that have a row, the model first: everything else depends on it.
     fn rows(&self) -> impl Iterator<Item = &'a ParamSpec> + use<'a, '_> {
         let specs = self.descriptor.map_or(&[][..], |d| d.params.params.as_slice());
@@ -75,17 +110,12 @@ impl<'a> Settings<'a> {
                 // is the point of a clean board (#321).
                 && !generate::owns_parameter(self.composer, self.roles, &spec.name)
                 && self.in_footer != Some(spec.name.as_str())
-                && self.missing.is_none_or(|missing| missing.name != spec.name)
+                && [self.missing, self.held].iter().flatten().all(|file| file.name != spec.name)
                 // A workflow card's model is fixed: it runs the workflow it holds.
                 && !(self.node.kind == nodecraft_nodes::comfy_workflow::ID && spec.name == nodecraft_nodes::comfy_workflow::MODEL)
         };
         let first = specs.iter().filter(shown).filter(|spec| self.is_model(spec));
         first.chain(specs.iter().filter(shown).filter(|spec| !self.is_model(spec)))
-    }
-
-    /// The file a source holds none of yet.
-    pub fn missing_file(&self) -> Option<&'a ParamSpec> {
-        self.rows().find(|spec| matches!(spec.control, ParamControl::Asset { .. }) && self.value(spec).is_none())
     }
 
     fn is_model(&self, spec: &ParamSpec) -> bool {
@@ -116,12 +146,17 @@ impl<'a> Settings<'a> {
         if text && list.choices(self.lists).is_none() { list.hint() } else { None }
     }
 
-    fn value(&self, spec: &'a ParamSpec) -> Option<&'a Value> {
+    pub fn value(&self, spec: &'a ParamSpec) -> Option<&'a Value> {
         self.node.params.get(&spec.name).or(spec.default.as_ref())
     }
 
-    /// How tall it all is; 0 when there is nothing to set.
-    pub fn height(&self, width: f32, error: Option<&str>, ui: &egui::Ui, t: &Tokens) -> f32 {
+    /// How tall its rows are, all of them; 0 when there is nothing to set.
+    pub fn rows_height(&self, t: &Tokens) -> f32 {
+        if let Some(text) = self.sole_text() {
+            // What is written, in as many lines as a card with nothing else has room for.
+            let words = if let Some(Value::Text(text)) = self.value(text) { text.as_str() } else { "" };
+            return layout::lines(words, SOLE_LINES[1]).max(SOLE_LINES[0]) as f32 * Role::Body.line_height() + t.space_s * 2.0;
+        }
         let line = Role::Hint.line_height() + rows::GAP;
         let row = t.card_row_height + rows::GAP;
         let mut height: f32 = self.rows().map(|spec| rows::height(spec, t) + self.hint(spec).map_or(0.0, |_| line)).sum();
@@ -140,7 +175,12 @@ impl<'a> Settings<'a> {
         if height > 0.0 {
             height -= rows::GAP;
         }
-        height + error.map_or(0.0, |error| error_height(ui, error, width, t))
+        height
+    }
+
+    /// The same with what is wrong with a value.
+    pub fn height(&self, width: f32, error: Option<&str>, ui: &egui::Ui, t: &Tokens) -> f32 {
+        self.rows_height(t) + error.map_or(0.0, |error| error_height(ui, error, width, t))
     }
 }
 
@@ -177,7 +217,7 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, settings: &Settings<'_>, edito
             above(ui, settings, intents, t);
             // What the rows leave goes to the blocks of text among them.
             let blocks = settings.rows().filter(|spec| rows::is_block(&spec.control)).count();
-            let spare = (area.height() - settings.height(area.width(), None, ui, t)).max(0.0) / blocks.max(1) as f32;
+            let spare = (area.height() - settings.rows_height(t)).max(0.0) / blocks.max(1) as f32;
             for spec in settings.rows() {
                 ui.push_id(&spec.name, |ui| param(ui, spec, settings, rows::block_least(t) + spare, editor, intents, t));
             }

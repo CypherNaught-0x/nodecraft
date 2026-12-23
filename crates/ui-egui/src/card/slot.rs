@@ -26,29 +26,15 @@ pub(super) struct Slot<'a> {
     pub note: Option<&'a str>,
 }
 
-/// How tall a sound is where the card has something else to show too.
-const SOUND: f32 = 56.0;
 /// Shown where a picture of what the card holds will be.
 const NO_PREVIEW: &str = "No preview yet";
 
-/// How much room the card should give it.
-pub(super) fn want(node: &Node, descriptor: Option<&NodeDescriptor>, metrics: &layout::Metrics, composer: bool, missing: bool) -> layout::Want {
-    use layout::Want;
-    if metrics.answer > 0.0 {
-        Want::Shown
-    } else if metrics.preview > 0.0 {
-        let sounds = node.kind == nodecraft_nodes::generation::AUDIO_KIND || crate::audio::audio_of(node).is_some();
-        if sounds { Want::Row(SOUND) } else { Want::Shown }
-    } else if missing || node.kind == nodecraft_nodes::folder::ID {
-        Want::Shown
-    } else if composer || super::states::state(node, descriptor).is_some() {
-        Want::Spare
-    } else {
-        Want::Nothing
-    }
+/// How much of a clip's place its controls take, under its picture.
+pub(super) fn video_controls(t: &Tokens) -> f32 {
+    t.control_height + t.space_xs
 }
 
-/// Draws it in `area`, which is `spare` where nothing has asked for it yet. Words leave the last `foot`
+/// Draws it in `area`; `nothing` is there yet. Words leave the last `foot`
 /// of it free, for what is said there. What takes the pointer itself joins `context`, so that its secondary click opens the
 /// card's menu too.
 #[allow(clippy::too_many_arguments)]
@@ -57,7 +43,7 @@ pub(super) fn show(
     area: Rect,
     foot: f32,
     slot: Slot<'_>,
-    spare: bool,
+    nothing: bool,
     zoom: f32,
     save_pointer: Option<Pos2>,
     save_hit: &mut Option<crate::result_save::Hit>,
@@ -138,7 +124,7 @@ pub(super) fn show(
             empty(ui, area, Icon::Open, &words, t);
         }
         ui.interact(area, ui.id().with("folder"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.as_str()));
-    } else if let Some(state) = super::states::state(node, descriptor).filter(|_| spare) {
+    } else if let Some(state) = super::states::state(node, descriptor).filter(|_| nothing) {
         // The poster and the title row say it for a screen reader.
         empty(ui, area, icon(descriptor), state, t);
     } else if making && node.active.is_none() {
@@ -169,7 +155,7 @@ impl Slot<'_> {
             (Some(Preview::Ready { size, .. }), _) => (on(area, whole(area, *size)), true),
             (Some(_), _) => (area, false),
             (None, Some(VideoView::Frame { size, .. })) => {
-                let above = area.with_max_y(area.bottom() - t.control_height - t.space_xs);
+                let above = area.with_max_y(area.bottom() - video_controls(t));
                 (on(above, whole(above, *size)), true)
             }
             (None, _) => (area, self.mesh.is_some()),
@@ -383,7 +369,7 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
 /// the time. Without a frame, why not.
 fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
     use crate::video::{VideoIntent, VideoView, clock};
-    let (above, controls) = area.split_top_bottom_at_y(area.bottom() - t.control_height - t.space_xs);
+    let (above, controls) = area.split_top_bottom_at_y(area.bottom() - video_controls(t));
     let VideoView::Frame { texture, size, position_us, duration_us, playing } = video else {
         let response = ui.interact(area, ui.id().with("video"), Sense::hover());
         let text = match video {

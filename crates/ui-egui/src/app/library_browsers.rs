@@ -1163,7 +1163,7 @@ impl NodeCraftApp {
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
         let supplied: nodecraft_types::ParamValues = [(param.to_owned(), Value::Media(asset))].into_iter().collect();
         let mut node = self.session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
-        let size = payload_rect(&self.session, &node, t).size();
+        let size = payload_rect(&self.session, self.canvas, &node, t).size();
         let corner = self.free_corner(size)?;
         node.pos = card::position(corner, t);
         self.session.dispatch("node.add", &json!({"canvas": self.canvas, "node": node}))?;

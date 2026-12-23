@@ -28,7 +28,7 @@ pub(super) fn node(app: &NodeCraftApp) -> &nodecraft_graph::Node {
     app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap()
 }
 pub(super) fn screen(app: &NodeCraftApp) -> Rect {
-    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node(app), app.theme.tokens()))
+    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, node(app), app.theme.tokens()))
 }
 /// Where a card is on screen: as painted, or else where it would be.
 pub(super) fn card_on_screen(app: &NodeCraftApp, id: NodeId) -> Rect {
@@ -865,7 +865,7 @@ fn ids(ns: &[u8]) -> BTreeSet<NodeId> {
 fn card_point(h: &Harness<'static, NodeCraftApp>, n: u8) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&chain_id(n)).unwrap();
-    let rect = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node, app.theme.tokens()));
+    let rect = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, node, app.theme.tokens()));
     Pos2::new(rect.center().x, rect.top() + 6.0_f32.min(rect.height() * 0.25))
 }
 fn press(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) {
@@ -1693,7 +1693,7 @@ fn quick_add_keys_create_kinds_under_the_pointer_as_one_step() {
     // Centred on the pointer, and selected.
     let world = h.state().view.to_world(h.state().viewport.min, at);
     let t = h.state().theme.tokens();
-    let actual = payload_rect(&h.state().session, image, t);
+    let actual = payload_rect(&h.state().session, h.state().canvas, image, t);
     assert!((actual.center() - world).length() < 0.5);
     assert_eq!(h.state().selection.nodes(), &[image.id].into_iter().collect());
     // With a modifier held the key is not a quick-add.
@@ -1980,7 +1980,7 @@ fn paste_lands_centred_duplicate_offsets_and_unreadable_copies_explain() {
     let pasted = h.state().selection.nodes().iter().next().copied().unwrap();
     let node = h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(&pasted).unwrap().clone();
     let world = h.state().view.to_world(h.state().viewport.min, at);
-    let actual = payload_rect(&h.state().session, &node, &t);
+    let actual = payload_rect(&h.state().session, h.state().canvas, &node, &t);
     assert!((actual.center() - world).length() < 0.5);
     // A NodeCraft copy this version can't read gives a notice, not a Text node full of JSON.
     let before = h.state().session.document().clone();

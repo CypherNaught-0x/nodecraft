@@ -309,7 +309,7 @@ pub(super) fn stop_key(ui: &mut egui::Ui, going: &Going, live: bool, intents: &m
 }
 
 /// How tall a chip on a picture is.
-pub(super) const CHIP: f32 = 24.0;
+pub(crate) const CHIP: f32 = 24.0;
 /// What a chip stands on: dark on a `picture`, and like the card's controls elsewhere.
 pub(super) fn chip_ground(painter: &egui::Painter, chip: Rect, picture: bool, t: &Tokens) {
     if picture {

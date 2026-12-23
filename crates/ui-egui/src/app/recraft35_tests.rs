@@ -80,10 +80,11 @@ fn recraft35_svg_source_and_history_previews_render_in_both_themes() {
         for _ in 0..8 {
             h.step();
         }
+        let before = h.query_all_by_label("Image").count();
         h.get_by_label("Expand").click();
         h.run();
         assert_eq!(h.state().viewer, Some(NodeId::from_bytes([36; 16])));
-        assert!(h.query_all_by_label("Image").count() >= 2, "SVG history opens the ordinary viewer beside the source Image label");
+        assert!(h.query_all_by_label("Image").count() > before, "SVG history opens the ordinary viewer");
     }
 }
 

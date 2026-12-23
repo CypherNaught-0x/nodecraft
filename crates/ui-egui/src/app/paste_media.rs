@@ -71,8 +71,9 @@ impl NodeCraftApp {
         };
         let incoming = [Incoming { name: "Pasted image.png", bytes: png }];
         let t = self.theme.tokens();
+        let heights = self.card_heights();
         match nodecraft_engine::import::import_files_positioned(&mut self.session, target.canvas, at, 0.0, &incoming, &[id], &[], &|node, kinds| {
-            Self::creation_position(node, kinds, t)
+            Self::creation_position(node, kinds, heights, t)
         }) {
             Ok(imported) => {
                 if let Some((_, why)) = imported.skipped.first() {

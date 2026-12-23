@@ -27,14 +27,22 @@ fn slider() -> ParamControl {
     ParamControl::Slider { min: Some(Number::new(0.0).unwrap()), max: Some(Number::new(1.0).unwrap()), step: Number::new(0.01).unwrap() }
 }
 
+fn plan(node: &Node, descriptor: Option<&NodeDescriptor>, layout: nodecraft_graph::CardLayout) -> layout::Plan {
+    let shown = visible(node, descriptor);
+    let basis = Basis { descriptor, visible: Some(&shown), layout, ..Basis::default() };
+    layout::Plan::of(node, &basis, &settings::Settings::of(node, &basis), &crate::theme::DARK)
+}
+const COMPACT: nodecraft_graph::CardLayout = nodecraft_graph::CardLayout::Compact;
+const ROOMY: nodecraft_graph::CardLayout = nodecraft_graph::CardLayout::Roomy;
+
 #[test]
-fn compact_metrics_are_bounded_and_reserve_streaming_outputs() {
+fn a_card_is_as_tall_as_what_it_shows_and_never_without_an_end() {
     let t = &crate::theme::DARK;
     let mut node = Node::new(NodeId::from_bytes([77; 16]), "test.layout");
     let mut d = descriptor(slider());
     let size = world_size(&node, Some(&d), t);
-    assert!(size.y < t.card_min_height, "one slider is not a 220-point body: {size:?}");
-    assert_eq!(size.x, t.card_width);
+    // Its title, a row of ports and one setting.
+    assert_eq!(size, Vec2::new(t.card_width, 72.0 + t.card_row_height + 8.0));
     d.params.params = (0..100)
         .map(|i| {
             let mut p = d.params.params[0].clone();
@@ -42,60 +50,109 @@ fn compact_metrics_are_bounded_and_reserve_streaming_outputs() {
             p
         })
         .collect();
-    // As tall as it ever was, and what its title stood in before.
+    // As tall as it ever was, and what its title stood in before; on a roomy canvas, the same height for all.
     assert_eq!(world_size(&node, Some(&d), t).y, t.card_max_height + t.card_lift);
+    assert_eq!(plan(&node, Some(&d), ROOMY).height(t), t.card_max_height);
     for kind in [nodecraft_nodes::generation::TEXT_KIND, nodecraft_nodes::generation::AUDIO_KIND] {
         node.kind = kind.into();
-        let m = layout::Metrics::of(&node, Some(&d), t);
-        assert_eq!(m.preview + m.answer, t.card_preview_height);
         assert_eq!(world_size(&node, Some(&d), t).y, t.card_max_height + t.card_preview_height + t.card_lift);
+        assert_eq!(plan(&node, Some(&d), ROOMY).height(t), t.card_max_height);
+    }
+}
+
+fn of(mime: &str) -> nodecraft_types::AssetRef {
+    nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([7; 32]), mime: mime.parse().unwrap(), meta: Default::default() }
+}
+
+fn result(node: &mut Node, value: Value) {
+    let id = nodecraft_types::GenerationId::from_bytes([9; 16]);
+    node.history = vec![nodecraft_graph::Generation::new(id, vec![value])];
+    node.active = Some(id);
+}
+
+#[test]
+fn a_page_has_its_shape_and_a_finished_sound_takes_no_more_room() {
+    let mut pdf = Node::new(NodeId::from_bytes([78; 16]), nodecraft_nodes::document::SOURCE);
+    pdf.params.insert("asset".into(), Value::Media(of("application/pdf")));
+    assert_eq!(plan(&pdf, None, ROOMY).slot.unwrap().height, 380.0, "a page is taller than the tallest place");
+
+    let mut speech = Node::new(NodeId::from_bytes([79; 16]), nodecraft_nodes::generation::AUDIO_KIND);
+    for layout in [COMPACT, ROOMY] {
+        speech.history.clear();
+        let before = plan(&speech, None, layout);
+        result(&mut speech, Value::Media(of("audio/wav")));
+        let after = plan(&speech, None, layout);
+        assert_eq!(before.slot.unwrap().height, layout::SOUND);
+        assert_eq!(after.slot.map(|slot| slot.height), before.slot.map(|slot| slot.height));
+        // Its results have a chip, which has no picture to lie on.
+        assert!(after.strip && !before.strip);
     }
 }
 
 #[test]
-fn pdf_first_page_and_finished_speech_keep_their_preview_reservations() {
-    let t = &crate::theme::DARK;
-    let asset =
-        |mime: &str| nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([7; 32]), mime: mime.parse().unwrap(), meta: Default::default() };
-    let mut pdf = Node::new(NodeId::from_bytes([78; 16]), nodecraft_nodes::document::SOURCE);
-    pdf.params.insert("asset".into(), Value::Media(asset("application/pdf")));
-    assert_eq!(layout::Metrics::of(&pdf, None, t).preview, t.card_preview_height);
-
-    let mut speech = Node::new(NodeId::from_bytes([79; 16]), nodecraft_nodes::generation::AUDIO_KIND);
-    let before = layout::Metrics::of(&speech, None, t);
-    let id = nodecraft_types::GenerationId::from_bytes([8; 16]);
-    speech.history.push(nodecraft_graph::Generation::new(id, vec![Value::Media(asset("audio/wav"))]));
-    speech.active = Some(id);
-    let after = layout::Metrics::of(&speech, None, t);
-    assert_eq!(before.preview, after.preview, "a finished sound cannot add another preview region");
-    assert_eq!(before.parameters, after.parameters);
-    assert_eq!(after.size(t).y - before.size(t).y, after.history);
-}
-
-#[test]
-fn image_action_reserves_one_preview_before_live_drag_and_first_result() {
+fn an_image_action_keeps_one_place_from_its_wire_through_a_drag_to_its_result() {
     let t = &crate::theme::DARK;
     let mut d = descriptor(slider());
     d.category = nodecraft_nodes::Category::Action;
-    d.outputs
-        .push(nodecraft_graph::Port { name: "image".into(), port_type: nodecraft_types::PortType { modality: nodecraft_types::Modality::Image, many: false } });
-    let mut node = Node::new(NodeId::from_bytes([80; 16]), "test.layout");
-    let before = layout::Metrics::of(&node, Some(&d), t);
-    assert_eq!(before.preview, t.card_preview_height);
-    let id = nodecraft_types::GenerationId::from_bytes([9; 16]);
-    node.history.push(nodecraft_graph::Generation::new(
-        id,
-        vec![Value::Media(nodecraft_types::AssetRef {
-            hash: nodecraft_types::Blake3::from_bytes([7; 32]),
-            mime: "image/png".parse().unwrap(),
-            meta: Default::default(),
-        })],
-    ));
-    node.active = Some(id);
-    let after = layout::Metrics::of(&node, Some(&d), t);
-    assert_eq!(before.preview, after.preview);
-    assert_eq!(before.parameters, after.parameters);
-    assert_eq!(after.size(t).y - before.size(t).y, after.history);
+    let port = |name: &str| nodecraft_graph::Port {
+        name: name.into(),
+        port_type: nodecraft_types::PortType { modality: nodecraft_types::Modality::Image, many: false },
+    };
+    (d.inputs, d.outputs) = (vec![port("image")], vec![port("image")]);
+    let node = Node { inputs: d.inputs.clone(), outputs: d.outputs.clone(), ..Node::new(NodeId::from_bytes([80; 16]), "test.layout") };
+    assert_eq!(plan(&node, Some(&d), COMPACT).slot, None, "with nothing to show and little room, no empty band");
+    assert!(plan(&node, Some(&d), ROOMY).slot.unwrap().empty);
+
+    let mut source = Node { outputs: vec![port("image")], ..Node::new(NodeId::from_bytes([81; 16]), "source.image") };
+    let mut picture = of("image/png");
+    (picture.meta.width, picture.meta.height) = (Some(1000), Some(500));
+    source.params.insert("asset".into(), Value::Media(picture.clone()));
+    let wire = nodecraft_graph::Edge {
+        id: nodecraft_types::EdgeId::from_bytes([1; 16]),
+        from: nodecraft_graph::Endpoint { node: source.id, port: "image".into() },
+        to: nodecraft_graph::Endpoint { node: node.id, port: "image".into() },
+        order: 0,
+    };
+    for layout in [COMPACT, ROOMY] {
+        use nodecraft_graph::{Canvas, Change, Project};
+        let id = nodecraft_types::CanvasId::from_bytes([1; 16]);
+        let mut project = Project::new(nodecraft_types::ProjectId::from_bytes([2; 16]), "Shapes").unwrap();
+        for change in [
+            Change::AddCanvas { canvas: if layout == ROOMY { Canvas::roomy(id, "Canvas") } else { Canvas::new(id, "Canvas") } },
+            Change::AddNode { canvas: id, node: source.clone() },
+            Change::AddNode { canvas: id, node: node.clone() },
+            Change::Connect { canvas: id, edge: wire.clone() },
+        ] {
+            change.apply(&mut project).unwrap();
+        }
+        let canvas = project.canvases().get(&id).unwrap();
+        let height = |node: &Node| {
+            let shown = visible(node, Some(&d));
+            size(node, &Basis::on(Some(canvas), None, node, Some(&d), None, Some(&shown)), t).y
+        };
+        let before = height(&node);
+        let wide = height(&{
+            let mut node = node.clone();
+            result(&mut node, Value::Media(picture.clone()));
+            node
+        });
+        assert_eq!(before, wide, "what it makes has the shape of what it is made from: {layout:?}");
+        assert!(before > 230.0, "{before}");
+        // Another shape is another height, and no port of the card is anywhere else for it.
+        let square = {
+            let mut node = node.clone();
+            picture.meta.height = Some(1000);
+            result(&mut node, Value::Media(picture.clone()));
+            picture.meta.height = Some(500);
+            node
+        };
+        let anchors = |node: &Node| {
+            let rect = place(node.pos, Vec2::new(t.card_width, height(node)), t);
+            [Side::Input, Side::Output].map(|side| noodle::anchor(rect, side, 0, 1))
+        };
+        assert_eq!(anchors(&square), anchors(&node));
+        assert!(layout == COMPACT || height(&square) > wide);
+    }
 }
 
 struct State {
@@ -517,11 +574,10 @@ fn broadphase_covers_full_section_budgets_and_capped_port_layout() {
     let capped = broadphase_size(&node, t);
     node.outputs.truncate(256);
     assert_eq!(broadphase_size(&node, t), capped, "hostile counts cannot widen layout beyond validated cap");
-    assert_eq!(layout::Metrics::of(&node, Some(&descriptor), t).history, history::height(t) + t.control_gap);
 }
 
 #[test]
-fn composer_budget_is_independent_of_legacy_creation_seed_height() {
+fn a_prompt_card_has_the_height_of_its_prompt_whatever_was_kept_free_for_it() {
     let mut t = crate::theme::DARK;
     let node = Node::new(NodeId::from_bytes([82; 16]), nodecraft_nodes::generation::TEXT_KIND);
     let mut descriptor = descriptor(ParamControl::Text { multiline: true, max_bytes: 4096 });
@@ -529,8 +585,9 @@ fn composer_budget_is_independent_of_legacy_creation_seed_height() {
     let original = world_size(&node, Some(&descriptor), &t);
     t.card_min_height += 100.0;
     assert_eq!(world_size(&node, Some(&descriptor), &t), original);
+    // What it asks for is its prompt and a place for the answer, not what was kept free for them once.
     t.composer_body_height += 50.0;
-    assert_eq!(world_size(&node, Some(&descriptor), &t).y, original.y + 50.0);
+    assert_eq!(world_size(&node, Some(&descriptor), &t), original);
 }
 
 #[test]

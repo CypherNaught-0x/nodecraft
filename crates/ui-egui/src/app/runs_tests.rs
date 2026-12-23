@@ -517,7 +517,9 @@ fn a_failed_run_is_shown_on_its_card_with_the_reason() {
     h.run();
     let app = h.state();
     assert_eq!(app.selection.nodes(), &[N].into_iter().collect());
-    let at = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
+    // It is centred by its place, below which it is drawn a little taller for what it says.
+    let place = payload_rect(&app.session, app.canvas, node(app), app.theme.tokens());
+    let at = app.view.rect_to_screen(app.viewport.min, place);
     assert!((at.center() - app.viewport.center()).length() < 1.0, "{at:?}");
     assert!(app.view.zoom >= crate::card::edit_min_zoom(app.theme.tokens()), "close enough to read");
 }

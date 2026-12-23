@@ -84,13 +84,13 @@ fn the_run_button_says_what_the_confirmation_will_ask_for() {
 
 #[test]
 fn how_many_a_run_makes_is_on_the_card_when_the_price_takes_the_counters_room() {
-    let dear = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"123456.78 USD\" }\nup_to = true");
+    let dear = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"123456789.01 USD\" }\nup_to = true");
     let (mut h, _) = scene_in_catalog("mock-square", false, &dear);
     settle(&mut h);
     assert!(h.query_by_label_contains(" variations").is_none(), "one for one press goes without saying");
     h.state_mut().session.dispatch("node.variations_set", &json!({"canvas": C, "id": N, "count": 4})).unwrap();
     settle(&mut h);
-    assert_eq!(on_the_key(&h).as_deref(), Some("up to 493827.12 USD"));
+    assert_eq!(on_the_key(&h).as_deref(), Some("up to 493827156.04 USD"));
     assert!(h.query_by_label("More variations").is_none(), "the counter is in the run settings");
     assert!(h.get_by_label("4 variations").rect().bottom() <= h.get_by_role_and_label(Role::Button, "Generate").rect().top());
 }

@@ -376,14 +376,16 @@ impl NodeCraftApp {
         let canvas = offered.canvas;
         let document = self.session.document();
         let nodes = document.canvases().get(&canvas).map(|canvas| canvas.nodes());
-        let beside = offered.offer.node.and_then(|id| nodes.and_then(|nodes| nodes.get(&id))).map(|node| super::payload_rect(&self.session, node, t));
+        let beside =
+            offered.offer.node.and_then(|id| nodes.and_then(|nodes| nodes.get(&id))).map(|node| super::payload_rect(&self.session, self.canvas, node, t));
         let start = beside.map_or(offered.at, |rect| rect.right_top() + Vec2::new(4.0 * t.card_padding, 0.0));
         let (left, rows) = match what {
             Rebuildable::Recipe { sources, calls, .. } => (if *sources { SOURCE_COLUMN } else { 0.0 }, *calls),
             Rebuildable::Workflow(_) => (0.0, 1),
         };
         let size = Vec2::new(left + t.card_width, CARD_ROW * rows.clamp(1, nodecraft_engine::recipe::MAX_JOBS) as f32);
-        let taken: Vec<Rect> = nodes.into_iter().flat_map(|nodes| nodes.values()).map(|node| super::payload_rect(&self.session, node, t)).collect();
+        let taken: Vec<Rect> =
+            nodes.into_iter().flat_map(|nodes| nodes.values()).map(|node| super::payload_rect(&self.session, self.canvas, node, t)).collect();
         let first = free(start, size, &taken, t.card_padding) + Vec2::new(left, 0.0);
         let Some(id) = ids::node_id(document, ("rebuild", self.session.revision(), first.x.to_bits(), first.y.to_bits())) else {
             self.notice = self.notices.error("Couldn't allocate a node id; try again.");
@@ -416,7 +418,7 @@ impl NodeCraftApp {
     fn show_rebuilt(&mut self, canvas: CanvasId, cards: &[NodeId]) {
         let t = self.theme.tokens();
         let nodes = self.session.document().canvases().get(&canvas).map(|canvas| canvas.nodes());
-        let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, node, t));
+        let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, self.canvas, node, t));
         let Some(bounds) = rects.reduce(|a, b| a.union(b)) else { return };
         let viewport = self.usable_canvas(t);
         if viewport.contains_rect(self.view.rect_to_screen(self.viewport.min, bounds)) {

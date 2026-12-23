@@ -257,10 +257,10 @@ struct Wiring {
     moving: Option<EdgeId>,
 }
 
-/// A copied node's card rect, from its kind's resolved instance (it isn't on the canvas yet).
-fn payload_rect(session: &Session, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
+/// The rect of `node`'s card on `canvas`, from its kind's resolved instance: the card may not be there yet.
+fn payload_rect(session: &Session, canvas: CanvasId, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
     let admitted = admission::admit_uncached(session, node);
-    card::world_rect_with_roles(node, admitted.as_ref().map(|a| a.descriptor.as_ref()), admitted.as_ref().map(|a| &a.roles), t)
+    card::rect(node, &admission::basis(session.document().canvases().get(&canvas), None, node, admitted.as_ref()), t)
 }
 
 /// How many floating areas quick-add will inspect for the pointer before refusing the key. The
@@ -1243,7 +1243,7 @@ impl NodeCraftApp {
     fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
         let canvas = CanvasId::from_bytes([1; 16]);
         let mut document = Project::new(ProjectId::from_bytes(starter_id()), "Untitled")?;
-        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut document)?;
+        Change::AddCanvas { canvas: Canvas::roomy(canvas, "Canvas") }.apply(&mut document)?;
         let mut values = BTreeMap::new();
         values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
         let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
@@ -3182,13 +3182,13 @@ impl NodeCraftApp {
         world.is_finite().then_some(world)
     }
     fn duplicate_payload(&mut self, payload: clipboard::Payload, t: &Tokens) {
-        if let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, n, t)) {
+        if let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, self.canvas, n, t)) {
             self.paste(payload, centre + Vec2::splat(t.duplicate_offset));
         }
     }
     fn cut_payload(&mut self, ctx: &egui::Context, payload: clipboard::Payload, text: String) {
         let nodes: Vec<_> = payload.nodes.iter().map(|node| node.id).collect();
-        let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, n, self.theme.tokens())) else {
+        let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, self.canvas, n, self.theme.tokens())) else {
             return;
         };
         let Some((pasted, edges)) = clipboard::place(
@@ -3196,7 +3196,7 @@ impl NodeCraftApp {
             self.canvas,
             payload,
             centre,
-            |n| payload_rect(&self.session, n, self.theme.tokens()),
+            |n| payload_rect(&self.session, self.canvas, n, self.theme.tokens()),
             self.session.revision(),
         ) else {
             self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer nodes or check their stored data.");
@@ -3214,7 +3214,14 @@ impl NodeCraftApp {
     /// Paste copied nodes centred on `centre` (one undo step) and select them.
     fn paste(&mut self, payload: clipboard::Payload, centre: Pos2) {
         let t = self.theme.tokens();
-        let placed = clipboard::place(self.session.document(), self.canvas, payload, centre, |n| payload_rect(&self.session, n, t), self.session.revision());
+        let placed = clipboard::place(
+            self.session.document(),
+            self.canvas,
+            payload,
+            centre,
+            |n| payload_rect(&self.session, self.canvas, n, t),
+            self.session.revision(),
+        );
         let Some((nodes, edges)) = placed else {
             self.notice = self.notices.error("Couldn't prepare the pasted nodes; copy fewer nodes or check their stored data.");
             return;
@@ -3261,8 +3268,8 @@ impl NodeCraftApp {
                         return None;
                     }
                 };
-                let size = payload_rect(&self.session, &extracted, t).size();
-                let source_rect = payload_rect(&self.session, source, t);
+                let size = payload_rect(&self.session, self.canvas, &extracted, t).size();
+                let source_rect = payload_rect(&self.session, self.canvas, source, t);
                 let x = source_rect.right() + t.card_padding * 4.0;
                 let step = size.y + t.card_padding * 2.0;
                 // Resolve neighboring columns once, not every schema for every candidate row.
@@ -3270,7 +3277,7 @@ impl NodeCraftApp {
                     .nodes()
                     .values()
                     .filter(|existing| existing.pos.x < x + size.x + t.card_padding && existing.pos.x + t.card_width > x - t.card_padding)
-                    .map(|existing| payload_rect(&self.session, existing, t))
+                    .map(|existing| payload_rect(&self.session, self.canvas, existing, t))
                     .collect();
                 let taken = |y: f32| {
                     let candidate = card::place(nodecraft_graph::Position { x, y }, size, t).expand(t.card_padding);
@@ -3324,7 +3331,7 @@ impl NodeCraftApp {
             });
         match node {
             Ok(mut node) => {
-                let rect = payload_rect(&self.session, &node, t);
+                let rect = payload_rect(&self.session, self.canvas, &node, t);
                 let shift = centre - rect.center();
                 node.pos = nodecraft_graph::Position { x: node.pos.x + shift.x, y: node.pos.y + shift.y };
                 let id = node.id;
@@ -3366,7 +3373,8 @@ impl NodeCraftApp {
         };
         node.pos = pos;
         let admitted = admission::admit_uncached(&self.session, &node);
-        let size = card::world_size_with_roles(&node, admitted.as_ref().map(|a| a.descriptor.as_ref()), admitted.as_ref().map(|a| &a.roles), t);
+        let canvas = self.session.document().canvases().get(&self.canvas);
+        let size = card::size(&node, &admission::basis(canvas, None, &node, admitted.as_ref()), t);
         let anchor = match port {
             Some((side, name)) => {
                 let ports = match side {
@@ -3961,6 +3969,8 @@ mod held_restart_tests;
 #[cfg(test)]
 mod stale_tests;
 
+#[cfg(test)]
+mod card_heights_tests;
 #[cfg(test)]
 mod card_states_tests;
 #[cfg(test)]

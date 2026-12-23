@@ -39,6 +39,7 @@ mod title;
 pub use frame::{cull_margin, outer_insets};
 pub(crate) use frame::{tag_marker, under_head};
 pub use generate::Roles;
+pub use layout::Basis;
 pub use listed::Listed;
 pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
 pub(crate) use settings::control_with_mode;
@@ -175,24 +176,45 @@ pub fn position(corner: Pos2, t: &Tokens) -> Position {
     Position { x: corner.x, y: corner.y + t.card_lift }
 }
 
-/// Position-independent logical metrics, including the node's history strip.
-/// Never recover these by subtracting large coordinates.
+/// How large `node`'s card is. Never recover this by subtracting large coordinates.
+pub fn size(node: &Node, basis: &Basis<'_>, t: &Tokens) -> Vec2 {
+    let shown;
+    let basis = match basis.visible {
+        Some(_) => *basis,
+        None => {
+            shown = visible(node, basis.descriptor);
+            Basis { visible: Some(&shown), ..*basis }
+        }
+    };
+    Vec2::new(t.card_width, layout::Plan::of(node, &basis, &settings::Settings::of(node, &basis), t).height(t))
+}
+pub fn rect(node: &Node, basis: &Basis<'_>, t: &Tokens) -> Rect {
+    place(node.pos, size(node, basis, t), t)
+}
+
+/// The parameters `node` shows, by its schema alone.
+fn visible(node: &Node, descriptor: Option<&NodeDescriptor>) -> BTreeSet<String> {
+    let Some(schema) = descriptor.map(|d| &d.params) else { return BTreeSet::new() };
+    if let Ok(proof) = schema.validated()
+        && let Ok(resolved) = proof.resolve_borrowed(&node.params, false)
+    {
+        return resolved.visible;
+    }
+    schema.params.iter().map(|spec| spec.name.clone()).collect()
+}
+
+/// How tall `node`'s card was before its height followed from what it shows.
+#[cfg(test)]
+pub(crate) fn height_before(node: &Node, basis: &Basis<'_>, t: &Tokens) -> f32 {
+    layout::Legacy::of(node, basis.descriptor, basis.roles, t).height(t)
+}
+
+/// The same for a card on a compact canvas that nothing is wired to.
 pub fn world_size(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> Vec2 {
-    layout::Metrics::of(node, descriptor, t).size(t)
+    size(node, &Basis { descriptor, ..Basis::default() }, t)
 }
 pub fn world_rect(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> Rect {
     place(node.pos, world_size(node, descriptor, t), t)
-}
-
-/// Logical metrics for a descriptor and roles already admitted from the same node contract.
-/// This performs no contract lookup. Without roles the descriptor-only conservative budget
-/// is retained, including a possible count parameter row.
-pub fn world_size_with_roles(node: &Node, descriptor: Option<&NodeDescriptor>, roles: Option<&Roles>, t: &Tokens) -> Vec2 {
-    layout::Metrics::with_roles(node, descriptor, roles, t).size(t)
-}
-
-pub fn world_rect_with_roles(node: &Node, descriptor: Option<&NodeDescriptor>, roles: Option<&Roles>, t: &Tokens) -> Rect {
-    place(node.pos, world_size_with_roles(node, descriptor, roles, t), t)
 }
 
 pub struct CardView<'a> {
@@ -253,7 +275,8 @@ pub struct CardView<'a> {
     /// Whether exported images hold their recipe: the person's setting, not the card's.
     pub include_recipe: bool,
     /// The canvas and node kinds, so each port can name what it is connected to for screen
-    /// readers (#1109). Without them a port names only itself and its card.
+    /// readers (#1109), and how tall the canvas lets its cards be. Without them a port names only
+    /// itself and its card, which is as tall as on a compact canvas.
     pub links: Option<PortLinks<'a>>,
     /// The pictures wired into its inputs, for their rows.
     pub wired: &'a [Wired],
@@ -333,19 +356,16 @@ pub fn show(
     // it is never hidden.
     let draw_composer = composer.filter(|_| prompt_overlay || !media_card(descriptor));
     let origin = parent.max_rect().min;
-    let mut rect = world_rect_with_roles(node, descriptor, roles, t);
+    let basis = Basis::on(links.map(|links| links.canvas), links.map(|links| links.wires), node, descriptor, roles, visible);
+    let plan = layout::Plan::of(node, &basis, &settings::Settings::of(node, &basis), t);
+    let mut place = place(node.pos, Vec2::new(t.card_width, plan.height(t)), t);
     if let Some(pos) = preview_pos {
-        rect = rect.translate(Vec2::new(pos.x - node.pos.x, pos.y - node.pos.y));
+        place = place.translate(Vec2::new(pos.x - node.pos.x, pos.y - node.pos.y));
     }
     let ports = ports::Ports { node, descriptor, inputs, links, wired };
-    // The inputs a migration would add have their rows too, and what is the matter with a card is said in
-    // sight, on one that is too low for it as well.
-    let least = if outdated { layout::least_height(ports.rows(), t) } else { noodle::rows_height(ports.rows()) };
-    rect.max.y = rect.max.y.max(rect.top() + least);
-    let rect = rect;
-    let screen = view.rect_to_screen(origin, rect);
-    let extent = screen.expand(cull_margin(t, view.zoom));
-    if !parent.clip_rect().intersects(extent) {
+    // Whether it is in sight is judged by the most it could be.
+    let most = place.with_max_y(place.top() + plan.most(ports.rows(), t));
+    if !parent.clip_rect().intersects(view.rect_to_screen(origin, most).expand(cull_margin(t, view.zoom))) {
         editor.mark_hidden();
         return None;
     }
@@ -354,8 +374,7 @@ pub fn show(
     let transform = egui::emath::TSTransform::new(origin.to_vec2() + view.pan, view.zoom);
     parent.ctx().set_transform_layer(layer, transform);
     let framed = view.zoom >= BODY_MIN_ZOOM;
-    let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
-    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect));
+    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(place));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
     // in world coordinates. Transform the card's accessibility subtree as well.
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -381,6 +400,75 @@ pub fn show(
     if bypassed {
         bypass::style(&mut ui, t);
     }
+    // The run button is where a run stops too, while it is there and takes clicks.
+    let run_button = draw_composer.is_some() && view.zoom >= edit_min_zoom(t);
+    let mut settings = settings::Settings::of(node, &basis);
+    settings.enabled = enabled;
+    settings.listed = listed_params;
+    settings.lists = lists;
+    settings.model = model;
+    settings.outdated = outdated;
+    settings.export_folder = export_folder.as_deref();
+    settings.include_recipe = include_recipe;
+    let block = draw_composer.filter(|_| framed).map(|d| {
+        let composer = composer::Composer {
+            node,
+            wired: prompt_wired,
+            descriptor: d,
+            roles,
+            visible,
+            enabled,
+            elements,
+            mentions,
+            blocked: mention_blocked,
+            variations,
+            price,
+            selected,
+            going: status.going.as_ref(),
+            live: run_button,
+        };
+        composer::Block::new(&ui, composer, t)
+    });
+    let width = layout::width(t);
+    let message = status.message.as_ref().map(|message| (message, states::height(&ui, message, width, t)));
+    // An earlier result stays in sight, and with it the way to the others.
+    let holds = !images.0.is_empty()
+        || video.is_some()
+        || audio.is_some()
+        || mesh.is_some()
+        || partial.is_some()
+        || generate::answer_of(node).is_some()
+        || local_text.is_some_and(|rows| rows.iter().any(crate::text_preview::Row::holds_value))
+        || plan.slot.is_some_and(|slot| slot.chips) && !node.history.is_empty();
+    // What it holds right now, of which some passes: the card grows for it, downwards, as far as it may.
+    let now = {
+        let mut now = plan;
+        // The inputs a migration would add have their rows too.
+        now.rows = ports.rows();
+        now.settings = settings.height(width, editor.error(), &ui, t);
+        now.prompt = block.as_ref().map(|block| block.height(editor, t));
+        now.slot = match (plan.slot, &message, &status.going) {
+            (Some(slot), Some((_, tall)), _) if holds && slot.chips => Some(layout::Slot { height: slot.height + layout::MARGIN + tall, ..slot }),
+            (Some(slot), Some((_, tall)), _) if holds => Some(layout::Slot::said(slot.height + layout::MARGIN + tall)),
+            (Some(slot), Some((_, tall)), _) => Some(layout::Slot { height: slot.height.max(*tall), least: *tall, ..slot }),
+            (None, Some((_, tall)), _) => Some(layout::Slot::said(*tall)),
+            (None, None, Some(_)) => Some(layout::Slot::making()),
+            (slot, None, _) => slot,
+        };
+        now.strip = plan.strip && !now.slot.is_some_and(|slot| slot.chips);
+        now
+    };
+    // What is the matter with a card is said in sight, on one that is too low for it as well.
+    let least = if outdated { layout::least_height(ports.rows(), t) } else { 0.0 };
+    // Too far out for what it holds, it is as tall as its place: the poster of a card doesn't come and go.
+    let tall = if framed { plan.drawn(&now, t).max(least) } else { plan.height(t).max(noodle::rows_height(ports.rows())) };
+    let rect = place.with_max_y(place.top() + tall);
+    let screen = view.rect_to_screen(origin, rect);
+    if !parent.clip_rect().intersects(screen.expand(cull_margin(t, view.zoom))) {
+        editor.mark_hidden();
+        return None;
+    }
+    let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
     let mut response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
     if response.clicked() {
@@ -407,8 +495,10 @@ pub fn show(
         frame::ground(&ui, rect, &response, view.zoom, t);
     }
     frame::rings(&ui, rect, &response, selected, view.zoom, solid);
+    let mut port_row = None;
     if framed {
         let free = ports.names(&ui, rect, t);
+        port_row = free.get(&0).copied();
         if bypassed {
             bypass::through(ui.painter(), rect, inputs, &node.outputs, &free, solid);
         }
@@ -416,8 +506,6 @@ pub fn show(
         let picture = images.0.first().and_then(|row| row.first());
         poster::show(&mut ui, rect, node, descriptor, picture, bypassed, view.zoom, t);
     }
-    // The run button is where a run stops too, while it is there and takes clicks.
-    let run_button = draw_composer.is_some() && view.zoom >= edit_min_zoom(t);
     let head = title::Head {
         node,
         descriptor,
@@ -444,59 +532,22 @@ pub fn show(
         // their look but take no clicks, which fall to the card; the wheel pans the canvas and
         // hovering the controls says to zoom in. A drag already under way (a slider, a scrubber)
         // keeps its control until released, so zooming out mid-drag still commits it.
-        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(ui.max_rect()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(rect));
         let other_drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id()).is_some_and(|id| id != response.id);
         if view.zoom < edit_min_zoom(t) && !other_drag {
             crate::stock::inert(&mut ui);
         }
-        let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);
-        let mut settings = settings::Settings {
-            node,
-            descriptor,
-            roles,
-            visible,
-            enabled,
-            listed: listed_params,
-            lists,
-            model,
-            composer: composer.is_some(),
-            in_footer: None,
-            missing: None,
-            outdated,
-            export_folder: export_folder.as_deref(),
-            include_recipe,
-        };
-        let in_footer = draw_composer.and_then(|d| composer::aspect(&ui, node, d, roles, visible, t));
-        settings.in_footer = in_footer.map(|spec| spec.name.as_str());
-        if metrics.preview <= 0.0 {
-            settings.missing = settings.missing_file();
+        if let Some((spec, room)) = settings.held.zip(port_row) {
+            let y = noodle::anchor(rect, Side::Input, 0, 1).y;
+            let editable = enabled.is_none_or(|names| names.contains(&spec.name));
+            if let Some(value) = rows::beside_port(&mut ui, room, y, spec, settings.value(spec), editable, t) {
+                intents.push(Intent::Parameter { name: spec.name.clone(), value });
+            }
         }
-        let width = rect.width() - layout::MARGIN * 2.0;
-        let wanted = settings.height(width, editor.error(), &ui, t);
-        let place = slot::want(node, descriptor, &metrics, composer.is_some(), settings.missing.is_some());
-        let message = status.message.as_ref().map(|message| (message, states::height(&ui, message, width, t)));
-        // An earlier result stays in sight, and with it the way to the others.
-        let holds = !images.0.is_empty()
-            || video.is_some()
-            || audio.is_some()
-            || mesh.is_some()
-            || partial.is_some()
-            || generate::answer_of(node).is_some()
-            || local_text.is_some_and(|rows| rows.iter().any(crate::text_preview::Row::holds_value))
-            || place == layout::Want::Shown && !node.history.is_empty();
-        // What a run says needs a place even on a card that has shown nothing yet.
-        let want = match (place, &message, &status.going) {
-            (layout::Want::Nothing | layout::Want::Spare, Some((_, tall)), _) => layout::Want::Row(*tall),
-            (layout::Want::Row(_), Some((_, tall)), _) if !holds => layout::Want::Row(*tall),
-            (layout::Want::Row(least), Some((_, tall)), _) => layout::Want::Row(least + layout::MARGIN + tall),
-            (layout::Want::Spare, None, Some(_)) => layout::Want::Shown,
-            (want, ..) => want,
-        };
         // The chip for the results lies on what they are, where that is a picture or words.
-        let on_slot = want == layout::Want::Shown && node.kind != nodecraft_nodes::deck::ID;
-        let row = if on_slot || node.history.is_empty() { 0.0 } else { states::CHIP + t.control_gap };
-        let parts = layout::share(rect, ports.rows(), row, want, wanted, draw_composer.is_some(), t);
-        if let Some(row) = parts.history {
+        let on_slot = now.slot.is_some_and(|slot| slot.chips);
+        let parts = layout::share(rect, &now, t);
+        if let Some(row) = parts.strip {
             let chip = results::width(&ui, node);
             states::line(&ui, row.with_max_x(row.right() - chip - t.space_s).with_min_x(row.left() + t.space_s), status, t);
             intents.extend(results::chip(&mut ui, row.right_bottom(), false, node, response.has_focus(), t).map(Intent::History));
@@ -538,8 +589,8 @@ pub fn show(
                 let drawn = sketch.and_then(|sketch| sketch(&ui, area));
                 let (floor, on_picture) = drawn.map_or((floor, on_picture), |picture| (slot::on(area, picture), true));
                 if drawn.is_none() {
-                    let spare = place == layout::Want::Spare && status.going.is_none();
-                    slot::show(&mut ui, area, foot, slot, spare, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
+                    let nothing = plan.slot.is_none_or(|slot| slot.empty) && status.going.is_none();
+                    slot::show(&mut ui, area, foot, slot, nothing, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
                 }
                 ui.set_opacity(opacity);
                 let chip = if on_slot { results::width(&ui, node) } else { 0.0 };
@@ -565,25 +616,9 @@ pub fn show(
         if let Some(area) = parts.settings {
             settings::show(&mut ui, area, &settings, editor, &mut intents, t);
         }
-        if let Some((d, area)) = draw_composer.zip(parts.prompt) {
-            let composer = composer::Composer {
-                node,
-                wired: prompt_wired,
-                descriptor: d,
-                roles,
-                visible,
-                enabled,
-                elements,
-                mentions,
-                blocked: mention_blocked,
-                variations,
-                price,
-                selected,
-                going: status.going.as_ref(),
-                live: run_button,
-            };
+        if let Some((block, area)) = block.zip(parts.prompt) {
             runs = true;
-            composer::show(&mut ui, area, composer, editor, &mut intents, t);
+            block.show(&mut ui, area, editor, &mut intents, t);
         }
         // Where hovering at overview zoom gives the hint.
         let controls = [parts.settings, parts.prompt];

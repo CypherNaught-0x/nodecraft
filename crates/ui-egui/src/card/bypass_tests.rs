@@ -116,7 +116,10 @@ fn only_a_bypassed_card_is_see_through() {
             // dots of the grid don't matter.
             let margin = |id| {
                 let body = body(&h, id, zoom, t);
-                (0..12).map(|i| at(Pos2::new(body.left() + 5.0 * zoom, body.top() + (120.0 + 13.0 * i as f32) * zoom))).collect::<Vec<_>>()
+                // Of a poster, the part above the shade its name stands on.
+                let (from, to) = if zoom >= BODY_MIN_ZOOM { (80.0 * zoom, body.height() - 20.0 * zoom) } else { (20.0 * zoom, 90.0 * zoom) };
+                let (from, to) = (body.top() + from, body.top() + to);
+                (0..12).map(|i| at(Pos2::new(body.left() + 5.0 * zoom, from + (to - from) * i as f32 / 11.0))).collect::<Vec<_>>()
             };
             let count = |id, color| margin(id).into_iter().filter(|seen| *seen == color).count();
             if zoom >= BODY_MIN_ZOOM {
