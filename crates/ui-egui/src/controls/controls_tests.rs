@@ -57,13 +57,13 @@ fn panel<S: 'static>(kind: ThemeKind, size: Vec2, state: S, add: impl Fn(&mut Ui
 }
 
 /// The width inside [`small`]: the test window keeps 8 points clear on each side.
-const INNER: f32 = 400.0 - 2.0 * (8.0 + 20.0);
+pub(super) const INNER: f32 = 400.0 - 2.0 * (8.0 + 20.0);
 
-fn small<S: 'static>(state: S, add: impl Fn(&mut Ui, &Tokens, &mut S) + 'static) -> Harness<'static, S> {
+pub(super) fn small<S: 'static>(state: S, add: impl Fn(&mut Ui, &Tokens, &mut S) + 'static) -> Harness<'static, S> {
     panel(ThemeKind::Dark, vec2(400.0, 500.0), state, add)
 }
 
-fn key<S>(h: &mut Harness<'_, S>, key: egui::Key) {
+pub(super) fn key<S>(h: &mut Harness<'_, S>, key: egui::Key) {
     h.key_press(key);
     h.run();
 }

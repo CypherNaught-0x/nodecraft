@@ -112,6 +112,8 @@ pub enum Setting<'a> {
     Switch(&'a mut bool),
     /// Something edited elsewhere, once the row is clicked.
     Text(&'a str),
+    /// The same while it has no value, and what that means ("Not set").
+    Unset(&'a str),
 }
 
 /// A setting in one row: its name at the left, its value at the right. A slider's row fills up to its
@@ -120,7 +122,7 @@ pub enum Setting<'a> {
 pub fn setting_row(ui: &mut Ui, t: &Tokens, label: &str, setting: Setting<'_>, why_not: Option<&str>) -> Response {
     let off = why_not.is_some();
     switched(ui, why_not, |ui| match setting {
-        Setting::Slider { value, range, step } => slider(ui, t, label, value, Scale::new(range, step), off),
+        Setting::Slider { value, range, step } => slider(ui, t, label, value, Scale::new(range, step), off, true).0,
         Setting::Choice { shown } => {
             let (rect, response) = row(ui, Sense::click(), off, t);
             response.widget_info(|| info(WidgetType::ComboBox, ui.is_enabled(), label, Some(shown)));
@@ -149,7 +151,41 @@ pub fn setting_row(ui: &mut Ui, t: &Tokens, label: &str, setting: Setting<'_>, w
             words(ui, t, rect, label, text, rect.right() - INSET, off, &response);
             response
         }
+        Setting::Unset(means) => {
+            let (rect, response) = row(ui, Sense::click(), off, t);
+            response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), label, Some(means)));
+            let shown = line(ui, means, Role::Label.weight(400.0));
+            let at = pos2(rect.right() - INSET - shown.size().x, rect.center().y - shown.size().y / 2.0);
+            words(ui, t, rect, label, "", at.x, off, &response);
+            ui.painter().galley(at, shown, if off { t.text_off } else { t.text_muted });
+            response
+        }
     })
+}
+
+/// A slider's row whose number is typed elsewhere: whether typing was asked for, by a double-click or
+/// Enter, comes with the response. For a caller that keeps what is typed and says what is wrong with it.
+pub fn slider_row(ui: &mut Ui, t: &Tokens, label: &str, value: &mut f64, range: RangeInclusive<f64>, step: f64, why_not: Option<&str>) -> (Response, bool) {
+    let mut asked = false;
+    let response = switched(ui, why_not, |ui| {
+        let (response, typing) = slider(ui, t, label, value, Scale::new(range, step), why_not.is_some(), false);
+        asked = typing;
+        response
+    });
+    (response, asked)
+}
+
+/// A row that is being typed in: the label at its left and `edit`, a line of text, in the rest of it.
+/// `wide` for words rather than a number.
+pub(crate) fn typed_row(ui: &mut Ui, t: &Tokens, label: &str, wide: bool, edit: egui::TextEdit<'_>) -> Response {
+    let (rect, response) = row(ui, Sense::hover(), false, t);
+    let right = rect.right() - INSET;
+    let field = if wide { ((rect.width() - INSET) * 0.6).max(TYPED) } else { TYPED * 1.5 };
+    words(ui, t, rect, label, "", right - field, false, &response);
+    let place = Rect::from_min_max(pos2(right - field, rect.top() + t.inset), pos2(rect.right() - t.inset, rect.bottom() - t.inset));
+    let edit = edit.margin(vec2(t.space_s, t.space_xs / 2.0)).desired_width(f32::INFINITY);
+    let edit = if wide { edit } else { edit.horizontal_align(egui::Align::RIGHT) };
+    ui.field(|ui| ui.put(place, edit))
 }
 
 /// From a row's edges to its words.
@@ -165,6 +201,10 @@ fn row(ui: &mut Ui, sense: Sense, off: bool, t: &Tokens) -> (Rect, Response) {
         outline(ui, rect, t.hairline, t);
     } else {
         ui.painter().rect_filled(rect, t.control_radius, fill(ui, &response, t.control_fill, t.control_fill_hover, t.control_fill_pressed));
+        if t.control_fill == Color32::TRANSPARENT {
+            // On a bypassed card nothing has a ground.
+            outline(ui, rect, t.hairline, t);
+        }
     }
     ring(ui, &response, rect, f32::from(t.control_radius), t);
     (rect, response)
@@ -244,15 +284,24 @@ impl Scale {
     }
 
     fn write(self, value: f64) -> String {
-        format!("{value:.*}", self.digits())
+        let text = format!("{value:.*}", self.digits());
+        // A number between two steps, from a file or a wider range, isn't passed off as one of them.
+        let on_step = text.parse::<f64>().is_ok_and(|said| (said - value).abs() <= self.stride() * 1e-3);
+        if on_step || !value.is_finite() || value.abs() >= 1e9 {
+            return text;
+        }
+        format!("{value:.*}", self.digits() + 2).trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
 
-fn slider(ui: &mut Ui, t: &Tokens, label: &str, value: &mut f64, scale: Scale, off: bool) -> Response {
+/// `types`: the number is typed here. Otherwise the second of what it returns says when to type it.
+#[allow(clippy::too_many_arguments)]
+fn slider(ui: &mut Ui, t: &Tokens, label: &str, value: &mut f64, scale: Scale, off: bool, types: bool) -> (Response, bool) {
     let before = *value;
     let (rect, mut response) = row(ui, Sense::click_and_drag(), off, t);
     let typing = response.id.with("typing");
-    let mut typed: Option<String> = ui.data(|data| data.get_temp(typing));
+    let mut typed: Option<String> = ui.data(|data| data.get_temp(typing)).filter(|_| types);
+    let mut asked = false;
     if typed.is_none() && !off {
         if response.dragged()
             && let Some(at) = response.interact_pointer_pos()
@@ -262,12 +311,13 @@ fn slider(ui: &mut Ui, t: &Tokens, label: &str, value: &mut f64, scale: Scale, o
         *value = steps(ui, &response, *value, scale);
         // Enter on the focused row clicks it, as it does a button.
         if response.double_clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
-            typed = Some(scale.write(*value));
+            asked = true;
+            typed = types.then(|| scale.write(*value));
         }
     }
     // The part up to the value, and the line it ends in.
     let along = rect.left() + rect.width() * scale.part(*value);
-    if !off {
+    if !off && t.control_fill != Color32::TRANSPARENT {
         let done = Rect::from_min_max(rect.min, pos2(along, rect.bottom()));
         ui.painter().with_clip_rect(done.intersect(ui.clip_rect())).rect_filled(rect, t.control_radius, t.control_fill_hover);
     }
@@ -322,7 +372,7 @@ fn slider(ui: &mut Ui, t: &Tokens, label: &str, value: &mut f64, scale: Scale, o
             node.add_action(Action::Decrement);
         }
     });
-    response
+    (response, asked)
 }
 
 /// How wide the field is that a number is typed in.
@@ -358,7 +408,7 @@ fn count(presses: usize) -> i32 {
 }
 
 /// Marks the whole number, so that typing replaces it.
-fn select_all(ui: &Ui, id: egui::Id, text: &str) {
+pub(crate) fn select_all(ui: &Ui, id: egui::Id, text: &str) {
     use egui::text::{CCursor, CCursorRange};
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()))));
@@ -394,6 +444,8 @@ mod tests {
         assert_eq!((scale.at(0.0), scale.at(1.0), scale.at(7.0)), (0.0, 2.0, 2.0));
         assert_eq!(Scale::new(1.0..=8.0, 1.0).write(3.0), "3");
         assert_eq!(Scale::new(0.0..=1.0, 0.0).digits(), 2);
+        assert_eq!((scale.write(1.3), scale.write(0.333)), ("1.30".into(), "0.333".into()), "what lies between two steps isn't rounded to one");
+        assert_eq!(Scale::new(0.0..=360.0, 1.0).write(34.377468), "34.38", "nor written out to the last digit");
         for range in [f64::NAN..=1.0, 5.0..=-5.0, 0.0..=0.0, f64::NEG_INFINITY..=f64::INFINITY, f64::MIN..=f64::MAX] {
             for step in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300] {
                 let scale = Scale::new(range.clone(), step);
