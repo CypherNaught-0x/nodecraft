@@ -205,8 +205,8 @@ fn wipe_id() -> Id {
     Id::new(PANEL).with("wipe")
 }
 
-fn layer() -> egui::LayerId {
-    crate::floating::layer(Id::new(PANEL))
+fn layer(ctx: &egui::Context) -> egui::LayerId {
+    crate::floating::drawn_in(ctx, Id::new(PANEL))
 }
 
 const SELECT: &str = "Select a card that shows a picture, or two to compare them";
@@ -285,7 +285,7 @@ impl NodeCraftApp {
 
     /// Whether `ctx`'s pointer is over the viewer, whose pictures take the wheel and a pinch.
     pub(in crate::app) fn over_viewer(&self, ctx: &egui::Context) -> bool {
-        self.viewer.is_some() && ctx.pointer_hover_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(layer()))
+        self.viewer.is_some() && ctx.pointer_hover_pos().is_some_and(|at| ctx.layer_id_at(at) == Some(layer(ctx)))
     }
 
     /// Takes the viewer's keys out of the frame's input while it has the keyboard, before the canvas
@@ -298,7 +298,7 @@ impl NodeCraftApp {
         }
         let Some(focused) = ctx.memory(|m| m.focused()) else { return };
         let on = [pane(false), pane(true), wipe_id()].iter().position(|id| *id == focused);
-        if on.is_none() && ctx.read_response(focused).is_none_or(|response| response.layer_id != layer()) {
+        if on.is_none() && ctx.read_response(focused).is_none_or(|response| response.layer_id != layer(ctx)) {
             return;
         }
         let mut events = ctx.input_mut(|i| std::mem::take(&mut i.events));
@@ -425,7 +425,9 @@ impl NodeCraftApp {
                 let entry = first.and_then(|spot| shelf.entries.iter().find(|entry| entry.spot == spot)).or(shelf.in_use())?;
                 Some(Recorded { canvas: self.canvas, id, generation: entry.spot.result?, call: entry.call })
             });
+            let was = self.details.open;
             self.open_details(at);
+            self.details_over(ctx, was);
         }
         if !acts.is_empty() {
             ctx.request_repaint();

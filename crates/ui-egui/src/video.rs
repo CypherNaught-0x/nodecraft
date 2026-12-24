@@ -855,6 +855,13 @@ mod native {
             ctx.request_repaint();
         }
 
+        /// Pauses every card where it is.
+        pub fn stop(&mut self) {
+            for player in self.players.values_mut() {
+                player.playing = false;
+            }
+        }
+
         /// Forgets the players of nodes `keep` says are gone.
         pub fn retain(&mut self, keep: impl Fn(NodeId) -> bool) {
             self.players.retain(|id, _| keep(*id));

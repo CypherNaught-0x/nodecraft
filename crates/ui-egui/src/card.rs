@@ -49,7 +49,7 @@ pub(crate) use rows::{fact, setting, shared, words};
 pub use settings::folder_summary;
 pub(crate) use settings::model_row;
 pub use slot::grid_lines;
-pub(crate) use slot::{mat, nothing, show_image, show_tile_image};
+pub(crate) use slot::{mat, nothing, show_audio, show_image, show_tile_image, show_video, video_controls};
 pub use title::title;
 
 pub const BODY_MIN_ZOOM: f32 = 0.55;

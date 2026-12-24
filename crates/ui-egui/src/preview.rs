@@ -100,6 +100,20 @@ impl From<&nodecraft_format::PreviewAssetRead> for Picture {
 /// A picture, the edge it is drawn at and its page (from 0; always 0 for an image).
 type Key = (Picture, u32, u32);
 
+/// What was read of asset `hash`, to be decoded, or why not; `wrong`: what to say when it is another one.
+fn captured(
+    read: Option<Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>>,
+    hash: Blake3,
+    wrong: &'static str,
+) -> Result<Input, CaptureError> {
+    match read {
+        Some(Ok(input)) if input.hash() == hash => Ok(Input::Asset(input)),
+        Some(Ok(_)) => Err(CaptureError::Failed(wrong)),
+        Some(Err(nodecraft_format::PreviewReadError::Missing)) | None => Err(CaptureError::Missing),
+        Some(Err(why)) => Err(CaptureError::Failed(read_message(why))),
+    }
+}
+
 enum Input {
     Resident(std::sync::Arc<[u8]>),
     Asset(nodecraft_format::PreviewAssetRead),
@@ -661,8 +675,9 @@ impl Previews {
     /// The preview for asset `hash` at about `edge` pixels. `bytes` reads the asset, and is only
     /// called when a decode is about to start.
     pub fn request(&mut self, ctx: &egui::Context, hash: Blake3, edge: f32, bytes: impl FnOnce() -> Option<Vec<u8>>) -> Preview {
-        self.request_input(ctx, (hash.into(), bucket(edge), 0), &BUCKETS, || {
-            let data = bytes().ok_or(CaptureError::Missing)?;
+        let mut bytes = Some(bytes);
+        self.request_input(ctx, (hash.into(), bucket(edge), 0), &BUCKETS, &mut || {
+            let data = bytes.take().and_then(|bytes| bytes()).ok_or(CaptureError::Missing)?;
             if data.len() as u64 > limits().max_input_bytes {
                 return Err(CaptureError::Failed("Preview not available here"));
             }
@@ -678,34 +693,31 @@ impl Previews {
         edge: f32,
         source: impl FnOnce() -> Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>,
     ) -> Preview {
-        let picture = picture.into();
-        self.request_input(ctx, (picture, bucket(edge), 0), &BUCKETS, || match source() {
-            Ok(input) if input.hash() == picture.hash => Ok(Input::Asset(input)),
-            Ok(_) => Err(CaptureError::Failed("Can't preview this image")),
-            Err(nodecraft_format::PreviewReadError::Missing) => Err(CaptureError::Missing),
-            Err(why) => Err(CaptureError::Failed(read_message(why))),
+        let (picture, mut source) = (picture.into(), Some(source));
+        self.request_input(ctx, (picture, bucket(edge), 0), &BUCKETS, &mut || {
+            captured(source.take().map(|source| source()), picture.hash, "Can't preview this image")
         })
     }
-    /// Page `page` (from 0) of the PDF asset `hash`, drawn at about `edge` pixels on its longer
+    /// Page `page` (from 0) of the PDF `picture`, or an image as page 0, drawn at about `edge` pixels on its longer
     /// side (one of [`PAGE_BUCKETS`]), for the PDF reader (#590).
     pub fn request_page(
         &mut self,
         ctx: &egui::Context,
-        hash: Blake3,
+        picture: impl Into<Picture>,
         page: u32,
         edge: f32,
         source: impl FnOnce() -> Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>,
     ) -> Preview {
         let edge = if edge.is_finite() { edge.max(0.0) } else { 0.0 };
         let size = PAGE_BUCKETS.into_iter().find(|b| *b as f32 >= edge).unwrap_or(2048);
-        self.request_input(ctx, (hash.into(), size, page), &PAGE_BUCKETS, || match source() {
-            Ok(input) if input.hash() == hash => Ok(Input::Asset(input)),
-            Ok(_) => Err(CaptureError::Failed("Can't preview this PDF")),
-            Err(nodecraft_format::PreviewReadError::Missing) => Err(CaptureError::Missing),
-            Err(why) => Err(CaptureError::Failed(read_message(why))),
+        let (picture, mut source) = (picture.into(), Some(source));
+        self.request_input(ctx, (picture, size, page), &PAGE_BUCKETS, &mut || {
+            captured(source.take().map(|source| source()), picture.hash, "Can't preview this PDF")
         })
     }
-    fn request_input(&mut self, ctx: &egui::Context, wanted: Key, sizes: &[u32], source: impl FnOnce() -> Result<Input, CaptureError>) -> Preview {
+    /// Not generic over `source`, which is called once at most: every card, tile and list that shows a picture
+    /// would have a copy of all this.
+    fn request_input(&mut self, ctx: &egui::Context, wanted: Key, sizes: &[u32], source: &mut dyn FnMut() -> Result<Input, CaptureError>) -> Preview {
         let (hash, _, page) = wanted;
         let (clock, now) = (self.clock, self.now);
         match self.entries.get_mut(&wanted) {
@@ -750,7 +762,7 @@ impl Previews {
     }
 
     /// Starts decoding `key` once the budget admits it, before anything is read.
-    fn start(&mut self, ctx: &egui::Context, key: Key, source: impl FnOnce() -> Result<Input, CaptureError>) -> Start {
+    fn start(&mut self, ctx: &egui::Context, key: Key, source: &mut dyn FnMut() -> Result<Input, CaptureError>) -> Start {
         if self.in_flight >= MAX_IN_FLIGHT {
             return Start::Tried;
         }

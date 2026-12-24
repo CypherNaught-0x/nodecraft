@@ -695,6 +695,7 @@ pub struct NodeCraftApp {
     timeline_editor: Option<timeline_editor::TimelineEditor>,
     /// App mode's form (#95), while it is open.
     app_mode: Option<app_mode::AppMode>,
+    on_form: app_mode::OnForm,
     /// A result's save dialog (#557), while open.
     exports: export::Exports,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1538,6 +1539,7 @@ impl NodeCraftApp {
             deck_thumbnails: Default::default(),
             timeline_editor: None,
             app_mode: None,
+            on_form: Default::default(),
             exports: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             keep_copy: Default::default(),
@@ -1772,7 +1774,7 @@ impl NodeCraftApp {
         model_blocks |= self.rename_window(ui.ctx());
         model_blocks |= self.text_previews.overlay(ui.ctx(), t);
         // Before the price confirmation, which a run from the form opens on top of it.
-        model_blocks |= self.app_overlay(ui);
+        model_blocks |= self.app_overlay(ui, file_owns_input);
         model_blocks |= self.run_overlay(ui);
         model_blocks |= self.mask_overlay(ui);
         model_blocks |= self.layer_overlay(ui);
@@ -2160,8 +2162,10 @@ impl NodeCraftApp {
             let catalog = self.session.generation_catalog().ok().map(|catalog| catalog.run_catalog());
             let models = catalog.as_ref().map(|catalog| catalog.catalog());
             self.editors.retain(|id, _| canvas.nodes().contains_key(id));
-            self.videos.retain(|id| canvas.nodes().contains_key(&id));
-            self.audios.retain(|id| canvas.nodes().contains_key(&id));
+            // The player of the open form belongs to no card.
+            let form = self.on_form.open.then_some(app_mode::PLAYER);
+            self.videos.retain(|id| canvas.nodes().contains_key(&id) || form == Some(id));
+            self.audios.retain(|id| canvas.nodes().contains_key(&id) || form == Some(id));
             self.mesh_views.retain(|id, _| canvas.nodes().contains_key(id));
             self.schemas.retain(|id| canvas.nodes().contains_key(id));
             self.selection.retain_existing(canvas);
@@ -2281,7 +2285,7 @@ impl NodeCraftApp {
                         let preview = self.meshes.request(ui.ctx(), asset, || assets.preview_read(asset));
                         let view = self.mesh_views.entry(node.id).or_default();
                         view.bind(self.session.document().id(), self.canvas, node);
-                        Some(crate::mesh_view::CardMesh { preview, view, gpu: self.mesh_gpu })
+                        Some(crate::mesh_view::CardMesh { preview, view, gpu: self.mesh_gpu, captures: true })
                     }
                     _ => None,
                 };
@@ -2800,8 +2804,12 @@ impl NodeCraftApp {
         // when nothing else owns the frame.
         let toolbar_live = !overlay_blocks && !file_owns_input && !file_menu_owns_input && !recovery_owns_input;
         intents.extend(self.card_toolbar(ui, viewport, toolbar_live));
-        self.image_viewer(ui.ctx());
-        self.pdf_reader(ui.ctx());
+        if !self.over_form(app_mode::Over::Viewer) {
+            self.image_viewer(ui.ctx());
+        }
+        if !self.over_form(app_mode::Over::Reader) {
+            self.pdf_reader(ui.ctx());
+        }
         if let Some(action) = menu_action {
             self.card_menu_action(ui.ctx(), action);
         }
@@ -3083,8 +3091,12 @@ impl NodeCraftApp {
         self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.versions_panel(ctx, t);
-        self.details_panel(ctx, t);
-        self.settings_panel(ctx, t);
+        if !self.over_form(app_mode::Over::Details) {
+            self.details_panel(ctx, t);
+        }
+        if !self.over_form(app_mode::Over::Settings) {
+            self.settings_panel(ctx, t);
+        }
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);
@@ -4110,6 +4122,8 @@ impl eframe::App for NodeCraftApp {
 
 #[cfg(test)]
 mod action_tests;
+#[cfg(test)]
+mod app_mode_results_tests;
 #[cfg(test)]
 mod app_mode_tests;
 #[cfg(test)]
