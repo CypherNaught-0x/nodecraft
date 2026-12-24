@@ -96,6 +96,12 @@ impl View {
         self.zoom = ((next / stage.fit() - 1.0).abs() > 0.005).then_some(next);
     }
 
+    /// One pixel of the picture for one of the screen, which it stays also where that is about as large as fits.
+    pub(super) fn own(&mut self, stage: &Stage, at: Pos2) {
+        self.zoom_to(stage, 1.0, at);
+        self.zoom = Some(1.0);
+    }
+
     /// Moves the picture `by` points; returns those there was room for.
     pub(super) fn pan(&mut self, stage: &Stage, by: Vec2) -> Vec2 {
         if !by.is_finite() {
@@ -211,5 +217,15 @@ mod tests {
         assert_eq!((view.zoom(&stage), stage.range()), (60.0, [1.0, 60.0]));
         view.zoom_to(&stage, 1.0, stage.place.min);
         assert_eq!(view.rect(&stage).size(), Vec2::splat(5.0));
+    }
+
+    #[test]
+    fn one_to_one_is_exact_where_the_picture_almost_fits() {
+        let (stage, mut view) = (stage([802, 500]), View::default());
+        assert!((0.996..0.999).contains(&view.zoom(&stage)));
+        view.own(&stage, stage.place.center());
+        assert_eq!((view.zoom, view.rect(&stage).size()), (Some(1.0), Vec2::new(401.0, 250.0)));
+        view.zoom_to(&stage, stage.fit(), stage.place.center());
+        assert_eq!(view.zoom, None);
     }
 }

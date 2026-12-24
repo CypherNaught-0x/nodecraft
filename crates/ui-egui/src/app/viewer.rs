@@ -811,7 +811,7 @@ impl Window<'_> {
             let middle = stage.place.center();
             match act {
                 Act::Zoom(by) => self.v.view.zoom_to(&stage, self.v.view.zoom(&stage) * by, middle),
-                Act::Own => self.v.view.zoom_to(&stage, 1.0, middle),
+                Act::Own => self.v.view.own(&stage, middle),
                 Act::Fit => self.v.view = View::default(),
                 _ => {}
             }
@@ -875,8 +875,7 @@ impl Window<'_> {
         if response.double_clicked()
             && let Some(at) = response.interact_pointer_pos()
         {
-            let zoom = if view.zoom.is_none() { 1.0 } else { stage.fit() };
-            view.zoom_to(stage, zoom, at);
+            if view.zoom.is_none() { view.own(stage, at) } else { *view = View::default() }
         }
         let more = view.rect(stage).size();
         if more.x > stage.place.width() + 1.0 || more.y > stage.place.height() + 1.0 {
