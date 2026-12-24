@@ -145,7 +145,7 @@ impl Facts<'_> {
         if bypassed {
             // What its last run left can't be run now.
             if let Some((.., act, why_not)) = status.message.as_mut().and_then(|message| message.main.as_mut())
-                && matches!(act, Act::Again | Act::Further | Act::Refresh)
+                && matches!(act, Act::Again | Act::Further | Act::Refresh | Act::Convert)
             {
                 *why_not = why_not.or(Some("Switch bypass off first"));
             }

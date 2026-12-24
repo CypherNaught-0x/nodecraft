@@ -313,7 +313,7 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
     let (mut inputs, input_places) = resolve(TechniquePart::Inputs, draft.inputs);
     let (mut outputs, output_places) = resolve(TechniquePart::Outputs, draft.outputs);
     let nodes = upstream_of(canvas, outputs.iter().map(|output| output.node));
-    let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing node".to_owned(), |node| called(c.kinds, node));
+    let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing card".to_owned(), |node| called(c.kinds, node));
     if draft.outputs.is_empty() {
         issues.add(TechniquePart::Outputs, None, None, "Pick at least one output.");
     }

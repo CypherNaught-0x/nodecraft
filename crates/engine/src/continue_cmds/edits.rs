@@ -3,7 +3,7 @@
 //! They go on with a chosen result instead: the same file where it is among the chosen, else the next one
 //! of the same card. That is what they do too when another result of the card is put in use.
 //!
-//! Behind a Batch they are stored by its places. While a card in that Batch has no result, nobody can say
+//! Behind a Batch they are stored by its places, and past a bypassed card (#1258) under that one's name. While a card in that Batch has no result, nobody can say
 //! which file has which place, so they stay as they are and the answer says so.
 use super::{Piece, about};
 use crate::commands::Context;
@@ -13,10 +13,9 @@ use nodecraft_actions::layers::Content;
 use nodecraft_exec::planner::batch_items;
 use nodecraft_graph::{Canvas, Change, Changeset, Node};
 use nodecraft_nodes::timeline::{self, MAX_STRUCTURAL_CLIPS};
-use nodecraft_nodes::{Registry, layers};
+use nodecraft_nodes::{Registry, batch, layers};
 use nodecraft_types::{AssetRef, Blake3, Error, NodeId, Value};
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
 
 /// A file wired into an editor: its port, the card it is stored under, its place among that card's.
 struct Slot<'a> {
@@ -24,6 +23,10 @@ struct Slot<'a> {
     origin: String,
     nth: u32,
     file: Option<Blake3>,
+    /// The card that has the file: another one where a bypassed card stands between.
+    from: NodeId,
+    /// It comes from a Batch whose items can't be told now.
+    unread: bool,
 }
 
 impl Slot<'_> {
@@ -40,9 +43,11 @@ fn slots<'a>(canvas: &Canvas, kinds: &Registry, node: &'a Node) -> Result<Vec<Sl
     let incoming = nodecraft_exec::routing::incoming(canvas, kinds)?;
     let mut slots: Vec<Slot<'a>> = Vec::new();
     for port in node.inputs.iter().map(|input| input.name.as_str()) {
-        for (origin, file) in wired_media(canvas, kinds, (&incoming, node.id), port, MAX_STRUCTURAL_CLIPS, &file_of) {
+        for (origin, file, from) in wired_media(canvas, kinds, (&incoming, node.id), port, MAX_STRUCTURAL_CLIPS, &file_of) {
             let before = slots.iter().filter(|slot| slot.port == port && slot.origin == origin).count();
-            slots.push(Slot { port, origin, nth: u32::try_from(before).unwrap_or(u32::MAX), file: file.map(|asset| asset.hash) });
+            let unread = |id| canvas.nodes().get(&id).is_some_and(|node| node.kind == batch::ID) && batch_items(canvas, kinds, id).is_err();
+            let unread = file.is_none() && unread(from);
+            slots.push(Slot { port, origin, nth: u32::try_from(before).unwrap_or(u32::MAX), file: file.map(|asset| asset.hash), from, unread });
         }
     }
     Ok(slots)
@@ -56,12 +61,13 @@ fn holds(value: &Value, file: Blake3) -> bool {
     }
 }
 
-/// The chosen card whose result in use fills `slot`, wired in directly or through a batch.
+/// The chosen card whose result in use fills `slot`, wired in directly, past a bypassed card or through a batch;
+/// or the bypassed card that `slot` counts as, whose results were chosen themselves.
 fn card_of(slot: &Slot<'_>, canvas: &Canvas, pieces: &[Piece<'_>]) -> Option<NodeId> {
     pieces.iter().map(|piece| piece.from.node).find(|card| {
         let in_use = canvas.nodes().get(card).and_then(|node| node.history.iter().find(|result| Some(result.id) == node.active));
         let gives = |file| in_use.is_some_and(|result| result.outputs.iter().any(|value| holds(value, file)));
-        card.to_string() == slot.origin || slot.file.is_some_and(gives)
+        *card == slot.from || card.to_string() == slot.origin || slot.file.is_some_and(gives)
     })
 }
 
@@ -88,37 +94,34 @@ fn follow(before: &[Slot<'_>], after: &[Slot<'_>], canvas: &Canvas, pieces: &[Pi
     to
 }
 
-/// Adds to `changes` what keeps the edits of each card in `feeds` that stores them by where a file comes
-/// from; `passed` are the batches and routers on the way to them. Answers for each of its inputs whether
+/// Adds to `changes` what keeps the edits of each of `those` cards that stores them by where a file comes
+/// from. One that is bypassed keeps them too, for when it is back. Answers for each of its inputs whether
 /// clips or layers `moved` to a chosen result, whether some are `left` without one, and whether some are
 /// `unfollowed`: behind a Batch that can't be read now.
 pub(super) fn carry(
     c: &Context<'_>,
     canvas: &Canvas,
-    (feeds, passed): (&BTreeSet<(NodeId, &str)>, &BTreeSet<NodeId>),
+    those: &dyn Fn(&NodeId) -> bool,
     pieces: &[Piece<'_>],
     changes: &mut Vec<Change>,
 ) -> Result<Vec<Json>, Error> {
     let mut said = Vec::new();
     let mut project = None;
-    // The batches on the way whose items can't be told, before the change or after it.
-    let mut unread = BTreeSet::new();
     let editors = canvas.nodes().values().filter(|node| [timeline::ID, layers::ID].contains(&node.kind.as_str()));
-    for node in editors.filter(|node| feeds.iter().any(|(id, _)| *id == node.id)) {
+    for node in editors.filter(|node| those(&node.id)) {
         if project.is_none() {
-            let staged = project.insert(Changeset::new(changes.clone()).stage(c.document)?.0);
-            let states = [Some(canvas), staged.canvases().get(&canvas.id())];
-            let read = |id: NodeId| states.iter().flatten().all(|canvas| batch_items(canvas, c.kinds, id).is_ok());
-            unread = passed.iter().filter(|id| !read(**id)).map(NodeId::to_string).collect();
+            project = Some(Changeset::new(changes.clone()).stage(c.document)?.0);
         }
         let Some(new) = project.as_ref().and_then(|project| project.canvases().get(&canvas.id())) else { continue };
         let (before, after) = (slots(canvas, c.kinds, node)?, slots(new, c.kinds, node)?);
+        // What counts as coming from a card whose items can't be told, before the change or after it.
+        let unread = |origin: &str| before.iter().chain(&after).any(|slot| slot.unread && slot.origin == origin);
         let to = follow(&before, &after, canvas, pieces);
         let mut words: Vec<(&str, &str)> = Vec::new();
         let mut changed = false;
         // Renames the file a clip or layer is stored under; one that wasn't connected stays as it is.
         let mut rename = |port: &'static str, origin: &mut String, nth: &mut u32| {
-            if unread.contains(origin) {
+            if unread(origin) {
                 if !words.contains(&(port, "unfollowed")) {
                     words.push((port, "unfollowed"));
                 }

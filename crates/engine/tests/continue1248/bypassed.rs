@@ -1,5 +1,5 @@
 //! Bypassed cards (#1258) with real jobs: what was paid for before, during and after the switch is used and
-//! bought once.
+//! bought once, and chosen results go on past a bypassed card as if it weren't there.
 use super::*;
 
 const TALE: NodeId = NodeId::from_bytes([0x31; 16]);
@@ -52,6 +52,15 @@ fn told_film() -> Limited {
     link(&mut f, TALE, (SWAP, "text"));
     link(&mut f, SWAP, (FILM, "prompt"));
     assert_eq!(f.run(&[SWAP], None), 0);
+    f
+}
+/// The film of picture 1, which is made smaller on the way, with its own prompt. The small one is there already.
+fn small_film(pricing: &str) -> Limited {
+    let mut f = limited(pricing, false);
+    show(&mut f, FOX, g(1));
+    unplug(&mut f, FILM, "prompt");
+    unplug(&mut f, FILM, "first_frame");
+    make_smaller(&mut f, FILM, "first_frame");
     f
 }
 /// Puts the card that makes the fox's picture smaller before an input.
@@ -189,4 +198,54 @@ fn what_a_technique_paid_for_is_kept_over_the_switch() {
     assert!(f.host.held_results().is_empty(), "{:?}", f.host.held_results());
     switch(&mut f, SMALL, false);
     assert!(!stale(&f, TOLD));
+}
+
+/// Chosen pictures go into the bypassed card, and past it into the film: one job and its price for each.
+#[test]
+fn chosen_pictures_go_on_past_a_bypassed_card_one_job_for_each() {
+    let mut f = small_film(A_CALL);
+    switch(&mut f, SMALL, true);
+    let answer = go(&mut f.s, chosen(FOX, &[1, 2, 3]));
+    assert_eq!(answer["wired"], json!([{"node": READER, "port": "image"}, {"node": SMALL, "port": "image"}]));
+    let feeds: Vec<_> = answer["feeds"].as_array().unwrap().iter().filter(|feed| feed["node"] == json!(FILM)).cloned().collect();
+    assert_eq!(feeds, [json!({"node": FILM, "port": "first_frame", "takes": "each"})]);
+    assert!(!answer["feeds"].to_string().contains(&SMALL.to_string()), "it takes nothing: {answer}");
+    let quoted = quote(&mut f.s, &[FILM]);
+    assert_eq!((jobs(&quoted, FILM), quoted["totals"]["USD"]["micros"].clone()), (3, json!(3 * EACH)));
+    assert_eq!((f.run(&[FILM], None), f.meter.of("film 0"), f.spent()), (3, 0, 3 * EACH), "the pictures as they are");
+    // Back in, it makes each of them smaller, and there are as many films again.
+    switch(&mut f, SMALL, false);
+    f.run(&[SMALL], None);
+    assert_eq!((jobs(&quote(&mut f.s, &[FILM]), FILM), f.run(&[FILM], None), f.meter.of("film 0")), (3, 3, 3));
+    switch(&mut f, SMALL, true);
+    assert!(!stale(&f, FILM));
+}
+
+/// Results of the bypassed card itself: they go straight into what it feeds, and the picture it passed on goes nowhere.
+#[test]
+fn chosen_results_of_a_bypassed_card_take_over_its_wire() {
+    let mut f = small_film(A_CALL);
+    let small = shown(&f, SMALL).unwrap();
+    switch(&mut f, SMALL, true);
+    let answer = go(&mut f.s, vec![json!({"node": SMALL, "generation": small})]);
+    assert_eq!((&answer["batch"], &answer["wired"]), (&Json::Null, &json!([{"node": FILM, "port": "first_frame"}])));
+    assert_eq!(into(&f.s, FILM, "first_frame"), [(NEW, "out".into(), 0)]);
+    assert_eq!((f.run(&[FILM], None), f.meter.of("film 0"), f.meter.of("film 1")), (1, 1, 0));
+}
+
+/// Run from here on the film's picture reader: up to a limit, on with a higher one, and never twice.
+#[test]
+fn a_run_from_here_past_a_bypassed_card_goes_on_with_a_higher_limit() {
+    let mut f = small_film(BY_USAGE);
+    link(&mut f, READER, (FILM, "prompt"));
+    switch(&mut f, SMALL, true);
+    f.s.dispatch("node.param_set", &json!({"canvas": C, "id": READER, "name": "prompt", "value": text("What is it?")})).unwrap();
+    f.start_as("from_here", &[READER], Some(EACH));
+    f.settle();
+    assert_eq!((f.meter.of("reader 1"), f.meter.of("film"), results(&f, FILM).len()), (1, 0, 0), "the limit is reached");
+    // What is missing now, which is what "Continue with a higher limit" runs.
+    f.start_as("selected", &[FILM], Some(EACH));
+    f.settle();
+    assert_eq!((f.meter.of("reader 1"), f.meter.of("film 1"), f.spent()), (1, 1, 2 * EACH));
+    assert!(!stale(&f, FILM) && !stale(&f, READER));
 }

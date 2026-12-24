@@ -726,6 +726,79 @@ fn a_timeline_behind_a_batch_keeps_each_clip_with_its_file() {
     assert_eq!(shows(&mut f), [1, 4, 1, 2].map(|k| json!(k)), "what comes after them moved up a place");
 }
 
+/// Puts a Reverse card, `id`, which is bypassed, between `from` and an input.
+fn past_reverse(f: &mut Fixture, id: NodeId, from: (NodeId, &str), to: (NodeId, &str)) {
+    f.s.dispatch("node.create", &json!({"canvas": C, "id": id, "kind": "video.reverse", "pos": {"x": 0, "y": 0}})).unwrap();
+    wire(&mut f.s, from, (id, "video"), 0);
+    wire(&mut f.s, (id, "out"), to, 0);
+    f.s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id], "bypassed": true})).unwrap();
+}
+
+/// Past a bypassed card the clips count as that card's, and go on with what is chosen all the same.
+#[test]
+fn a_timeline_behind_a_bypassed_card_goes_on_with_the_chosen_takes() {
+    let (scene, other, cutting, reverse) = (n(0x71), n(0x72), n(0x73), n(0x77));
+    let mut f = cut();
+    past_reverse(&mut f, reverse, (scene, "out"), (cutting, "clips"));
+    wire(&mut f.s, (other, "out"), (cutting, "clips"), 1);
+    edit(&mut f.s, [(reverse, 0), (other, 0)]);
+    let shows = |f: &mut Fixture| clips(&mut f.s).into_iter().map(|clip| clip.0).collect::<Vec<_>>();
+    assert_eq!(shows(&mut f), [3, 4, 3].map(|k| json!(k)));
+    let before = clips(&mut f.s);
+    // The one that is chosen takes the place; the take the cuts were made for keeps them.
+    for (picks, wanted) in [(vec![0x82, 0x81], vec![2, 4, 2, 1]), (vec![0x81, 0x83], vec![3, 4, 3, 1]), (vec![0x81], vec![1, 4, 1])] {
+        let answer = go(&mut f.s, chosen(scene, &picks));
+        assert_eq!(answer["feeds"], json!([{"node": cutting, "port": "clips", "takes": "together"}]), "{answer}");
+        assert_eq!(answer["wired"], json!([{"node": reverse, "port": "video"}]));
+        assert_eq!(shows(&mut f), wanted.iter().map(|k| json!(k)).collect::<Vec<_>>(), "{picks:?}");
+        assert!(clips(&mut f.s).iter().zip(&before).all(|(now, was)| (now.1, now.2) == (was.1, was.2)), "the cuts stay");
+        f.s.dispatch("edit.undo", &json!({})).unwrap();
+        assert_eq!(clips(&mut f.s), before);
+    }
+    // From the bypassed card itself: its own result goes into its wires, with the cuts made on what it passed on.
+    let own = Generation::new(g(0x77), vec![asset(&film(1), "video/mp4")]);
+    f.s.dispatch("run.record", &json!({"canvas": C, "results": [{"node": reverse, "generation": own}]})).unwrap();
+    assert_eq!(shows(&mut f), [3, 4, 3].map(|k| json!(k)), "it still passes on what comes in");
+    assert_eq!(go(&mut f.s, chosen(reverse, &[0x77]))["edits"], json!([{"node": cutting, "port": "clips", "edits": "moved"}]));
+    assert_eq!(shows(&mut f), [1, 4, 1].map(|k| json!(k)));
+    assert_eq!(clips(&mut f.s).iter().map(|clip| (clip.1, clip.2)).collect::<Vec<_>>(), before.iter().map(|clip| (clip.1, clip.2)).collect::<Vec<_>>());
+}
+
+/// A Timeline that is bypassed itself keeps its cuts, for when it is back, and is no card the takes go into.
+#[test]
+fn a_bypassed_timeline_keeps_its_cuts_with_the_chosen_take() {
+    let (scene, cutting) = (n(0x71), n(0x73));
+    let mut f = cut();
+    wire(&mut f.s, (scene, "out"), (cutting, "clips"), 0);
+    edit(&mut f.s, [(scene, 0), (scene, 0)]);
+    let cuts = clips(&mut f.s);
+    f.s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [cutting], "bypassed": true})).unwrap();
+    let answer = go(&mut f.s, chosen(scene, &[0x81]));
+    assert_eq!((&answer["feeds"], &answer["edits"][0]["edits"]), (&json!([]), &json!("moved")), "{answer}");
+    f.s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [cutting], "bypassed": false})).unwrap();
+    assert_eq!(clips(&mut f.s), cuts.into_iter().map(|clip| (json!(1), clip.1, clip.2)).collect::<Vec<_>>());
+}
+
+/// A Batch that can't be read is one behind a bypassed card too.
+#[test]
+fn clips_of_an_unreadable_batch_past_a_bypassed_card_are_named_not_moved() {
+    let (scene, other, cutting, through, reverse) = (n(0x71), n(0x72), n(0x73), n(0x74), n(0x77));
+    let mut f = cut();
+    let node = batch(f.s.kinds(), through, Modality::Video, "");
+    f.s.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    wire(&mut f.s, (scene, "out"), (through, "in"), 0);
+    wire(&mut f.s, (other, "out"), (through, "in"), 1);
+    past_reverse(&mut f, reverse, (through, "item"), (cutting, "clips"));
+    edit(&mut f.s, [(reverse, 0), (reverse, 1)]);
+    let readable = clips(&mut f.s);
+    assert_eq!(readable.iter().map(|clip| clip.0.clone()).collect::<Vec<_>>(), [3, 4, 3].map(|k| json!(k)), "a Batch's items, past the bypassed card");
+    f.s.dispatch("history.clear", &json!({"canvas": C, "id": other})).unwrap();
+    let cuts = canvas(&f.s).nodes()[&cutting].clone();
+    let answer = go(&mut f.s, chosen(scene, &[0x81, 0x82]));
+    assert_eq!(answer["edits"], json!([{"node": cutting, "port": "clips", "edits": "unfollowed"}]));
+    assert_eq!(canvas(&f.s).nodes()[&cutting], cuts);
+}
+
 /// While another card in the Batch has no result, nobody can say which clip shows what (#1248).
 #[test]
 fn clips_behind_a_batch_that_cant_be_read_are_named_not_moved() {

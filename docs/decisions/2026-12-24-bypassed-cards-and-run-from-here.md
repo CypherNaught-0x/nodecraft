@@ -65,11 +65,28 @@ therefore buys each side once. A reselected result was the card's own; no other 
 
 A card can hold several results of the same inputs (another take of a prompt), and what follows was made from one
 of them. Where the histories alone don't say which was shown, a bypassed card keeps it in its config
-(`nodecraft.bypass.shown`: card, input hash, result; at most 512), so switching off brings back exactly what was
-there. Nothing of it stays once no card is bypassed, and a published version never has it. Switched on again after
+(`nodecraft.bypass.shown`: card, input hash, result, newest result; at most 512), so switching off brings back exactly
+what was there. Nothing of it stays once no card is bypassed, and a published version never has it. Switched on again after
 that, a card with several takes shows the one most of the cards after it have a result from, the newest where that
 is no help. Rejected: always the newest, which showed another picture than before and left what followed to be paid
 for again.
+
+**A run that is still going** when a card before it is bypassed records its result as any other, on the side it was
+started for. Switched back, a result that came since and was made from just what the card reads again is shown, also
+where the one shown before was out of date: it is paid for, and it is what the card would show without the switch. A
+part of a batch counts too, so only the rest is bought. Of several the newest is shown, unless another of them is in
+use. That is what the newest result of then is remembered for. Results kept aside and jobs whose answer was lost go by
+what was asked for, so either side finds its own again.
+
+**Going on with chosen results** ([#1248](2026-12-24-continue-with-chosen-results.md)) looks through a bypassed card
+as it does through a router. The Batch is wired into the bypassed card, the jobs and the price are those of the cards
+that take what it passes on, one for each item where they take one file, and clips and layers go on under the bypassed
+card's name. Chosen from the bypassed card itself, the results take over its own wires. Where nothing takes them
+because of the bypass, the notice says so and shows the card.
+
+**Reduce and Convert for editing** look past a bypassed card at what comes into it, never at what it last made and
+never through one that passes nothing on. A converted video goes into a bypassed card only if that card and all that
+follows it edit video: a bypassed model takes the original again when it is back.
 
 **Techniques.** A card bypassed inside a version is part of that version and stays so wherever it runs. A bypassed
 card can't be an output or stand for an input when publishing, as its result isn't the one the Technique would

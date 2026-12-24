@@ -63,7 +63,7 @@ pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(Wire
     let mut out = Vec::new();
     for input in Input::ALL {
         let wired = wired_media(canvas, c.kinds, (&incoming, id), input.port(), MAX_INPUTS, &|value| media(value, input));
-        out.extend(wired.into_iter().map(|(origin, media)| (Wire::new(input, origin), media)));
+        out.extend(wired.into_iter().map(|(origin, media, _)| (Wire::new(input, origin), media)));
         if out.len() > MAX_INPUTS {
             return Err(Error::new(ErrorKind::InvalidInput, format!("a timeline has more than {MAX_INPUTS} wired inputs: disconnect some before editing")));
         }

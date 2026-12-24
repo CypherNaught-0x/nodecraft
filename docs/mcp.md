@@ -360,7 +360,7 @@ as they are, `missing` ones and those that a `bypassed` card has nothing to pass
 **Bypassed cards (#1258):** `node.bypass_set {canvas, nodes, bypassed}` leaves cards out of runs, or puts them back, in one
 undo step. They aren't quoted, run or billed; each output passes on the first wired input of its type. It returns
 `changed` and `reselected`, the cards that show an earlier result again since it was made from exactly
-what they read now: the one they showed when they last did. The rules are in [the decision](decisions/2026-12-24-bypassed-cards-and-run-from-here.md).
+what they read now: the one they showed when they last did, or one that a run gave since. The rules are in [the decision](decisions/2026-12-24-bypassed-cards-and-run-from-here.md).
 
 **A run of unknown price:** `run.quote` says in `usual` what the latest jobs of each model without a
 price cost here. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost

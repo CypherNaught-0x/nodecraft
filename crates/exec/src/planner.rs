@@ -226,7 +226,7 @@ impl Blocker {
 
     /// [`Self::message`], with each card called what `named` calls it.
     pub fn message_named(&self, canvas: &Canvas, named: impl Fn(&nodecraft_graph::Node) -> String) -> String {
-        let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing node".to_owned(), &named);
+        let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing card".to_owned(), &named);
         let node = name(self.node);
         match (&self.reason, &self.port, self.upstream) {
             (Reason::NoResult, Some(port), Some(up)) => format!("Can't run {node} yet: its {port} input needs a result from {}.", name(up)),
@@ -845,7 +845,7 @@ impl<'a> Graph<'a> {
         let works = |id: &NodeId| self.canvas.nodes().get(id).is_some_and(|node| !settled.contains(id) && self.has_work(node));
         // What a router or a bypassed card gives is read from its own sources, so what it feeds is
         // found along the wires.
-        let past = crate::routing::consumers_past(self.canvas, &self.routing, requested);
+        let past = crate::routing::consumers_past(self.canvas, self.kinds, &self.routing, requested);
         let mut from = requested.clone();
         from.extend(&past);
         let mut starts = self.reach(&from, true);
@@ -1370,7 +1370,7 @@ impl<'a> Graph<'a> {
 
     /// A card's title in a message, or what it is, short.
     fn name(&self, id: NodeId) -> String {
-        let Some(node) = self.canvas.nodes().get(&id) else { return "a missing node".to_owned() };
+        let Some(node) = self.canvas.nodes().get(&id) else { return "a missing card".to_owned() };
         let title = node.title.trim();
         if !title.is_empty() {
             return title.chars().take(64).collect();

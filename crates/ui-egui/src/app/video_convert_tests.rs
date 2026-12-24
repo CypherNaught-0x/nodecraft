@@ -290,6 +290,58 @@ fn a_card_behind_a_batch_converts_the_clip_that_needs_it_and_then_runs() {
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM)), conversions(&h)), (3, 2, 1));
 }
 
+/// Puts a card of `kind` that is bypassed, between the first clip and the Trim card.
+fn past_a_bypassed_card(h: &mut Harness<'static, NodeCraftApp>, mut card: Node, input: &str) {
+    let app = h.state_mut();
+    card.config.insert(nodecraft_nodes::bypass::BYPASS_CONFIG.into(), nodecraft_types::Value::Bool(true));
+    card.pos = nodecraft_graph::Position { x: 420.0, y: 450.0 };
+    app.session.dispatch("node.add", &json!({"canvas": app.canvas, "node": card})).unwrap();
+    app.session.dispatch("edge.disconnect", &json!({"canvas": app.canvas, "id": EdgeId::from_bytes([3; 16])})).unwrap();
+    connect(app, 6, (VIDEO, "out"), (THROUGH, input), 0);
+    connect(app, 8, (THROUGH, "out"), (TRIM, "video"), 0);
+}
+
+/// The clip a bypassed card passes on is the one to convert, and the card after it is put right by that.
+#[test]
+fn a_card_behind_a_bypassed_one_converts_the_clip_that_reaches_it() {
+    let [clip, _] = clips();
+    let mut h = app_with(&clip);
+    let reverse = h.state().session.kinds().get("video.reverse").unwrap().instantiate_instance(id(THROUGH), Default::default(), &Default::default()).unwrap();
+    past_a_bypassed_card(&mut h, reverse, "video");
+    is_foreign(&mut h, VIDEO);
+    assert_eq!(main_of(&h), Some("Convert for editing"));
+    failed(&mut h);
+    h.state_mut().convert_video(id(VIDEO));
+    assert!(!still_told(&h), "it was put right");
+    let convert = conversion_of(&h, VIDEO).unwrap();
+    assert_eq!(collected(&h), [(EdgeId::from_bytes([6; 16]), convert)]);
+    assert!(says(&h).unwrap().about.contains("no result yet"));
+
+    // With the conversion itself left out, the original arrives again, and another one wouldn't help.
+    let params = json!({"canvas": h.state().canvas, "nodes": [convert], "bypassed": true});
+    h.state_mut().session.dispatch("node.bypass_set", &params).unwrap();
+    let told = says(&h).unwrap();
+    assert!(told.about.contains("is bypassed") && told.main.is_none(), "{told:?}");
+}
+
+/// A bypassed card with two videos passes on the first of them: the other isn't converted for the card after it.
+#[test]
+fn a_clip_a_bypassed_card_keeps_to_itself_isnt_converted_for_the_next() {
+    let [first, second] = clips();
+    let mut h = app_with(&first);
+    let port = |name: &str| nodecraft_graph::Port { name: name.into(), port_type: nodecraft_types::PortType { modality: Modality::Video, many: false } };
+    let mut mix = Node::new(id(THROUGH), "plugin.gone");
+    (mix.inputs, mix.outputs) = (vec![port("a"), port("b")], vec![port("out")]);
+    past_a_bypassed_card(&mut h, mix, "a");
+    let app = h.state_mut();
+    let at = nodecraft_graph::Position { x: 0.0, y: 310.0 };
+    import_files(&mut app.session, app.canvas, at, 300.0, &[Incoming { name: "second.mov", bytes: &second }], &[id(OTHER)]).unwrap();
+    connect(app, 7, (OTHER, "out"), (THROUGH, "b"), 0);
+    is_foreign(&mut h, OTHER);
+    h.state_mut().convert_video(id(TRIM));
+    assert_eq!((conversion_of(&h, OTHER), conversion_of(&h, VIDEO).is_some()), (None, true), "the one that reaches it");
+}
+
 /// Tells that the Trim card was refused its videos.
 fn failed(h: &mut Harness<'static, NodeCraftApp>) {
     let app = h.state_mut();

@@ -441,46 +441,57 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
     })
 }
 
-/// The nodes that read something through the routers and bypassed cards among `from`, whatever
-/// stands between them that also only passes values on. `incoming` is [`incoming`] of this canvas.
-pub(crate) fn consumers_past(canvas: &Canvas, incoming: &Incoming<'_>, from: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
-    let passes_on = |id: NodeId| is_router(canvas, id) || incoming.bypassed.contains(&id);
-    let mut stack: Vec<Out<'_>> = from
-        .iter()
-        .filter(|id| passes_on(**id))
-        .filter_map(|id| canvas.nodes().get(id))
-        .flat_map(|node| node.outputs.iter().map(|output| (node.id, output.name.as_str())))
-        .collect();
-    let mut found = BTreeSet::new();
-    if stack.is_empty() {
-        return found;
-    }
+/// Where what comes into some inputs goes on to.
+#[derive(Default)]
+pub struct Onward<'a> {
+    /// The inputs that take it.
+    pub inputs: BTreeSet<(NodeId, &'a str)>,
+    /// What stands between and only passes it on, or, bypassed with nothing to give for it, ends it.
+    pub passed: BTreeSet<NodeId>,
+}
+
+/// Where what comes into the inputs `open` goes on to: past routers, past cards while they are bypassed, from
+/// the outputs that pass that input on, and with `batches` past those as well.
+pub fn onward<'a>(canvas: &'a Canvas, kinds: &Registry, mut open: Vec<(NodeId, &'a str)>, batches: bool) -> Onward<'a> {
+    let mut found = Onward::default();
     // The wires out of each node: from which port, and where to.
     let mut out: BTreeMap<NodeId, Vec<Feed<'_>>> = BTreeMap::new();
+    let mut wired = BTreeSet::new();
     for edge in canvas.edges().values() {
         out.entry(edge.from.node).or_default().push((&edge.from.port, edge.order, edge.to.node, &edge.to.port));
+        wired.insert((edge.to.node, edge.to.port.as_str()));
     }
     let mut seen = BTreeSet::new();
-    while let Some(gate) = stack.pop() {
-        if !seen.insert(gate) {
+    let mut passages: BTreeMap<NodeId, Vec<bypass::Passage<'_>>> = BTreeMap::new();
+    while let Some((id, port)) = open.pop() {
+        let Some(node) = canvas.nodes().get(&id) else { continue };
+        let all = node.kind == router::ID || (batches && node.kind == nodecraft_nodes::batch::ID);
+        if !all && !bypass::is_on(canvas, kinds, node) {
+            found.inputs.insert((id, port));
             continue;
         }
-        for (_, _, to, port) in out.get(&gate.0).into_iter().flatten().filter(|wire| wire.0 == gate.1) {
-            match canvas.nodes().get(to) {
-                Some(node) if is_router(canvas, *to) => stack.extend(node.outputs.iter().map(|output| (*to, output.name.as_str()))),
-                Some(node) if incoming.bypassed.contains(to) => {
-                    let passages = bypass::passages(node, |input| incoming.wired.contains(&(*to, input)));
-                    let taken = passages.into_iter().filter(|passage| passage.input.is_some_and(|input| input.name == *port));
-                    stack.extend(taken.map(|passage| (*to, passage.output.name.as_str())));
-                }
-                _ => {
-                    found.insert(*to);
-                }
-            }
+        found.passed.insert(id);
+        // Every input of a router or a batch goes the same way.
+        if !seen.insert((id, if all { "" } else { port })) {
+            continue;
         }
+        // Worked out once for all of a card's inputs.
+        let passages = passages.entry(id).or_insert_with(|| if all { Vec::new() } else { bypass::passages(node, |input| wired.contains(&(id, input))) });
+        let gives = |output: &str| all || passages.iter().any(|passage| passage.output.name == output && passage.input.is_some_and(|input| input.name == port));
+        open.extend(out.get(&id).into_iter().flatten().filter(|wire| gives(wire.0)).map(|wire| (wire.2, wire.3)));
     }
-    let reached: BTreeSet<NodeId> = seen.into_iter().map(|gate| gate.0).collect();
-    let mentions = |feeds: &[Feed<'_>]| feeds.iter().any(|feed| feed.0 == mention::PORT && reached.contains(&feed.2));
+    found
+}
+
+/// The nodes that read something through the routers and bypassed cards among `from`, whatever
+/// stands between them that also only passes values on. `incoming` is [`incoming`] of this canvas.
+pub(crate) fn consumers_past(canvas: &Canvas, kinds: &Registry, incoming: &Incoming<'_>, from: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let mut found = BTreeSet::new();
+    let passes_on = |id: &NodeId| from.contains(id) && (is_router(canvas, *id) || incoming.bypassed.contains(id));
+    let open: Vec<_> = canvas.edges().values().filter(|edge| passes_on(&edge.from.node)).map(|edge| (edge.to.node, edge.to.port.as_str())).collect();
+    let past = if open.is_empty() { Onward::default() } else { onward(canvas, kinds, open, false) };
+    found.extend(past.inputs.iter().map(|(id, _)| *id));
+    let mentions = |feeds: &[Feed<'_>]| feeds.iter().any(|feed| feed.0 == mention::PORT && (from.contains(&feed.2) || past.passed.contains(&feed.2)));
     found.extend(incoming.passed.iter().filter(|(_, feeds)| mentions(feeds)).map(|(consumer, _)| *consumer));
     found
 }

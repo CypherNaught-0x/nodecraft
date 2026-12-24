@@ -131,6 +131,32 @@ fn a_batch_goes_past_a_bypassed_card_as_it_is() {
     assert_eq!(plan.steps[0].fanout.as_ref().unwrap().items.len(), 3, "one run per item, as if it were wired to the batch");
 }
 
+/// Where a value goes on to: past routers and bypassed cards, by the outputs that pass that input on, and past
+/// batches where that is asked for.
+#[test]
+fn what_goes_into_an_input_is_followed_to_the_cards_that_take_it() {
+    let of = |n: u8, kind: &str| {
+        let config: BTreeMap<String, Value> = if kind == batch::ID { batch::config(Modality::Text) } else { router::config(Modality::Text) };
+        kinds().get(kind).unwrap().instantiate_instance(id(n), config, &BTreeMap::new()).unwrap()
+    };
+    // 1 → router 2 → 3 (bypassed: the first of its inputs passes) → batch 4 → 5, and router 2 → 6
+    let pair = || off(of_kind(3, "test.pair", None));
+    let wires: [Wire; 6] =
+        [((1, "out"), (2, "in")), ((2, "out"), (3, "a")), ((3, "out"), (4, "in")), ((4, "item"), (5, "in")), ((2, "out"), (6, "in")), ((7, "out"), (3, "b"))];
+    let nodes = |third: Node| vec![text(1, "a"), of(2, router::ID), third, of(4, batch::ID), of_kind(5, "test.single", None), relay(6, None), text(7, "b")];
+    let onward = |p: &Project, from: (u8, &'static str), batches: bool| {
+        let found = crate::routing::onward(canvas(p), &kinds(), vec![(id(from.0), from.1)], batches);
+        (found.inputs.iter().map(|(node, port)| (*node, (*port).to_owned())).collect::<Vec<_>>(), found.passed.into_iter().collect::<Vec<_>>())
+    };
+    let input = |n: u8, port: &str| (id(n), port.to_owned());
+    let p = wired(nodes(pair()), &wires);
+    assert_eq!(onward(&p, (2, "in"), true), (vec![input(5, "in"), input(6, "in")], vec![id(2), id(3), id(4)]));
+    assert_eq!(onward(&p, (2, "in"), false), (vec![input(4, "in"), input(6, "in")], vec![id(2), id(3)]));
+    assert_eq!(onward(&p, (3, "b"), true), (vec![], vec![id(3)]), "of two texts the bypassed card passes on the first");
+    let p = wired(nodes(of_kind(3, "test.pair", None)), &wires);
+    assert_eq!(onward(&p, (2, "in"), true), (vec![input(3, "a"), input(6, "in")], vec![id(2)]), "it takes them itself again");
+}
+
 #[test]
 fn running_from_a_card_takes_what_follows_and_nothing_before() {
     // 1 → 2 → 3 → 4, and 5 (no result) → 4
