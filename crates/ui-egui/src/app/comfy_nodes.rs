@@ -302,8 +302,11 @@ impl super::NodeCraftApp {
         let store = &self.store;
         if let Some((kind, notice)) = fetcher.tick(&mut self.session, || store.as_ref().map(|store| store.get().providers.clone()).unwrap_or_default()) {
             self.notice = self.notices.notify(kind, notice);
+            if kind == NoticeKind::Success {
+                self.comfy_set_up();
+            }
         }
-        if fetcher.is_waiting() {
+        if self.comfy_nodes.as_ref().is_some_and(ComfyNodesFetcher::is_waiting) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }

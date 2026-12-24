@@ -145,3 +145,18 @@ fn an_unencrypted_comfyui_server_asks_before_its_token_is_sent() {
     retype(&mut h, "http://127.0.0.1:8188");
     assert!(h.query_by_label("Send the token anyway").is_none(), "nothing to ask for this machine");
 }
+
+/// The same press as on the desktop saves the address for this site, and a run that waited for a server
+/// is asked for again (#1261).
+#[test]
+fn the_server_on_this_computer_is_saved_with_one_press() {
+    let mut app = app(Arc::new(Origin::default()));
+    app.browser_providers.as_mut().unwrap().open = true;
+    let mut h = harness(app);
+    h.run();
+    click_shown(&mut h, Role::Button, "Use the server on this computer");
+    h.run();
+    let settings = h.state().provider_settings();
+    assert_eq!(nodecraft_engine::browser_providers::comfyui_url(&settings).as_deref(), Some("http://127.0.0.1:8188"));
+    assert!(h.query_by_label("Provider servers saved for this site.").is_some());
+}

@@ -12,6 +12,7 @@ impl NodeCraftApp {
             let settings = self.store.is_some().then(|| self.provider_settings());
             self.keys.sync_endpoints(settings.as_ref());
         }
+        self.keys.waiting = self.waits_for_keys();
         let changes = self.keys.show(ctx, &mut self.session, &self.key_accounts, t);
         self.save_accounts(changes);
         #[cfg(not(target_arch = "wasm32"))]

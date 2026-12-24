@@ -931,7 +931,9 @@ impl Runs {
                             match nodecraft_engine::run_jobs::refused_for_money(&reason).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
                                 // What to do about it is on the card, in the words of its button.
                                 Some((_, limit)) => format!("“{title}” isn't finished: {}", limit.split_once(';').map_or(limit, |(limit, _)| limit)),
-                                None => format!("“{title}” failed: {reason}"),
+                                None => {
+                                    super::provider_guide::not_offered(session, card, &title, &reason).unwrap_or_else(|| format!("“{title}” failed: {reason}"))
+                                }
                             }
                         }
                         None => format!("A run failed: {reason}"),

@@ -1,8 +1,10 @@
 //! Browser server settings, saved by engine commands. No provider token enters these fields.
 use super::NodeCraftApp;
 use crate::controls::{self, Field, Look};
+use crate::icons::Icon;
 use crate::theme::Tokens;
 use nodecraft_engine::browser_providers::OriginProviders;
+use nodecraft_engine::provider_guide::LOCAL_COMFY;
 use nodecraft_engine::settings::ProviderSettings;
 use nodecraft_types::Error;
 
@@ -19,6 +21,10 @@ pub(super) struct BrowserProviders {
     base_urls: std::collections::BTreeMap<&'static str, String>,
     applied: ProviderSettings,
     notice: Option<String>,
+    /// The person asked whether the ComfyUI server saved last answers.
+    check: bool,
+    /// The run that waits for a server, as the host says each frame.
+    waiting: Option<String>,
 }
 
 impl BrowserProviders {
@@ -35,6 +41,8 @@ impl BrowserProviders {
             base_urls: base_urls(|provider| settings.base_urls.get(provider).and_then(|entry| entry.text()).map(str::to_owned)),
             applied: settings,
             notice,
+            check: false,
+            waiting: None,
         }
     }
 
@@ -68,7 +76,7 @@ impl BrowserProviders {
         let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
         let panel = crate::floating::panel(ctx, "Provider servers", egui::Id::new("nodecraft.browser_providers"), crate::floating::Home::RightTop, t);
         let saved = self.notice.clone();
-        let mut save = false;
+        let (mut save, mut local) = (false, false);
         let body = |ui: &mut egui::Ui| {
             let address = |label, id, empty| Field { label, id: Some(id), empty: Some(empty), limit: Some(2048), ..Default::default() };
             controls::note(ui, t, "Server addresses are kept in this browser for this site. Put tokens and virtual keys in API keys.");
@@ -78,9 +86,18 @@ impl BrowserProviders {
                 "Calls go directly from this page to the server. Allow this page's origin in ComfyUI and LiteLLM's CORS settings. HTTPS pages may block HTTP servers.",
             );
             ui.add_space(t.space_xs);
+            if let Some(waiting) = &self.waiting {
+                controls::standing(ui, t, Icon::Clock, t.text_muted, waiting);
+            }
             let comfyui = address("ComfyUI server", egui::Id::new("browser_comfyui_url"), "http://127.0.0.1:8188").text(ui, t, &mut self.comfyui);
             self.comfyui_insecure &= !comfyui.changed();
             super::server_token::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
+            let button = controls::button("Use the server on this computer").show(ui, t);
+            if button.on_hover_text(format!("Saves {LOCAL_COMFY}, where ComfyUI usually listens, and checks it")).clicked() {
+                LOCAL_COMFY.clone_into(&mut self.comfyui);
+                self.comfyui_insecure = false;
+                local = true;
+            }
             address("LiteLLM server", egui::Id::new("browser_litellm_url"), "http://127.0.0.1:4000").text(ui, t, &mut self.litellm);
             controls::note(ui, t, "Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
             controls::note(ui, t, "LiteLLM models are not available yet. You can save this address for future use.");
@@ -103,7 +120,7 @@ impl BrowserProviders {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| controls::note(ui, t, notice));
             }
         });
-        if save {
+        if save || local {
             let base_urls: serde_json::Map<String, serde_json::Value> =
                 self.base_urls.iter().map(|(provider, url)| ((*provider).to_owned(), serde_json::Value::from(url.as_str()))).collect();
             let servers = serde_json::json!({
@@ -113,7 +130,10 @@ impl BrowserProviders {
                 "base_urls": base_urls,
             });
             match session.dispatch("providers.settings_set", &servers) {
-                Ok(_) => self.notice = Some("Provider servers saved for this site.".into()),
+                Ok(_) => {
+                    self.notice = Some("Provider servers saved for this site.".into());
+                    self.check = local;
+                }
                 Err(error) => self.notice = Some(error.message),
             }
         }
@@ -128,7 +148,9 @@ fn base_urls(saved: impl Fn(&str) -> Option<String>) -> std::collections::BTreeM
 
 impl NodeCraftApp {
     pub(super) fn browser_providers_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
+        let waiting = self.waits_for_comfy();
         if let Some(providers) = &mut self.browser_providers {
+            providers.waiting = waiting;
             providers.show(ctx, &mut self.session, t);
         }
     }
@@ -137,8 +159,10 @@ impl NodeCraftApp {
     /// adapters and an old endpoint's pending list before the next frame accepts input.
     pub(super) fn tick_browser_providers(&mut self) {
         let Some(providers) = &mut self.browser_providers else { return };
+        let check = std::mem::take(&mut providers.check);
         let settings = match providers.changed() {
             Ok(Some(settings)) => settings,
+            Ok(None) if check => return self.check_browser_comfy(),
             Ok(None) => return,
             Err(error) => {
                 self.notice = self.notices.error(error.message);
@@ -151,6 +175,24 @@ impl NodeCraftApp {
             && let Err(error) = runs.settings_changed(&mut self.session, &settings)
         {
             self.notice = self.notices.error(error.message);
+        }
+        if check {
+            self.check_browser_comfy();
+        } else if settings.default_comfy().is_some() {
+            self.comfy_set_up();
+        }
+    }
+
+    /// Reads the lists of the ComfyUI server alone: what comes back says whether it answers.
+    fn check_browser_comfy(&mut self) {
+        let sources = nodecraft_engine::option_fetch::comfy_sources(&self.session);
+        if let Some(fetcher) = &mut self.option_fetch
+            && !sources.is_empty()
+        {
+            match fetcher.ask(sources) {
+                Ok(()) => self.notice = Some("Checking the ComfyUI server…".into()),
+                Err(error) => self.notice = self.notices.error(error.message),
+            }
         }
     }
 

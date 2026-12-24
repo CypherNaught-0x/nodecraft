@@ -47,6 +47,14 @@ impl Http for Server {
             self.0.lock().unwrap().push(request.url);
             return Box::pin(async { Ok(HttpResponse { status: 503, headers: Vec::new(), body: b"busy".to_vec() }) });
         }
+        // Nothing there, and another program.
+        if request.url.starts_with("http://127.0.0.1:8188/") && self.0.lock().unwrap().iter().any(|url| url == "off") {
+            self.0.lock().unwrap().push(request.url);
+            return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "can't reach 127.0.0.1")) });
+        }
+        if request.url.starts_with("http://website:") {
+            return Box::pin(async { Ok(HttpResponse { status: 200, headers: Vec::new(), body: b"<html>Studio</html>".to_vec() }) });
+        }
         let body = match request.url.rsplit('/').next().unwrap_or_default() {
             "object_info" => OBJECT_INFO,
             "system_stats" => SYSTEM_STATS,
@@ -629,4 +637,32 @@ fn servers_another_window_changed_are_followed() {
     assert_eq!(nodes(&h), None, "they were the old server's");
     let rows: Vec<_> = h.state().comfy_server.rows.iter().map(|row| (row.name.as_str(), row.url.as_str(), row.jobs.as_str())).collect();
     assert_eq!(rows, [("studio", "http://new-box:8188", ""), ("spare", "http://spare:8188", "3"), ("fourth", "http://fourth:8188", "")]);
+}
+
+/// One button for the server that ComfyUI usually is, and a clear word on each way it can go wrong (#1261).
+#[test]
+fn the_server_on_this_computer_takes_one_press_and_says_what_it_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Mutex::new(vec!["off".to_owned()]));
+    let mut h = app(dir.path(), asked.clone());
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    h.state_mut().comfy_server.new_url = "http://studio:8188".into();
+    h.run();
+    assert_eq!(asked.lock().unwrap().len(), 1, "nothing is asked before the press");
+    click_shown(&mut h, Role::Button, USE_LOCAL);
+    answered(&mut h);
+    assert_eq!(servers(&h), [("This computer".to_owned(), "http://127.0.0.1:8188".to_owned(), None)]);
+    assert_eq!(h.state().comfy_server.new_url, "http://studio:8188", "what was typed for another one stays");
+    assert!(h.query_all_by_label_contains("Check failed: nothing answers at http://127.0.0.1:8188. Start ComfyUI, then check again").next().is_some());
+    assert!(h.query_by_role_and_label(Role::Button, USE_LOCAL).is_none(), "its row checks it now");
+    // It was started meanwhile.
+    asked.lock().unwrap().clear();
+    click_shown(&mut h, Role::Button, "Check");
+    answered(&mut h);
+    assert_eq!(asked.lock().unwrap().first().map(String::as_str), Some("http://127.0.0.1:8188/object_info"));
+    assert!(h.query_all_by_label_contains("ComfyUI 0.3.40").next().is_some());
+    h.state_mut().add_comfy_server("web", "http://website:9000", "").unwrap();
+    answered(&mut h);
+    assert!(h.query_all_by_label_contains("what answers at http://website:9000 isn't ComfyUI.").next().is_some());
 }

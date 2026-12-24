@@ -1,0 +1,398 @@
+//! From an empty profile to a run (#1261): what a run without its provider says, the way to the
+//! provider's key and back to the run, and which providers the model picker marks as ready. Keys go
+//! to a store in memory and every provider is a mock; nothing here reads the keychain.
+use super::*;
+use crate::app::appearance::look_tests::save_both;
+use nodecraft_types::{AssetRef, GenerationId};
+
+/// A card with a picture, so the canvas looks as it does at work.
+pub(super) const FOX: NodeId = NodeId::from_bytes([96; 16]);
+pub(super) const RUNWAY: &str = "runway.gen4-5";
+pub(super) const FLUX: &str = "bfl.flux-2-pro";
+pub(super) const LOCAL: &str = "comfyui.sdxl";
+const KEY: &str = "not-a-real-key-1261";
+
+/// The keys a person stored, in memory.
+pub(super) type Keys = Arc<MemoryStore>;
+
+pub(super) fn keys(accounts: &[&str]) -> Keys {
+    let store = Arc::new(MemoryStore::default());
+    for account in accounts {
+        store.set(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap()).unwrap();
+    }
+    store
+}
+
+/// Every provider of the shipped catalog as a mock whose jobs stay under way, once its key is there.
+pub(super) fn maker(keys: Keys, polls: u32) -> Make {
+    let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
+    Box::new(move |slot, settings| {
+        let adapter = nodecraft_engine::provider_setup::slot_adapter(slot);
+        if adapter == "comfyui" && settings.default_comfy().is_none() {
+            return Err(Readiness::NotSetUp("add a ComfyUI server with the toolbar's ComfyUI button, or in settings ([[providers.comfyui]])".into()));
+        }
+        if let Some(account) = nodecraft_engine::provider_setup::key_account(adapter)
+            && keys.get(&Account::new(account).unwrap()).unwrap().is_none()
+        {
+            return Err(Readiness::NeedsKey { account: account.into() });
+        }
+        let models = catalog.models().filter(|model| model.provider == adapter);
+        let model = |_: &nodecraft_catalog::ModelDescriptor| MockModel { polls, ..MockModel::new(MockOutput::Image) };
+        Ok(Arc::new(MockProvider::new(adapter, models.map(|m| (m.provider_model.clone(), model(m))).collect::<Vec<_>>())))
+    })
+}
+
+/// A finished picture card and one on `model`, wired to it when it takes a picture; `accounts` have a
+/// key. As a window of `size` shows it, drawn with the real renderer for pictures.
+pub(super) fn at(model: &str, accounts: &[&str], polls: u32, size: Vec2) -> (Harness<'static, NodeCraftApp>, Keys) {
+    let snapshot = GenerationCatalog::new(RunCatalog::new(nodecraft_catalog::Catalog::builtin().unwrap()).unwrap()).unwrap();
+    let kinds = snapshot.registry().unwrap();
+    let store = keys(accounts);
+    let mut resources = Resources::default();
+    resources.insert(snapshot.clone());
+    resources.insert(snapshot.run_catalog());
+    let mut services = Services::default();
+    let runs = Runs::with_maker(&mut services, maker(store.clone(), polls)).unwrap();
+    let (worker, results) = KeyWorker::spawn(store.clone()).unwrap();
+    register_key_worker(&mut services, worker).unwrap();
+    let png = crate::app::recipe::tests::png();
+    let hash = Session::new(Project::new(ProjectId::from_bytes([97; 16]), "Scratch").unwrap()).unwrap().import_asset(&png).unwrap();
+    let mut project = Project::new(ProjectId::from_bytes([93; 16]), "Fox film").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    for (id, title, model, x) in [(FOX, "Fox", FLUX, 130.0), (N, "Fox in the snow", model, 560.0)] {
+        let values = [("model".into(), Value::Text(model.into())), ("prompt".into(), Value::Text("A red fox in the snow".into()))].into();
+        let modality = nodecraft_catalog::Catalog::builtin().unwrap().get(model).unwrap().modes[0].output;
+        let kind = if modality == nodecraft_types::Modality::Video { "generation.video" } else { nodecraft_nodes::generation::KIND };
+        let mut node = kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+        node.title = title.into();
+        node.pos = nodecraft_graph::Position { x, y: 110.0 };
+        if id == FOX {
+            let picture = AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() };
+            let result = GenerationId::from_bytes([98; 16]);
+            node.history.push(nodecraft_graph::Generation::new(result, vec![Value::Media(picture)]));
+            node.active = Some(result);
+        }
+        Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+    }
+    let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
+    session.import_asset(&png).unwrap();
+    runs.install(&mut session);
+    let mut app = NodeCraftApp::from_session(session, C).unwrap();
+    app.runs = Some(runs);
+    app.key_results = Some(results);
+    app.guidance = true;
+    for account in accounts {
+        app.key_accounts.remember(&Account::new(account).unwrap());
+    }
+    let mut builder = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(200);
+    if std::env::var_os("NODECRAFT_SHOTS").is_some() {
+        builder = builder.with_pixels_per_point(2.0).wgpu();
+    }
+    let mut h = builder.build_ui_state(
+        |ui, app: &mut NodeCraftApp| {
+            app.tick_keys(ui.ctx());
+            app.show(ui);
+        },
+        app,
+    );
+    h.run_steps(8);
+    crate::app::tests::pictures(&mut h);
+    (h, store)
+}
+
+/// Frames until `done`, also while something turns or a price is on its way.
+pub(super) fn until(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&NodeCraftApp) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        h.run_steps(2);
+        if done(h.state()) {
+            h.run_steps(20);
+            return;
+        }
+        assert!(Instant::now() < deadline, "never got there; notice: {:?}", h.state().notice);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+const WINDOW: Vec2 = Vec2::new(1100.0, 760.0);
+const SMALL: Vec2 = Vec2::new(640.0, 400.0);
+
+/// The folder for pictures, when one is asked for.
+fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    if let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") {
+        save_both(h, std::path::Path::new(&dir), name);
+    }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_way_to_a_provider() {
+    for (size, small) in [(WINDOW, ""), (SMALL, "-small")] {
+        // The question where no provider is set up: a card whose provider the maker takes as ready.
+        let (mut h, _) = at(FLUX, &["bfl"], 0, size);
+        h.state_mut().key_accounts = Default::default();
+        h.state_mut().runs = None;
+        h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
+        until(&mut h, |app| app.run_confirm.is_some());
+        shot(&mut h, &format!("question-without-provider{small}"));
+
+        let (mut h, _) = at(RUNWAY, &[], 0, size);
+        h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
+        until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+        shot(&mut h, &format!("run-without-key{small}"));
+        h.state_mut().keys.open_for("runway");
+        h.run_steps(20);
+        shot(&mut h, &format!("key-panel{small}"));
+        type_key(&mut h);
+        until(&mut h, |app| app.run_confirm.is_some());
+        shot(&mut h, &format!("asked-again{small}"));
+
+        let (mut h, _) = at(FLUX, &["bfl", "runway"], 0, size);
+        let revision = h.state().session.revision();
+        h.state_mut().open_model_picker(C, vec![N], revision).unwrap();
+        h.run_steps(20);
+        shot(&mut h, &format!("model-picker{small}"));
+
+        let (mut h, _) = at(LOCAL, &[], 0, size);
+        h.state_mut().open_comfy_setup();
+        h.run_steps(20);
+        shot(&mut h, &format!("comfyui{small}"));
+        for (what, kind) in [("off", nodecraft_providers::ErrorKind::Network), ("something-else", nodecraft_providers::ErrorKind::Malformed)] {
+            let (mut h, _) = at(LOCAL, &[], 0, size);
+            let dir = tempfile::tempdir().unwrap();
+            serve(&mut h, dir.path(), move || {
+                let url = nodecraft_engine::provider_guide::LOCAL_COMFY;
+                Err(nodecraft_engine::provider_guide::comfy_unread(Some(url), &nodecraft_providers::ProviderError::new(kind, "")))
+            });
+            h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
+            until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.starts_with("ComfyUI isn't set up")));
+            h.state_mut().open_comfy_setup();
+            h.run_steps(8);
+            h.get_by_role_and_label(Role::Button, crate::app::comfy_server::USE_LOCAL).click();
+            h.run_steps(1);
+            checked(&mut h);
+            shot(&mut h, &format!("comfyui-{what}{small}"));
+        }
+
+        let (mut h, _) = at(FLUX, &["bfl"], 0, size);
+        h.state_mut().settings.open = true;
+        h.run_steps(20);
+        shot(&mut h, &format!("settings{small}"));
+
+        let (mut h, _) = at(FLUX, &["bfl"], u32::MAX, size);
+        h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
+        until(&mut h, |app| app.run_confirm.is_some());
+        shot(&mut h, &format!("question{small}"));
+    }
+}
+
+/// Settings in `dir`, and a check of any ComfyUI server that `answer` answers.
+fn serve(h: &mut Harness<'static, NodeCraftApp>, dir: &std::path::Path, answer: impl Fn() -> Result<(), String> + Send + 'static) {
+    use nodecraft_engine::comfy_workflow_cmds::{NODES_SERVICE, NodeCatalog};
+    let fetch: crate::app::comfy_nodes::Fetch = Box::new(move |_| match answer() {
+        Ok(()) => Ok(Arc::new(NodeCatalog::default()).into()),
+        Err(why) => Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Network, why)),
+    });
+    let (fetcher, mut service) = crate::app::comfy_nodes::ComfyNodesFetcher::spawn(fetch).unwrap();
+    let app = h.state_mut();
+    app.store = Some(nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.to_path_buf())).0);
+    app.session.register_host_service(NODES_SERVICE, move |request| service(request)).unwrap();
+    app.comfy_nodes = Some(fetcher);
+}
+
+/// Frames until the check that was asked for is answered.
+fn checked(h: &mut Harness<'static, NodeCraftApp>) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while h.state().comfy_nodes.as_ref().unwrap().is_waiting() {
+        assert!(Instant::now() < deadline);
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_comfy_nodes(&ctx);
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(20);
+}
+
+const KIND: crate::app::generate::RunKind = crate::app::generate::RunKind::Generate;
+
+fn ask(h: &mut Harness<'static, NodeCraftApp>, nodes: Vec<NodeId>) {
+    h.state_mut().request_runs(nodes, KIND).unwrap();
+}
+
+/// Types a key into the field that has the keyboard, and saves it with the keyboard alone.
+fn type_key(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_role_and_label(Role::PasswordInput, "Key");
+    h.event(egui::Event::Text(KEY.into()));
+    h.run_steps(2);
+    // No label or value on the window says it.
+    assert!(h.query_all_by(|node| [node.label(), node.value()].into_iter().flatten().any(|text| text.contains(KEY))).next().is_none());
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+}
+
+fn says(h: &Harness<'static, NodeCraftApp>, words: &str) -> bool {
+    h.query_all_by_label_contains(words).next().is_some()
+}
+
+#[test]
+fn a_run_without_its_key_leads_to_the_key_and_back_to_the_run_with_a_new_price() {
+    let (mut h, store) = at(RUNWAY, &[], 0, WINDOW);
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.starts_with("Runway needs an API key")));
+    h.get_by_role_and_label(Role::Button, "Open API keys").click();
+    h.run_steps(4);
+    assert_eq!(h.state().keys.typed_account(), "runway");
+    assert!(says(&h, "Get a key at dev.runway.com"));
+    assert!(says(&h, "The key opens 2 models."), "as many as the catalog has");
+    assert!(says(&h, "“Fox in the snow” waits for this key. Once it is saved you are asked again, with the price. Nothing runs before that."));
+    type_key(&mut h);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert!(store.get(&Account::new("runway").unwrap()).unwrap().is_some());
+    assert!(!h.state().keys.open, "back to the run");
+    h.get_by_label_contains("Generate for 0.60 USD");
+    assert!(!says(&h, "Runway needs an API key"), "what was missing is there now");
+    assert!(!says(&h, "API key"), "nothing is missing any more");
+    assert!(idle(h.state()) && h.state().runs.as_ref().unwrap().jobs().is_empty(), "saving a key starts nothing");
+    assert!(node(h.state()).history.is_empty());
+    // Once asked, it waits no more: another key asks nothing.
+    h.state_mut().run_confirm = None;
+    h.state_mut().keys.open_for("runway");
+    h.run_steps(4);
+    assert!(!says(&h, "waits for this key"));
+    type_key(&mut h);
+    frames_until(&mut h, |app| !app.keys.is_waiting());
+    assert!(h.state().run_confirm.is_none());
+}
+
+#[test]
+fn a_key_for_another_provider_doesnt_ask_and_a_second_key_that_is_missing_comes_next() {
+    let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
+    ask(&mut h, vec![N, FOX]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    let text = h.state().notice.clone().unwrap();
+    assert!(text.contains("Runway needs") && text.contains("Black Forest Labs needs"), "{text}");
+    h.state_mut().keys.open_for("openai");
+    h.run_steps(4);
+    assert!(!says(&h, "wait for this key"), "it isn't the key they wait for");
+    type_key(&mut h);
+    until(&mut h, |app| !app.keys.is_waiting());
+    assert!(h.state().run_confirm.is_none() && h.state().keys.open);
+    h.state_mut().keys.open_for("bfl");
+    h.run_steps(4);
+    assert!(says(&h, "2 cards wait for this key."));
+    type_key(&mut h);
+    until(&mut h, |app| app.keys.typed_account() == "runway" && app.keys.open);
+    assert!(h.state().run_confirm.is_none());
+    type_key(&mut h);
+    until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label_contains("Generate for 0.63 USD");
+}
+
+#[test]
+fn a_run_on_another_canvas_is_offered_and_one_whose_card_is_gone_is_forgotten() {
+    let other = CanvasId::from_bytes([99; 16]);
+    let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    h.state_mut().session.dispatch("canvas.create", &json!({"canvas": other, "title": "Second"})).unwrap();
+    h.state_mut().open_canvas(other);
+    h.run_steps(4);
+    let account = [nodecraft_engine::secrets::Account::new("runway").unwrap()];
+    let _ = h.state_mut().session.dispatch("keys.set", &json!({"account": "runway", "key": KEY})).unwrap();
+    let saved = |h: &mut Harness<'static, NodeCraftApp>| {
+        let changes = account.iter().cloned().map(crate::keys::AccountChange::Remember).collect();
+        h.state_mut().save_accounts(changes);
+        h.run_steps(4);
+    };
+    saved(&mut h);
+    assert!(h.state().run_confirm.is_none() && h.state().canvas == other, "nobody is taken away from what they do");
+    h.get_by_role_and_label(Role::Button, "Show price").click();
+    h.run_steps(2);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().canvas, C);
+    assert!(h.query_by_role_and_label(Role::Button, "Show price").is_none());
+
+    let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    h.state_mut().session.dispatch("canvas.delete", &json!({"canvas": C, "nodes": [N]})).unwrap();
+    saved(&mut h);
+    assert!(h.state().run_confirm.is_none() && !h.state().runs.as_ref().unwrap().is_waiting());
+}
+
+#[test]
+fn only_a_key_saved_in_the_window_asks_again() {
+    let (mut h, store) = at(RUNWAY, &[], 0, WINDOW);
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    // As an agent or a script that shares the session does it.
+    h.state_mut().session.dispatch("keys.set", &json!({"account": "runway", "key": KEY})).unwrap();
+    let there = |_: &NodeCraftApp| store.get(&Account::new("runway").unwrap()).unwrap().is_some();
+    until(&mut h, there);
+    h.run_steps(10);
+    assert!(h.state().run_confirm.is_none() && !h.state().runs.as_ref().unwrap().is_waiting());
+}
+
+#[test]
+fn the_question_names_what_is_missing_and_only_where_a_provider_is_asked() {
+    let (mut h, _) = at(RUNWAY, &["runway"], 0, WINDOW);
+    // A window whose run host couldn't start can still quote.
+    h.state_mut().runs = None;
+    h.state_mut().key_accounts = Default::default();
+    ask(&mut h, vec![N]);
+    h.run_steps(4);
+    assert!(says(&h, "Runway needs an API key before this can run") && !says(&h, "node_validation"));
+    h.get_by_role_and_label(Role::Button, "Add a key for Runway").click();
+    h.run_steps(4);
+    assert!(h.state().run_confirm.is_none());
+    assert!(h.state().keys.open && h.state().keys.typed_account() == "runway" && says(&h, "“Fox in the snow” waits for this key."));
+    // A step that is computed here lacks nothing.
+    let note = NodeId::from_bytes([100; 16]);
+    let step = json!({"canvas": C, "id": note, "kind": "text.concat", "pos": {"x": 0.0, "y": 600.0}});
+    h.state_mut().keys.open = false;
+    h.state_mut().session.dispatch("node.create", &step).unwrap();
+    h.state_mut().request_run(note, crate::app::generate::RunKind::Refresh).unwrap();
+    h.run_steps(4);
+    assert!(h.state().run_confirm.is_some() && !says(&h, "No provider") && !says(&h, "API key"));
+}
+
+#[test]
+fn a_model_the_account_has_no_access_to_is_called_that() {
+    let refused = MockFailure::Submit(nodecraft_providers::ErrorKind::NotFound);
+    let mut h = scene(making(image(MockModel { fail: Some(refused), ..MockModel::new(MockOutput::Image) })));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.notice.is_some());
+    let said = h.state().notice.clone().unwrap();
+    assert!(said.ends_with("didn't run: Mock image isn't offered to your mock account. Choose another model, or ask mock for access to it."), "{said}");
+    assert!(says(&h, "The model isn't offered to your account"), "and on its card");
+}
+
+#[test]
+fn a_server_that_answers_leads_back_to_the_run_and_one_that_doesnt_waits_on() {
+    let (mut h, _) = at(LOCAL, &[], 0, WINDOW);
+    let dir = tempfile::tempdir().unwrap();
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runs = Arc::clone(&up);
+    serve(&mut h, dir.path(), move || if runs.load(Ordering::SeqCst) { Ok(()) } else { Err("nothing answers there".into()) });
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.starts_with("ComfyUI isn't set up")));
+    h.get_by_role_and_label(Role::Button, "Open ComfyUI").click();
+    h.run_steps(4);
+    assert!(says(&h, "“Fox in the snow” waits for a ComfyUI server. Once it answers you are asked again"));
+    h.get_by_role_and_label(Role::Button, crate::app::comfy_server::USE_LOCAL).click();
+    h.run_steps(1);
+    checked(&mut h);
+    assert!(h.state().run_confirm.is_none() && says(&h, "waits for a ComfyUI server"));
+    assert!(!says(&h, "ComfyUI isn't set up"), "it is now, although it doesn't answer");
+    up.store(true, Ordering::SeqCst);
+    h.state_mut().check_comfy_server("This computer").unwrap();
+    checked(&mut h);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert!(h.state().runs.as_ref().unwrap().jobs().is_empty());
+}

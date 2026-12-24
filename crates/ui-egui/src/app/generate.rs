@@ -238,6 +238,13 @@ struct CardCost {
     up_to: bool,
 }
 
+impl Quote {
+    /// The models its cards run, as the catalog names them.
+    pub(super) fn models(&self) -> impl Iterator<Item = &str> {
+        self.cards.iter().flat_map(|card| card.models.iter().map(String::as_str))
+    }
+}
+
 impl CardCost {
     /// The cost of every card in `steps`; none of them when a step says nothing usable, since a
     /// list that leaves something out would look like the whole price. `estimated` are the cards
@@ -565,7 +572,7 @@ impl NodeCraftApp {
                         return Ok(());
                     }
                     super::runs::Route::NotReady(unready) => {
-                        self.providers_not_ready(&unready);
+                        self.run_waits(nodes, kind, &unready);
                         return Ok(());
                     }
                 }
@@ -595,6 +602,7 @@ impl NodeCraftApp {
         } else {
             nodes.iter().any(|id| self.editors.get(id).is_some_and(EditorState::has_uncommitted) || self.sheet_draft_pending(*id))
         };
+        self.run_is_asked();
         self.run_confirm = Some(RunConfirm {
             session: self.session.view_identity(),
             canvas: self.canvas,
@@ -789,20 +797,18 @@ impl NodeCraftApp {
             }
             _ => 0,
         };
-        let providers_ready = self.providers_ready();
-        let (mut open_keys, mut open_comfy) = (false, false);
+        let lacks = self.run_lacks(&confirm.nodes, &confirm.quote);
+        let mut set_up = None;
         let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.title(), &t, |ui| {
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
-            if !providers_ready {
-                remark(ui, &t, Tone::Warning, super::empty_canvas::NO_PROVIDER);
-                ui.horizontal(|ui| {
-                    open_keys = controls::button("Open API keys").show(ui, &t).clicked();
-                    open_comfy = controls::button("Open ComfyUI").show(ui, &t).clicked();
-                });
+            if let Some(lacks) = &lacks {
+                set_up = lacks.show(ui, &t);
             }
             let quote = &confirm.quote;
             if stale {
                 ui.label("The canvas changed after this price was quoted. Nothing was started.");
+            } else if !quote.allowed && lacks.as_ref().is_some_and(super::provider_guide::Lack::explains) {
+                // Said above, with the way there.
             } else if !quote.allowed {
                 ui.label("This run can't start:");
                 for reason in &quote.reasons {
@@ -941,11 +947,8 @@ impl NodeCraftApp {
             self.project_storage.open();
             close = true;
         }
-        if open_keys || open_comfy {
-            self.keys.open |= open_keys;
-            if open_comfy {
-                self.open_comfy_setup();
-            }
+        if let Some(way) = set_up {
+            self.set_up_for(confirm.nodes.clone(), confirm.kind, way);
             close = true;
         }
         close |= modal.should_close();

@@ -96,7 +96,20 @@ const PRESETS: &[&str] = &[
     "higgsfield",
     "kling",
     "elevenlabs",
+    "bfl",
+    "gemini",
+    "google-cloud",
+    "deepgram",
+    "huggingface",
+    "comfy-cloud",
 ];
+
+/// A run that waits for a key (#1261).
+pub(crate) struct WaitingRun {
+    /// The accounts it needs one for; none when which isn't known.
+    pub accounts: BTreeSet<String>,
+    pub says: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyStatus {
@@ -172,6 +185,10 @@ pub struct KeysPanel {
     pub notice: Option<String>,
     /// The custom endpoint rows (#962), shown when the host gives settings.
     endpoints: endpoints::Endpoints,
+    /// The run that is asked for again once its key is saved, as the host says each frame.
+    pub(crate) waiting: Option<WaitingRun>,
+    /// Opened to add a key for a known account: the key's field takes the keyboard.
+    focus_key: bool,
 }
 
 impl Default for KeysPanel {
@@ -191,6 +208,8 @@ impl Default for KeysPanel {
             confirm_remove: None,
             notice: None,
             endpoints: endpoints::Endpoints::default(),
+            waiting: None,
+            focus_key: false,
         }
     }
 }
@@ -201,7 +220,13 @@ impl KeysPanel {
         self.open = true;
         if self.key.is_empty() {
             self.account = account.to_owned();
+            self.focus_key = true;
         }
+    }
+
+    /// The key a run waited for is saved: back to that run, unless another key is being typed.
+    pub(crate) fn finished(&mut self) {
+        self.open &= !self.key.is_empty();
     }
 
     /// The account the next key is for, as typed.
@@ -549,7 +574,13 @@ impl KeysPanel {
         if self.account == "runway" {
             ui.hyperlink_to(egui::RichText::new("Powered by Runway").underline(), "https://runwayml.com");
         }
-        Field { label: "Key", empty: Some("Paste the key"), secret: true, id: Some(Self::key_field()), ..Default::default() }.text(ui, t, &mut self.key);
+        self.about_the_key(ui, session, t);
+        let key = Field { label: "Key", empty: Some("Paste the key"), secret: true, id: Some(Self::key_field()), ..Default::default() };
+        let key = key.text(ui, t, &mut self.key);
+        if std::mem::take(&mut self.focus_key) {
+            key.request_focus();
+            key.scroll_to_me(Some(egui::Align::Center));
+        }
         ui.spacing_mut().item_spacing.y = t.space_s;
         if let Some(notice) = &self.notice {
             inline_error(ui, t, notice);
@@ -564,6 +595,30 @@ impl KeysPanel {
         self.forget_typed(ui.ctx());
         let name = self.account.clone();
         self.save(session, settings, &name, key)
+    }
+
+    /// Where the chosen provider's key is made, what it opens, and which run waits for it.
+    fn about_the_key(&self, ui: &mut egui::Ui, session: &Session, t: &Tokens) {
+        use nodecraft_engine::provider_guide;
+        let account = self.account.trim();
+        if let Some(waiting) = self.waiting.as_ref().filter(|waiting| waiting.accounts.is_empty() || waiting.accounts.contains(account)) {
+            controls::standing(ui, t, Icon::Clock, t.text_muted, &waiting.says);
+        }
+        let models = session.generation_catalog().map_or(0, |snapshot| provider_guide::models_opened(snapshot.run_catalog().catalog(), account));
+        let page = provider_guide::key_page(account);
+        if models == 0 && page.is_none() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            if let Some(page) = page {
+                let site = page.trim_start_matches("https://").split('/').next().unwrap_or(page);
+                ui.hyperlink_to(egui::RichText::new(format!("Get a key at {site}")).underline(), page).on_hover_text(page);
+            }
+            if models > 0 {
+                controls::note(ui, t, &format!("The key opens {models} model{}.", if models == 1 { "" } else { "s" }));
+            }
+        });
     }
 
     /// The key field's id, so its undo history can be cleared.

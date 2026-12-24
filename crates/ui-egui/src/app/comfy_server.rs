@@ -18,7 +18,10 @@ use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
 
 /// The address a local ComfyUI listens on.
-const HINT: &str = "http://127.0.0.1:8188";
+const HINT: &str = nodecraft_engine::provider_guide::LOCAL_COMFY;
+
+/// The button that puts [`HINT`] in and checks it.
+pub(super) const USE_LOCAL: &str = "Use the server on this computer";
 
 #[derive(Default)]
 pub(super) struct ComfyServerPanel {
@@ -86,6 +89,7 @@ enum Asked {
     Default(String),
     Remove(String),
     Add,
+    AddLocal,
     AddCloud,
 }
 
@@ -104,6 +108,7 @@ impl NodeCraftApp {
         let default = settings.default_comfy().map(|server| server.name.clone());
         let waiting = self.comfy_nodes.as_ref().is_some_and(|fetcher| fetcher.is_waiting());
         let nodes = comfy_workflow_cmds::last(&self.session).1;
+        let run = self.waits_for_comfy();
         let mut open = true;
         let mut asked = None;
         let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
@@ -111,6 +116,9 @@ impl NodeCraftApp {
         panel.open(&mut open).default_width(width).show(ctx, |ui| {
             let about = "ComfyUI models run on the default server unless a card picks another. Workflows are imported against the default's nodes.";
             controls::note(ui, t, about);
+            if let Some(run) = &run {
+                controls::standing(ui, t, Icon::Clock, t.text_muted, run);
+            }
             if saved.is_empty() {
                 controls::note(ui, t, "No server yet. Add one, such as a local ComfyUI, then check it.");
             }
@@ -125,6 +133,13 @@ impl NodeCraftApp {
                 return;
             }
             controls::section_head(ui, t, "Add a server", "");
+            // Its own row checks it once it is added.
+            if !saved.iter().any(|row| is_local(&row.url)) {
+                let button = controls::button(USE_LOCAL).show(ui, t);
+                if button.on_hover_text(format!("Adds {HINT}, where ComfyUI usually listens, and checks it")).clicked() {
+                    asked = Some(Asked::AddLocal);
+                }
+            }
             Field { label: "New server", empty: Some(HINT), ..Default::default() }.text(ui, t, &mut self.comfy_server.new_url);
             let name = server_name_for(&self.comfy_server.new_url);
             Field { label: "Name", empty: Some(&name), ..Default::default() }.text(ui, t, &mut self.comfy_server.new_name);
@@ -151,6 +166,7 @@ impl NodeCraftApp {
                 let name = if typed.is_empty() { server_name_for(&url) } else { typed };
                 self.add_comfy_server(&name, &url, "")
             }
+            Some(Asked::AddLocal) => self.add_local_comfy(),
             Some(Asked::AddCloud) => {
                 let typed = self.comfy_server.new_name.trim();
                 let name = if typed.is_empty() { "Comfy Cloud".to_owned() } else { typed.to_owned() };
@@ -167,6 +183,19 @@ impl NodeCraftApp {
     /// it. The first server added is the default.
     pub(super) fn add_comfy_server(&mut self, name: &str, url: &str, jobs: &str) -> Result<(), Error> {
         self.add_comfy_profile(server_from(name, url, jobs)?)
+    }
+
+    /// Adds the server ComfyUI usually is on this computer, and checks it. What was typed for another
+    /// one stays.
+    fn add_local_comfy(&mut self) -> Result<(), Error> {
+        let settings = self.provider_settings();
+        let typed = (std::mem::take(&mut self.comfy_server.new_name), std::mem::take(&mut self.comfy_server.new_url));
+        let taken = |name: &str| settings.comfyui.iter().any(|kept| kept.name == name);
+        let names = ["This computer".to_owned(), server_name_for(HINT)];
+        let name = names.into_iter().find(|name| !taken(name)).unwrap_or_default();
+        let done = self.add_comfy_server(&name, HINT, "");
+        (self.comfy_server.new_name, self.comfy_server.new_url) = typed;
+        done
     }
 
     pub(super) fn add_comfy_cloud(&mut self, name: &str) -> Result<(), Error> {
@@ -192,6 +221,8 @@ impl NodeCraftApp {
         self.keep_comfy_servers(&settings, name, false)?;
         self.comfy_server.new_name.clear();
         self.comfy_server.new_url.clear();
+        // There is a server now; whether it answers is said by its check.
+        self.notices.withdraw(&super::notices::Target::Comfy, &mut self.notice);
         self.followup_comfy_server(Some(name))
     }
 
@@ -425,6 +456,12 @@ impl NodeCraftApp {
     pub(super) fn use_comfy_server(&mut self, id: nodecraft_types::NodeId, server: Option<String>) -> Result<(), Error> {
         self.session.dispatch("comfy.server.use", &json!({"canvas": self.canvas, "id": id, "server": server})).map(|_| ())
     }
+}
+
+/// Whether `url` is where ComfyUI usually listens on this computer.
+fn is_local(url: &str) -> bool {
+    let url = url.trim().trim_end_matches('/');
+    url == HINT || url == "http://localhost:8188"
 }
 
 /// A server from what was typed: a good name, an address, and a job cap that's empty or 1–16.
