@@ -7,7 +7,10 @@ fn off(mut node: Node) -> Node {
     node.config.insert(BYPASS_CONFIG.into(), Value::Bool(true));
     node
 }
-fn wired(nodes: Vec<Node>, wires: &[((u8, &'static str), (u8, &'static str))]) -> Project {
+/// From a node's output to a node's input, both by number and port.
+type Wire = ((u8, &'static str), (u8, &'static str));
+
+fn wired(nodes: Vec<Node>, wires: &[Wire]) -> Project {
     let mut p = project(nodes, &[]);
     let mut orders: BTreeMap<(u8, &str), u32> = BTreeMap::new();
     let mut next = |to: (u8, &'static str)| -> u32 { orders.entry(to).and_modify(|n| *n += 1).or_insert(0).to_owned() };
@@ -228,7 +231,7 @@ fn bypassed_graph() -> impl Strategy<Value = (Project, BTreeSet<NodeId>, BTreeSe
                 })
                 .collect();
             let mut taken = BTreeSet::new();
-            let wires: Vec<((u8, &'static str), (u8, &'static str))> = links
+            let wires: Vec<Wire> = links
                 .iter()
                 .filter_map(|(a, b, second)| {
                     let (from, to) = (*a.min(b), *a.max(b));

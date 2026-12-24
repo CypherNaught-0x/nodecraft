@@ -396,7 +396,7 @@ pub fn plan_waiting(
             let run = match mode {
                 RunMode::Selected => requested.clone(),
                 RunMode::FromHere => {
-                    let (run, after) = graph.from_here(requested, settled, stale)?;
+                    let (run, after) = graph.onward_from(requested, settled, stale)?;
                     waiting = after;
                     run
                 }
@@ -840,7 +840,7 @@ impl<'a> Graph<'a> {
     /// work after any of those, whose inputs the run changes. A requested node that already holds
     /// its result (`settled`) doesn't run, so it puts nothing after it out of date either. What
     /// comes before never joins, and what follows a batch the run feeds waits, as in [`Self::whole`].
-    fn from_here(
+    fn onward_from(
         &self,
         requested: &BTreeSet<NodeId>,
         settled: &BTreeSet<NodeId>,
