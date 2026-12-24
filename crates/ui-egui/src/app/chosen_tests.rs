@@ -507,6 +507,37 @@ fn a_layer_editor_behind_it_keeps_its_layers_and_the_notice_says_so() {
     assert_eq!(shown.len(), 2, "the other one is a layer of its own");
 }
 
+/// While another card in a Batch before it has no result, nobody can say which layer shows what.
+#[test]
+fn layers_that_cant_be_followed_are_named_in_the_notice() {
+    let (mut h, _) = window();
+    let through = NodeId::from_bytes([0xa9; 16]);
+    let editor = poster(&mut h);
+    let (config, port) = (nodecraft_nodes::batch::config(Modality::Image), canvas(&h).nodes()[&SNOW].outputs[0].name.clone());
+    let node = h.state().session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(through, config, &Default::default()).unwrap();
+    let empty = NodeId::from_bytes([0xaa; 16]);
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    // The card without a result: a Thumbnail that was given nothing.
+    session.dispatch("node.create", &json!({"canvas": C, "id": empty, "kind": "image.resize", "pos": {"x": -180, "y": 1200}})).unwrap();
+    session.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([9; 16])})).unwrap();
+    let wires = [(9, SNOW, port.as_str(), through, "in"), (10, empty, port.as_str(), through, "in"), (11, through, "item", editor, "layers")];
+    for (order, (n, from, output, to, input)) in wires.into_iter().enumerate() {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": output}, "to": {"node": to, "port": input}, "order": order});
+        session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    let content = json!({"kind": "source", "origin": through, "nth": 0, "fit": true});
+    let layers = json!([{"id": "snow", "name": "Snow", "x": 300, "y": 300, "width": 500, "height": 400, "content": content}]);
+    session.dispatch("node.layers_set", &json!({"canvas": C, "id": editor, "layers": layers})).unwrap();
+    settle(&mut h);
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(SNOW, g(20)), (SNOW, g(21))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    let said = told(&h);
+    assert!(said.contains("A Batch before “Poster” has no result for one of its cards") && said.contains("Check it before you run it."), "{said}");
+}
+
 #[test]
 fn the_history_tab_goes_on_with_ticked_results() {
     let (mut h, _) = window();

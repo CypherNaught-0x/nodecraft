@@ -29,7 +29,9 @@ with the same file where that is among the chosen, else with the next chosen one
 as well when another result of the card is put in use, so a cut that ends after a shorter take does is refused by the
 run in the same words. Chosen results without a clip or layer come last, as anything newly wired does. Where fewer
 were chosen than the edit used, the rest show nothing. The answer names both (`edits`), and the shell says so. For
-this the editors list a Batch's items as a run receives them, not one empty place for all of it.
+this the editors list a Batch's items as a run receives them, not one empty place for all of it. Where another card in
+such a Batch has no result, its places can't be told. The edit is left untouched then, `edits`
+says `unfollowed`, and the notice says to check it; guessing could put a trim on the wrong take.
 
 **One value needs no Batch.** Its source card is wired in directly.
 

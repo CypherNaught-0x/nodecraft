@@ -725,6 +725,33 @@ fn a_timeline_behind_a_batch_keeps_each_clip_with_its_file() {
     assert_eq!(shows(&mut f), [1, 4, 1, 2].map(|k| json!(k)), "what comes after them moved up a place");
 }
 
+/// While another card in the Batch has no result, nobody can say which clip shows what (#1248).
+#[test]
+fn clips_behind_a_batch_that_cant_be_read_are_named_not_moved() {
+    let (scene, other, cutting, through) = (n(0x71), n(0x72), n(0x73), n(0x74));
+    let mut f = cut();
+    let node = batch(f.s.kinds(), through, Modality::Video, "");
+    f.s.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    wire(&mut f.s, (scene, "out"), (through, "in"), 0);
+    wire(&mut f.s, (other, "out"), (through, "in"), 1);
+    wire(&mut f.s, (through, "item"), (cutting, "clips"), 0);
+    edit(&mut f.s, [(through, 0), (through, 1)]);
+    f.s.dispatch("history.clear", &json!({"canvas": C, "id": other})).unwrap();
+    let cuts = canvas(&f.s).nodes()[&cutting].clone();
+    let answer = go(&mut f.s, chosen(scene, &[0x81, 0x82]));
+    assert_eq!(answer["edits"], json!([{"node": cutting, "port": "clips", "edits": "unfollowed"}]));
+    assert_eq!(canvas(&f.s).nodes()[&cutting], cuts);
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+
+    // Clips nobody made have nothing to follow, and neither have those that come from another card.
+    f.s.dispatch("node.timeline_set", &json!({"canvas": C, "id": cutting, "clips": []})).unwrap();
+    assert_eq!(go(&mut f.s, chosen(scene, &[0x81, 0x82]))["edits"], json!([]));
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+    wire(&mut f.s, (scene, "out"), (cutting, "clips"), 1);
+    edit(&mut f.s, [(scene, 0), (scene, 0)]);
+    assert_eq!(go(&mut f.s, chosen(scene, &[0x81]))["edits"][0]["edits"], "moved");
+}
+
 #[test]
 fn layers_of_what_wasnt_chosen_are_named_and_layers_keep_their_look() {
     let (sheet, editor) = (n(0x75), n(0x76));

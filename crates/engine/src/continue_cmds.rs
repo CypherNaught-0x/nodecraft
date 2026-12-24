@@ -211,8 +211,8 @@ fn takes(kinds: &Registry, node: &Node, port: &str) -> &'static str {
 }
 
 /// The inputs of other cards that what is wired into `open` reaches, looking through routers and other
-/// batches, which only pass it on.
-fn reached<'a>(canvas: &'a Canvas, mut open: Vec<(NodeId, &'a str)>) -> BTreeSet<(NodeId, &'a str)> {
+/// batches, which only pass it on; and those routers and batches.
+pub(crate) fn reached<'a>(canvas: &'a Canvas, mut open: Vec<(NodeId, &'a str)>) -> (BTreeSet<(NodeId, &'a str)>, BTreeSet<NodeId>) {
     let mut found = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut onward: BTreeMap<NodeId, Vec<(NodeId, &str)>> = BTreeMap::new();
@@ -227,7 +227,7 @@ fn reached<'a>(canvas: &'a Canvas, mut open: Vec<(NodeId, &'a str)>) -> BTreeSet
             open.extend(onward.get(&id).into_iter().flatten().copied());
         }
     }
-    found
+    (found, seen)
 }
 
 /// An input, and one more word about it.
@@ -311,7 +311,7 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         replaced.push(edge.id);
         inputs.entry((edge.to.node, edge.to.port.as_str())).and_modify(|order| *order = edge.order.min(*order)).or_insert(edge.order);
     }
-    let feeds = reached(canvas, inputs.keys().copied().collect());
+    let (feeds, passed) = reached(canvas, inputs.keys().copied().collect());
     // A card fed by another output too goes on taking that from the result in use.
     let rest = canvas.edges().values().filter(|edge| cards.contains(&edge.from.node) && !outputs.contains(&(edge.from.node, edge.from.port.as_str())));
     for edge in rest.filter(|edge| feeds.iter().any(|(node, _)| *node == edge.to.node)) {
@@ -333,7 +333,7 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         wired.push(json!(to));
         changes.push(connect(giver.clone(), to, order));
     }
-    let edits = edits::carry(c, canvas, &feeds, &pieces, &mut changes)?;
+    let edits = edits::carry(c, canvas, (&feeds, &passed), &pieces, &mut changes)?;
     let feeds: Vec<Json> = feeds.into_iter().filter_map(|(id, port)| Some(about(id, port, "takes", takes(c.kinds, canvas.nodes().get(&id)?, port)))).collect();
     let answer =
         json!({"batch": (!one).then_some(p.id), "sources": sources, "wired": wired, "feeds": feeds, "replaced": replaced, "kept": kept, "edits": edits});
@@ -368,7 +368,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, results: [{node, generation, port?: output (the one that feeds other cards, else the first), item?: list index as history.extract (every item when absent)}] (1-32 values of one kind), id: new NodeId, at: {x, y}, step?: grid spacing (320)} -> {batch: id | null, sources: [{id, kind, from}], wired: [{node, port}], feeds: [{node, port, takes: \"each\" | \"together\"}], replaced: [EdgeId], kept: [{node, port, reason}], edits: [{node, port, edits: \"moved\" | \"left\"}]}; goes on with several results at once: each becomes a source card, a Batch (`id`) collects them in the order given and takes over the wires that left those outputs (`replaced`), so the cards behind run once per result. The results' own cards stay as they are, and nothing runs: price it with run.quote {canvas, mode: \"selected\", nodes: the `feeds` nodes} first. `feeds` looks through routers and batches; a card that `takes` them \"together\" gets all in one job. `kept`: wires left alone, and why. `edits`: Timeline and Layer Editor inputs whose clips or layers used the result in use; `moved`, they show a chosen one now, with their trims and place; `left`, some show nothing. One value needs no Batch: its source card (`id`) is wired in directly. Cards that feed nothing yet give the cards and the Batch without wires. One undo step; refused whole if a result is gone, its file is missing or the kinds differ.",
+        params_doc: "{canvas, results: [{node, generation, port?: output (the one that feeds other cards, else the first), item?: list index as history.extract (every item when absent)}] (1-32 values of one kind), id: new NodeId, at: {x, y}, step?: grid spacing (320)} -> {batch: id | null, sources: [{id, kind, from}], wired: [{node, port}], feeds: [{node, port, takes: \"each\" | \"together\"}], replaced: [EdgeId], kept: [{node, port, reason}], edits: [{node, port, edits: \"moved\" | \"left\" | \"unfollowed\"}]}; goes on with several results at once: each becomes a source card, a Batch (`id`) collects them in the order given and takes over the wires that left those outputs (`replaced`), so the cards behind run once per result. The results' own cards stay as they are, and nothing runs: price it with run.quote {canvas, mode: \"selected\", nodes: the `feeds` nodes} first. `feeds` looks through routers and batches; a card that `takes` them \"together\" gets all in one job. `kept`: wires left alone, and why. `edits`: Timeline and Layer Editor inputs whose clips or layers used the result in use; `moved`, they show a chosen one now, with their trims and place; `left`, some show nothing; `unfollowed`, they are behind a Batch that can't be read now (a card in it has no result), so they may show another file once it can: check them with timeline.list or layers.list. One value needs no Batch: its source card (`id`) is wired in directly. Cards that feed nothing yet give the cards and the Batch without wires. One undo step; refused whole if a result is gone, its file is missing or the kinds differ.",
         enabled,
         run,
     }]

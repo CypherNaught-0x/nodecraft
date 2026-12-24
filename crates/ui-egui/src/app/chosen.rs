@@ -322,7 +322,14 @@ impl NodeCraftApp {
                 text.push_str(&format!(" {before} {}{after}.", names(&nodes)));
             }
         }
-        if edits.iter().any(|(_, edits)| edits == "left") {
+        let unfollowed = once(edits.iter().filter(|(_, edits)| edits == "unfollowed").map(|(node, _)| *node));
+        if !unfollowed.is_empty() {
+            text.push_str(&format!(
+                " A Batch before {} has no result for one of its cards, so what you cut or placed there couldn’t be followed. Check it before you run it.",
+                names(&unfollowed)
+            ));
+        }
+        if edits.iter().any(|(_, edits)| edits != "moved") {
             kind = NoticeKind::Warning;
         }
         if let Some((_, reason)) = kept.first() {
