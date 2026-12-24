@@ -674,7 +674,8 @@ own are removed when the journal is next opened. A storage session holds only it
 pending candidate guards, releasing the old guard after a successful Open/Save As and the candidate
 on failure. Historical destinations do not impose a64-location limit. Actual contention is Busy.
 A refusal that may pass (Windows, while a file is being deleted or another program holds it) is tried
-again for up to a second, once for all lock files of an open or a save. A readable source in a
+again for up to a second, once for all lock files of an open or a save; the lock of a file that a save
+has just made is taken after that, with a second of its own. A readable source in a
 read-only directory or with unavailable private lock infrastructure opens explicitly read-only, with
 the reason; writable saves always require a real destination guard and write capability.
 The protocol coordinates cooperating processes for the same OS user and canonical path spelling.

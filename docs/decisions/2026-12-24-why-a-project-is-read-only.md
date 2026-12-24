@@ -12,7 +12,9 @@ why, in the window, in the log or to a program.
   disk is the trouble the advice is Save a copy, which writes a file of its own without one.
 - **One second for all lock files of an open or a save,** not for each. Only the time spent on refusals
   counts, not that spent waiting for another holder, so a wait for a busy folder doesn't use up what a
-  scanner's moment needs. The recovery journal's own lock file is waited for in the same way.
+  scanner's moment needs. A save to a new file takes that file's lock once it is written, with a second
+  of its own: the project shouldn't be read-only because the time went before. The recovery journal's
+  own lock file is waited for in the same way.
 - **A refusal is never taken for another window, or for nobody.** Checking that a lock file is still at
   its name could be refused as well; that counted as "open in another window" once the time was up. It
   is a refusal now, and the project read-only. A journal whose lock the system can't give was said to

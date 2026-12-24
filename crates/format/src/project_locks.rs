@@ -40,7 +40,7 @@ pub const GRACE: Duration = Duration::from_secs(10 * 60);
 pub(crate) const SWEEP_WAIT: Duration = Duration::from_millis(60);
 const POLL: Duration = Duration::from_millis(5);
 /// How long an open or a save goes on trying lock files that are refused in passing, all of them
-/// together.
+/// together. The lock of a file that a save has just made is taken after that, with as long again.
 const PASSING: Duration = Duration::from_secs(1);
 
 /// The lock folder all of this user's NodeCraft windows share, whichever settings folder they
@@ -113,8 +113,8 @@ pub(crate) struct Native;
 impl System for Native {}
 
 /// What is left of the time one open or save spends on refusals that may pass. Every lock file it
-/// needs draws on the same: a refusal that lasts costs [`PASSING`], and not that for each file. Waiting
-/// for another holder doesn't count.
+/// needs beforehand draws on the same: a refusal that lasts costs [`PASSING`], and not that for each
+/// file. Waiting for another holder doesn't count.
 pub(crate) struct Passing {
     left: Duration,
 }

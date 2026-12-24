@@ -195,6 +195,8 @@ impl Destinations {
             pending.baseline = Some(baseline);
         }
     }
+    /// After the file is written. A new file's lock gets a wait of its own: what is left of the save's
+    /// may be nothing, and the project would be read-only for a refusal of a moment.
     pub(super) fn published(&self, destination: Destination) -> Destination {
         self.published_with(destination, |path| path.canonicalize(), |locks, path| locks.acquire(path, &mut Passing::default()))
     }
