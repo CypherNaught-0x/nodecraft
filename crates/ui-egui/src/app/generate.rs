@@ -244,6 +244,7 @@ impl CardCost {
     /// priced for one job because how many they run isn't known yet.
     fn read(steps: &[Json], up_to: &[NodeId], estimated: &[NodeId]) -> Vec<Self> {
         let mut cards: Vec<Self> = Vec::new();
+        let mut uncounted = Vec::new();
         for step in steps {
             let Some(node) = step.get("node").and_then(|node| serde_json::from_value(node.clone()).ok()) else { return Vec::new() };
             let at = cards.iter().position(|card| card.node == node).unwrap_or_else(|| {
@@ -264,7 +265,13 @@ impl CardCost {
                 }
             }
             let jobs = step.get("jobs").and_then(Json::as_u64);
-            card.jobs = card.jobs.zip(jobs).and_then(|(sum, jobs)| sum.checked_add(jobs));
+            // A free step whose jobs come later, as a technique's own that hands on what its steps made,
+            // doesn't hide how many jobs its card asks a provider for.
+            if jobs.is_none() && ["price", "unpriced"].iter().all(|field| step.get(field).is_none_or(Json::is_null)) {
+                uncounted.push(node);
+            } else {
+                card.jobs = card.jobs.zip(jobs).and_then(|(sum, jobs)| sum.checked_add(jobs));
+            }
             // A step that runs nothing costs nothing, whatever its price would have been.
             card.unknown |= jobs != Some(0) && step.get("unpriced").is_some_and(Json::is_string);
             if let Some(price) = step.get("price").filter(|price| !price.is_null()) {
@@ -276,6 +283,9 @@ impl CardCost {
                 let Some(sum) = total.checked_add(micros) else { return Vec::new() };
                 *total = sum;
             }
+        }
+        for card in cards.iter_mut().filter(|card| card.jobs == Some(0) && uncounted.contains(&card.node)) {
+            card.jobs = None;
         }
         cards
     }
@@ -1163,6 +1173,10 @@ mod tests {
             // Free, however many there are.
             step(6, json!(null), &json!(null), json!(null)),
             step(7, json!(null), &json!(null), json!("by usage")),
+            // A technique: its steps are counted, and its own sends nothing.
+            step(8, json!(3), &price, json!(null)),
+            step(8, json!(3), &json!(null), json!("by usage")),
+            step(8, json!(null), &json!(null), json!(null)),
         ]);
         let mut value = quote(steps, false);
         value["estimated"] = json!([node(3)]);
@@ -1177,7 +1191,10 @@ mod tests {
             (5, "0.04 USD"),
             (6, "No charge"),
             (7, "Unknown price"),
+            (8, "0.04 USD so far"),
         ];
+        let jobs: Vec<_> = cards.iter().map(|card| card.jobs).collect();
+        assert_eq!(jobs, [None, None, Some(1), Some(0), Some(1), None, None, Some(6)]);
         assert_eq!(read, expected.map(|(n, price)| (node(n), price.to_owned())));
     }
 

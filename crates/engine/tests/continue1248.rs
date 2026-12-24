@@ -794,3 +794,6 @@ fn layers_of_what_wasnt_chosen_are_named_and_layers_keep_their_look() {
     f.s.dispatch("node.layers_set", &json!({"canvas": C, "id": editor, "layers": []})).unwrap();
     assert_eq!(go(&mut f.s, vec![one(1)])["edits"], json!([]));
 }
+
+#[path = "continue1248/limits.rs"]
+mod limits;
