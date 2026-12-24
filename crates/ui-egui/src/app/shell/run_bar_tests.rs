@@ -103,6 +103,25 @@ fn a_prompt_being_written_on_a_finished_card_can_be_run() {
     assert!(!h.state().run_confirm.as_ref().unwrap().drafts(), "nothing is left out");
 }
 
+/// The button never offers to run nothing, not even before the first price: from the first frame on it is
+/// known what there is to run. In the browser the next frame can be long in coming.
+#[test]
+fn an_empty_canvas_offers_no_run_from_the_first_frame_on() {
+    use crate::app::shell::changed_price::Changed;
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sees = seen.clone();
+    let h = Harness::builder().with_size(Vec2::new(1000.0, 700.0)).build_ui_state(
+        move |ui, app: &mut NodeCraftApp| {
+            app.show(ui);
+            sees.borrow_mut().push(app.prices.changed().clone());
+        },
+        crate::app::sheet_tests::empty_app(),
+    );
+    assert!(h.get_by_role_and_label(Role::Button, RUN).accesskit_node().is_disabled());
+    let seen = seen.borrow();
+    assert!(!seen.is_empty() && seen.iter().all(|said| *said == Changed::Nothing), "{seen:?}");
+}
+
 #[test]
 fn a_running_job_and_the_price_show_at_every_size() {
     let mut slow = MockModel::new(MockOutput::Image);
