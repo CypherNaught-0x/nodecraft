@@ -81,8 +81,9 @@ fn show(h: &mut App) {
     settle(h);
 }
 
-/// Frames until all pictures are there.
+/// Frames until the cards that work by themselves have, and all pictures are there.
 fn settle(h: &mut App) {
+    crate::app::tests::cards_done(h);
     crate::app::tests::pictures(h);
     h.run_steps(6);
 }
