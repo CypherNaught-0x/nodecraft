@@ -1,6 +1,6 @@
 //! Steps while the project's storage is in use (#1256): each waits for it, a Stop ends the wait, and
 //! one that waited in vain says so.
-use super::super::storage::Patience;
+use super::super::storage::{Patience, TURNS};
 use super::*;
 use crate::export::busy::Hold;
 use nodecraft_exec::run::Report;
@@ -180,6 +180,67 @@ fn a_waiting_step_ends_when_it_is_stopped() {
         let step = Step::new(Watch { cancelled: &cancelled, report: &report });
         let error = actions.video_bytes(Some(&video), false, "", &step).unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
+    }
+}
+
+/// Every step has a thread of its own, so its turn is what bounds the memory decoded photos take.
+#[test]
+fn only_so_many_steps_work_at_once_in_the_whole_app() {
+    let mut disk = Disk::new();
+    let mut steps = steps(&mut disk);
+    // These have a turn of their own.
+    steps.retain(|(id, ..)| ![mesh::PHOTO, mesh::VIEWS].contains(&id.as_str()));
+    let font = disk.add(&big_lato(), "font/ttf");
+    steps.push((layers::ID.into(), lettering(std::slice::from_ref(&font)), vec![]));
+    // Another run's.
+    let others = disk.actions(SILENT);
+    let quiet = Step::new(Watch::quiet(&|| false));
+    let mut taken: Vec<_> = (0..TURNS).map(|_| others.turn(&quiet).unwrap()).collect();
+    for (id, params, inputs) in &steps {
+        // It looks once or twice for each file it reads, and goes on looking only while it waits.
+        let looks = Cell::new(0);
+        let cancelled = || looks.replace(looks.get() + 1) > 8;
+        let error = disk.actions(SILENT).execute_cancellable(id, params, inputs, &cancelled).unwrap_err();
+        assert!(error.contains("cancelled"), "{id}: {error}");
+    }
+    // A drag preview doesn't wait behind them.
+    let (id, params, inputs) = steps.iter().find(|(id, ..)| id == "image.resize").unwrap();
+    let live = disk.actions(SILENT).with_live_control(Default::default(), control::LIVE_WORK_UNITS);
+    live.execute(id, params, inputs).unwrap();
+    // One that ends lets the next begin, and that one gives its turn back.
+    taken.pop();
+    for _ in 0..=TURNS {
+        disk.actions(SILENT).execute(id, params, inputs).unwrap();
+    }
+}
+
+/// So a large import keeps no step from working that has what it needs.
+#[test]
+fn a_step_that_waits_for_storage_has_not_taken_its_turn() {
+    let mut disk = Disk::new();
+    let mut steps = steps(&mut disk);
+    let font = disk.add(&big_lato(), "font/ttf");
+    steps.push((layers::ID.into(), lettering(std::slice::from_ref(&font)), vec![]));
+    let _hold = Hold::new(&disk.assets);
+    for (id, params, mut inputs) in steps {
+        let actions = disk.actions(SILENT);
+        if id == "image.overlay" {
+            // An earlier step made the first picture; the one over it has to be waited for.
+            let hash = actions.staged.lock().unwrap().insert(&png(9, 9)).unwrap();
+            inputs[0] = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+        }
+        let report = |_| {
+            // Waits only for tests that run beside this one.
+            let looks = Cell::new(0);
+            let cancelled = || looks.replace(looks.get() + 1) > 1000;
+            let step = Step::new(Watch::quiet(&cancelled));
+            let others = disk.actions(SILENT);
+            let turns: Vec<_> = (0..TURNS).map(|_| others.turn(&step)).collect();
+            assert!(turns.iter().all(Result::is_ok), "{id} holds a turn");
+            actions.cancel_captures();
+        };
+        let error = actions.execute_watched(&id, &params, &inputs, Watch { cancelled: &|| false, report: &report }).unwrap_err();
+        assert!(error.contains("cancelled"), "{id}: {error}");
     }
 }
 

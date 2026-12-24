@@ -77,24 +77,30 @@ impl LocalActions {
         let mut sources = sources(params);
         sources.resize(inputs.len(), String::new());
         let resolved = stored.resolve(&sources, frame).map_err(|e| format!("the layers can't be drawn: {e}"))?;
-        // Decode only what a visible layer shows, and stop before the decoded images alone are
-        // over the working budget the compositor would refuse anyway.
+        // Read only what a visible layer shows, and stop before the images alone are over the
+        // working budget the compositor would refuse anyway.
         let limits = ImageLimits::default();
-        let mut decoded = 0u64;
-        let mut images = Vec::new();
+        let (mut read, mut decoded) = (0u64, 0u64);
+        let mut files = Vec::new();
         for (value, shown) in inputs.iter().zip(resolved.shown(inputs.len())) {
-            images.push(if shown {
-                let image = self.raster(Some(value), step)?;
-                decoded = decoded.saturating_add(image.pixels().len() as u64);
-                if decoded > limits.working_bytes {
+            files.push(if shown {
+                let file = self.encoded(Some(value), false, limits, step)?;
+                read = read.saturating_add(file.bytes.len() as u64);
+                decoded = decoded.saturating_add(file.pixels.saturating_mul(4));
+                if read.max(decoded) > limits.working_bytes {
                     return Err("the connected images are too large to draw together; make some smaller first (Resize)".into());
                 }
-                Some(image)
+                Some(file)
             } else {
                 None
             });
         }
         let bytes = self.fonts(params, step)?;
+        let _turn = self.turn(step)?;
+        let mut images = Vec::with_capacity(files.len());
+        for file in files {
+            images.push(file.map(|file| self.decode(file, None, limits)).transpose()?.map(|(image, _)| image));
+        }
         let fonts = drawable(&bytes);
         let out = layers::composite_controlled(frame, &resolved, &images, &fonts, 1.0, limits, self.work_check().as_ref())
             .map_err(|e| self.control_error(format!("image.layers failed: {e}")))?;

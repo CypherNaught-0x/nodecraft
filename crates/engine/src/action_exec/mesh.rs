@@ -52,6 +52,7 @@ impl LocalActions {
             other => return Err(format!("{other} isn't a 3D format NodeCraft writes")),
         };
         let bytes = self.model_bytes(inputs.first(), step)?;
+        let _turn = self.turn(step)?;
         let mesh = decode_mesh(&bytes, &MeshLimits::default()).map_err(|e| format!("the input model can't be read: {e}"))?;
         let encoded = match format {
             MeshFormat::Obj => encode_obj(&mesh),

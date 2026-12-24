@@ -2,12 +2,16 @@
 //! the storage is in use, which says nothing about the step's own files: the step waits for it, on
 //! the thread it has to itself (`long_running`), and looks for a Stop as it does (#1256). If the
 //! storage stays in use the step fails and says so. It never goes on without the file.
+//!
+//! With its files read, a step takes one of the app's few turns before it decodes them ([`Turn`]):
+//! many may wait at once, but few hold a decoded photo.
 use super::LocalActions;
 use nodecraft_exec::run::Watch;
 use nodecraft_format::{PreviewAssetRead, PreviewReadError};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     cell::Cell,
+    sync::{Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -34,6 +38,33 @@ pub(super) struct Patience {
 impl Default for Patience {
     fn default() -> Self {
         Self { most: Duration::from_secs(30), silent: Duration::from_millis(500) }
+    }
+}
+
+/// How many steps work on pictures, PDFs and models at once in the whole app. Each may take about
+/// 1 GiB for a moment (docs/image-actions.md), however many runs are going.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const TURNS: usize = 2;
+#[cfg(not(target_arch = "wasm32"))]
+static TAKEN: Mutex<usize> = Mutex::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+static GIVEN_BACK: Condvar = Condvar::new();
+
+/// The right to work on what a step has read, until this is dropped. Take it once everything is
+/// read, so a step that waits for storage keeps no other from working.
+pub(super) struct Turn {
+    #[cfg(not(target_arch = "wasm32"))]
+    counted: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.counted {
+            let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+            *taken = taken.saturating_sub(1);
+            GIVEN_BACK.notify_one();
+        }
     }
 }
 
@@ -88,6 +119,31 @@ impl LocalActions {
             return Err(self.control_error("action was cancelled".into()));
         }
         Ok(())
+    }
+
+    /// This step's turn to work on what it read, or why it ends while it waits for one. A live
+    /// round needs none: there is one at a time, and a drag preview mustn't wait behind a batch.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn turn(&self, step: &Step<'_>) -> Result<Turn, String> {
+        if self.work.is_some() {
+            return Ok(Turn { counted: false });
+        }
+        loop {
+            self.check_step(step)?;
+            let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+            if *taken < TURNS {
+                *taken = taken.saturating_add(1);
+                return Ok(Turn { counted: true });
+            }
+            // Looks for a Stop as often as a step that waits for storage does.
+            drop(GIVEN_BACK.wait_timeout(taken, EVERY));
+        }
+    }
+
+    /// The browser has one thread, which takes one step at a time.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn turn(&self, step: &Step<'_>) -> Result<Turn, String> {
+        self.check_step(step).map(|()| Turn {})
     }
 
     /// The bytes of `input`, once the storage is free.

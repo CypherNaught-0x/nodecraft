@@ -22,10 +22,15 @@ or Timeline left the font out and drew its text with Lato: a wrong result that l
 - **Only Busy waits.** A file that isn't in the project, is too large or is damaged fails at once, as
   before, even while the storage is in use. A font like that is still left out.
 - **It says what happened.** After half a second the card says it is waiting. A step that gives up says
-  the storage stayed busy and to run the card again. A live round doesn't mark such a card as failed
-  for its inputs, so the next round tries it again.
-
-Up to four picture steps of a run now work at once, where the runtime's two threads allowed two.
+  the storage stayed busy and to run the card again. A live round doesn't mark such a card, or one
+  that got nothing from it, as failed for its inputs.
+- **Two steps work at once in the whole app** on pictures, PDFs and 3D conversions. The runtime's two
+  threads used to see to that, and it matters: a step on a photo of 50 megapixels takes up to about
+  1 GiB for a moment. A step takes its turn once everything is read, so one that waits for storage
+  holds up nobody, and holds files as they are stored, not decoded. The lane would have been the
+  wrong place for the limit, as it would count the waiting steps. Videos and 3D captures have their
+  own threads and turns, as before. A live round takes no turn: it is one more at most, also as
+  before, and a drag preview mustn't wait behind a batch.
 
 The browser has one thread. Nothing can hold the storage while a step reads there, so nothing waits.
 

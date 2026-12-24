@@ -434,7 +434,9 @@ See [the live-work policy](decisions/2026-10-27-live-action-work.md).
 An action that finds the project's storage Busy waits for it, for at most 30 seconds in all, and
 then fails saying so (`action_exec::storage`); a Stop ends the wait. So every action that reads a
 file has a thread of its own (`ActionExecutor::long_running`), and actions given media have a
-scheduler lane apart from other local work (`exec::run::local_lane`). An action never goes on
+scheduler lane apart from other local work (`exec::run::local_lane`). Once its files are read, a
+picture, PDF or 3D conversion step takes one of the app's two turns to work on them
+(`storage::Turn`), which bounds the memory of all runs together. An action never goes on
 without a file or a font because the storage was busy.
 See [steps wait for storage](decisions/2026-12-24-steps-wait-for-storage.md).
 
