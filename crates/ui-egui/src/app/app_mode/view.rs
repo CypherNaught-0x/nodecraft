@@ -464,6 +464,15 @@ fn column(ui: &mut egui::Ui, t: &Tokens, window: f32, margin: Vec2, add: impl Fn
 }
 
 fn indented(ui: &mut egui::Ui, margin: Vec2, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let mut add = Some(add);
+    inset(ui, margin, width, &mut |ui| {
+        if let Some(add) = add.take() {
+            add(ui);
+        }
+    });
+}
+
+fn inset(ui: &mut egui::Ui, margin: Vec2, width: f32, add: &mut dyn FnMut(&mut egui::Ui)) {
     ui.add_space(margin.y);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;

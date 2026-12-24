@@ -178,7 +178,8 @@ fn the_worker_contains_an_injected_attempt_panic_and_accepts_the_next_job() {
     let (entered, ready) = std::sync::mpsc::sync_channel(1);
     let (go, proceed) = std::sync::mpsc::sync_channel(1);
     let hash = Blake3::from_bytes([60; 32]);
-    let _ = previews.request_input(&ctx, (hash, 128, 0), &BUCKETS, || Ok(Input::Panic { entered, proceed }));
+    let mut input = Some(Input::Panic { entered, proceed });
+    let _ = previews.request_input(&ctx, (hash, 128, 0), &BUCKETS, &mut || input.take().ok_or(CaptureError::Missing));
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     go.send(()).unwrap();
     for _ in 0..200 {
@@ -213,7 +214,8 @@ fn cancellation_drops_queued_native_capabilities_without_decoding_or_leaking_pin
     let mut previews = Previews::default();
     let (entered, ready) = std::sync::mpsc::sync_channel(1);
     let (go, proceed) = std::sync::mpsc::sync_channel(1);
-    let _ = previews.request_input(&ctx, (Blake3::from_bytes([62; 32]), 128, 0), &BUCKETS, || Ok(Input::Panic { entered, proceed }));
+    let mut input = Some(Input::Panic { entered, proceed });
+    let _ = previews.request_input(&ctx, (Blake3::from_bytes([62; 32]), 128, 0), &BUCKETS, &mut || input.take().ok_or(CaptureError::Missing));
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     for width in 9..12 {
         let hash = store.insert(&png(width, 6)).unwrap();
@@ -561,7 +563,8 @@ fn a_real_worker_disconnect_releases_reservations_and_a_fresh_worker_recovers() 
     let (go, proceed) = std::sync::mpsc::sync_channel(1);
     let blocked = Blake3::from_bytes([180; 32]);
     let queued = Blake3::from_bytes([181; 32]);
-    let _ = previews.request_input(&ctx, (blocked, 128, 0), &BUCKETS, || Ok(Input::Panic { entered, proceed }));
+    let mut input = Some(Input::Panic { entered, proceed });
+    let _ = previews.request_input(&ctx, (blocked, 128, 0), &BUCKETS, &mut || input.take().ok_or(CaptureError::Missing));
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert!(matches!(previews.request(&ctx, queued, 512.0, || Some(png(64, 64))), Preview::Pending));
     assert_eq!((previews.in_flight, previews.reserved), (2, reservation(128) + reservation(512)));

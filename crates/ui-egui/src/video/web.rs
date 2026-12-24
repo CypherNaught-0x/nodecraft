@@ -95,6 +95,18 @@ impl Videos {
         edge: f32,
         read: impl FnOnce() -> Result<PreviewAssetRead, PreviewReadError>,
     ) -> VideoView {
+        let mut read = Some(read);
+        self.show(ctx, node, asset, edge, &mut || read.take().map_or(Err(PreviewReadError::Unavailable), |read| read()))
+    }
+
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        node: NodeId,
+        asset: &AssetRef,
+        edge: f32,
+        read: &mut dyn FnMut() -> Result<PreviewAssetRead, PreviewReadError>,
+    ) -> VideoView {
         let frame = ctx.cumulative_pass_nr();
         if let Some((hash, why)) = self.failed.get(&node) {
             if *hash == asset.hash {
@@ -286,7 +298,7 @@ fn micros(seconds: f64) -> u64 {
 }
 
 /// A player for `asset`, from the bytes `read` gives.
-fn open(asset: &AssetRef, read: impl FnOnce() -> Result<PreviewAssetRead, PreviewReadError>) -> Result<Player, &'static str> {
+fn open(asset: &AssetRef, read: &mut dyn FnMut() -> Result<PreviewAssetRead, PreviewReadError>) -> Result<Player, &'static str> {
     let read = read().map_err(|error| if matches!(error, PreviewReadError::TooLarge) { TOO_LARGE } else { UNREADABLE })?;
     if read.byte_len() > MAX_INPUT {
         return Err(TOO_LARGE);
