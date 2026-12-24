@@ -19,20 +19,22 @@ pub(super) fn nearest(wanted: Pos2, size: Vec2, gap: f32, taken: &[Rect], view: 
     let step = size + Vec2::splat(gap);
     let mut outside = None;
     for ring in 1..=RINGS {
-        let mut cells: Vec<(i16, i16)> =
-            (-ring..=ring).flat_map(|x| (-ring..=ring).map(move |y| (x, y))).filter(|(x, y)| x.abs().max(y.abs()) == ring).collect();
         let away = |(x, y): (i16, i16)| (Vec2::new(f32::from(x), f32::from(y)) * step).length_sq();
-        cells.sort_by(|a, b| (a.0 < 0 || a.1 < 0).cmp(&(b.0 < 0 || b.1 < 0)).then_with(|| away(*a).total_cmp(&away(*b))));
-        for (x, y) in cells {
-            let centre = wanted + Vec2::new(f32::from(x) * step.x, f32::from(y) * step.y);
-            if !centre.is_finite() || !free(centre) {
-                continue;
-            }
-            if view.contains_rect(Rect::from_center_size(centre, size)) {
-                return centre;
-            }
-            outside.get_or_insert(centre);
+        let centre = |(x, y): (i16, i16)| wanted + Vec2::new(f32::from(x) * step.x, f32::from(y) * step.y);
+        // The first of the ring's free spots, among those in view or the others.
+        let first = |seen: bool| {
+            let cells = (-ring..=ring).flat_map(|x| (-ring..=ring).map(move |y| (x, y))).filter(|(x, y)| x.abs().max(y.abs()) == ring);
+            let fits = |cell: &(i16, i16)| {
+                let centre = centre(*cell);
+                centre.is_finite() && view.contains_rect(Rect::from_center_size(centre, size)) == seen && free(centre)
+            };
+            let order = |a: &(i16, i16), b: &(i16, i16)| (a.0 < 0 || a.1 < 0).cmp(&(b.0 < 0 || b.1 < 0)).then_with(|| away(*a).total_cmp(&away(*b)));
+            cells.filter(fits).min_by(order).map(centre)
+        };
+        if let Some(seen) = first(true) {
+            return seen;
         }
+        outside = outside.or_else(|| first(false));
         // Nothing further out is in view once a whole ring of free spots is past it.
         if outside.is_some() && step.x * f32::from(ring) > view.width() && step.y * f32::from(ring) > view.height() {
             break;
