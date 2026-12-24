@@ -2,6 +2,7 @@
 //! anything blocking it, and starts it only when the person accepts. `run.start` carries the
 //! quote's token and totals, so a canvas or price that changed after the quote is refused by
 //! the engine rather than charged.
+use super::provider_guide::Missing;
 use super::*;
 use crate::controls::{self, Look};
 use crate::feedback::{Tone, remark};
@@ -151,9 +152,16 @@ pub(super) struct RunConfirm {
     estimating: Option<u64>,
     /// What the providers couldn't price, once they answered.
     estimate_note: Option<String>,
+    /// Which providers it needs aren't set up.
+    lacks: Option<Missing>,
 }
 
 impl RunConfirm {
+    /// Whether it asks for a key or a server, and not about the run: it can't start before that.
+    fn asks_for_setup(&self) -> bool {
+        self.lacks.as_ref().is_some_and(Missing::explains)
+    }
+
     /// What its button and its window are called: a run that leaves finished variations alone goes on.
     fn title(&self) -> &'static str {
         if self.left.is_empty() { self.kind.title() } else { RunKind::Further.title() }
@@ -607,6 +615,7 @@ impl NodeCraftApp {
                 later.extend(waiting);
             }
         }
+        let mut lacks = None;
         if self.runs.is_some() {
             // A synchronous browser key command can finish later in this same UI frame.
             #[cfg(any(test, target_arch = "wasm32"))]
@@ -627,8 +636,10 @@ impl NodeCraftApp {
                         return Ok(());
                     }
                     super::runs::Route::NotReady(unready) => {
-                        self.run_waits((nodes, later), kind, &unready);
-                        return Ok(());
+                        lacks = self.run_lacks_providers((&nodes, &later), kind, &unready);
+                        if lacks.is_none() {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -649,11 +660,12 @@ impl NodeCraftApp {
             self.notice = self.notices.warning(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN });
             return Ok(());
         }
+        let lacks = lacks.or_else(|| self.run_lacks(&nodes, &quote));
         let request = kind.estimate_request(self.canvas, &nodes, &left, &between);
         // Jobs priced only while they run may have a price their provider can give now (#663),
         // which may also be what a budget needs to allow them; a host that can't ask refuses the
         // command.
-        let estimating = (quote.planned && quote.unpriced_jobs > 0)
+        let estimating = (quote.planned && quote.unpriced_jobs > 0 && !lacks.as_ref().is_some_and(Missing::explains))
             .then(|| self.session.dispatch("run.estimate", &request).ok())
             .flatten()
             .and_then(|answer| answer.get("request").and_then(Json::as_u64));
@@ -684,6 +696,7 @@ impl NodeCraftApp {
             error: None,
             estimating,
             estimate_note: None,
+            lacks,
         });
         Ok(())
     }
@@ -848,8 +861,11 @@ impl NodeCraftApp {
             return false;
         };
         let t = *self.theme.tokens();
-        let stale =
-            !Arc::ptr_eq(&confirm.session, &self.session.view_identity()) || confirm.canvas != self.canvas || confirm.revision != self.session.revision();
+        // One that asks for a key says nothing of the canvas; the run is quoted anew once there is one.
+        let setup = confirm.asks_for_setup();
+        let stale = !Arc::ptr_eq(&confirm.session, &self.session.view_identity())
+            || confirm.canvas != self.canvas
+            || !setup && confirm.revision != self.session.revision();
         let mut close = false;
         let mut start = false;
         let mut requote = false;
@@ -871,17 +887,16 @@ impl NodeCraftApp {
             }
             _ => 0,
         };
-        let lacks = self.run_lacks(&confirm.nodes, &confirm.quote);
         let mut set_up = None;
         let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.title(), &t, |ui| {
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
-            if let Some(lacks) = &lacks {
+            if let Some(lacks) = &confirm.lacks {
                 set_up = lacks.show(ui, &t);
             }
             let quote = &confirm.quote;
             if stale {
                 ui.label("The canvas changed after this price was quoted. Nothing was started.");
-            } else if !quote.allowed && lacks.as_ref().is_some_and(super::provider_guide::Lack::explains) {
+            } else if setup {
                 // Said above, with the way there.
             } else if !quote.allowed {
                 ui.label("This run can't start:");
@@ -964,7 +979,7 @@ impl NodeCraftApp {
                     ui.label(reason);
                 }
             }
-            if confirm.drafts {
+            if confirm.drafts && !setup {
                 ui.label(if confirm.kind.whole() {
                     "Unsaved edits on cards are not part of this run."
                 } else {
@@ -986,6 +1001,8 @@ impl NodeCraftApp {
                 let failed = confirm.error.is_some();
                 if stale && !failed {
                     requote = controls::button("Quote again").look(Look::Primary).show(ui, &t).clicked();
+                } else if setup {
+                    // The run starts from the question that comes after, with its price.
                 } else if quote.allowed && !failed {
                     let title = confirm.title();
                     let label = if quote.cached_only {
@@ -1004,11 +1021,11 @@ impl NodeCraftApp {
                     };
                     start = controls::button(label).look(Look::Primary).enabled(why_not).show(ui, &t).clicked();
                 }
-                if quote.no_room && !quote.allowed && !stale {
+                if quote.no_room && !quote.allowed && !stale && !setup {
                     let button = controls::button("Project storage…").show(ui, &t);
                     make_room = button.on_hover_text("See what the project holds and make room for this run").clicked();
                 }
-                if quote.capped && !quote.allowed && !stale {
+                if quote.capped && !quote.allowed && !stale && !setup {
                     let button = controls::button("Change budgets…").show(ui, &t);
                     change_caps = button.on_hover_text("Raise or remove the cap that blocks this run").clicked();
                 }
@@ -1024,12 +1041,12 @@ impl NodeCraftApp {
             self.project_storage.open();
             close = true;
         }
-        if let Some(way) = set_up {
-            self.set_up_for((confirm.nodes.clone(), confirm.later.clone()), confirm.kind, way);
+        if let (Some(way), Some(lacks)) = (set_up, &confirm.lacks) {
+            self.set_up_for((confirm.nodes.clone(), confirm.later.clone()), confirm.kind, lacks, way);
             close = true;
         }
         close |= modal.should_close();
-        if start && busy == 0 && !stale && confirm.error.is_none() {
+        if start && !setup && busy == 0 && !stale && confirm.error.is_none() {
             match self.start_quoted(&confirm) {
                 Ok(()) => close = true,
                 Err(error) => confirm.error = Some(error.message),

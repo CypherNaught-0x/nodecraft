@@ -584,7 +584,10 @@ impl KeysPanel {
         self.about_the_key(ui, session, t);
         let key = Field { label: "Key", empty: Some("Paste the key"), secret: true, id: Some(Self::key_field()), ..Default::default() };
         let key = key.text(ui, t, &mut self.key);
-        if std::mem::take(&mut self.focus_key) {
+        if self.focus_key {
+            // Asked for until it is there: what opened the panel may be a dialog, which keeps the
+            // keyboard for the frame it closes in.
+            self.focus_key = !key.has_focus();
             key.request_focus();
             key.scroll_to_me(Some(egui::Align::Center));
         }

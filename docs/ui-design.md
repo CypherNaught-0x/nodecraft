@@ -1422,6 +1422,8 @@ While the canvas holds only a Text card with nothing wired, a tip beside it says
 model** until it is dismissed or something is wired; where the frame leaves it no room there it waits. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
 a generation card's submit tooltip says so, and the run question names what the card's model needs and leads there: **Add a key for …** opens
 API keys with that provider chosen, **Set up ComfyUI** its panel. Only where the model isn't known does it offer **Open API keys** and **Open ComfyUI**.
+A run started in the window is told this in that question alone, never in a notice, also when other providers are set up. It is about the first
+provider that is missing and names the others ("Runway needs one too."), and has no button that starts the run.
 The run waits meanwhile, and the panel says which; once the key is saved or the server answered it is asked for again,
 with a new price ([decision](decisions/2026-12-24-from-a-missing-provider-back-to-the-run.md)). All of it is view state drawn by the shell: the CLI, MCP and control channel
 never see it, and a shared-room viewer who can't add nodes gets no prompt to. Files they drop are refused with
@@ -1794,8 +1796,7 @@ check and the hidden-draft reminder). A timed notice's clock waits while the poi
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
 Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
 palette would (a staleness check that lost its context offers **Check again**) or goes to where the
-problem is: the card that failed, API keys with the account filled in, the ComfyUI panel, or a custom
-shader's editor. The same
+problem is: the card that failed, or a custom shader's editor. The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`

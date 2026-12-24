@@ -317,7 +317,8 @@ impl NodeCraftApp {
             let within = before.is_some_and(|panel| focused.is_none_or(|id| layer_of(ctx, id).is_none_or(|layer| layer == panel.layer())));
             // Taken out of the dock it is still open, and keeps it.
             let gone = before.is_some_and(|panel| !dock.open.has(panel));
-            if std::mem::take(&mut dock.inside) && within && gone {
+            // Behind a question about a run nothing is drawn that could take it.
+            if std::mem::take(&mut dock.inside) && within && gone && self.run_confirm.is_none() {
                 let there = |id: &egui::Id| layer_of(ctx, *id).is_some();
                 if let Some(id) = dock.opener.take().filter(there).or(self.shell.file) {
                     ctx.memory_mut(|m| m.request_focus(id));

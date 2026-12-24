@@ -285,7 +285,9 @@ fn a_card_between_that_is_behind_a_batch_is_left_for_the_next_run() {
     // Its provider's key was missing: once there is one it is asked for anew, with what it leaves for later.
     click(&mut h, "Cancel");
     let unready = [("mock".to_owned(), Readiness::NeedsKey { account: "mock".into() })];
-    h.state_mut().run_waits((vec![N], vec![MIDDLE, EDITED]), RunKind::Continue, &unready);
+    let app = h.state_mut();
+    let missing = app.run_lacks_providers((&[N], &[MIDDLE, EDITED]), RunKind::Continue, &unready).unwrap();
+    app.set_up_for((vec![N], vec![MIDDLE, EDITED]), RunKind::Continue, &missing, missing.way().unwrap());
     h.state_mut().keys_saved(&["mock".into()]);
     asked(&mut h);
     assert!(quoted(&h) == [N] && told(&h));

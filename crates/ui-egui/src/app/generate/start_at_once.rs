@@ -234,6 +234,9 @@ impl NodeCraftApp {
     fn may_start(&mut self, press: &Press, confirm: &RunConfirm) -> Result<Money, Asks> {
         let Some(most) = self.start_at_once.settings.at_most() else { return Err(Asks::Plain) };
         let Some(now_ms) = self.runs.as_ref().map(super::super::runs::Runs::now_ms) else { return Err(Asks::Plain) };
+        if confirm.lacks.is_some() {
+            return Err(Asks::Plain);
+        }
         let same = Arc::ptr_eq(&press.session, &confirm.session)
             && press.canvas == confirm.canvas
             && press.kind == confirm.kind
@@ -267,9 +270,6 @@ impl NodeCraftApp {
     fn warns_of(&mut self, confirm: &RunConfirm) -> Option<Asks> {
         if self.always_asks_on(confirm.canvas) {
             return Some(if self.publishes_from(confirm.canvas) { Asks::Publishing } else { Asks::Guest });
-        }
-        if self.run_lacks(&confirm.nodes, &confirm.quote).is_some() {
-            return Some(Asks::Plain);
         }
         let cards = run_cards(confirm);
         let Some(runs) = &self.runs else { return Some(Asks::Plain) };

@@ -165,9 +165,7 @@ fn a_saved_key_never_starts_the_run_that_waited() {
     let (mut h, _) = at(FLUX, &[], LONG, WINDOW);
     h.state_mut().start_at_once.settings = RunSettings { start_without_asking: true, at_most_usd_cents: 100 };
     h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
-    h.state_mut().keys.open_for("bfl");
-    h.run_steps(4);
+    super::guide::set_up(&mut h, "Add a key for Black Forest Labs");
     super::guide::type_key(&mut h);
     until(&mut h, settled);
     assert!(asks(&h));

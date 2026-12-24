@@ -92,10 +92,6 @@ pub(crate) enum Target {
     Card(nodecraft_types::CanvasId, nodecraft_types::NodeId),
     /// Shows this custom shader card with its editor open.
     Shader(nodecraft_types::CanvasId, nodecraft_types::NodeId),
-    /// Opens API keys to add a key for this account.
-    Keys(String),
-    /// Opens where ComfyUI servers are set up.
-    Comfy,
     /// Opens this canvas.
     Canvas(nodecraft_types::CanvasId),
     /// Shows what is being filled in to publish from this canvas.

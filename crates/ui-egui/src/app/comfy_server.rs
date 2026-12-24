@@ -221,8 +221,6 @@ impl NodeCraftApp {
         self.keep_comfy_servers(&settings, name, false)?;
         self.comfy_server.new_name.clear();
         self.comfy_server.new_url.clear();
-        // There is a server now; whether it answers is said by its check.
-        self.notices.withdraw(&super::notices::Target::Comfy, &mut self.notice);
         self.followup_comfy_server(Some(name))
     }
 

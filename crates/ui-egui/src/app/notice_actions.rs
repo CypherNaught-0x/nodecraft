@@ -1,9 +1,8 @@
 //! What the button on a notice does: run a command, as the palette would, or go where the notice
-//! says the problem is (a card, API keys, the ComfyUI panel). Going somewhere changes only the
+//! says the problem is (a card, a canvas, the queue). Going somewhere changes only the
 //! view, so it is no command.
-use super::notices::{NoticeKind, Target};
+use super::notices::Target;
 use super::*;
-use nodecraft_engine::provider_setup::{self, Readiness};
 
 impl NodeCraftApp {
     pub(super) fn notice_action(&mut self, ctx: &egui::Context, target: Target) {
@@ -20,8 +19,6 @@ impl NodeCraftApp {
                     self.open_shader_editor(node);
                 }
             }
-            Target::Keys(account) => self.keys.open_for(&account),
-            Target::Comfy => self.open_comfy_setup(),
             Target::Canvas(canvas) => self.show_canvas(canvas),
             Target::Publishing(canvas) => self.show_publishing(canvas),
             Target::DiscardPublishing(canvases) => self.discard_publishing(&canvases),
@@ -77,27 +74,5 @@ impl NodeCraftApp {
             // Placed by hand: the canvas mustn't centre itself on all its cards over it.
             self.centred = true;
         }
-    }
-
-    /// Says why a run's providers can't run, with the way to the first thing that is missing.
-    pub(super) fn providers_not_ready(&mut self, unready: &[(String, Readiness)]) {
-        // Every provider that can't run is named at once, not one per attempt; two adapters of one
-        // service that lack the same key say so once.
-        let mut told: Vec<String> = Vec::new();
-        for text in unready.iter().filter_map(|(slot, ready)| ready.message(provider_setup::slot_adapter(slot))) {
-            if !told.contains(&text) {
-                told.push(text);
-            }
-        }
-        let text = told.join(" ");
-        let way = unready.iter().find_map(|(slot, ready)| match ready {
-            Readiness::NeedsKey { account } => Some(("Open API keys", Target::Keys(account.clone()))),
-            Readiness::NotSetUp(_) if provider_setup::slot_adapter(slot) == "comfyui" => Some(("Open ComfyUI", Target::Comfy)),
-            _ => None,
-        });
-        self.notice = match way {
-            Some((label, target)) => self.notices.with_target(NoticeKind::Error, text, label, target),
-            None => self.notices.error(text),
-        };
     }
 }

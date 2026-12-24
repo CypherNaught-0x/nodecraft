@@ -4,6 +4,10 @@ A first run ended at "no provider is set up", with two panels to choose from and
 
 - **The question names what the card's model needs** and leads there: API keys with that provider chosen, or the ComfyUI servers
   panel. The run waits, and both panels say so. One that goes on after a failure is asked for again with the cards it leaves behind a batch.
+- **It is told one way,** in the question, for every run a person starts in the window, whether or not another provider is set up.
+  A notice said it before where one was. Several missing providers are one question: its button is for the first, a line names the
+  others, and each panel that is done opens the next. The engine's words stay as they are for the CLI, MCP and agents. What no key
+  and no server puts right, such as a locked keychain, is still an error notice.
 - **Saving a key starts nothing.** The run is asked for again, with a new quote and the same question as any other, also with
   [Start without asking](2026-12-24-start-without-asking.md) on. Only a key saved in this window's panel does that, not one another window or the
   command line saved. AWS access keys count for a run that waits for Bedrock's key; the second one is asked for next.

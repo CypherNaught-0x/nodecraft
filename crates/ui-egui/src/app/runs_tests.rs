@@ -1060,37 +1060,31 @@ fn a_provider_without_its_key_says_what_to_do_and_asks_again_next_time() {
         Err(Readiness::NeedsKey { account: "mock".into() })
     }));
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref() != Some(super::runs::SETTING_UP));
-    let notice = h.state().notice.clone().unwrap_or_default();
-    assert!(notice.contains("needs an API key"), "{notice}");
-    assert!(h.state().run_confirm.is_none(), "nothing is quoted for a provider that can't run");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label("mock needs an API key before this can run");
+    assert!(h.state().notice.is_none(), "{:?}", h.state().notice);
+    assert!(h.query_by_role_and_label(Role::Button, "Generate now").is_none(), "nothing is started for a provider that can't run");
+    click(&mut h, "Cancel");
     // The person adds the key; the next Generate reads it again rather than remembering the miss.
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref() != Some(super::runs::SETTING_UP));
+    frames_until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(*asked.lock().unwrap(), 2);
-    // The notice opens the panel on the account that needs the key.
-    click(&mut h, "Open API keys");
-    assert!(h.state().keys.open);
+    // The question opens the panel on the account that needs the key.
+    click(&mut h, "Add a key for mock");
+    assert!(h.state().keys.open && h.state().run_confirm.is_none());
     assert_eq!(h.state().keys.typed_account(), "mock");
 }
 
+/// What isn't put right by a key or a server is said in a notice, with nowhere to go.
 #[test]
-fn a_comfyui_card_without_a_server_leads_to_where_servers_are_set_up() {
-    let mut h = scene(Box::new(|_, _| Err(Readiness::NotSetUp("add a server".into()))));
-    // As the ComfyUI adapter's own readiness: only it leads to the ComfyUI panel.
-    h.state_mut().providers_not_ready(&[("comfyui".into(), Readiness::NotSetUp("add a server".into()))]);
-    h.run();
-    // By the name people know, not the adapter's id.
-    assert_eq!(h.state().notice.as_deref(), Some("ComfyUI isn't set up: add a server"));
-    click(&mut h, "Open ComfyUI");
-    assert!(h.state().comfy_server.open);
-    h.state_mut().providers_not_ready(&[("mock".into(), Readiness::Failed("the keychain is locked".into()))]);
-    h.run();
+fn a_provider_that_fails_for_another_reason_says_so_in_a_notice() {
+    let mut h = scene(Box::new(|_, _| Err(Readiness::Failed("the keychain is locked".into()))));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text != super::runs::SETTING_UP));
+    h.run_steps(2);
+    assert_eq!(h.state().notice.as_deref(), Some("mock can't be used: the keychain is locked"));
+    assert!(h.state().run_confirm.is_none());
     assert!(h.query_by_label("Open API keys").is_none() && h.query_by_label("Open ComfyUI").is_none(), "nowhere useful to go");
-    // Once for a key two adapters share.
-    let key = || Readiness::NeedsKey { account: "openai".into() };
-    h.state_mut().providers_not_ready(&[("openai".into(), key()), ("openai-images".into(), key())]);
-    assert_eq!(h.state().notice.as_deref(), Some("OpenAI needs an API key: add one for “openai” in API keys."));
 }
 
 /// A maker that answers once per message on the returned gate, counting what it built.
@@ -1195,9 +1189,10 @@ fn a_session_dispatched_key_remove_cannot_reuse_the_old_adapter() {
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| !runs.has_cached_adapters()));
     wait_for_generate(&mut h);
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref().is_some_and(|notice| notice.contains("needs an API key")));
+    frames_until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(*reads.lock().unwrap(), [Some(false), None]);
-    assert!(h.state().run_confirm.is_none());
+    h.get_by_label("mock needs an API key before this can run");
+    assert!(h.query_by_label_contains("Generate for").is_none(), "nothing to accept");
 }
 
 fn failed_native_write_preserves_adapter(command: &str, params: serde_json::Value) {
@@ -1285,7 +1280,8 @@ fn a_synchronous_key_service_change_outside_the_panel_forgets_browser_adapters()
     h.run();
     wait_for_generate(&mut h);
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref().is_some_and(|notice| notice.contains("needs an API key")));
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label("mock needs an API key before this can run");
     assert_eq!(*reads.lock().unwrap(), [Some(false), Some(true), None]);
 }
 

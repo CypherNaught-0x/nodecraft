@@ -3,6 +3,7 @@
 //! to a store in memory and every provider is a mock; nothing here reads the keychain.
 use super::*;
 use crate::app::appearance::look_tests::save_both;
+use crate::app::provider_guide::Missing;
 use nodecraft_types::{AssetRef, GenerationId};
 
 /// A card with a picture, so the canvas looks as it does at work.
@@ -152,9 +153,9 @@ fn pictures_of_the_way_to_a_provider() {
 
         let (mut h, _) = at(RUNWAY, &[], 0, size);
         h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
-        until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+        until(&mut h, |app| app.run_confirm.is_some());
         shot(&mut h, &format!("run-without-key{small}"));
-        h.state_mut().keys.open_for("runway");
+        set_up(&mut h, "Add a key for Runway");
         h.run_steps(20);
         shot(&mut h, &format!("key-panel{small}"));
         type_key(&mut h);
@@ -182,8 +183,7 @@ fn pictures_of_the_way_to_a_provider() {
                 Err(nodecraft_engine::provider_guide::comfy_unread(Some(url), &nodecraft_providers::ProviderError::new(kind, "")))
             });
             h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
-            until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.starts_with("ComfyUI isn't set up")));
-            h.state_mut().open_comfy_setup();
+            set_up(&mut h, "Set up ComfyUI");
             h.run_steps(8);
             h.get_by_role_and_label(Role::Button, crate::app::comfy_server::USE_LOCAL).click();
             h.run_steps(1);
@@ -244,6 +244,14 @@ pub(super) fn type_key(h: &mut Harness<'static, NodeCraftApp>) {
     h.run_steps(2);
 }
 
+/// Waits for the question of a run that lacks a provider, and presses its button.
+pub(super) fn set_up(h: &mut Harness<'static, NodeCraftApp>, button: &str) {
+    until(h, |app| app.run_confirm.is_some());
+    h.get_by_role_and_label(Role::Button, button).click();
+    h.run_steps(4);
+    assert!(h.state().run_confirm.is_none());
+}
+
 fn says(h: &Harness<'static, NodeCraftApp>, words: &str) -> bool {
     h.query_all_by_label_contains(words).next().is_some()
 }
@@ -252,9 +260,11 @@ fn says(h: &Harness<'static, NodeCraftApp>, words: &str) -> bool {
 fn a_run_without_its_key_leads_to_the_key_and_back_to_the_run_with_a_new_price() {
     let (mut h, store) = at(RUNWAY, &[], 0, WINDOW);
     ask(&mut h, vec![N]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.starts_with("Runway needs an API key")));
-    h.get_by_role_and_label(Role::Button, "Open API keys").click();
-    h.run_steps(4);
+    until(&mut h, |app| app.run_confirm.is_some());
+    // The same question as where no provider is set up at all, and no second word on it in a notice.
+    assert!(says(&h, "Runway needs an API key before this can run") && !says(&h, "too."));
+    assert!(h.state().notice.is_none() && h.query_by_role_and_label(Role::Button, "Generate now").is_none(), "nothing to start yet");
+    set_up(&mut h, "Add a key for Runway");
     assert_eq!(h.state().keys.typed_account(), "runway");
     assert!(says(&h, "Get a key at dev.runway.com"));
     assert!(says(&h, "The key opens 2 models."), "as many as the catalog has");
@@ -299,9 +309,10 @@ fn the_question_calls_a_model_what_its_card_calls_it() {
 fn a_key_for_another_provider_doesnt_ask_and_a_second_key_that_is_missing_comes_next() {
     let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
     ask(&mut h, vec![N, FOX]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
-    let text = h.state().notice.clone().unwrap();
-    assert!(text.contains("Runway needs") && text.contains("Black Forest Labs needs"), "{text}");
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert!(says(&h, "Black Forest Labs needs an API key before this can run") && says(&h, "Runway needs one too."));
+    set_up(&mut h, "Add a key for Black Forest Labs");
+    assert_eq!(h.state().keys.typed_account(), "bfl");
     h.state_mut().keys.open_for("openai");
     h.run_steps(4);
     assert!(!says(&h, "wait for this key"), "it isn't the key they wait for");
@@ -329,7 +340,7 @@ fn either_way_to_bedrock_leads_back_to_the_run() {
     let model = nodecraft_catalog::Catalog::builtin().unwrap().models().find(|model| model.provider == "bedrock").unwrap().id.clone();
     let (mut h, _) = at(&model, &[], 0, WINDOW);
     ask(&mut h, vec![N]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    set_up(&mut h, "Add a key for Amazon Bedrock");
     h.state_mut().keys.open_for(AWS_ID);
     h.run_steps(4);
     assert!(says(&h, "“Fox in the snow” waits for this key."));
@@ -346,7 +357,8 @@ fn a_run_on_another_canvas_is_offered_and_one_whose_card_is_gone_is_forgotten() 
     let other = CanvasId::from_bytes([99; 16]);
     let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
     ask(&mut h, vec![N]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    set_up(&mut h, "Add a key for Runway");
+    h.state_mut().keys.open = false;
     h.state_mut().session.dispatch("canvas.create", &json!({"canvas": other, "title": "Second"})).unwrap();
     h.state_mut().open_canvas(other);
     h.run_steps(4);
@@ -367,7 +379,7 @@ fn a_run_on_another_canvas_is_offered_and_one_whose_card_is_gone_is_forgotten() 
 
     let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
     ask(&mut h, vec![N]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    set_up(&mut h, "Add a key for Runway");
     h.state_mut().session.dispatch("canvas.delete", &json!({"canvas": C, "nodes": [N]})).unwrap();
     saved(&mut h);
     assert!(h.state().run_confirm.is_none() && !h.state().runs.as_ref().unwrap().is_waiting());
@@ -377,7 +389,7 @@ fn a_run_on_another_canvas_is_offered_and_one_whose_card_is_gone_is_forgotten() 
 fn only_a_key_saved_in_the_window_asks_again() {
     let (mut h, store) = at(RUNWAY, &[], 0, WINDOW);
     ask(&mut h, vec![N]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    set_up(&mut h, "Add a key for Runway");
     // As an agent or a script that shares the session does it.
     h.state_mut().session.dispatch("keys.set", &json!({"account": "runway", "key": KEY})).unwrap();
     let there = |_: &NodeCraftApp| store.get(&Account::new("runway").unwrap()).unwrap().is_some();
@@ -434,9 +446,9 @@ fn a_server_that_answers_leads_back_to_the_run_and_one_that_doesnt_waits_on() {
     let runs = Arc::clone(&up);
     serve(&mut h, dir.path(), move || if runs.load(Ordering::SeqCst) { Ok(()) } else { Err("nothing answers there".into()) });
     ask(&mut h, vec![N]);
-    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.starts_with("ComfyUI isn't set up")));
-    h.get_by_role_and_label(Role::Button, "Open ComfyUI").click();
-    h.run_steps(4);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert!(says(&h, "ComfyUI needs a server before this can run") && h.state().notice.is_none());
+    set_up(&mut h, "Set up ComfyUI");
     assert!(says(&h, "“Fox in the snow” waits for a ComfyUI server. Once it answers you are asked again"));
     h.get_by_role_and_label(Role::Button, crate::app::comfy_server::USE_LOCAL).click();
     h.run_steps(1);
@@ -470,4 +482,52 @@ fn the_model_picker_lists_only_ready_models_and_keeps_that_while_the_window_is_o
     open(&mut h);
     assert!(h.query_by_label("ComfyUI").is_none(), "as it was left");
     assert!(says(&h, "aren't set up yet."));
+}
+
+#[test]
+fn the_question_names_every_provider_that_is_missing_once() {
+    let key = |adapter: &str, account: &str| (adapter.to_owned(), Readiness::NeedsKey { account: account.into() });
+    let says = |unready: &[(String, Readiness)]| Missing::of(unready).says();
+    let first = |name: &str| format!("{name} needs an API key before this can run");
+    // Two adapters that lack the same key are one provider.
+    let openai = [key("openai", "openai"), key("openai-images", "openai")];
+    assert_eq!(says(&openai), (first("OpenAI"), None));
+    assert_eq!(says(&[key("bedrock", AWS_SECRET)]), (first("Amazon Bedrock"), None), "the provider, not the account");
+    let several = [key("bfl", "bfl"), key("kling", "kling"), key("runway", "runway"), ("comfyui".into(), Readiness::NotSetUp("add a server".into()))];
+    assert_eq!(says(&several), (first("Black Forest Labs"), Some("Kling and Runway need one too. ComfyUI needs a server too.".into())));
+    let failed = [key("runway", "runway"), ("bfl".into(), Readiness::Failed("the keychain is locked.".into()))];
+    assert_eq!(says(&failed), (first("Runway"), Some("Black Forest Labs can't be used: the keychain is locked.".into())));
+    let server = [("comfyui".to_owned(), Readiness::NotSetUp("add a server".into()))];
+    assert_eq!(says(&server), ("ComfyUI needs a server before this can run".into(), None));
+}
+
+/// Another provider is set up in all of these: it is the same question.
+#[test]
+fn every_run_started_in_the_window_asks_for_the_key_the_same_way() {
+    use crate::app::generate::RunKind;
+    type Start = fn(&mut NodeCraftApp);
+    let ways: [(&str, Start); 7] = [
+        ("Generate", |app| app.request_generate(N).unwrap()),
+        ("Run changed", |app| app.request_whole(RunKind::Changed).unwrap()),
+        ("Run workflow", |app| app.request_whole(RunKind::Workflow).unwrap()),
+        ("Refresh", |app| app.request_run(N, RunKind::Refresh).unwrap()),
+        ("Again", |app| app.request_run(N, RunKind::Again).unwrap()),
+        ("Continue", |app| app.request_runs(vec![N], RunKind::Continue).unwrap()),
+        ("rows", |app| app.press_run(vec![N, FOX], RunKind::Generate).unwrap()),
+    ];
+    for (name, start) in ways {
+        let (mut h, _) = at(RUNWAY, &["bfl"], 0, WINDOW);
+        // Small runs may start by themselves here: not one without its key.
+        h.state_mut().start_at_once.settings = nodecraft_engine::settings::RunSettings { start_without_asking: true, at_most_usd_cents: 100 };
+        start(h.state_mut());
+        until(&mut h, |app| app.run_confirm.is_some());
+        assert!(says(&h, "Runway needs an API key before this can run") && h.state().notice.is_none(), "{name}: {:?}", h.state().notice);
+        assert!(h.query_by_role_and_label(Role::Button, "Open API keys").is_none(), "{name}");
+        assert!(!says(&h, "Quote again") && !says(&h, "can't start") && !says(&h, " now"), "{name}: only what is missing");
+        set_up(&mut h, "Add a key for Runway");
+        type_key(&mut h);
+        until(&mut h, |app| app.run_confirm.is_some());
+        assert!(says(&h, "0.60 USD") || says(&h, "0.63 USD"), "{name}: asked again with the price");
+        assert!(h.state().runs.as_ref().unwrap().jobs().is_empty(), "{name}");
+    }
 }
