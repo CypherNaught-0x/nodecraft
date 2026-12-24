@@ -1,16 +1,13 @@
 //! What jobs without a price beforehand usually cost, from the usage log: something to go by when
 //! a run is given an amount to stop at.
 use super::{MAX_LISTED, UsageSnapshot, money};
-use nodecraft_exec::cost::{Charge, StepQuote, UsageLog};
+use crate::run_ceiling::Usual;
+use nodecraft_exec::cost::{Charge, StepQuote, UsageEntry, UsageLog};
 use nodecraft_types::{Currency, Money, NodeId};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 /// How many of a model's latest charges are looked at.
 const LATEST: usize = 20;
-
-/// The dearest recent job by what the usage log calls the model.
-type Usual = BTreeMap<Box<str>, Money>;
 
 /// The name a step's charges have in the usage log.
 fn label(step: &StepQuote) -> Box<str> {
@@ -28,26 +25,27 @@ pub(super) fn of(resources: &crate::commands::Resources, steps: &[StepQuote]) ->
 }
 
 fn dearest(usage: &UsageLog, steps: &[StepQuote]) -> Usual {
-    let mut seen: BTreeMap<Box<str>, (usize, Option<Money>)> = unpriced(steps).map(|step| (label(step), (0, None))).collect();
-    if seen.is_empty() {
-        return Usual::new();
-    }
-    let mut entries: Vec<_> = usage.entries().filter(|entry| entry.status == Charge::Actual && seen.contains_key(entry.model.as_str())).collect();
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.at_ms));
-    for entry in entries {
-        let Some((count, most)) = seen.get_mut(entry.model.as_str()) else { continue };
-        if *count >= LATEST {
-            continue;
-        }
-        *count = count.saturating_add(1);
-        // A model priced in another currency before says nothing about what it costs now.
-        match most {
-            Some(money) if money.currency == entry.cost.currency => money.micros = money.micros.max(entry.cost.micros),
-            Some(_) => {}
-            None => *most = Some(entry.cost),
+    let mut models: Vec<(Box<str>, Vec<&UsageEntry>)> = Vec::new();
+    for model in unpriced(steps).map(label) {
+        if !models.iter().any(|(known, _)| *known == model) {
+            models.push((model, Vec::new()));
         }
     }
-    seen.into_iter().filter_map(|(model, (_, most))| Some((model, most?))).collect()
+    for entry in usage.entries().filter(|entry| entry.status == Charge::Actual) {
+        let Some((_, latest)) = models.iter_mut().find(|(model, _)| **model == *entry.model) else { continue };
+        latest.push(entry);
+        if latest.len() > LATEST
+            && let Some(oldest) = latest.iter().enumerate().min_by_key(|(at, entry)| (entry.at_ms, std::cmp::Reverse(*at))).map(|(at, _)| at)
+        {
+            latest.swap_remove(oldest);
+        }
+    }
+    // A model priced in another currency before says nothing about what it costs now.
+    let most = |latest: Vec<&UsageEntry>| {
+        let currency = latest.iter().max_by_key(|entry| entry.at_ms)?.cost.currency;
+        latest.iter().map(|entry| entry.cost).filter(|cost| cost.currency == currency).max_by_key(|cost| cost.micros)
+    };
+    models.into_iter().filter_map(|(model, latest)| Some((model, most(latest)?))).collect()
 }
 
 /// The steps without a price as `run.quote` lists them: `currency_of` a catalog model is the one
@@ -55,7 +53,7 @@ fn dearest(usage: &UsageLog, steps: &[StepQuote]) -> Usual {
 pub(super) fn json(steps: &[StepQuote], usual: &Usual, owner: impl Fn(NodeId) -> NodeId, currency_of: impl Fn(&str) -> Option<Currency>) -> Vec<Value> {
     let listed = unpriced(steps).map(|step| {
         let model = label(step);
-        let each = usual.get(&model);
+        let each = usual.iter().find(|(known, _)| *known == model).map(|(_, each)| each);
         let currency = step.models.iter().find_map(|model| currency_of(model)).or_else(|| each.map(|each| each.currency));
         json!({"node": owner(step.node), "model": model, "jobs": step.jobs, "currency": currency, "each": each.map(|each| money(*each))})
     });
@@ -107,8 +105,8 @@ mod tests {
         bill(31, "moved", Money::new(Currency::USD, 5), Charge::Actual);
         let steps = [step("writer"), step("moved"), step("new")];
         let usual = dearest(&log, &steps);
-        assert_eq!(usual.get("writer"), Some(&Money::new(Currency::USD, 21)), "the older 900 and what nobody knows are left out");
-        assert_eq!(usual.get("moved"), Some(&Money::new(Currency::USD, 5)));
+        assert_eq!(usual[0], ("writer".into(), Money::new(Currency::USD, 21)), "the older 900 and what nobody knows are left out");
+        assert_eq!(usual[1], ("moved".into(), Money::new(Currency::USD, 5)));
         assert_eq!(usual.len(), 2);
         let listed = json(&steps, &usual, |id| id, |model| (model == "new").then_some(Currency::EUR));
         let said = |at: usize| (listed[at]["jobs"].as_u64(), listed[at]["currency"].as_str(), listed[at]["each"]["micros"].as_u64());

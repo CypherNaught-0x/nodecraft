@@ -12,6 +12,9 @@ use super::{Reservation, RunCeiling};
 use nodecraft_types::{Currency, Money, ProviderTarget};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// What the dearest job of each model cost, by what the usage log calls the model. A run has few.
+pub(crate) type Usual = Vec<(Box<str>, Money)>;
+
 /// How a refusal at the run's limit starts, after the budget prefix.
 const STOPPED: &str = "the run stopped at its limit of ";
 /// How the refusals at the accepted amount or count end.
@@ -37,15 +40,14 @@ pub(super) struct Stop {
     limits: BTreeMap<Currency, u64>,
     /// What was billed beside the reservations, by currency and by the job it was for.
     billed: BTreeMap<Currency, u64>,
-    known: BTreeMap<Reservation, Money>,
-    /// Admitted jobs whose cost isn't known, with their model.
-    open: BTreeMap<Reservation, Box<str>>,
-    /// The dearest job of each model.
-    dearest: BTreeMap<Box<str>, Money>,
+    known: BTreeSet<Reservation>,
+    /// Admitted jobs whose cost isn't known, with their model: no more than are out at once.
+    open: Vec<(Reservation, Box<str>)>,
+    dearest: Usual,
     /// Models nothing is known about whose first job is out.
-    ahead: BTreeSet<Box<str>>,
+    ahead: Vec<Box<str>>,
     /// Models whose provider finished a job without saying what it cost: waiting teaches nothing.
-    silent: BTreeSet<Box<str>>,
+    silent: Vec<Box<str>>,
 }
 
 /// Whether a job may be sent now.
@@ -66,15 +68,27 @@ pub(crate) struct Ahead {
 impl Drop for Ahead {
     fn drop(&mut self) {
         if let Some(stop) = &mut self.run.ledger().stop {
-            stop.ahead.remove(&self.model);
+            stop.ahead.retain(|model| *model != self.model);
         }
     }
 }
 
+fn names(models: &[Box<str>], model: &str) -> bool {
+    models.iter().any(|known| **known == *model)
+}
+
 impl Stop {
+    fn dearest(&self, model: &str) -> Option<Money> {
+        self.dearest.iter().find(|(known, _)| **known == *model).map(|(_, money)| *money)
+    }
+
+    fn close(&mut self, id: &Reservation) {
+        self.open.retain(|(open, _)| open != id);
+    }
+
     /// What is billed, or may be by the jobs that are out, in `currency`, beside the reservations.
     fn beside(&self, currency: Currency) -> u64 {
-        let out = self.open.values().filter_map(|model| self.dearest.get(model)).filter(|money| money.currency == currency);
+        let out = self.open.iter().filter_map(|(_, model)| self.dearest(model)).filter(|money| money.currency == currency);
         out.fold(self.billed.get(&currency).copied().unwrap_or(0), |sum, money| sum.saturating_add(money.micros))
     }
 
@@ -99,18 +113,18 @@ impl Stop {
         let reached = self.limits.iter().any(|(currency, limit)| used(*currency) >= *limit);
         // Money in a currency no limit was given in has a limit of zero.
         let elsewhere = reserved.keys().chain(self.billed.keys()).any(|currency| !self.limits.contains_key(currency) && used(*currency) > 0);
-        let passes = self.dearest.get(model).is_some_and(|money| used(money.currency).saturating_add(money.micros) > self.limit(money.currency));
+        let passes = self.dearest(model).is_some_and(|money| used(money.currency).saturating_add(money.micros) > self.limit(money.currency));
         if reached || elsewhere || passes { Err(self.refusal()) } else { Ok(()) }
     }
 
     pub(super) fn admit(&mut self, id: Reservation, model: &str) {
-        if !self.known.contains_key(&id) {
-            self.open.insert(id, model.into());
+        if !self.known.contains(&id) && !self.open.iter().any(|(open, _)| *open == id) {
+            self.open.push((id, model.into()));
         }
     }
 
     fn bill(&mut self, id: Reservation, money: Money) {
-        if self.known.insert(id, money).is_none() {
+        if self.known.insert(id) {
             let billed = self.billed.entry(money.currency).or_default();
             *billed = billed.saturating_add(money.micros);
         }
@@ -120,7 +134,7 @@ impl Stop {
 impl RunCeiling {
     /// Stops the run at `limits` altogether, jobs of unknown price included. `usual` is what each
     /// model's dearest recent job cost.
-    pub(crate) fn stopping_at(self, limits: BTreeMap<Currency, u64>, usual: BTreeMap<Box<str>, Money>) -> Self {
+    pub(crate) fn stopping_at(self, limits: BTreeMap<Currency, u64>, usual: Usual) -> Self {
         {
             let mut ledger = self.ledger();
             ledger.limits = limits.clone();
@@ -134,20 +148,22 @@ impl RunCeiling {
     pub(crate) fn turn(&self, model: &str) -> Turn {
         let mut ledger = self.ledger();
         let Some(stop) = &mut ledger.stop else { return Turn::Go(None) };
-        if stop.dearest.contains_key(model) || stop.silent.contains(model) {
+        if stop.dearest(model).is_some() || names(&stop.silent, model) {
             return Turn::Go(None);
         }
-        if stop.ahead.contains(model) {
+        if names(&stop.ahead, model) {
             return Turn::Wait;
         }
-        stop.ahead.insert(model.into());
+        stop.ahead.push(model.into());
         Turn::Go(Some(Ahead { run: self.clone(), model: model.into() }))
     }
 
     /// A job of `model` finished and nobody said what it cost.
     pub(crate) fn unreported(&self, model: &str) {
-        if let Some(stop) = &mut self.ledger().stop {
-            stop.silent.insert(model.into());
+        if let Some(stop) = &mut self.ledger().stop
+            && !names(&stop.silent, model)
+        {
+            stop.silent.push(model.into());
         }
     }
 
@@ -158,9 +174,10 @@ impl RunCeiling {
         let id = (provider.clone(), key.to_owned());
         match estimate {
             None => {
-                stop.open.remove(&id);
-                if stop.dearest.get(model).is_none_or(|dearest| dearest.currency != cost.currency || dearest.micros < cost.micros) {
-                    stop.dearest.insert(model.into(), cost);
+                stop.close(&id);
+                if stop.dearest(model).is_none_or(|dearest| dearest.currency != cost.currency || dearest.micros < cost.micros) {
+                    stop.dearest.retain(|(known, _)| **known != *model);
+                    stop.dearest.push((model.into(), cost));
                 }
                 stop.bill(id, cost);
             }
@@ -173,7 +190,7 @@ impl RunCeiling {
     /// The cost of an unknown-price job found in the usage log was debited as it stands.
     pub(crate) fn debited_as_known(&self, provider: &ProviderTarget, key: &str) {
         if let Some(stop) = &mut self.ledger().stop {
-            stop.open.remove(&(provider.clone(), key.to_owned()));
+            stop.close(&(provider.clone(), key.to_owned()));
         }
     }
 }

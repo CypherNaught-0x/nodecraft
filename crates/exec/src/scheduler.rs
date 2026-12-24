@@ -539,8 +539,12 @@ impl Scheduler {
             share.wait_for(&held_back);
             // A lane full of this scheduler's own jobs never got as far as asking for a slot: one
             // that asked and got none is held back by others.
-            let changed = held_back.symmetric_difference(&self.behind_others);
-            self.events.extend(changed.map(|lane| Event::LaneHeld { lane: Lane::new(lane.as_ref()), held: held_back.contains(lane) }));
+            for lane in held_back.iter().chain(&self.behind_others) {
+                let held = held_back.contains(lane);
+                if held != self.behind_others.contains(lane) {
+                    self.events.push_back(Event::LaneHeld { lane: Lane::new(lane.as_ref()), held });
+                }
+            }
         }
         self.held_back_at = version.filter(|_| !held_back.is_empty());
         self.behind_others = held_back;

@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod stop;
-pub(crate) use stop::Turn;
+pub(crate) use stop::{Turn, Usual};
 pub use stop::{is_count_stop, is_limit_stop};
 
 /// Most priced debits, and separately most unknown-price admissions, one run records by provider

@@ -640,7 +640,7 @@ pub(crate) struct RunJobs {
     /// What finished jobs reported about their results, for the host to raise as notices.
     pub(crate) notes: Vec<(CanvasId, NodeId, String)>,
     /// Lanes whose slots other runs' jobs have.
-    held: std::collections::BTreeSet<nodecraft_exec::scheduler::Lane>,
+    held: Vec<nodecraft_exec::scheduler::Lane>,
 }
 
 impl RunJobs {
@@ -730,9 +730,11 @@ impl RunJobs {
             view.behind_run = held && view.state == JobState::Queued;
         }
         if held {
-            self.held.insert(lane.clone());
+            if !self.held.contains(lane) {
+                self.held.push(lane.clone());
+            }
         } else {
-            self.held.remove(lane);
+            self.held.retain(|held| held != lane);
         }
     }
 
