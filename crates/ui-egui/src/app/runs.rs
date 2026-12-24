@@ -20,7 +20,7 @@ use nodecraft_engine::{
     plugin_runtime::{PluginSnapshot, is_plugin},
     provider_routing::{ProviderRouting, RegisteredProvider},
     provider_setup::{self, HostEnv, ProviderSetup, Readiness},
-    run_host::{HeldView, RunHost, RunNotice},
+    run_host::{HeldView, RunHost, RunNotice, VariationsLeft},
     run_jobs::{JobKey, JobState, JobView},
     run_journal::PluginGrant,
     secrets::SecretStore,
@@ -271,6 +271,14 @@ pub(super) struct Tick {
     pub news: Vec<nodecraft_engine::run_host::RunNews>,
 }
 
+/// What going on with the cards whose last run failed or was stopped has to make, as of a revision of
+/// a session.
+#[derive(Default)]
+struct Left {
+    cards: BTreeMap<(CanvasId, NodeId), VariationsLeft>,
+    at: Option<(Arc<()>, u64)>,
+}
+
 /// Why a card's last run gave nothing.
 struct Failure {
     reason: String,
@@ -343,6 +351,7 @@ pub(super) struct Runs {
     /// The cards whose last run was stopped, until they run again, and whether that was before
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
+    left: Left,
     asked_for: put_back::Asked,
     /// Cards with no job yet that wait for another's result, and the running cards something not
     /// sent yet waits for.
@@ -506,6 +515,7 @@ impl Runs {
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
+            left: Default::default(),
             asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
@@ -719,7 +729,7 @@ impl Runs {
     ) -> Result<Route, Error> {
         let (adapters, inner) = adapters_of(session, canvas, settings);
         let mut reached: BTreeSet<NodeId> = match kind {
-            RunKind::Generate | RunKind::Continue | RunKind::Further => ids.iter().copied().collect(),
+            RunKind::Generate | RunKind::Continue | RunKind::Further | RunKind::Again => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
         };
         // A technique node runs the nodes inlined for it.
@@ -866,7 +876,9 @@ impl Runs {
         }
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
         let mut failed: Option<(String, (CanvasId, NodeId))> = None;
+        let mut any = false;
         for notice in self.host.pump(session) {
+            any = true;
             // The kind comes from one place for every run event (#1110).
             let kind = notices::kind_for(&notice).unwrap_or(NoticeKind::Info);
             let mut say = |text: String| told.push((kind, text));
@@ -942,6 +954,7 @@ impl Runs {
         self.held = self.host.held_results();
         self.summarize();
         self.follow_document(session);
+        self.read_left(session, any);
         tick
     }
 
@@ -1192,16 +1205,37 @@ impl Runs {
         let newest = self.jobs.iter().filter(|job| job.canvas == view.canvas && job.node == view.node).map(|job| job.key.run).max();
         newest == Some(view.key.run)
             && card.is_some_and(|card| card.kind != nodecraft_nodes::technique::ID)
+            && self.left(view.canvas, view.node).is_known()
             && (self.is_running(view.canvas, view.node) || self.failure(view.canvas, view.node).is_some())
     }
 
-    /// How many variations are left to make of each of `nodes` whose last run made only some.
-    pub(super) fn variations_left(&self, canvas: CanvasId, nodes: &[NodeId]) -> super::generate::Left {
-        let left = |node: &NodeId| {
-            let (unfinished, _) = Unfinished::read(self.failure(canvas, *node)?);
-            unfinished.filter(|unfinished| unfinished.variations && unfinished.missing > 0).map(|unfinished| (*node, unfinished.missing))
+    /// What going on with `nodes` has to make of the variations of each whose last run failed or was
+    /// stopped. One that another of them comes before isn't among them: it asks for something else once
+    /// that one has run, so what it has is no part of that.
+    pub(super) fn variations_left(&self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> BTreeMap<NodeId, VariationsLeft> {
+        let Some(on) = session.document().canvases().get(&canvas) else { return BTreeMap::new() };
+        let ended = |node: &&NodeId| self.failed.contains_key(&(canvas, **node)) || self.stopped.contains_key(&(canvas, **node));
+        let alone = |node: &&NodeId| {
+            let before = nodecraft_graph::upstream_of(on, std::iter::once(**node));
+            !nodes.iter().any(|other| other != *node && before.contains(other))
         };
-        nodes.iter().filter_map(left).collect()
+        nodes.iter().filter(ended).filter(alone).map(|node| (*node, self.host.variations_left(session, canvas, *node))).collect()
+    }
+
+    /// The same for one card, as of this frame.
+    pub(super) fn left(&self, canvas: CanvasId, node: NodeId) -> VariationsLeft {
+        self.left.cards.get(&(canvas, node)).copied().unwrap_or(VariationsLeft::All)
+    }
+
+    /// Reads [`Runs::left`] again if a run or an edit may have changed it.
+    fn read_left(&mut self, session: &Session, told: bool) {
+        let at = (session.view_identity(), session.revision());
+        if !told && self.left.at.as_ref().is_some_and(|(seen, revision)| Arc::ptr_eq(seen, &at.0) && *revision == at.1) {
+            return;
+        }
+        let ended: BTreeSet<_> = self.failed.keys().chain(self.stopped.keys()).copied().collect();
+        self.left.cards = ended.into_iter().map(|(canvas, node)| ((canvas, node), self.host.variations_left(session, canvas, node))).collect();
+        self.left.at = Some(at);
     }
 
     /// Whether the run behind a card's [`Runs::failure`] made no job for it: the jobs listed for the

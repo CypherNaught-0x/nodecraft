@@ -32,6 +32,7 @@ fn part(then: &Layout, step: u8, index: u32, made: &str) -> Part {
         later: Vec::new(),
         item: Some(RecipeItem { index, items: items_digest(&then.items) }),
         others: None,
+        variations: None,
     };
     let sent = [key(step, index)];
     Part { made: recipe.assemble(vec![("out".into(), text(made))], &sent, None, None).unwrap(), recipe }

@@ -4,10 +4,10 @@
 use super::*;
 use nodecraft_engine::run_jobs::{JobState, cause_of, is_limit_stop};
 
-const UNKNOWN: &str = r#"type = "by_usage", currency = "USD""#;
+pub(super) const UNKNOWN: &str = r#"type = "by_usage", currency = "USD""#;
 
 /// Five prompts, each of which costs 0.03 USD once it is made.
-fn metered() -> Fixture {
+pub(super) fn metered() -> Fixture {
     let mut f = fixture_of(catalog(UNKNOWN));
     *f.keeper.says_cost.lock().unwrap() = Some(30_000);
     let lines = json!({"canvas": C, "id": BATCH, "name": "text", "value": {"type": "text", "value": "a fox\nan owl\na hen\na cow\na pig"}});
@@ -19,17 +19,17 @@ fn all(f: &Fixture, mode: Mode) {
     ["a fox", "an owl", "a hen", "a cow", "a pig"].into_iter().for_each(|prompt| f.keeper.set(prompt, mode));
 }
 
-fn quote(f: &mut Fixture) -> serde_json::Value {
+pub(super) fn quote(f: &mut Fixture) -> serde_json::Value {
     f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [PAINTER]})).unwrap()
 }
 
-fn start_with(f: &mut Fixture, q: &serde_json::Value, stop_at: serde_json::Value) -> Result<serde_json::Value, nodecraft_types::Error> {
+pub(super) fn start_with(f: &mut Fixture, q: &serde_json::Value, stop_at: serde_json::Value) -> Result<serde_json::Value, nodecraft_types::Error> {
     let accept = json!({"token": q["token"], "partial": true, "unpriced_jobs": 5, "amounts": {}, "stop_at": stop_at});
     f.session.dispatch("run.start", &json!({"canvas": C, "mode": "selected", "nodes": [PAINTER], "accept": accept}))
 }
 
 /// The painter on one text of its own, making `count` variations.
-fn varied(f: &mut Fixture, count: usize) {
+pub(super) fn varied(f: &mut Fixture, count: usize) {
     let text = f.session.kinds().get("source.text").unwrap();
     let text = text.instantiate_instance(NodeId::from_bytes([4; 16]), Default::default(), &[("text".into(), Value::Text("a fox".into()))].into()).unwrap();
     let into: Vec<_> = f.session.document().canvases()[&C].edges().values().filter(|edge| edge.to.node == PAINTER).cloned().collect();
@@ -42,15 +42,11 @@ fn varied(f: &mut Fixture, count: usize) {
     f.session.dispatch("node.variations_set", &json!({"canvas": C, "id": PAINTER, "count": count})).unwrap();
 }
 
-fn made(f: &Fixture) -> usize {
-    f.session.document().canvases()[&C].nodes()[&PAINTER].history.len()
-}
-
-fn spent(f: &Fixture) -> u64 {
+pub(super) fn spent(f: &Fixture) -> u64 {
     f.budget.log.lock().unwrap().entries().map(|entry| entry.cost.micros).sum()
 }
 
-fn at_the_limit(f: &Fixture) -> usize {
+pub(super) fn at_the_limit(f: &Fixture) -> usize {
     f.host.jobs().iter().filter(|view| matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason))).count()
 }
 
@@ -249,4 +245,28 @@ fn a_used_up_count_is_not_called_an_amount() {
     }
     let amount = "budget: the run stopped at its limit of 0.10 USD; quote and accept a higher one to go on";
     assert_eq!(failure_label(budget, amount), LIMIT_LABEL);
+}
+
+/// A batch's partial result says what it lacks, whatever the runs after it made.
+#[test]
+fn a_batch_that_went_on_and_made_nothing_lacks_what_it_did() {
+    let mut f = metered();
+    let q = quote(&mut f);
+    start_with(&mut f, &q, json!({"USD": 70_000})).unwrap();
+    drive(&mut f);
+    assert_eq!(f.keeper.billed(), 2);
+    for _ in 0..2 {
+        let q = quote(&mut f);
+        assert_eq!(q["usual"][0]["jobs"], 3, "{q}");
+        start_with(&mut f, &q, json!({"USD": 20_000})).unwrap();
+        let notices = drive(&mut f);
+        let said =
+            notices.iter().any(|notice| matches!(notice, RunNotice::Failed { reason, .. } if reason.starts_with("3 of 5 items didn't finish: budget: ")));
+        assert!(said, "{notices:?}");
+        assert_eq!((f.keeper.billed(), active(&f).incomplete.unwrap().missing.len()), (2, 3));
+    }
+    let q = quote(&mut f);
+    start_with(&mut f, &q, json!({"USD": 100_000})).unwrap();
+    drive(&mut f);
+    assert_eq!((f.keeper.billed(), active(&f).incomplete), (5, None));
 }

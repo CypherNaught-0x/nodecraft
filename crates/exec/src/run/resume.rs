@@ -37,6 +37,18 @@ pub struct ResumeRecipe {
     /// when they aren't all known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<String>>,
+    /// For a card that asked for several variations (#81).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variations: Option<RecipeVariations>,
+}
+
+/// How many variations (#81) a card asked for, and how many of them the job's run was to make: fewer
+/// when others were finished before (#1239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeVariations {
+    pub run: u32,
+    pub card: u32,
 }
 
 /// Which item of a fanned step a job made.
@@ -100,6 +112,10 @@ impl Run {
         let state = self.steps.get(&node)?;
         let position = state.jobs.iter().position(|j| *j == job)?;
         let (mut variant, mut count, mut item) = (0, 1, None);
+        let variations = match (u32::try_from(state.step.variations), u32::try_from(state.step.asked)) {
+            (Ok(run), Ok(card)) if card > 1 => Some(RecipeVariations { run, card }),
+            _ => None,
+        };
         if let Some(fanout) = &state.step.fanout {
             let index = *state.job_items.get(position)?;
             let alone = state.job_items.iter().filter(|other| **other == index).count() == 1;
@@ -164,6 +180,7 @@ impl Run {
             later,
             item: item.map(|(index, items)| RecipeItem { index, items }),
             others,
+            variations,
         })
     }
 

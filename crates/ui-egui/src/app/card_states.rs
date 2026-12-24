@@ -5,6 +5,7 @@ use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status};
 use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, says_may_be_billed};
+use nodecraft_engine::{run_host::VariationsLeft, run_jobs::LIMIT_AGAIN_HINT};
 use nodecraft_exec::run::Unfinished;
 
 /// How long a card says that it is done, in seconds.
@@ -186,7 +187,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
             let reason = runs.failure(canvas, node).unwrap_or_default();
             let charged = runs.card(canvas, node).maybe_charged || says_may_be_billed(reason);
             let unsent = runs.failed_unsent(canvas, node) || is_skipped(reason);
-            status.message = Some(failure(reason, bill(mine, charged, unsent), details));
+            status.message = Some(failure(reason, runs.left(canvas, node), bill(mine, charged, unsent), details));
         }
         return;
     }
@@ -203,16 +204,34 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
             Some(BILLED) => ("It didn't finish", "It was stopped. A request that finished was billed."),
             _ => ("It didn't finish", "It was stopped. Your settings are kept."),
         };
-        let again = ("Run again", "Run this card again; the price is shown first", Act::Again, None);
+        let again = ("Run again", again(runs.left(canvas, node), "Run this card again; the price is shown first"), Act::Again, None);
         status.message = Some(Message { title: title.into(), about: about.into(), main: Some(again), more: None });
     }
 }
 
-/// Why a run gave nothing or not everything, what to do about it and what it cost.
-pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) -> Message {
+/// What running a card again makes, where it has some of its variations; `whole` for any other.
+fn again(left: VariationsLeft, whole: &'static str) -> &'static str {
+    match left {
+        VariationsLeft::All => whole,
+        VariationsLeft::Missing(0) => "It has all of its variations; this makes new ones. The price is shown first",
+        VariationsLeft::Missing(_) => "Make only the variations that are missing; the price is shown first",
+        VariationsLeft::Unknown => "Make all of its variations again; the price is shown first",
+    }
+}
+
+/// What to do about a failure. `goes_on`: a run stopped at its limit can be followed by one that makes
+/// only what is missing. Otherwise none is promised.
+pub(super) fn hint(cause: nodecraft_providers::ErrorKind, reason: &str, goes_on: bool) -> &'static str {
+    if goes_on || !is_limit_stop(reason) { failure_hint(cause, reason) } else { LIMIT_AGAIN_HINT }
+}
+
+/// Why a run gave nothing or not everything, what to do about it and what it cost. `left`: what going
+/// on has to make of the card's variations.
+pub(super) fn failure(reason: &str, left: VariationsLeft, bill: Option<&str>, details: Option<Act>) -> Message {
+    let goes_on = is_limit_stop(reason) && left.is_known();
     let (title, mut about) = match cause_of(reason) {
         Some(cause) => {
-            let hint = failure_hint(cause, reason);
+            let hint = hint(cause, reason, left.is_known());
             let about = Unfinished::read(reason).0.map_or_else(|| hint.to_owned(), |unfinished| format!("{unfinished} didn't finish. {hint}"));
             (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), about)
         }
@@ -226,14 +245,15 @@ pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) ->
     if let Some(bill) = bill.filter(|bill| *bill != BILLED || Unfinished::read(reason).0.is_none()) {
         about = format!("{} {bill}", sentence(&about));
     }
-    let (words, act) = if is_skipped(reason) {
-        ("Run again", Act::Refresh)
-    } else if is_limit_stop(reason) {
-        (generate::CONTINUE_HIGHER, Act::Further)
+    const PRICE: &str = "The price is shown first";
+    let (words, hover, act) = if is_skipped(reason) {
+        ("Run again", PRICE, Act::Refresh)
+    } else if goes_on {
+        (generate::CONTINUE_HIGHER, again(left, PRICE), Act::Further)
     } else {
-        ("Try again", Act::Again)
+        ("Try again", again(left, PRICE), Act::Again)
     };
-    Message { title, about, main: Some((words, "The price is shown first", act, None)), more: details }
+    Message { title, about, main: Some((words, hover, act, None)), more: details }
 }
 
 const MAYBE: &str = "It may still be billed.";
@@ -405,7 +425,7 @@ impl NodeCraftApp {
             // The button says what stopping a job already sent may cost, so clicking it accepts that.
             Act::Stop => self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": node})).map(|_| ()),
             Act::Refresh => self.request_run(node, generate::RunKind::Refresh),
-            Act::Again => self.request_run(node, generate::RunKind::Generate),
+            Act::Again => self.request_run(node, generate::RunKind::Again),
             Act::Further => self.request_run(node, generate::RunKind::Further),
             Act::Mask => {
                 self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));

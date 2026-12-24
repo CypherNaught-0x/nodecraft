@@ -356,6 +356,8 @@ be passed. It never raises a budget. A job left out fails with "the run stopped 
 the same cards again and accept to run only what is missing. For a card that makes several variations,
 add `variations: {NodeId: count}` with how many are missing ("2 of 4 variations didn't finish"), the
 same in `run.quote` and `run.start`; without it the card makes, and charges, all of them again.
+The number is of the card's variations and stays right when a run that went on made none; after an
+edit or an undo, compare what the card holds with what it asks for.
 
 **Provider prices:** Standalone `nodecraft-cli mcp` supports `command_run` with
 `id: "run.estimate"` and the same parameters as `run.quote`. It sends the job's inputs to the

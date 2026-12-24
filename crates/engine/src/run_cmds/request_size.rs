@@ -141,6 +141,7 @@ mod tests {
             jobs,
             fanout: None,
             variations: 1,
+            asked: 1,
             jobs_each: None,
         }
     }

@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
-use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop};
+use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
@@ -164,7 +164,7 @@ impl NodeCraftApp {
             }
             Some(Action::Continue(nodes)) => self.request_runs(nodes, super::generate::RunKind::Continue),
             Some(Action::Further(nodes)) => self.request_runs(nodes, super::generate::RunKind::Further),
-            Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Generate),
+            Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Again),
             Some(Action::Clear) => {
                 if let Some(runs) = &mut self.runs {
                     runs.clear_finished();
@@ -393,7 +393,7 @@ impl NodeCraftApp {
         };
         made_by_label(ui);
         ui.add_space(t.space_xs);
-        let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
+        let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view)));
         let id = details_id(view.key);
         let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
@@ -420,6 +420,12 @@ impl NodeCraftApp {
         }
     }
 
+    /// Whether the run that sent `view` stopped at its limit and another can make only what it left out.
+    fn goes_on(&self, view: &JobView) -> bool {
+        let stopped = matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason));
+        stopped && self.runs.as_ref().is_some_and(|runs| runs.goes_on_from(&self.session, view))
+    }
+
     /// Runs a card again that failed or was stopped, alone or with what waited for it.
     fn try_again(&self, ui: &mut egui::Ui, view: &JobView, exists: bool, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
         let can = view.canvas == self.canvas && exists && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
@@ -437,8 +443,7 @@ impl NodeCraftApp {
             })
         });
         // Every such job of the card says the same, and one run makes them all.
-        let runs = self.runs.as_ref().filter(|runs| runs.goes_on_from(&self.session, view));
-        if let Some(runs) = runs.filter(|_| matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason))) {
+        if let Some(runs) = self.runs.as_ref().filter(|_| self.goes_on(view)) {
             // What is held may be what is missing, and paid for.
             let held = runs.card(view.canvas, view.node).held.then_some("Keep, place or discard its held result first");
             controls::entry_buttons(ui, t, |ui| {
@@ -696,7 +701,8 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
     if let Some(why) = runs.failure(canvas, node) {
         let cause = cause_of(why);
         let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", failure_hint(cause, why)));
+        let why =
+            cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, runs.left(canvas, node).is_known())));
         return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
     }
     let unsent = runs.stopped(canvas, node)?;

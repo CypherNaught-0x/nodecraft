@@ -66,6 +66,7 @@ mod charges;
 mod estimates;
 mod held;
 mod land;
+mod left;
 #[cfg(test)]
 mod local_output_tests;
 mod news;
@@ -76,6 +77,7 @@ mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use held::{HeldAction, HeldOutputs, HeldView};
+pub use left::{VariationsLeft, made_as_it_is};
 pub use news::{NewsKind, RunNews};
 
 /// Why the result of a job cancelled as it finished is held.
@@ -453,6 +455,8 @@ pub struct RunHost {
     news: Vec<RunNews>,
     /// What the restored jobs being followed came to so far.
     followed: news::Story,
+    /// What cards with variations were run for.
+    makings: left::Makings,
     /// What the computer's other NodeCraft programs spend (#1239).
     shared: Option<Arc<dyn crate::spending::SharedSpending>>,
     shown: Mutex<share::Shown>,
@@ -578,6 +582,7 @@ impl RunHost {
             estimates: estimates::Estimates::default(),
             news: Vec::new(),
             followed: news::Story::followed(resume::RESUMED_RUN),
+            makings: left::Makings::default(),
             shared: None,
             shown: Mutex::default(),
         }
@@ -633,6 +638,7 @@ impl RunHost {
         }
         *lock(&self.budget.log) = log;
         for mut entry in journal.submitted {
+            self.makings.restored((entry.project, entry.canvas), &entry.key, entry.recipe.as_ref());
             entry.launches = entry.launches.saturating_add(1);
             if entry.launches <= MAX_PARKED_LAUNCHES {
                 if entry.project == crate::session::project_identity::LEGACY {
@@ -791,6 +797,13 @@ impl RunHost {
     /// stays held. Call once it is settled which document is open.
     pub fn put_back(&self, session: &Session) {
         lock(&self.results).put_back(session.document().id());
+    }
+
+    /// What going on with `node` on `canvas` has to make of its variations (#81), now that its last run
+    /// ended without some of them (#1239): judged by the results on the canvas, so it is right after a
+    /// run that made nothing, an undo or an edit too.
+    pub fn variations_left(&self, session: &Session, canvas: CanvasId, node: NodeId) -> VariationsLeft {
+        self.makings.left(session, canvas, node)
     }
 
     /// Whether restored jobs are waiting for [`Self::resume`].
@@ -1587,6 +1600,7 @@ impl RunHost {
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
         let order = Arc::new(run.card_order());
+        self.makings.begun(session, canvas, id, run.variations(), |card| order.values().any(|after| after.contains(&card)));
         // A provider's or server's own cap on jobs at once is counted over every run.
         let lane_limits = run.lane_limits().unwrap_or_default();
         for (target, limit) in run.target_limits() {

@@ -13,6 +13,8 @@ const CONSENT: &str = "Accept the unknown part of the price";
 struct OneAtATime {
     mock: MockProvider,
     go: Arc<std::sync::atomic::AtomicBool>,
+    /// Refuses every job, unbilled.
+    refuse: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Provider for OneAtATime {
     fn id(&self) -> &str {
@@ -22,6 +24,9 @@ impl Provider for OneAtATime {
         Some(1)
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::UnsupportedInput, "it has no picture of that")) });
+        }
         let sent = self.mock.submit(job);
         Box::pin(async move {
             let mut sent = sent.await?;
@@ -50,7 +55,7 @@ fn two_on(model: &'static str, polls: u32) -> (Harness<'static, NodeCraftApp>, O
     let mut each = MockModel::new(MockOutput::Image);
     each.cost = Some(nodecraft_types::Money::new(nodecraft_types::Currency::USD, 40_000));
     each.polls = polls;
-    let provider = OneAtATime { mock: image(each), go: Arc::default() };
+    let provider = OneAtATime { mock: image(each), go: Arc::default(), refuse: Arc::default() };
     let made = provider.clone();
     let make: Make = Box::new(move |_, _| Ok(Arc::new(made.clone())));
     let h = scene_in(MOCK_IMAGE, model, make, |project, kinds| {
@@ -191,7 +196,10 @@ fn a_job_that_waits_for_another_run_says_so_in_the_queue() {
 
 fn press_first(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     super::super::tests::pictures(h);
-    super::super::tests::cards_done(h);
+    // With something to redo no card works by itself, and none counts as done.
+    if !h.state().session.can_redo() {
+        super::super::tests::cards_done(h);
+    }
     let pos = h.query_all_by_role_and_label(Role::Button, label).next().unwrap().rect().center();
     h.hover_at(pos);
     h.run_steps(2);
@@ -294,4 +302,162 @@ fn a_batch_goes_on_with_the_items_it_lacks() {
     go_on(&mut h);
     frames_until(&mut h, |app| idle(app) && node(app).history.iter().any(|made| made.incomplete.is_none()));
     assert_eq!(provider.mock.billed(), 5);
+}
+
+/// N asking for four variations, stopped at `limit`.
+fn four_until(polls: u32, limit: &str) -> (Harness<'static, NodeCraftApp>, OneAtATime) {
+    let (mut h, provider) = two_on("mock-metered", polls);
+    provider.go.store(true, Ordering::SeqCst);
+    h.state_mut().session.dispatch("node.variations_set", &json!({"canvas": C, "id": N, "count": 4})).unwrap();
+    stopped_after_two(&mut h, limit);
+    h.run();
+    (h, provider)
+}
+
+/// Presses `button` on the card, and types `amount` for the run it asks about, which quotes `jobs`.
+fn again(h: &mut Harness<'static, NodeCraftApp>, button: &str, jobs: u64, amount: &str) {
+    press_first(h, button);
+    asked(h);
+    assert_eq!(unpriced(h), jobs);
+    type_amount(h, amount);
+    h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+    h.run();
+    click(h, "Continue now");
+}
+
+/// The run that went on couldn't afford a single job: the card says as much is missing as before, and
+/// going on once more makes that and nothing else.
+#[test]
+fn going_on_twice_never_buys_a_finished_variation_again() {
+    for (limit, finished) in [("0.09", 2), ("0.13", 3)] {
+        let (mut h, provider) = four_until(0, limit);
+        let missing = 4 - finished;
+        assert_eq!((provider.mock.billed(), made(h.state(), N)), (finished, finished));
+        for _ in 0..2 {
+            again(&mut h, CONTINUE_HIGHER, missing as u64, "0.03");
+            frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+            h.run();
+            assert_eq!(provider.mock.billed(), finished);
+            h.get_by_label_contains(&format!("{missing} of 4 variations didn't finish."));
+        }
+        press_first(&mut h, CONTINUE_HIGHER);
+        asked(&mut h);
+        h.get_by_label_contains(if missing == 1 { "Makes the 1 variation that is missing." } else { "Makes the 2 variations that are missing." });
+        if missing == 1 {
+            pictured(&mut h, "one-variation-left-price");
+        }
+        assert_eq!(unpriced(&h), missing as u64);
+        go_on(&mut h);
+        frames_until(&mut h, |app| idle(app) && made(app, N) == 4);
+        assert_eq!(provider.mock.billed(), 4, "four in all");
+    }
+}
+
+/// It was stopped by hand: Run again goes on with what is missing too.
+#[test]
+fn a_stopped_card_runs_again_for_what_is_missing() {
+    let (mut h, provider) = four_until(1, "0.09");
+    provider.go.store(false, Ordering::SeqCst);
+    again(&mut h, CONTINUE_HIGHER, 2, "1");
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.sent && !view.state.is_final())));
+    h.state_mut().session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": N})).unwrap();
+    // The provider hears of it once it is asked how the job goes.
+    provider.go.store(true, Ordering::SeqCst);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.stopped(C, N).is_some()));
+    h.run();
+    let before = made(h.state(), N);
+    again(&mut h, "Run again", 4 - before as u64, "1");
+    frames_until(&mut h, |app| idle(app) && made(app, N) == 4);
+}
+
+/// The card changed since: what it holds and asks for now decides, and where nothing is missing going on
+/// isn't offered under that name.
+#[test]
+fn an_undo_or_another_count_changes_what_is_missing() {
+    let (mut h, provider) = four_until(0, "0.09");
+    let quoted = |h: &mut Harness<'static, NodeCraftApp>, button: &str, says: &str| {
+        h.run();
+        press_first(h, button);
+        asked(h);
+        h.get_by_label_contains(says);
+        let jobs = unpriced(h);
+        click(h, "Cancel");
+        jobs
+    };
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(quoted(&mut h, CONTINUE_HIGHER, "Makes the 3 variations that are missing."), 3);
+    h.state_mut().session.dispatch("edit.redo", &json!({})).unwrap();
+    assert_eq!(quoted(&mut h, CONTINUE_HIGHER, "Makes the 2 variations that are missing."), 2);
+    let count = |h: &mut Harness<'static, NodeCraftApp>, count: usize| {
+        h.state_mut().session.dispatch("node.variations_set", &json!({"canvas": C, "id": N, "count": count})).unwrap();
+        frames_until(h, |_| true);
+        h.run();
+    };
+    count(&mut h, 6);
+    assert_eq!(quoted(&mut h, CONTINUE_HIGHER, "Makes the 4 variations that are missing."), 4);
+    count(&mut h, 2);
+    assert!(h.query_by_role_and_label(Role::Button, CONTINUE_HIGHER).is_none());
+    pictured(&mut h, "nothing-left-card");
+    assert_eq!(quoted(&mut h, "Try again", "No variation is missing: this makes 2 more."), 2);
+    assert_eq!(provider.mock.billed(), 2, "nothing ran");
+
+    // Generate is asked for all of them, and says what the card has.
+    count(&mut h, 4);
+    ask(&mut h, &[N]);
+    assert_eq!(unpriced(&h), 4);
+    h.get_by_label_contains("The card has 2 results made this way already. This makes 4 more.");
+}
+
+/// The provider refused what was missing: Try again on the card and Retry in the queue ask for that much.
+#[test]
+fn a_refused_card_tries_again_for_what_is_missing() {
+    let (mut h, provider) = four_until(0, "0.13");
+    provider.refuse.store(true, Ordering::SeqCst);
+    again(&mut h, CONTINUE_HIGHER, 1, "1");
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some_and(|why| why.contains("no picture"))));
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Button, CONTINUE_HIGHER).is_none(), "a higher limit wouldn't help");
+    press_first(&mut h, "Try again");
+    asked(&mut h);
+    h.get_by_label_contains("Makes the 1 variation that is missing.");
+    assert_eq!(unpriced(&h), 1);
+    click(&mut h, "Cancel");
+    provider.refuse.store(false, Ordering::SeqCst);
+    open_queue(&mut h);
+    h.run();
+    again(&mut h, "Retry", 1, "1");
+    frames_until(&mut h, |app| idle(app) && made(app, N) == 4);
+    assert_eq!(provider.mock.billed(), 4, "four in all");
+}
+
+/// The cards of a technique only run together: what is offered is the whole of it again, under that name.
+#[test]
+fn a_technique_never_offers_only_what_is_missing() {
+    const VERSION: CanvasId = CanvasId::from_bytes([100; 16]);
+    const PLACED: NodeId = NodeId::from_bytes([101; 16]);
+    let (mut h, provider) = two_on("mock-metered", 0);
+    let app = h.state_mut();
+    let publish = json!({"canvas": C, "published": VERSION, "seed": NodeId::from_bytes([102; 16]), "technique": nodecraft_types::TechniqueId::from_bytes([103; 16]),
+        "name": "Rounds", "inputs": [], "outputs": [{"node": N, "name": "Picture"}, {"node": SECOND, "name": "Other"}]});
+    app.session.dispatch("technique.publish", &publish).unwrap();
+    app.session.dispatch("technique.place", &json!({"canvas": C, "version": VERSION, "id": PLACED, "pos": {"x": 150.0, "y": 520.0}})).unwrap();
+    ask(&mut h, &[PLACED]);
+    let all = unpriced(&h);
+    assert_eq!(all, 2);
+    type_amount(&mut h, "0.05");
+    h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+    h.run();
+    click(&mut h, "Generate now");
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, PLACED).is_some()));
+    h.run();
+    assert_eq!(provider.mock.billed(), 1);
+    open_queue(&mut h);
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Button, CONTINUE_HIGHER).is_none());
+    pictured(&mut h, "technique-at-its-limit");
+    press_first(&mut h, "Retry");
+    asked(&mut h);
+    assert!(h.query_by_label_contains("missing").is_none());
+    assert_eq!(unpriced(&h), all, "all of it");
+    pictured(&mut h, "technique-again-price");
 }

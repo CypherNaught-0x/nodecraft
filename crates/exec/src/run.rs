@@ -569,6 +569,12 @@ impl Run {
             .map_or_else(Vec::new, |state| state.jobs.iter().zip(&state.job_variants).filter(|(_, v)| **v == variant).map(|(job, _)| *job).collect())
     }
 
+    /// For each card with variations (#81): how many the run makes of it, and how many the card asks
+    /// for. One of each for any other card; none for the cards inlined from a Technique.
+    pub fn variations(&self) -> impl Iterator<Item = (NodeId, usize, usize)> + '_ {
+        self.steps.iter().filter(|(id, _)| !self.inner.contains_key(id)).map(|(id, state)| (*id, state.step.variations, state.step.asked))
+    }
+
     /// The jobs `node`'s result `generation` was made from, when it is one of several
     /// variations (#81): recording it uses those jobs' results and no other variation's.
     pub fn variation_jobs(&self, node: NodeId, generation: GenerationId) -> Option<BTreeSet<JobId>> {
@@ -823,6 +829,13 @@ impl Run {
 
     /// Fails `node` and, transitively, every step after it.
     fn fail(&mut self, node: NodeId, reason: String) -> Progress {
+        // One that was to make the rest of a card's variations and made none says how many are left
+        // all the same: going on from here must not make those that were finished before again.
+        let short = self.steps.get(&node).map(|state| (state.step.variations, state.step.asked)).filter(|(run, asked)| run < asked);
+        let reason = match short.filter(|_| self.cancel_reason.as_ref() != Some(&reason)) {
+            Some((run, asked)) => partly(run, asked, "variations", &reason),
+            None => reason,
+        };
         self.fail_with(node, reason, "didn't produce a result")
     }
 
@@ -1277,8 +1290,8 @@ impl Run {
     /// comes after it carries on from the last, and the variations that didn't finish are
     /// reported on the node.
     fn finish_variations(&mut self, kinds: &Registry, node: NodeId) -> (Progress, Vec<NodeId>) {
-        let (count, mut lost) = match self.steps.get_mut(&node) {
-            Some(state) => (state.job_variants.last().map_or(0, |v| v.saturating_add(1)), std::mem::take(&mut state.lost)),
+        let (count, asked, mut lost) = match self.steps.get_mut(&node) {
+            Some(state) => (state.job_variants.last().map_or(0, |v| v.saturating_add(1)), state.step.asked, std::mem::take(&mut state.lost)),
             None => return (Progress::default(), Vec::new()),
         };
         let mut finished = Vec::new();
@@ -1309,7 +1322,7 @@ impl Run {
             let reason = if lost.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&lost)
             } else {
-                partly(lost.len(), count, "variations", &first_reason(&lost))
+                partly(lost.len(), asked.max(count), "variations", &first_reason(&lost))
             };
             progress.failed.push(StepFailure { node, reason });
         }
@@ -1988,7 +2001,7 @@ mod resume;
 mod seed;
 pub use again::JobRequest;
 pub use land::{Layout, Part, fill_changes, land, layout};
-pub use resume::{RecipeItem, RecipePort, ResumeRecipe, items_digest};
+pub use resume::{RecipeItem, RecipePort, RecipeVariations, ResumeRecipe, items_digest};
 pub use seed::SeedCounts;
 #[cfg(test)]
 mod tests;

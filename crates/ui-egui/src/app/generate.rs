@@ -5,6 +5,7 @@
 use super::*;
 use crate::controls::{self, Look};
 use crate::feedback::{Tone, remark};
+use nodecraft_engine::run_host::VariationsLeft;
 use serde_json::Value as Json;
 
 mod stop_at;
@@ -28,6 +29,8 @@ pub(super) enum RunKind {
     Continue,
     /// Continue with a higher limit: what a run that stopped at its limit left out.
     Further,
+    /// Try again, Run again or Retry: what the last run of the cards left out.
+    Again,
     /// Refresh a stale result (#211): the card with whatever upstream is stale or has no result.
     Refresh,
     /// Run changed (#965, Command+Enter): every card on the canvas whose result is stale,
@@ -41,7 +44,7 @@ pub(super) enum RunKind {
 impl RunKind {
     pub(super) fn mode(self) -> &'static str {
         match self {
-            Self::Generate | Self::Continue | Self::Further => "selected",
+            Self::Generate | Self::Continue | Self::Further | Self::Again => "selected",
             Self::Refresh => "with_upstream",
             Self::Changed => nodecraft_engine::run_cmds::CHANGED_MODE,
             Self::Workflow => nodecraft_engine::run_cmds::WORKFLOW_MODE,
@@ -49,7 +52,7 @@ impl RunKind {
     }
     fn title(self) -> &'static str {
         match self {
-            Self::Generate => "Generate",
+            Self::Generate | Self::Again => "Generate",
             Self::Continue => CONTINUE,
             Self::Further => "Continue",
             Self::Refresh => "Refresh",
@@ -70,7 +73,7 @@ impl RunKind {
         match self {
             Self::Changed => ("run.changed", json!({"canvas": canvas})),
             Self::Workflow => ("run.workflow", json!({"canvas": canvas})),
-            Self::Generate | Self::Continue | Self::Further | Self::Refresh => ("run.quote", self.named(canvas, nodes, left)),
+            Self::Generate | Self::Continue | Self::Further | Self::Again | Self::Refresh => ("run.quote", self.named(canvas, nodes, left)),
         }
     }
 
@@ -102,11 +105,11 @@ impl RunKind {
     /// Whether it goes on after a run that made some of a card's variations: those aren't made, and
     /// paid for, again.
     fn goes_on(self) -> bool {
-        matches!(self, Self::Continue | Self::Further)
+        matches!(self, Self::Continue | Self::Further | Self::Again)
     }
 }
 
-/// How many variations are left to make of the cards whose last run made only some.
+/// How many variations are left to make of the cards whose last runs made only some.
 pub(super) type Left = std::collections::BTreeMap<NodeId, usize>;
 
 /// What Command+Enter and Run workflow say when the canvas has nothing to run (#965).
@@ -120,6 +123,8 @@ pub(super) struct RunConfirm {
     kind: RunKind,
     nodes: Vec<NodeId>,
     left: Left,
+    /// What it makes of cards some of whose variations are finished.
+    makes: Vec<String>,
     pub(super) revision: u64,
     quote: Quote,
     /// Unsaved edits on the card, which the quoted run does not include.
@@ -137,6 +142,11 @@ pub(super) struct RunConfirm {
 }
 
 impl RunConfirm {
+    /// What its button and its window are called: a run that leaves finished variations alone goes on.
+    fn title(&self) -> &'static str {
+        if self.left.is_empty() { self.kind.title() } else { RunKind::Further.title() }
+    }
+
     /// Whether it waits for the person alone, and not for its providers' prices too.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_answerable(&self) -> bool {
@@ -484,7 +494,7 @@ impl NodeCraftApp {
                 }
             }
         }
-        let left = self.runs.as_ref().filter(|_| kind.goes_on()).map(|runs| runs.variations_left(self.canvas, &nodes)).unwrap_or_default();
+        let (left, makes) = self.part_made(&nodes, kind);
         let (command, request) = kind.quote_request(self.canvas, &nodes, &left);
         let value = self.session.dispatch(command, &request)?;
         let quote = Quote::read(&value).ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
@@ -514,6 +524,7 @@ impl NodeCraftApp {
             kind,
             nodes,
             left,
+            makes,
             revision: self.session.revision(),
             quote,
             drafts,
@@ -524,6 +535,40 @@ impl NodeCraftApp {
             estimate_note: None,
         });
         Ok(())
+    }
+
+    /// Which variations a run of `nodes` leaves out because they are finished (#1239), and what is said
+    /// about cards that have some: those are never bought again without a word.
+    fn part_made(&self, nodes: &[NodeId], kind: RunKind) -> (Left, Vec<String>) {
+        let (mut left, mut said) = (Left::new(), Vec::new());
+        let Some(runs) = self.runs.as_ref().filter(|_| kind.mode() == RunKind::Generate.mode()) else { return (left, said) };
+        let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return (left, said) };
+        let goes_on = if kind.goes_on() { runs.variations_left(&self.session, self.canvas, nodes) } else { Default::default() };
+        for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
+            let all = nodecraft_exec::variations::requested(node);
+            let about = match goes_on.get(&node.id) {
+                Some(VariationsLeft::Missing(missing)) if *missing > 0 => {
+                    left.insert(node.id, *missing);
+                    let (them, are) = if *missing == 1 { ("variation", "is") } else { ("variations", "are") };
+                    format!("Makes the {missing} {them} that {are} missing. What is finished stays and isn't charged again.")
+                }
+                Some(VariationsLeft::Missing(_)) => format!("No variation is missing: this makes {all} more."),
+                Some(VariationsLeft::Unknown) => format!("It isn't known which variations are finished: this makes all {all} again."),
+                _ if all < 2 => continue,
+                _ => match nodecraft_engine::run_host::made_as_it_is(&self.session, self.canvas, node.id) {
+                    made if (1..all).contains(&made) => {
+                        let results = if made == 1 { "result" } else { "results" };
+                        format!("The card has {made} {results} made this way already. This makes {all} more.")
+                    }
+                    _ => continue,
+                },
+            };
+            if said.len() < NAMED {
+                let title = || line(&card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())));
+                said.push(if nodes.len() > 1 { format!("“{}”: {about}", title()) } else { about });
+            }
+        }
+        (left, said)
     }
 
     /// Prices the open confirmation again once its providers answered a `run.estimate`.
@@ -646,7 +691,7 @@ impl NodeCraftApp {
         };
         let providers_ready = self.providers_ready();
         let (mut open_keys, mut open_comfy) = (false, false);
-        let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.kind.title(), &t, |ui| {
+        let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.title(), &t, |ui| {
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
             if !providers_ready {
                 remark(ui, &t, Tone::Warning, super::empty_canvas::NO_PROVIDER);
@@ -693,6 +738,9 @@ impl NodeCraftApp {
                         ui.label(format!("{} step(s) are priced by their provider's quote.", quote.quoted));
                     }
                 });
+                for line in &confirm.makes {
+                    ui.label(line);
+                }
                 if quote.waiting > 0 {
                     ui.label(format!(
                         "{} card(s) after a batch wait for this run's results: press {} (Run changed) again once it finishes.",
@@ -767,7 +815,7 @@ impl NodeCraftApp {
                 if stale && !failed {
                     requote = controls::button("Quote again").look(Look::Primary).show(ui, &t).clicked();
                 } else if quote.allowed && !failed {
-                    let title = confirm.kind.title();
+                    let title = confirm.title();
                     let label = if quote.cached_only {
                         "Continue without generating".to_owned()
                     } else if quote.totals.is_empty() {

@@ -461,6 +461,10 @@ pub const COUNT_LABEL: &str = "the run sent all the jobs it was accepted for";
 /// What to do about it, in one sentence.
 pub const COUNT_HINT: &str = "Continue at a new price to run only what is missing.";
 
+/// The same where a run that goes on can't tell what is missing, or there is no such run: nothing is
+/// promised about what was finished.
+pub const LIMIT_AGAIN_HINT: &str = "Run it again with a higher limit. The price is shown first.";
+
 /// [`cause_label`] for a failure whose text is known: a context-window refusal is named as one
 /// rather than as just another unsupported input, and the run's own limit isn't called a budget.
 pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
