@@ -100,8 +100,8 @@ kind is refused with what would do, and an unknown name with the names there are
 
 An agent, an MCP client or the control channel may set `appearance.theme`, `appearance.motion`,
 `appearance.interface_size`, `canvas.scroll` and `canvas.zoom_speed`
-(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether exports hold their recipe, updates and the
-paths of FFmpeg and FFprobe are the person's: setting them is `forbidden`, and `settings.get` leaves out their
+(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether exports hold their recipe, whether a run's
+end calls for attention, updates and the paths of FFmpeg and FFprobe are the person's: setting them is `forbidden`, and `settings.get` leaves out their
 values. Budgets, keys, servers and the automation settings aren't settings of this command at all.
 Opening the panel (`view.settings`) is human-only like every panel.
 

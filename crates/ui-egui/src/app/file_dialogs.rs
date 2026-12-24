@@ -161,7 +161,7 @@ struct Pending {
 }
 pub(super) struct FileDialogs {
     pending: Option<Pending>,
-    picker: Picker,
+    pub(super) picker: Picker,
     pub(super) projects: ProjectSettings,
     observed: Option<String>,
     menu_open: bool,
@@ -169,6 +169,8 @@ pub(super) struct FileDialogs {
     menu_was_open: bool,
     // Completed-frame number: every pass of the choice/completion frame stays owned.
     owner_frame: Option<u64>,
+    /// The frame in which something the window waited for finished: it gets none of that frame's input.
+    completed_frame: Option<u64>,
     storage_problem: Option<(Arc<()>, String, bool)>,
     /// Frame time the running background save or open was first seen, for the progress window.
     progress_since: Option<f64>,
@@ -189,6 +191,7 @@ impl Default for FileDialogs {
             menu_open: false,
             menu_was_open: false,
             owner_frame: None,
+            completed_frame: None,
             storage_problem: None,
             progress_since: None,
             startup: None,
@@ -256,6 +259,15 @@ impl FileDialogs {
     }
     fn own_frame(&mut self, ctx: &egui::Context) {
         self.owner_frame = Some(ctx.cumulative_frame_nr());
+    }
+    /// Something the window waited for finished. Its input is cleared when the frame is drawn
+    /// ([`NodeCraftApp::poll_save`]), since the app's logic before that still reads events of its own.
+    fn completed(&mut self, ctx: &egui::Context) {
+        self.own_frame(ctx);
+        self.completed_frame = self.owner_frame;
+    }
+    pub(super) fn completed_in(&self, ctx: &egui::Context) -> bool {
+        self.completed_frame == Some(ctx.cumulative_frame_nr())
     }
 }
 
@@ -629,40 +641,50 @@ impl NodeCraftApp {
     }
     fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<Next>, saved_path: Option<PathBuf>, result: Result<(), Error>) {
         let unchanged = stamp.matches(self);
-        if let Err(error) = &result
-            && nodecraft_format::is_changed_on_disk(error)
-            && let Some(nodecraft_format::StorageLocation::Path(file)) = self.session.file_status().location
-        {
-            // Asked even if the project was edited meanwhile: the save didn't happen either way.
-            // What was to open next is dropped then, as after any save the project outran.
-            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
-            self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
-            return;
-        }
-        if !unchanged {
-            let again = then_open.as_ref().map_or("Open the project again.", Next::again);
-            self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
-            return;
-        }
+        // Why it wasn't saved comes first, whatever else happened to the project.
         if let Err(error) = result {
+            if nodecraft_format::is_changed_on_disk(&error)
+                && let Some(nodecraft_format::StorageLocation::Path(file)) = self.session.file_status().location
+            {
+                // Asked even if the project was edited meanwhile: the save didn't happen either way.
+                // What was to open next is dropped then, as after any save the project outran.
+                let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
+                self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
+                return;
+            }
             self.notice = self.notices.error(error.message);
             return;
         }
+        // The file holds the project as it was when the save began. A change waits until a save has
+        // finished, so whatever came since is simply unsaved again.
         if let Some(path) = saved_path {
             self.remember_project(&path);
         }
-        if let Some(next) = then_open {
-            let opening = next.copy().and_then(|kept| self.recovery_copy(kept));
-            self.release_saved_work(opening.as_deref());
-            self.open_next(next, false);
-        } else {
+        let Some(next) = then_open else {
             self.say_unapplied_shader();
+            return;
+        };
+        if !unchanged {
+            self.notice = self.notices.warning(format!("The project was saved, then changed again. {}", next.again()));
+            return;
+        }
+        let opening = next.copy().and_then(|kept| self.recovery_copy(kept));
+        self.release_saved_work(opening.as_deref());
+        self.open_next(next, false);
+    }
+    /// Remembers the file the project is in, however it got there: a save or an open asked for by
+    /// command is in the recent list too. Presentation only, never deletion or save authority.
+    fn remember_location(&mut self) {
+        if let Some(nodecraft_format::StorageLocation::Path(path)) = self.session.file_status().location
+            && path.to_str().is_some_and(|text| ProjectSettings::valid_path(text) && self.files.observed.as_deref() != Some(text))
+        {
+            self.remember_project(&path);
         }
     }
     pub(super) fn file_save_completed(&mut self, ctx: &egui::Context, result: Result<serde_json::Value, Error>) {
         let opened = result.as_ref().is_ok_and(|value| value.get("opened").and_then(serde_json::Value::as_bool) == Some(true));
         if let Some(Pending { phase: Phase::Recovering(offer), stamp }) = self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Recovering(_))) {
-            self.files.own_frame(ctx);
+            self.files.completed(ctx);
             let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
             let recovered = result.as_ref().is_ok_and(|value| value.get("recovered").and_then(serde_json::Value::as_bool) == Some(true));
             match result {
@@ -671,13 +693,12 @@ impl NodeCraftApp {
                 Ok(_) => self.recovery_not_restored(*offer, &OpenFailed::Unfinished, false),
                 Err(error) => self.recovery_not_restored(*offer, &OpenFailed::from_error(&error), same_session),
             }
-            self.clear_file_input(ctx);
             return;
         }
         if let Some(Pending { phase: Phase::Opening { path, after }, stamp }) =
             self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Opening { .. }))
         {
-            self.files.own_frame(ctx);
+            self.files.completed(ctx);
             // A replaced session's open never reaches this poll, so the identity check is
             // all that's left to make.
             let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
@@ -688,11 +709,10 @@ impl NodeCraftApp {
                 Err(error) => Err(OpenFailed::from_error(&error)),
             };
             self.open_settled(path, after, outcome, same_session);
-            self.clear_file_input(ctx);
             return;
         }
         if let Some(Pending { phase: Phase::Copying(kept), stamp }) = self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Copying(_))) {
-            self.files.own_frame(ctx);
+            self.files.completed(ctx);
             let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
             let outcome = match result {
                 Ok(_) if opened && same_session => Ok(()),
@@ -701,14 +721,18 @@ impl NodeCraftApp {
                 Err(error) => Err(OpenFailed::from_error(&error)),
             };
             self.copy_settled(&kept, outcome);
-            self.clear_file_input(ctx);
             return;
         }
         if !self.files.pending.as_ref().is_some_and(|pending| matches!(pending.phase, Phase::Saving { .. })) {
             match result {
                 // An open another surface started in the background: show its project too.
-                Ok(_) if opened => self.after_file_open(),
-                Ok(_) => {}
+                // Its file is remembered now: a run's waiting result may change the project next.
+                Ok(_) => {
+                    if opened {
+                        self.after_file_open();
+                    }
+                    self.remember_location();
+                }
                 // A save the control channel or an agent asked for: its caller got the engine's
                 // advice for programs; the person at the window gets theirs.
                 Err(error) if nodecraft_format::is_changed_on_disk(&error) => {
@@ -720,7 +744,7 @@ impl NodeCraftApp {
             }
             return;
         }
-        self.files.own_frame(ctx);
+        self.files.completed(ctx);
         if let Some(Pending { stamp, phase: Phase::Saving { then_open, saved_path } }) = self.files.pending.take() {
             let result = result.and_then(|value| {
                 if value.get("saved").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -731,7 +755,6 @@ impl NodeCraftApp {
             });
             self.complete_file_save(stamp, then_open, saved_path, result);
         }
-        self.clear_file_input(ctx);
     }
     /// Called before canvas input. A completion/choice keeps ownership for this entire frame.
     pub(super) fn file_dialog_frame(&mut self, ctx: &egui::Context) -> bool {
@@ -744,13 +767,9 @@ impl NodeCraftApp {
             self.files.own_frame(ctx);
         }
         // Successful startup/programmatic Open/SaveAs are visible through the adopted clean
-        // location too. This is recent-list presentation, never deletion/save authority.
-        let status = self.session.file_status();
-        if !status.dirty
-            && let Some(nodecraft_format::StorageLocation::Path(path)) = status.location
-            && path.to_str().is_some_and(|text| ProjectSettings::valid_path(text) && self.files.observed.as_deref() != Some(text))
-        {
-            self.remember_project(&path);
+        // location too.
+        if !self.session.file_status().dirty {
+            self.remember_location();
         }
         let Some(mut pending) = self.files.pending.take() else {
             if self.session.file_status().operation.is_some() {
@@ -808,10 +827,13 @@ impl NodeCraftApp {
                 }
             }
             Phase::Saving { then_open, saved_path } => {
-                if pending.stamp.matches(self) {
+                let same_session = Arc::ptr_eq(&pending.stamp.session, &self.session.view_identity());
+                if same_session && self.session.file_status().operation.is_some() {
+                    // Its outcome is still to come, and says all there is to say, once.
                     self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Saving { then_open, saved_path } });
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 } else {
+                    // The host replaced the session, or the save ended without an outcome.
                     let again = then_open.as_ref().map_or("Open the project again.", Next::again);
                     self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
                 }

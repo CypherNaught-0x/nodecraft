@@ -193,6 +193,10 @@ impl Resumes {
         }
         true
     }
+    /// Whether anything is followed, and the cards whose job was asked to stop.
+    pub(super) fn stopped_cards(&self) -> (bool, std::collections::BTreeSet<nodecraft_types::NodeId>) {
+        (!self.live.is_empty(), self.live.values().filter(|(entry, _)| entry.stopped).map(|(entry, _)| entry.node).collect())
+    }
     pub(super) fn cancel_preparation(&self) {
         self.preparation.cancel_all();
     }
