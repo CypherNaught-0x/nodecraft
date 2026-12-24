@@ -426,3 +426,30 @@ fn only_what_is_known_to_be_a_techniques_waits_for_its_next_run() {
         }
     }
 }
+
+/// A result its provider cut short is a person's to judge, also when it comes after a restart.
+#[test]
+fn a_result_cut_short_is_never_given_to_the_next_run() {
+    let make = || on_a_batch("a fox\nan owl");
+    let cut = |f: &Fixture| *f.canned.cuts.lock().unwrap() = Some("an owl".into());
+    let mut f = make();
+    cut(&f);
+    run(&mut f, PLACED);
+    let held = f.host.held_results();
+    assert!(held.iter().any(|view| view.reason.contains("token limit")), "{held:?}");
+    assert!(held.iter().filter(|view| view.reason.contains("token limit")).all(|view| !view.reuse), "{held:?}");
+
+    let (store, journal) = quit_at_the_owl(make, PLACED, false);
+    let (mut f, owl) = owl_after(make, &store, &journal, |f| cut(f));
+    assert!(owl.reason.contains("token limit") && !owl.reuse, "{owl:?}");
+    *f.canned.cuts.lock().unwrap() = None;
+    assert_eq!(run(&mut f, PLACED), 3, "the owl is written again, and both are edited");
+    assert_eq!(answers(&f, PLACED), [edited("a fox"), edited("an owl")]);
+    let held = f.host.held_results();
+    assert!(matches!(&held[..], [left] if left.id == owl.id), "it still waits: {held:?}");
+
+    // Nor after one more.
+    let mut f = make();
+    f.host.open_held(Box::new(store)).unwrap();
+    assert!(f.host.held_results().iter().all(|view| !view.reuse));
+}

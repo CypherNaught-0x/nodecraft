@@ -295,10 +295,12 @@ impl HeldResult {
     }
 
     /// Its provider cut it short: kept with its settings, which a later retry records.
+    /// No run takes it up by itself: a person decides about what is incomplete.
     pub(super) fn mark_cut_short(&mut self) {
         if let Some(recipe) = &mut self.recipe {
             recipe.cut_short();
         }
+        self.jobs.iter_mut().for_each(|job| job.asked = None);
     }
 
     fn record(&self) -> HeldRecord {

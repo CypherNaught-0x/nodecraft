@@ -93,6 +93,8 @@ struct Canned {
     requests: Arc<AtomicUsize>,
     stuck: Arc<Mutex<Option<String>>>,
     fails: Arc<Mutex<Option<String>>>,
+    /// The calls whose answer the provider says it cut short.
+    cuts: Arc<Mutex<Option<String>>>,
     /// What each answer says it cost, in millionths of a dollar.
     says_cost: Arc<Mutex<Option<u64>>>,
     /// The calls it was asked to stop.
@@ -116,6 +118,7 @@ impl Canned {
         let prompt = call.split_once('|').map_or(call, |(_, prompt)| prompt);
         let answer = if prompt.starts_with("draft") { format!("edited: {prompt}") } else { format!("draft: {prompt}") };
         let mut completed = Completed::new(vec![Output::Text(answer)]);
+        completed.cut_short = picks(&self.cuts, call).then(|| "the model stopped at its token limit".to_owned());
         completed.usage.cost = self.says_cost.lock().unwrap().map(|micros| nodecraft_types::Money::new(nodecraft_types::Currency::USD, micros));
         completed
     }

@@ -31,6 +31,8 @@
   that is judged by its recipe, and without one by the card it is for, while its project is open and
   the card is there. If none of them tells, nothing promises that the result is used: it waits for a
   person, as a plain card's does, whose next run would buy it again.
+- **Not what was cut short.** What its provider cut short is never given to another run, however it
+  came: a person decides about it.
 - **Not done.** What a technique inside a technique made isn't put on the card after a restart; the
   next run uses it. A paid step shared by all items of a batch keeps the technique from running only
   what is missing: it is run in full, and quoted so, and uses what is held.
