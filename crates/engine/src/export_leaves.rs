@@ -134,7 +134,7 @@ pub(crate) fn result_value<'a>(
         .ok_or_else(|| Error::new(ErrorKind::NotFound, "the result node is unavailable"))?;
     let generation = source.history.iter().find(|g| g.id == generation).ok_or_else(|| Error::new(ErrorKind::NotFound, "the node has no such result"))?;
     if generation.outputs.len() != source.outputs.len() {
-        return Err(Error::new(ErrorKind::Conflict, "this result was made for different outputs than the node has now"));
+        return Err(Error::new(ErrorKind::Conflict, "this result was made for different outputs than the card has now"));
     }
     let output = match port {
         Some(name) => source.outputs.iter().position(|p| p.name == name).ok_or_else(|| Error::new(ErrorKind::NotFound, "the node has no such output"))?,

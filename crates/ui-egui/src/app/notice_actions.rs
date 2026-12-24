@@ -26,6 +26,7 @@ impl NodeCraftApp {
             Target::Publishing(canvas) => self.show_publishing(canvas),
             Target::DiscardPublishing(canvases) => self.discard_publishing(&canvases),
             Target::UndoCanvas(canvas) => self.undo_canvas(canvas),
+            Target::HeldOpen => self.open_held(ctx),
             Target::Run(canvas, mut cards) => {
                 if self.canvas != canvas {
                     self.show_canvas(canvas);

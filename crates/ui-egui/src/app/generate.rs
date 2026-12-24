@@ -726,8 +726,11 @@ impl NodeCraftApp {
             self.notice = None;
         }
         if let Some((kind, notice)) = tick.notice {
-            self.notice = match tick.failed {
-                Some((canvas, node)) => self.notices.with_target(kind, notice, "Show card", super::notices::Target::Card(canvas, node)),
+            self.notice = match tick.show {
+                Some((canvas, node)) => {
+                    let show = super::notices::NoticeAction { label: "Show card", target: super::notices::Target::Card(canvas, node) };
+                    self.notices.failure(kind, notice, tick.failed, Some(show))
+                }
                 None => self.notices.notify(kind, notice),
             };
         }
@@ -875,7 +878,7 @@ impl NodeCraftApp {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");
                 }
                 if !quote.listed {
-                    ui.label("This run has more steps than can be reviewed here. Run it from the CLI or select fewer nodes.");
+                    ui.label("This run has more steps than can be reviewed here. Run it from the CLI or select fewer cards.");
                 }
                 for reason in &quote.reasons {
                     ui.label(reason);
@@ -963,6 +966,8 @@ impl NodeCraftApp {
                     self.notice = None;
                     close = true;
                     self.form_awaits(confirm.canvas, &confirm.nodes);
+                    let cards: Vec<NodeId> = confirm.quote.steps.iter().chain(&confirm.nodes).copied().collect();
+                    self.notices.started(confirm.canvas, &cards, confirm.kind.goes_on(), &mut self.notice);
                 }
                 Err(error) => confirm.error = Some(error.message),
             }
@@ -1040,7 +1045,7 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("prompt-assist", id, self.session.revision());
         let (Some(node), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         match self.session.dispatch("node.prompt_assist", &json!({"canvas": self.canvas, "node": id, "id": node, "edge": edge})) {

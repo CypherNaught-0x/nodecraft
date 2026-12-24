@@ -9,6 +9,8 @@ fn id(n: u8) -> NodeId {
 }
 const VIDEO: u8 = 1;
 const TRIM: u8 = 2;
+const REFUSED: &str = "A connected video is 10-bit HEVC in HDR (HLG), which can't be edited as it is.";
+const SEPARATOR: &str = "The separator is empty.";
 
 /// An app that can run its cards, with `clip` on one and a Trim video card it goes into.
 fn app_with(clip: &[u8]) -> Harness<'static, NodeCraftApp> {
@@ -78,6 +80,72 @@ fn a_video_that_needs_converting_says_what_it_is_and_one_press_converts_it() {
     // One undo step takes the card away and gives the video back to the Trim card.
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!((canvas(&h).nodes().len(), canvas(&h).edges().len()), (2, 1));
+}
+
+/// The failure of a card is no longer told once the video it couldn't take was converted for it.
+#[test]
+fn converting_a_video_takes_back_what_was_said_about_it() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    let mut h = app_with(&clip);
+    let hash = crate::video::video_of(&canvas(&h).nodes()[&id(VIDEO)]).unwrap().hash;
+    h.state_mut().videos.test_foreign(hash, "10-bit HEVC in HDR (HLG)");
+    // The Trim card was refused it, and a third card failed for a reason of its own.
+    let app = h.state_mut();
+    let canvas_id = app.canvas;
+    for (text, node) in [(REFUSED, id(TRIM)), (SEPARATOR, id(9))] {
+        app.notice = app.notices.failure(super::notices::NoticeKind::Warning, text, [((canvas_id, node), super::notices::Work::Live)], None);
+    }
+    h.run_steps(3);
+    h.get_by_label("Convert for editing").click();
+    until(&mut h, "the card is added", |h| conversion(h).is_some());
+    assert!(h.state().notices.kind_of(REFUSED).is_none(), "it was put right");
+    assert!(h.state().notices.kind_of(SEPARATOR).is_some());
+}
+
+/// A card that gets the converted video too, and failed for a reason of its own, keeps being told.
+#[test]
+fn converting_a_video_leaves_what_was_said_about_another_failure() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    for (why, stays) in [(SEPARATOR, true), (WHY, false)] {
+        let mut h = app_with(&clip);
+        let hash = crate::video::video_of(&canvas(&h).nodes()[&id(VIDEO)]).unwrap().hash;
+        h.state_mut().videos.test_foreign(hash, "AV1");
+        let app = h.state_mut();
+        let canvas_id = app.canvas;
+        app.runs.as_mut().unwrap().test_failed(canvas_id, id(TRIM), why);
+        app.notice = app.notices.failure(super::notices::NoticeKind::Error, why, [((canvas_id, id(TRIM)), super::notices::Work::Run)], None);
+        app.convert_video(id(VIDEO));
+        assert!(conversion(&h).is_some());
+        assert_eq!(h.state().notices.kind_of(why).is_some(), stays, "{why}");
+    }
+}
+
+/// Where there isn't room for the video and the card that converts it, that card is the one shown.
+#[test]
+fn the_card_convert_adds_is_in_view_and_stays_so() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    for size in [Vec2::new(640.0, 400.0), Vec2::new(900.0, 640.0)] {
+        let mut h = app_with(&clip);
+        h.set_size(size);
+        let hash = crate::video::video_of(&canvas(&h).nodes()[&id(VIDEO)]).unwrap().hash;
+        h.state_mut().videos.test_foreign(hash, "10-bit HEVC in HDR (HLG)");
+        h.run_steps(3);
+        let t = h.state().theme.tokens();
+        let area = h.state().usable_canvas(t);
+        let press = h.get_by_label("Convert for editing").rect();
+        h.state_mut().view.pan_by(area.right_bottom() - press.right_bottom() - Vec2::splat(8.0));
+        h.run_steps(2);
+        h.get_by_label("Convert for editing").click();
+        until(&mut h, "the card is added", |h| conversion(h).is_some());
+        let card = conversion(&h).unwrap().id;
+        super::free_spot::assert_in_view(h.state(), card, &format!("{size:?}, added"));
+        let app_canvas = h.state().canvas;
+        until(&mut h, "the conversion ran", |h| h.state().runs.as_ref().unwrap().failure(app_canvas, card).is_some());
+        super::free_spot::assert_in_view(h.state(), card, &format!("{size:?}, done"));
+    }
 }
 
 #[test]
@@ -188,7 +256,9 @@ fn a_card_behind_a_batch_converts_the_clip_that_needs_it_and_then_runs() {
     assert_eq!(says(&h), None, "nobody knows yet which of the two it is");
     is_foreign(&mut h, OTHER);
     assert_eq!(main_of(&h), Some("Convert for editing"));
+    failed(&mut h);
     h.state_mut().convert_video(id(TRIM));
+    assert!(!still_told(&h), "it was put right");
     let convert = conversion_of(&h, OTHER).unwrap();
     let taken = [(EdgeId::from_bytes([6; 16]), id(VIDEO)), (EdgeId::from_bytes([7; 16]), convert)];
     assert_eq!(collected(&h), taken);
@@ -196,9 +266,12 @@ fn a_card_behind_a_batch_converts_the_clip_that_needs_it_and_then_runs() {
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM))), (1, 0), "it ran, and the card doesn't run without it");
 
     // Pressed again, it is that conversion that is tried again, and never the clip that needs none.
+    let conversion_failed = h.state().notice.clone().unwrap();
+    assert!(conversion_failed.contains("ffmpeg"), "{conversion_failed}");
     let told = says(&h).unwrap();
     assert!(told.about.contains("no result yet") && told.main.is_some_and(|(label, ..)| label == "Convert for editing"), "{told:?}");
     h.state_mut().convert_video(id(TRIM));
+    assert!(h.state().notices.kind_of(&conversion_failed).is_none(), "it is tried again");
     assert_eq!((conversions(&h), collected(&h)), (1, taken.to_vec()));
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM))), (2, 0));
 
@@ -215,6 +288,31 @@ fn a_card_behind_a_batch_converts_the_clip_that_needs_it_and_then_runs() {
     assert!(told.about.contains("same after another run") && told.main.is_some_and(|(label, ..)| label == "Run again"), "{told:?}");
     h.state_mut().convert_video(id(TRIM));
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM)), conversions(&h)), (3, 2, 1));
+}
+
+/// Tells that the Trim card was refused its videos.
+fn failed(h: &mut Harness<'static, NodeCraftApp>) {
+    let app = h.state_mut();
+    let card = (app.canvas, id(TRIM));
+    app.notice = app.notices.failure(super::notices::NoticeKind::Error, REFUSED, [(card, super::notices::Work::Run)], None);
+}
+
+fn still_told(h: &Harness<'static, NodeCraftApp>) -> bool {
+    h.state().notices.kind_of(REFUSED).is_some()
+}
+
+/// Converted from the clips' own cards, the card behind the Batch is put right by the last of them.
+#[test]
+fn a_failure_behind_a_batch_is_told_until_every_clip_it_needs_is_converted() {
+    let [first, second] = clips();
+    let mut h = batched(&first, &second);
+    is_foreign(&mut h, VIDEO);
+    is_foreign(&mut h, OTHER);
+    failed(&mut h);
+    h.state_mut().convert_video(id(VIDEO));
+    assert!(still_told(&h), "the other one is refused as before");
+    h.state_mut().convert_video(id(OTHER));
+    assert!(!still_told(&h));
 }
 
 #[test]
@@ -250,10 +348,27 @@ fn a_clip_that_stays_in_its_batch_is_converted_and_the_card_says_what_to_do() {
     let writes = json!({"canvas": app.canvas, "id": id(9), "kind": nodecraft_nodes::export::ID, "pos": {"x": 900, "y": 0}});
     app.session.dispatch("node.create", &writes).unwrap();
     connect(app, 9, (THROUGH, "item"), (9, "video"), 0);
-    app.convert_video(id(TRIM));
+    failed(&mut h);
+    h.state_mut().convert_video(id(TRIM));
+    assert!(still_told(&h), "that card is as it was");
     let convert = conversion_of(&h, OTHER).unwrap();
+    let going = |h: &mut Harness<'static, NodeCraftApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        let told = says(h).unwrap();
+        assert!(told.title == "Converting the video first" && told.main.is_none(), "{told:?}");
+        assert!(told.about.contains("yourself when that is done"), "{told:?}");
+    };
+    going(&mut h);
     assert_eq!(collected(&h), [(EdgeId::from_bytes([6; 16]), id(VIDEO)), (EdgeId::from_bytes([7; 16]), id(OTHER))]);
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM))), (1, 0));
+    // It failed: there is no converted video to connect, and the same press tries again.
+    let told = says(&h).unwrap();
+    assert!(told.about.contains("no result yet") && !told.about.contains("Connect"), "{told:?}");
+    assert_eq!(told.main.map(|(label, ..)| label), Some("Convert for editing"));
+    h.state_mut().convert_video(id(TRIM));
+    going(&mut h);
+    assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM)), conversions(&h)), (2, 0, 1));
     converted(&mut h, convert);
     let told = says(&h).unwrap();
     assert!(told.about.contains("Connect the converted video to this card yourself") && told.main.is_none(), "{told:?}");

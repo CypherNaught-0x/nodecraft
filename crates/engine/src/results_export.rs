@@ -242,7 +242,7 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         if self.entries.len() >= MAX_ENTRIES {
-            return Err(invalid("A save includes at most 256 media files; select fewer nodes or active results"));
+            return Err(invalid("A save includes at most 256 media files; select fewer cards or active results"));
         }
         let source = Source { node: node.id, generation: generation.id, port: port.into(), item };
         let name = self.template.render(
@@ -260,7 +260,7 @@ impl Builder<'_, '_> {
         );
         let (name, error) = match name {
             Ok(name) => (Some(name), None),
-            Err(_) => (None, Some("The node or output needs a safe filename; remove path separators and '..'".into())),
+            Err(_) => (None, Some("The card or output needs a safe filename; remove path separators and '..'".into())),
         };
         let stored = self.context.assets.descriptor(&asset.hash);
         let error = error.or_else(|| stored.is_none().then(|| "This result's stored media is missing".into()));
@@ -278,13 +278,13 @@ pub(crate) fn check(request: &Selection<'_>) -> Result<(), Error> {
         return Err(invalid("Choose at least one explicit history result"));
     }
     if request.nodes.len() > 256 || targets.len() > MAX_ENTRIES {
-        return Err(invalid("Select at most 256 nodes or explicit results"));
+        return Err(invalid("Select at most 256 cards or explicit results"));
     }
     if targets.iter().any(|t| t.port.as_ref().is_some_and(|p| p.len() > 256) || t.item.is_some_and(|i| i >= crate::export_leaves::MAX_VISITED)) {
         return Err(invalid("The requested output or item is out of bounds"));
     }
     if !targets.is_empty() && !request.nodes.is_empty() {
-        return Err(invalid("Choose nodes or explicit history targets, not both"));
+        return Err(invalid("Choose cards or explicit history targets, not both"));
     }
     Ok(())
 }
@@ -311,13 +311,13 @@ pub(crate) fn select(c: &Context<'_>, request: &Selection<'_>) -> Result<Batch, 
     let canvas = c.document.canvases().get(&request.canvas).ok_or_else(|| invalid("The canvas is no longer available"))?;
     let selected: BTreeSet<_> = request.nodes.iter().copied().collect();
     if selected.len() != request.nodes.len() || selected.iter().any(|n| !canvas.nodes().contains_key(n)) {
-        return Err(invalid("The selected nodes are duplicated or no longer available"));
+        return Err(invalid("The selected cards are duplicated or no longer available"));
     }
     let mut builder = Builder { context: c, template, entries: Vec::new(), remaining: MAX_MANIFEST - 256 * 1024, hide: request.hide, recipe: request.recipe };
     let mut budget = crate::export_leaves::Budget::default();
     if !targets.is_empty() {
         for target in targets {
-            let node = canvas.nodes().get(&target.node).ok_or_else(|| invalid("The requested result node is unavailable"))?;
+            let node = canvas.nodes().get(&target.node).ok_or_else(|| invalid("The card of the requested result is unavailable"))?;
             let generation = node.history.iter().find(|g| g.id == target.generation).ok_or_else(|| invalid("The requested history result is unavailable"))?;
             let leaf = crate::export_leaves::result_value(c, request.canvas, node.id, target.generation, target.port.as_deref(), target.item, &mut budget)?;
             let port = target.port.as_deref().or_else(|| node.outputs.first().map(|p| p.name.as_str())).ok_or_else(|| invalid("The result has no output"))?;
@@ -346,7 +346,7 @@ pub(crate) fn select(c: &Context<'_>, request: &Selection<'_>) -> Result<Batch, 
         }
     }
     if builder.entries.is_empty() {
-        return Err(invalid("The chosen nodes/history contain no saved media results"));
+        return Err(invalid("The chosen cards or results contain no saved media results"));
     }
     Ok(Batch { entries: builder.entries, scope: request.history })
 }
@@ -511,7 +511,7 @@ pub(crate) fn run(assets: &AssetStore, plan: Plan, control: &crate::export_job::
     }
     Ok(report)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 pub(crate) fn run(_: &nodecraft_format::AssetStore, _: Plan, _: &crate::export_job::Control) -> Result<Report, Error> {
     Err(Error::new(ErrorKind::Unsupported, "Secure folder saving requires descriptor-relative export support; save the results as a ZIP on this platform"))
 }

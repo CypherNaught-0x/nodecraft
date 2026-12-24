@@ -141,9 +141,13 @@ fn a_project_and_libraries_go_from_one_computer_to_the_next() {
     click(&mut h, Role::Button, "Open the project");
     assert_eq!(h.state().session.document(), &here);
     assert_eq!(h.state().notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."));
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Button, "Open the project").is_none(), "not while that is so");
+    // Once that is done it is offered again, right there.
     h.state_mut().publishing = None;
-    let ctx = h.ctx.clone();
-    h.state_mut().open_another(file.clone(), &ctx);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("can be opened now.").is_some(), "{:?}", h.state().notice);
+    click(&mut h, Role::Button, "Open the project");
     for _ in 0..2000 {
         if h.state().session.document() == &project {
             break;

@@ -10,6 +10,7 @@
 pub struct SaveJob(Box<dyn FnOnce() + Send>);
 
 impl SaveJob {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new(work: impl FnOnce() + Send + 'static) -> Self {
         Self(Box::new(work))
     }

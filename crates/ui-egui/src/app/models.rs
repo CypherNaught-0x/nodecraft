@@ -68,14 +68,14 @@ impl NodeCraftApp {
     /// The common card/bulk opening intent. Selection does not authorize a run or an edit.
     pub fn open_model_picker(&mut self, canvas: CanvasId, mut exact_ids: Vec<NodeId>, expected_revision: u64) -> Result<(), Error> {
         if canvas != self.canvas || expected_revision != self.session.revision() {
-            return Err(Error::new(ErrorKind::Conflict, "model selection changed; select the nodes again"));
+            return Err(Error::new(ErrorKind::Conflict, "model selection changed; select the cards again"));
         }
         if exact_ids.is_empty() || exact_ids.len() > nodecraft_graph::MAX_CHANGES {
-            return Err(invalid("select a bounded nonempty set of model nodes"));
+            return Err(invalid("select one or more cards with a model"));
         }
         exact_ids.sort_unstable();
         if exact_ids.windows(2).any(|p| p.first() == p.get(1)) {
-            return Err(invalid("model selection contains duplicate node IDs"));
+            return Err(invalid("the model selection names a card twice"));
         }
         if self.palette.is_some()
             || self.turn_into.is_some()
@@ -109,9 +109,9 @@ impl NodeCraftApp {
         let mut capture_bytes = exact_ids.len().checked_mul(std::mem::size_of::<GenerationWiring<'_>>()).ok_or_else(allocation)?;
         let mut kind = None;
         for id in &exact_ids {
-            let node = live.nodes().get(id).ok_or_else(|| invalid("selected model node is unavailable"))?;
+            let node = live.nodes().get(id).ok_or_else(|| invalid("the selected card is unavailable"))?;
             if !nodecraft_nodes::generation::is_generation(&node.kind) {
-                return Err(Error::new(ErrorKind::Unsupported, "this selection contains a node without a model-swap contract"));
+                return Err(Error::new(ErrorKind::Unsupported, "this selection has a card whose model can't be changed"));
             }
             if *kind.get_or_insert(node.kind.as_str()) != node.kind {
                 return Err(Error::new(ErrorKind::Unsupported, "choose a model for image and text cards separately"));
@@ -121,7 +121,7 @@ impl NodeCraftApp {
                 .checked_add(node.inputs.len().checked_mul(std::mem::size_of::<(&nodecraft_graph::Port, usize)>()).ok_or_else(allocation)?)
                 .ok_or_else(allocation)?;
             if capture_bytes > MAX_SCHEMA_CACHE_BYTES {
-                return Err(Error::new(ErrorKind::Budget, "model input metadata exceeds the view limit; select fewer nodes"));
+                return Err(Error::new(ErrorKind::Budget, "model input metadata exceeds the view limit; select fewer cards"));
             }
         }
         let mut captures = Vec::new();
@@ -129,7 +129,7 @@ impl NodeCraftApp {
         for id in &exact_ids {
             captures.push(snapshot.capture_wiring(live, self.session.kinds(), *id)?);
         }
-        let kind = kind.ok_or_else(|| invalid("selected model node is unavailable"))?;
+        let kind = kind.ok_or_else(|| invalid("the selected card is unavailable"))?;
         let today = self.session.today();
         let made = self.session.kinds().get(kind)?.descriptor().outputs.first().map(|port| port.port_type.modality);
         let mut picker = ModelPicker::for_targets(snapshot.run_catalog().catalog(), |model| {

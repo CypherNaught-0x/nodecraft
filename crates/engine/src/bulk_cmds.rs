@@ -249,7 +249,7 @@ fn schema() -> Json {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "node.params_set_bulk",
-        label: "Set shared node parameter",
+        label: "Set shared card parameter",
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,

@@ -53,7 +53,7 @@ macro_rules! views {
 }
 
 views! {
-    Palette "view.palette" "Add a node or run a command" Some("Command+K"), "the quick-add palette in the middle of the open canvas";
+    Palette "view.palette" "Add a card or run a command" Some("Command+K"), "the quick-add palette in the middle of the open canvas";
     Shortcuts "view.shortcuts" "Keyboard shortcuts" None, "the list of keyboard shortcuts";
     ProjectMenu "view.project_menu" "File menu" None, "the project menu";
     Sheets "view.sheets" "Canvases" None, "the list of this project's canvases and Batch Generate sheets";

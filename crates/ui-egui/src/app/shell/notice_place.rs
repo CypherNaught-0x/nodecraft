@@ -15,6 +15,8 @@ pub(in crate::app) struct Ground {
     pub center: f32,
     /// What stays where it is.
     pub fixed: Vec<Rect>,
+    /// The cards the notices are about, which are worth seeing too, if there is room beside them.
+    pub about: Vec<Rect>,
     /// The button or tools at the left, which a stack below the panels has to stand beside.
     pub left: Option<Rect>,
     /// How much of the window's bottom panels give up at most.
@@ -43,14 +45,20 @@ impl Ground {
     /// Beside everything that reaches down to a stack `tall` high, or `None` where that leaves no room.
     /// Panels end above a `strip` while there is one; they would reach lower without it.
     pub fn beside(&self, tall: f32, strip: f32, t: &Tokens) -> Option<Place> {
+        self.clear_of(&self.about, tall, strip, t).or_else(|| self.clear_of(&[], tall, strip, t))
+    }
+
+    fn clear_of(&self, about: &[Rect], tall: f32, strip: f32, t: &Tokens) -> Option<Place> {
         let top = self.viewport.bottom() - self.margin - tall - t.space_s;
         let panels = self.panels.iter().filter(|panel| panel.bottom() > top - strip);
-        let fixed = self.fixed.iter().chain(&self.left).filter(|piece| piece.bottom() > top);
+        let fixed = self.fixed.iter().chain(&self.left).chain(about).filter(|piece| piece.bottom() > top);
         let mut taken: Vec<_> = panels.chain(fixed).filter(|rect| rect.is_positive()).map(|rect| (rect.left() - t.space_s, rect.right() + t.space_s)).collect();
-        taken.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (start, end) = (self.viewport.left() + self.margin, self.viewport.right() - self.margin);
         let (mut from, mut best) = (start, (start, start));
-        for (left, right) in taken.into_iter().chain([(end, end)]) {
+        taken.push((end, end));
+        // From the left; there are a few at most.
+        while let Some((next, _)) = taken.iter().enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)) {
+            let (left, right) = taken.swap_remove(next);
             let to = left.min(end);
             if to - from > best.1 - best.0 {
                 best = (from, to);

@@ -1219,7 +1219,7 @@ impl NodeCraftApp {
         for index in 0..items.len() {
             let id = ids::node_id(self.session.document(), ("library-attach", self.session.revision(), index))
                 .filter(|id| !fresh.contains(id))
-                .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate node ids; try again."))?;
+                .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make IDs for the new cards; try again."))?;
             fresh.push(id);
         }
         let step = t.card_width + t.card_padding * 4.0;
@@ -1247,7 +1247,7 @@ impl NodeCraftApp {
     /// A source card holding `asset`, centred in the view and selected, with `node.add`.
     fn browse_insert_asset(&mut self, t: &Tokens, asset: AssetRef, kind: &str, param: &str) -> Result<(), Error> {
         let id = ids::node_id(self.session.document(), ("library-asset", self.session.revision(), asset.hash))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let supplied: nodecraft_types::ParamValues = [(param.to_owned(), Value::Media(asset))].into_iter().collect();
         let mut node = self.session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
         let size = payload_rect(&self.session, self.canvas, &node, t).size();
@@ -1263,7 +1263,7 @@ impl NodeCraftApp {
     fn browse_extract(&mut self, t: &Tokens, node: NodeId, generation: GenerationId, port: String, item: Option<usize>) -> Result<(), Error> {
         let centre = self.browse_centre(t)?;
         let id = ids::node_id(self.session.document(), ("library-extract", self.session.revision(), node, generation))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let mut params = json!({"canvas": self.canvas, "id": node, "generation": generation, "port": port, "node": id, "pos": {"x": centre.x, "y": centre.y}});
         if let Some(item) = item {
             params["item"] = json!(item);

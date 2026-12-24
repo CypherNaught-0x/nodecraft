@@ -98,13 +98,45 @@ fn a_card_that_refuses_a_large_photo_offers_to_reduce_it_and_then_works() {
     // The cheapest card that only takes 16 megapixels: what it does isn't what is tested.
     let mut h = refused(&png, "image.duplicate");
     assert!(h.query_by_label_contains("This photo is too large").is_some());
+    // The notice says why; put right, it has nothing left to tell.
+    let why = crate::palette::sentence(h.state().live.failure(CANVAS, id(2)).unwrap());
+    assert!(why.starts_with(char::is_uppercase) && h.state().notices.kind_of(&why).is_some(), "{why}: {:?}", h.state().notice);
     h.get_by_label("Reduce to 16 MP").click();
+    h.run_steps(3);
+    assert!(h.state().notices.kind_of(&why).is_none() && h.state().notice.is_none(), "{:?}", h.state().notice);
     until(&mut h, "the smaller photo is taken", |h| {
         h.state().session.document().canvases().get(&CANVAS).unwrap().nodes().get(&id(2)).unwrap().active.is_some()
     });
     pictures(&mut h);
     assert!(h.query_by_label("Reduce to 16 MP").is_none());
     assert_eq!(h.state().session.document().canvases().get(&CANVAS).unwrap().nodes().len(), 3);
+}
+
+/// In a small window, and in one that shows no more than the card that was pressed: the added card
+/// is in view when it comes, and still is with its picture on it.
+#[test]
+fn the_card_reduce_adds_is_in_view_and_stays_so() {
+    let pixels = [90, 120, 150, 255].repeat(4200 * 4100);
+    let png = nodecraft_media::encode_png(4200, 4100, &pixels, &Default::default()).unwrap();
+    for size in [Vec2::new(640.0, 400.0), Vec2::new(1000.0, 700.0)] {
+        let mut h = refused(&png, "image.duplicate");
+        h.set_size(size);
+        h.run_steps(3);
+        // The photo at the bottom of the window, so what goes under it is past the edge.
+        let t = h.state().theme.tokens();
+        let area = h.state().usable_canvas(t);
+        let press = h.get_by_label("Reduce to 16 MP").rect();
+        h.state_mut().view.pan_by(area.right_bottom() - press.right_bottom() - Vec2::splat(8.0));
+        h.run_steps(2);
+        h.get_by_label("Reduce to 16 MP").click();
+        h.run_steps(3);
+        let canvas = |h: &Harness<'static, NodeCraftApp>| h.state().session.document().canvases().get(&CANVAS).unwrap().clone();
+        let resize = canvas(&h).nodes().values().find(|node| node.kind == "image.resize").unwrap().id;
+        super::free_spot::assert_in_view(h.state(), resize, &format!("{size:?}, added"));
+        until(&mut h, "the smaller photo is taken", |h| canvas(h).nodes()[&id(2)].active.is_some());
+        pictures(&mut h);
+        super::free_spot::assert_in_view(h.state(), resize, &format!("{size:?}, done"));
+    }
 }
 
 #[test]

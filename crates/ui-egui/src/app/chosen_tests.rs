@@ -307,6 +307,32 @@ fn ticked_results_go_on_in_one_step_and_say_how_many_jobs_and_what_they_cost() {
     assert_eq!(runs.lock().unwrap().len(), 1);
 }
 
+/// What comes next is said as long as that is so: not once it was taken back, or runs already.
+#[test]
+fn what_comes_next_goes_when_it_is_no_longer_so() {
+    let go_on = |h: &mut Window| {
+        let t = *h.state().theme.tokens();
+        let results = values_of_all(canvas(h), &[(FOX, g(1)), (FOX, g(2))]);
+        assert!(h.state_mut().continue_with(&results, &t));
+        settle(h);
+        let said = told(h);
+        assert!(said.contains("2 jobs, 0.50 USD. Nothing has run yet."), "{said}");
+        said
+    };
+    let (mut h, runs) = window();
+    let said = go_on(&mut h);
+    run(&mut h, "edit.undo");
+    assert!(h.state().notices.kind_of(&said).is_none(), "the pictures go nowhere now");
+    let said = go_on(&mut h);
+    // The card is run by its own button, not the notice's.
+    h.state_mut().request_runs(vec![TURN], generate::RunKind::Generate).unwrap();
+    settle(&mut h);
+    assert!(h.state().notices.kind_of(&said).is_some(), "asking runs nothing");
+    press(&mut h, Access::Button, "Generate for 0.50 USD");
+    assert_eq!(runs.lock().unwrap().len(), 1);
+    assert!(h.state().notices.kind_of(&said).is_none());
+}
+
 /// What costs nothing and works by itself does so for each of them; nothing else runs.
 #[test]
 fn a_free_card_behind_it_works_for_each_by_itself() {
@@ -550,6 +576,11 @@ fn layers_that_cant_be_followed_are_named_in_the_notice() {
     let said = told(&h);
     assert!(said.contains("run its upstream node first. “Poster” takes all 2 together"), "{said}");
     assert!(said.contains("A Batch before “Poster” has no result for one of its cards") && said.contains("Check it before you run it."), "{said}");
+    // Nothing else says so: it waits for the person, but not for longer than there is something to check.
+    h.run_steps((notices::TIMEOUT_SECS * 60.0) as usize + 60);
+    assert_eq!(told(&h), said);
+    run(&mut h, "edit.undo");
+    assert!(h.state().notices.kind_of(&said).is_none());
 }
 
 /// A result file is looked at with its own colours, and so is the card it goes on in, whose menu offers the

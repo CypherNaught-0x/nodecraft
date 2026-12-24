@@ -292,13 +292,13 @@ impl NodeCraftApp {
             // Over the form, not over its price and its run.
             let (viewport, margin) = super::app_mode::notices(ctx.content_rect(), t);
             let (center, strip) = (viewport.center().x, viewport.height() / 2.0);
-            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), left: None, strip, panels: Vec::new() };
+            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), about: Vec::new(), left: None, strip, panels: Vec::new() };
         }
         if self.window_editor() {
             // Below the editor's row of tools; nothing else of the canvas is in sight.
             let (viewport, margin) = super::editor_frame::notices(ctx.content_rect(), t);
             let (center, strip) = (viewport.center().x, viewport.height() / 2.0);
-            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), left: None, strip, panels: Vec::new() };
+            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), about: Vec::new(), left: None, strip, panels: Vec::new() };
         }
         let frame = self.shell_frame();
         let beside = self.beside_dock();
@@ -318,10 +318,22 @@ impl NodeCraftApp {
             margin: frame.room.margin(t),
             center: beside.center().x,
             fixed,
+            about: if self.on_sheet() { Vec::new() } else { self.told_cards() },
             left: frame.rail,
             strip: frame.content.with_max_y(self.viewport.bottom()).height() / 2.0,
             panels,
         }
+    }
+
+    /// Where the cards are that the notices on screen are about, each with its toolbar.
+    fn told_cards(&self) -> Vec<Rect> {
+        let here = self.notices.cards().filter(|(canvas, _)| *canvas == self.canvas).filter_map(|(_, node)| Some((node, *self.painted.get(&node)?)));
+        let place = |(node, card): (NodeId, Rect)| {
+            let card = self.view.rect_to_screen(self.viewport.min, card);
+            // Only one that is selected alone has it.
+            self.toolbar.filter(|_| self.selection.contains(node)).map_or(card, |toolbar| card.union(toolbar))
+        };
+        here.map(place).filter(|card| card.intersects(self.viewport)).collect()
     }
 
     /// Draws the frame. Returns whether the pointer is on it.

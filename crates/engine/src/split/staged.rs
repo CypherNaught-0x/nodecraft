@@ -200,7 +200,7 @@ impl Placed {
                 y: source.pos.y + self.step.1 * (index / self.columns) as f32,
             };
             if !(pos.x.is_finite() && pos.y.is_finite() && pos.x.abs() <= MAX_COORDINATE && pos.y.abs() <= MAX_COORDINATE) {
-                return Err(invalid("the tiles would land outside the canvas; move the node and try again"));
+                return Err(invalid("the tiles would land outside the canvas; move the card and try again"));
             }
             positions.push(pos);
         }

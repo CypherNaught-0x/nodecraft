@@ -173,7 +173,7 @@ fn nothing_crosses_and_what_costs_stays_in_sight_with_everything_at_once() {
                     let frame = app.shell_frame();
                     assert!(frame.fold < Fold::Least, "{what}: the price stays");
                     if let Some(rail) = frame.rail {
-                        let add = h.get_by_role_and_label(Role::Button, "+ Add node").rect();
+                        let add = h.get_by_role_and_label(Role::Button, "+ Add card").rect();
                         assert!(rail.expand(0.6).contains_rect(add), "{what}: + Add node");
                     }
                     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("nodecraft.shell.run"));

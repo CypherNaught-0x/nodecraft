@@ -3,7 +3,7 @@
 use super::queue_panel::{CardStatus, card_status};
 use super::runs::Runs;
 use super::*;
-use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status};
+use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status, Work};
 use nodecraft_engine::run_jobs::{
     JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, refused_for_money, says_may_be_billed,
 };
@@ -134,13 +134,16 @@ impl Facts<'_> {
             if status.message.is_none() {
                 status.message = media_convert::foreign_video(self.session, self.videos, canvas, node);
             }
-            let reason = self.runs.and_then(|runs| runs.failure(canvas, node)).or_else(|| self.live.failure(canvas, node));
+            let run = self.runs.and_then(|runs| runs.failure(canvas, node)).map(|reason| (reason, Work::of_run(reason)));
+            let failed = run.or_else(|| self.live.failure(canvas, node).map(|reason| (reason, Work::Live)));
+            let reason = failed.map(|(reason, _)| reason);
             let fix = reason.and_then(|reason| media_fixes::message(self.session, canvas, node, reason));
             #[cfg(not(target_arch = "wasm32"))]
             let fix = fix.or_else(|| media_convert::message(self.session, self.videos, self.runs, canvas, node, reason?));
             if let Some(fix) = fix {
                 let more = status.message.take().and_then(|message| message.more);
                 status.message = Some(Message { more, ..fix });
+                status.tells = failed.map(|(_, work)| work);
             }
         }
         if let Some((message, kept)) = status.message.as_mut().zip(kept_too) {
@@ -252,6 +255,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
             let charged = runs.card(canvas, node).maybe_charged || says_may_be_billed(reason);
             let unsent = runs.failed_unsent(canvas, node) || is_skipped(reason);
             status.message = Some(failure(reason, runs.left(canvas, node), runs.is_technique(canvas, node), bill(mine, charged, unsent), details));
+            status.tells = Some(Work::of_run(reason));
         }
         return;
     }

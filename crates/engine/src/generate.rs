@@ -453,7 +453,7 @@ impl<'a> Routes<'a> {
             Modality::Document => "document",
             Modality::Style => "style",
         };
-        self.0.get(index(kind)).copied().flatten().ok_or_else(|| invalid(&format!("the model returned {label} output but this node has no output port for it")))
+        self.0.get(index(kind)).copied().flatten().ok_or_else(|| invalid(&format!("the model returned {label} output but this card has no output port for it")))
     }
 }
 enum BorrowedOutput<'a> {

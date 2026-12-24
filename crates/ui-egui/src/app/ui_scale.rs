@@ -105,10 +105,15 @@ impl NodeCraftApp {
         if free.is_positive() { free.center() } else { self.viewport.center() }
     }
 
+    /// Whether this frame is laid out at the size that was asked for, which takes effect in the next one.
+    pub(super) fn at_interface_size(&self, ctx: &egui::Context) -> bool {
+        (ctx.zoom_factor() - self.ui_scale.get().zoom_factor()).abs() < 1e-3
+    }
+
     /// Once the window is as large as the new size makes it: what was in the middle of the free canvas
     /// is there again, not at a corner. Call it when this frame's pieces are laid out.
     pub(super) fn keep_middle(&mut self, ctx: &egui::Context) {
-        if (ctx.zoom_factor() - self.ui_scale.get().zoom_factor()).abs() < 1e-3
+        if self.at_interface_size(ctx)
             && let Some(world) = self.shell.middle.take()
         {
             let pan = self.view.pan + (self.free_middle() - self.view.to_screen(self.viewport.min, world));

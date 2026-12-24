@@ -142,7 +142,7 @@ fn paste_schema() -> Value {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "canvas.paste",
-        label: "Paste nodes",
+        label: "Paste cards",
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: paste_schema,

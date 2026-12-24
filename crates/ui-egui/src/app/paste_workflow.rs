@@ -12,7 +12,7 @@ impl NodeCraftApp {
             return false;
         }
         let Some(id) = ids::node_id(self.session.document(), ("paste-workflow", self.session.revision(), text.len())) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return true;
         };
         let t = self.theme.tokens();

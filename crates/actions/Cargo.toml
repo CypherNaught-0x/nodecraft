@@ -11,7 +11,6 @@ description = "NodeCraft: deterministic image, video and text actions (CPU refer
 workspace = true
 
 [dependencies]
-nodecraft-graph = { workspace = true }
 nodecraft-media = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

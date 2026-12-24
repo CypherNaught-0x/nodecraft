@@ -61,7 +61,7 @@ pub(super) fn menu(ui: &mut egui::Ui, project: &Project, node: &Node) -> Option<
     }
     let view = ui.menu_row(Icon::Technique, "View workflow", offer.view.is_none().then_some("This version was removed from the project"));
     if let Some(canvas) = offer.view
-        && view.on_hover_text("Open the version this node runs; it is read-only").clicked()
+        && view.on_hover_text("Open the version this card runs; it is read-only").clicked()
     {
         action = Some(TechniqueAction::View(canvas));
     }
@@ -78,7 +78,7 @@ pub(super) fn menu(ui: &mut egui::Ui, project: &Project, node: &Node) -> Option<
             action = Some(TechniqueAction::Upgrade(node.id, canvas));
         }
     }
-    if ui.menu_row(Icon::Expand, "Detach", None).on_hover_text("Replace this node with the nodes it runs").clicked() {
+    if ui.menu_row(Icon::Expand, "Detach", None).on_hover_text("Replace this card with the cards it runs").clicked() {
         action = Some(TechniqueAction::Detach(node.id));
     }
     if action.is_some() {

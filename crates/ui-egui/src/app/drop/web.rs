@@ -165,7 +165,7 @@ impl NodeCraftApp {
                 ids::node_id(self.session.document(), ("drop", self.session.revision(), index, pending.position.x.to_bits(), pending.position.y.to_bits()))
                     .filter(|id| !new_ids.contains(id));
             let Some(id) = fresh else {
-                self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+                self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
                 return;
             };
             new_ids.push(id);

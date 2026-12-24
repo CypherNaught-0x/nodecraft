@@ -223,7 +223,7 @@ edited as it is. Its card names it ("It is 10-bit HEVC in HDR (HLG), which can't
 edited as it is") and offers **Convert for editing**. So does a card that failed because it was given
 such a video. One press (the command `video.convert`, one undo step for each video) puts a Convert for editing card
 beside the video, gives the converted video to the cards that edit the original (through the same connections,
-so a Timeline keeps its clips; also through a Batch or router when all the cards behind it edit video), and runs it. On
+so a Timeline keeps its clips; also through a Batch or router when all the cards behind it edit video), brings it into view and runs it. On
 a card that failed, the press converts every video the card was given that is known to need it, and then runs the card. It uses the person's own FFmpeg and costs nothing. A
 connection to a model or to Export to folder keeps the original. The original file is never changed;
 the wire from it, and the card's history, say what the converted video was made from. A video that
@@ -235,7 +235,8 @@ first" until then. If a conversion fails or is stopped, the waiting card doesn't
 which runs the same Convert for editing card once more and never picks another video. When everything is converted it offers **Run again**. When nobody
 can say which of several videos needs converting, because none has been looked at yet, it offers nothing: open
 the card of the video. When the Batch or router also goes to a card that takes the original, the original stays
-in it; the video is converted all the same, and the card says to connect the converted one to it yourself.
+in it; the video is converted all the same, and once it is, the card says to connect the converted one to it yourself. Until then
+it says that the video is being converted or, if that failed or was stopped, offers **Convert for editing** again.
 The second run waits only while the app is open: after a restart, run the card yourself.
 
 The kind `video.convert` (`crates/nodes/src/video_convert.rs`, executor

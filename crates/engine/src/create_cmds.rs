@@ -51,7 +51,7 @@ fn create_schema() -> Value {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "node.create",
-        label: "Add node",
+        label: "Add card",
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: create_schema,

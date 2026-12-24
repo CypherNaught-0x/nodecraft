@@ -4,11 +4,13 @@
 //! them all (#574), and stages it. The tools are the ones the settings name (`[media]`), never a project's.
 //! Natively only: browsers have no video service.
 use super::{LocalActions, whole, word};
+#[cfg(not(target_arch = "wasm32"))]
 use nodecraft_nodes::timeline::Wire;
 use nodecraft_types::{ParamValues, Value};
 
 /// Most bytes a rendered timeline may have: it is held in memory until the host imports it.
 pub(crate) const MAX_RENDER_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 /// Most bytes one connected video may have, as the video service reads it.
 pub(crate) const MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -37,6 +39,7 @@ pub(crate) fn frame(params: &ParamValues) -> Result<Frame, String> {
     Ok(Frame { width: edge("width")?, height: edge("height")?, fps: (fps, 1), background: [r, g, b] })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Each of `count` inputs' port and origin node, as planned: an origin that isn't known is
 /// empty, and a port that isn't (a job planned before #576) is `clips`.
 pub(crate) fn wires(params: &ParamValues, count: usize) -> Vec<Wire> {

@@ -59,7 +59,7 @@ fn expected() -> Vec<(Entry, &'static str)> {
     use Entry::*;
     vec![
         (File, "File"),
-        (Add, "+ Add node"),
+        (Add, "+ Add card"),
         (Search, search_label()),
         (Techniques, "Techniques"),
         (Elements, "Elements"),

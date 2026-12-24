@@ -45,6 +45,47 @@ fn the_toolbar_covers_neither_its_card_nor_the_bars_wherever_the_card_is() {
     assert!(sides[0] > 0 && sides[1] + sides[2] > 0, "over the card where there is room, elsewhere where there is none: {sides:?}");
 }
 
+/// With its top out of sight the toolbar goes under the card, but not on the title of the card there
+/// while there is room elsewhere.
+#[test]
+fn the_toolbar_lies_on_no_other_card_where_there_is_room_beside() {
+    let (mut h, _) = scene("mock-square");
+    let next = NodeId::from_bytes([0x5a; 16]);
+    let canvas = h.state().canvas;
+    let below = h.state_mut().navigation.geometry.rects[&N];
+    let at = json!({"x": below.left(), "y": below.bottom() + 24.0});
+    h.state_mut().session.dispatch("node.create", &json!({"canvas": canvas, "id": next, "kind": "text.split", "pos": at})).unwrap();
+    for size in [Vec2::new(1200.0, 850.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0)] {
+        let tall = card(&h).height();
+        for y in [-40.0, 40.0 - tall, 90.0 - tall] {
+            put(&mut h, size, Vec2::new(4.0, y));
+            let app = h.state();
+            let other = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&next]);
+            assert!(!bar(&h).intersects(other), "{size:?}, {y}: {:?} covers {other:?}", bar(&h));
+            assert!(!bar(&h).intersects(card(&h)), "{size:?}, {y}");
+        }
+    }
+}
+
+/// With cards below and at both sides it stays right under its card, rather than beside another one far away.
+#[test]
+fn the_toolbar_stays_with_its_card_where_there_is_no_room_round_it() {
+    let (mut h, _) = scene("mock-square");
+    let canvas = h.state().canvas;
+    let own = h.state_mut().navigation.geometry.rects[&N];
+    let beside = own.width() + 40.0;
+    for (n, at) in
+        [(0x5a, own.left_bottom() + Vec2::new(0.0, 24.0)), (0x5b, own.left_top() + Vec2::new(beside, 0.0)), (0x5c, own.left_top() - Vec2::new(beside, 0.0))]
+    {
+        let id = NodeId::from_bytes([n; 16]);
+        h.state_mut().session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "text.split", "pos": {"x": at.x, "y": at.y}})).unwrap();
+    }
+    let tall = card(&h).height();
+    put(&mut h, Vec2::new(1200.0, 850.0), Vec2::new(50.0, 90.0 - tall));
+    let (bar, card) = (bar(&h), card(&h));
+    assert!(bar.top() >= card.bottom() && bar.top() < card.bottom() + 20.0 && bar.left() == card.left(), "{bar:?} for {card:?}");
+}
+
 /// Window sizes, the interface at 100 % and at 200 %, which leaves half of the points each way.
 #[cfg(not(target_arch = "wasm32"))]
 fn windows() -> impl Iterator<Item = Vec2> {
@@ -198,21 +239,21 @@ fn duplicate_does_what_its_shortcut_does() {
 #[test]
 fn a_cards_menu_opens_from_its_title_and_from_the_toolbar() {
     let (mut h, _) = scene("mock-square");
-    assert!(h.query_by_label("Comment on this node").is_none());
+    assert!(h.query_by_label("Comment on this card").is_none());
     // Not selected: the only button is the card's own.
     h.get_by_role_and_label(Role::Button, card::MENU).click();
     h.run_steps(3);
-    assert!(h.query_by_label("Comment on this node").is_some(), "from the title");
+    assert!(h.query_by_label("Comment on this card").is_some(), "from the title");
     assert_eq!(h.state().selection.nodes(), &[N].into(), "a menu acts on the selection, so its card is that");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_label("Comment on this node").is_none());
+    assert!(h.query_by_label("Comment on this card").is_none());
     assert!(h.state().menu_at.is_none());
 
     card_toolbar::press(&mut h, card::MENU);
     h.run_steps(3);
-    assert!(h.query_by_label("Comment on this node").is_some(), "from the toolbar");
-    let row = h.get_by_label("Comment on this node").rect();
+    assert!(h.query_by_label("Comment on this card").is_some(), "from the toolbar");
+    let row = h.get_by_label("Comment on this card").rect();
     assert!((row.top() - bar(&h).bottom()).abs() < 200.0 && row.left() >= bar(&h).left(), "it hangs from its button: {row:?}, {:?}", bar(&h));
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -220,7 +261,7 @@ fn a_cards_menu_opens_from_its_title_and_from_the_toolbar() {
     h.get_by_role_and_label(Role::Button, "Duplicate").focus();
     h.run();
     for _ in 0..4 {
-        if h.query_by_label("Comment on this node").is_none() {
+        if h.query_by_label("Comment on this card").is_none() {
             h.key_press(egui::Key::Tab);
             h.run();
             let more = h.get_all_by_role_and_label(Role::Button, card::MENU).any(|button| button.accesskit_node().is_focused());
@@ -230,7 +271,7 @@ fn a_cards_menu_opens_from_its_title_and_from_the_toolbar() {
             }
         }
     }
-    assert!(h.query_by_label("Comment on this node").is_some(), "by key");
+    assert!(h.query_by_label("Comment on this card").is_some(), "by key");
 }
 
 #[test]

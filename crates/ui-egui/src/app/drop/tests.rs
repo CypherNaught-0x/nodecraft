@@ -106,6 +106,36 @@ fn nodes(h: &Harness<'static, NodeCraftApp>) -> Vec<nodecraft_graph::Node> {
     h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().values().cloned().collect()
 }
 
+/// Looks at the window whenever it is asked for its path.
+#[derive(Debug)]
+struct Asking(egui::Context, PathBuf);
+impl egui::DroppedFile for Asking {
+    fn path(&self) -> &std::path::Path {
+        self.0.input(|i| i.time);
+        &self.1
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        panic!("a dropped file must not be read whole")
+    }
+}
+
+/// egui locks its input while it is read. Whatever a dropped file does, and whatever the worker's lock waits
+/// for, happens outside of that: a release build would stand still for good.
+#[test]
+fn dropped_files_are_looked_at_with_egui_unlocked() {
+    let (mut h, _worker) = drop_harness();
+    let scratch = Scratch::new("unlocked");
+    let path = scratch.write("note.txt", b"Dropped words");
+    let count = nodes(&h).len();
+    h.hover_at(Pos2::new(700.0, 150.0));
+    h.run();
+    let ctx = h.ctx.clone();
+    h.input_mut().dropped_files.push(Arc::new(Asking(ctx, path)));
+    h.step();
+    finish_drop(&mut h);
+    assert_eq!(nodes(&h).len(), count + 1, "{:?}", h.state().notice);
+}
+
 #[test]
 fn dropped_files_become_nodes_at_the_pointer_as_one_undo_step() {
     let (mut h, _worker) = drop_harness();

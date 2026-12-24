@@ -220,6 +220,10 @@ impl NodeCraftApp {
             videos: &self.videos,
         };
         let said = facts.of(app.canvas, app.node, &t);
+        if let Some(work) = said.tells {
+            // The form says it beside what puts it right.
+            self.notices.told(((app.canvas, app.node), work), &mut self.notice);
+        }
         let made = self.runs.as_ref().map(|runs| runs.made(app.canvas, app.node)).unwrap_or_default().to_vec();
         if app.stage.follow(&node, said.going.is_some()) {
             self.hush_stage();
@@ -393,12 +397,14 @@ impl NodeCraftApp {
         self.app_mode = Some(app);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Stores a chosen file as an asset and fills input `port` with it (`app.input_set`), into
     /// slot `slot` or added after the others.
     fn app_fill_file(&mut self, app: &mut AppMode, form: &Form, port: &str, slot: Option<usize>, name: &str, bytes: &[u8]) {
         self.app_fill_probed_file(app, form, port, slot, &nodecraft_engine::import::Incoming { name, bytes }, None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn app_fill_probed_file(
         &mut self,
         app: &mut AppMode,

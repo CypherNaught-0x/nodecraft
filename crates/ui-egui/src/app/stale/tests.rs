@@ -9,7 +9,7 @@ fn bounded_summary_preserves_checked_and_cause_and_overlapping_counts() {
     let text = summary(&report(), 2).unwrap();
     assert!(text.contains("2 stale results; 2 checked results"));
     assert!(text.contains(&format!("First invalid checked result: {}", NodeId::from_bytes([1; 16]))));
-    assert!(text.contains(&format!("Failing input node: {}", NodeId::from_bytes([3; 16]))));
+    assert!(text.contains(&format!("Failing input card: {}", NodeId::from_bytes([3; 16]))));
     assert!(text.contains("unsupported: Unavailable"));
     assert!(text.len() <= MAX_TEXT);
 }

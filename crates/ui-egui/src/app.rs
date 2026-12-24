@@ -393,6 +393,7 @@ mod floating_bounds;
 mod folder_import;
 mod free_spot;
 mod generate;
+mod held_open;
 mod host;
 mod image_tools;
 mod input_ports;
@@ -634,6 +635,7 @@ pub struct NodeCraftApp {
     /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
     recorded_origin: recovery::origin::Recording,
+    #[cfg(not(target_arch = "wasm32"))]
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Image previews on cards (#386).
@@ -771,6 +773,8 @@ pub struct NodeCraftApp {
     publishing: Option<publish_technique::Publishing>,
     /// What was being filled in for canvases that are gone now.
     publishing_aside: Vec<publish_technique::Publishing>,
+    /// A project whose opening was held back by what is typed here.
+    held_open: Option<held_open::HeldOpen>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -1377,6 +1381,7 @@ impl NodeCraftApp {
             return Err(Error::new(ErrorKind::NotFound, "canvas does not exist"));
         }
         metrics::install_clock(&mut session);
+        session.swap_resource(Some(layout::template_card_sizes()));
         let ui_scale = ui_scale::UiScale::default();
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
         let look = appearance::Look::default();
@@ -1508,6 +1513,7 @@ impl NodeCraftApp {
             recovery_window: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             recorded_origin: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             title: String::new(),
             previews: crate::preview::Previews::default(),
             run_pictures: Default::default(),
@@ -1595,6 +1601,7 @@ impl NodeCraftApp {
             comfy_mapping: None,
             publishing: None,
             publishing_aside: Vec::new(),
+            held_open: None,
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -1669,6 +1676,7 @@ impl NodeCraftApp {
         self.look_frame(ui);
         self.keep_canvas();
         self.keep_publishing();
+        self.offer_held_open();
         self.keep_chosen();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
@@ -1777,7 +1785,8 @@ impl NodeCraftApp {
         if !self.centred {
             let home = self.home();
             self.view.reset(viewport, home);
-            self.centred = true;
+            // The first frame is laid out before the interface size counts: again once it does.
+            self.centred = self.at_interface_size(ui.ctx());
         }
         let mut model_blocks = self.model_overlay(ui);
         // Questions own the keyboard before any canvas handler reads it (#1116).
@@ -2053,7 +2062,7 @@ impl NodeCraftApp {
                 Some(Ok(text)) => match self.paste_target(ui, t) {
                     Some(centre) => match clipboard::parse(&text) {
                         clipboard::Parsed::Nodes(payload) => self.paste(payload, centre),
-                        clipboard::Parsed::Unreadable(why) => self.notice = self.notices.error(format!("Can't paste these nodes: {why}.")),
+                        clipboard::Parsed::Unreadable(why) => self.notice = self.notices.error(format!("Can't paste these cards: {why}.")),
                         clipboard::Parsed::Text => self.paste_plain_text(ui, t, text, centre),
                     },
                     None => self.notice = self.notices.warning("There is no unobscured canvas space for this paste."),
@@ -3462,7 +3471,7 @@ impl NodeCraftApp {
             |n| payload_rect(&self.session, self.canvas, n, self.theme.tokens()),
             self.session.revision(),
         ) else {
-            self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer nodes or check their stored data.");
+            self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer cards or check their stored data.");
             return;
         };
         match self.session.dispatch_clipboard_cut(&json!({"canvas":self.canvas,"nodes":nodes}), &json!({"canvas":self.canvas,"nodes":pasted,"edges":edges})) {
@@ -3486,7 +3495,7 @@ impl NodeCraftApp {
             self.session.revision(),
         );
         let Some((nodes, edges)) = placed else {
-            self.notice = self.notices.error("Couldn't prepare the pasted nodes; copy fewer nodes or check their stored data.");
+            self.notice = self.notices.error("Couldn't prepare the pasted cards; copy fewer cards or check their stored data.");
             return;
         };
         let pasted: std::collections::BTreeSet<NodeId> = nodes.iter().map(|n| n.id).collect();
@@ -3614,7 +3623,7 @@ impl NodeCraftApp {
         let mut values = BTreeMap::new();
         values.insert("text".to_owned(), Value::Text(text.to_owned()));
         let node = ids::node_id(self.session.document(), ("paste-text", self.session.revision(), text.len()))
-            .ok_or_else(|| "Couldn't allocate a node id; try again.".to_owned())
+            .ok_or_else(|| "Couldn't make an ID for the new card; try again.".to_owned())
             .and_then(|id| {
                 self.session.kinds().get("source.text").and_then(|kind| kind.instantiate_instance(id, BTreeMap::new(), &values)).map_err(|error| error.message)
             });
@@ -3673,7 +3682,7 @@ impl NodeCraftApp {
                 let index = ports
                     .iter()
                     .position(|port| port.name == name)
-                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "That node's compatible port is unavailable."))?;
+                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "That card's compatible port is unavailable."))?;
                 Some(noodle::anchor(card::place(Default::default(), size, t), side, index, ports.len()).to_vec2())
             }
             None => None,
@@ -3688,7 +3697,7 @@ impl NodeCraftApp {
         let pos = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
         let seed = (kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let Some(id) = ids::node_id(self.session.document(), seed) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         // Keep id allocation stable, but center the actual default card, not the old baseline.
@@ -3752,7 +3761,7 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("turn-into", kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let (Some(id), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let (size, anchor) = match self.creation_geometry(kind, id, pos, Some((menu.side, port_type)), t) {
@@ -3764,7 +3773,7 @@ impl NodeCraftApp {
         };
         let pos = if menu.side == Side::Input {
             let Some(anchor) = anchor else {
-                self.notice = self.notices.warning("That node's compatible port is unavailable.");
+                self.notice = self.notices.warning("That card's compatible port is unavailable.");
                 return;
             };
             nodecraft_graph::Position { x: menu.world.x - anchor.x, y: menu.world.y - anchor.y }
@@ -4333,6 +4342,8 @@ mod media_fixes_tests;
 mod ports_tests;
 #[cfg(test)]
 mod router949_tests;
+#[cfg(test)]
+mod template_layout_tests;
 #[cfg(test)]
 mod templates952_tests;
 #[cfg(test)]

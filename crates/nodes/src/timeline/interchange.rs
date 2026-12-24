@@ -270,7 +270,7 @@ pub fn fcpxml_controlled(sequence: &Sequence<'_>, check: &mut dyn FnMut() -> Res
             .get(*input)
             .copied()
             .flatten()
-            .ok_or_else(|| invalid(format!("clip {number} has no media yet: run the node it comes from, or disconnect it")))?;
+            .ok_or_else(|| invalid(format!("clip {number} has no media yet: run the card it comes from, or disconnect it")))?;
         let source = sequence.sources.get(source_index).ok_or_else(|| invalid(format!("clip {number}'s media isn't listed")))?;
         let out_us = match (clip.out_us, source.duration_us, source.kind) {
             (Some(out), Some(length), MediaKind::Video | MediaKind::Audio) if out > length => {

@@ -101,11 +101,28 @@ pub(super) fn message(session: &Session, videos: &Videos, runs: Option<&Runs>, c
     if to_convert.iter().any(|video| !convert_cmds::keeps_original(cards, *video)) {
         return says(NEEDS, sentence(reason), Some(CONVERT));
     }
+    let running = |card: &NodeId| runs.is_some_and(|runs| runs.is_running(canvas, *card));
     if !to_convert.is_empty() {
-        return says(NEEDS, format!("{} {KEEPS_ORIGINAL}", sentence(reason)), None);
+        // They stay where they are, and are converted all the same.
+        let beside = unmade_beside(cards, to_convert);
+        return if beside.iter().any(running) {
+            says(
+                "Converting the video first",
+                format!("{} Connect the converted video to this card yourself when that is done.", sentence(ORIGINAL_STAYS)),
+                None,
+            )
+        } else if !beside.is_empty() {
+            says(NEEDS, format!("{} Its Convert for editing card has no result yet.", sentence(reason)), Some(CONVERT))
+        } else {
+            says(
+                NEEDS,
+                format!("{} It has a Convert for editing card, but {ORIGINAL_STAYS} Connect the converted video to this card yourself.", sentence(reason)),
+                None,
+            )
+        };
     }
     if !given.unmade.is_empty() {
-        if !runs.is_some_and(|runs| given.unmade.iter().any(|card| runs.is_running(canvas, *card))) {
+        if !given.unmade.iter().any(running) {
             return says(NEEDS, "The Convert for editing card before this one has no result yet.".into(), Some(CONVERT));
         }
         let follows = runs.is_some_and(|runs| runs.converting.iter().any(|(on, _, waiting)| (*on, *waiting) == (canvas, node)));
@@ -124,7 +141,27 @@ pub(super) fn message(session: &Session, videos: &Videos, runs: Option<&Runs>, c
 
 const NEEDS: &str = "A video needs converting";
 /// Why a converted video didn't take the original's place: `video.convert` leaves such a Batch as it is.
-const KEEPS_ORIGINAL: &str = "It has a Convert for editing card, but what comes through this Batch or router also goes to a card that takes the original. Connect the converted video to this card yourself.";
+const ORIGINAL_STAYS: &str = "what comes through this Batch or router also goes to a card that takes the original.";
+
+/// The Convert for editing cards of `videos` that have no result yet.
+fn unmade_beside(canvas: &Canvas, videos: &[NodeId]) -> Vec<NodeId> {
+    let unmade = |card: &NodeId| canvas.nodes().get(card).is_some_and(|card| video_of(card).is_none());
+    videos.iter().filter_map(|video| convert_cmds::conversion(canvas, *video)).filter(unmade).collect()
+}
+
+/// The cards that take what `from` makes, also through batches and routers.
+fn takers(canvas: &Canvas, from: NodeId) -> Vec<NodeId> {
+    let (mut open, mut seen, mut takers) = (vec![from], BTreeSet::from([from]), Vec::new());
+    while let Some(id) = open.pop() {
+        for to in canvas.edges().values().filter(|edge| edge.from.node == id).map(|edge| edge.to.node) {
+            if seen.insert(to) {
+                let passes = canvas.nodes().get(&to).is_some_and(|card| card.kind == batch::ID || card.kind == router::ID);
+                if passes { &mut open } else { &mut takers }.push(to);
+            }
+        }
+    }
+    takers
+}
 
 impl NodeCraftApp {
     /// Converts the video `node` holds, or those it was given, and runs what was waiting for them.
@@ -154,10 +191,11 @@ impl NodeCraftApp {
         let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(missing)?;
         let kept: Vec<NodeId> = before.to_convert().iter().filter(|video| convert_cmds::keeps_original(canvas, **video)).copied().collect();
         let kept_out = kept.iter().any(|video| now.foreign.contains(video) || now.other.contains(video));
-        let unmade = |card: &NodeId| canvas.nodes().get(card).is_some_and(|card| video_of(card).is_none());
-        let aside = kept.iter().filter_map(|video| convert_cmds::conversion(canvas, *video)).filter(unmade);
         let mut first = now.unmade.clone();
-        first.extend(aside.filter(|card| !now.unmade.contains(card)));
+        first.extend(unmade_beside(canvas, &kept).into_iter().filter(|card| !now.unmade.contains(card)));
+        // Each says anew what goes wrong now, if anything does.
+        let right: Vec<_> = first.iter().chain((!kept_out).then_some(&node)).map(|card| (self.canvas, *card)).collect();
+        self.notices.settled(&right, &mut self.notice);
         if !kept_out && (first.is_empty() || !now.batch) {
             // What is converted in the same run is there in time.
             return self.run_or_ask(&[node]);
@@ -229,7 +267,17 @@ impl NodeCraftApp {
         let params = json!({"canvas": self.canvas, "id": video, "convert": convert, "edge": edge, "pos": {"x": pos.x, "y": pos.y}});
         let done = self.session.dispatch("video.convert", &params)?;
         let convert = done.get("id").and_then(|id| serde_json::from_value(id.clone()).ok()).unwrap_or(convert);
+        // What was said of the cards that are given the converted one now goes, unless there is more to convert
+        // or a card failed for a reason that this doesn't put right.
+        let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(missing)?;
+        let run = |card: NodeId| self.runs.as_ref().and_then(|runs| runs.failure(self.canvas, card));
+        let another = |card: NodeId| [run(card), self.live.failure(self.canvas, card)].into_iter().flatten().any(|why| !action_exec::needs_conversion(why));
+        let put_right = |card: &NodeId| Given::to(canvas, &self.videos, *card).to_convert().is_empty() && !another(*card);
+        let right: Vec<_> = takers(canvas, convert).into_iter().filter(put_right).map(|card| (self.canvas, card)).collect();
+        self.notices.settled(&right, &mut self.notice);
+        // Both, and where there isn't room for both, the one that was added.
         self.bring_into_view(&[video, convert]);
+        self.bring_into_view_before_its_result(convert);
         Ok(convert)
     }
 
