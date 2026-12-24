@@ -786,3 +786,8 @@ fn a_project_file_with_an_odd_name_keeps_the_journal_readable() {
     assert_eq!(log.project_name(PROJECT), Some("Harbour"));
     assert_eq!(log.spent_in("resume", Some(PROJECT)).this_project.get(&Currency::USD).unwrap().micros, 10_000);
 }
+
+#[path = "run_resume508/older.rs"]
+mod older;
+#[path = "run_resume508/shared.rs"]
+mod shared;

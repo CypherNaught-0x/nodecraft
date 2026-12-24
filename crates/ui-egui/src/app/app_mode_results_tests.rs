@@ -126,6 +126,8 @@ fn value(result: u8, outputs: Vec<Value>) -> Generation {
 fn record(h: &mut App, made: Generation) {
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": PLACED, "generation": made}]})).unwrap();
+    // A technique that works by itself goes back to its own result, or makes it again.
+    crate::app::tests::cards_done(h);
     settle(h);
 }
 
@@ -470,7 +472,8 @@ fn going(share: Option<f32>) -> Status {
 }
 
 fn failed() -> Status {
-    let message = failure("rate limited: the provider asked to wait", Some("Not charged."), Some(Act::Details));
+    let message =
+        failure("rate limited: the provider asked to wait", nodecraft_engine::run_host::VariationsLeft::All, false, Some("Not charged."), Some(Act::Details));
     Status { marks: vec![mark(Kind::Failed, "Failed")], message: Some(message), ..Status::default() }
 }
 

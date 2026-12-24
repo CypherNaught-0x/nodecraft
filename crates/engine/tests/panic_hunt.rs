@@ -876,17 +876,16 @@ fn template(id: &str) -> (Session, Value) {
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
         }
         "canvas.paste" => json!({"canvas":canvas(),"nodes":[node(3)],"edges":[]}),
-        "run.quote" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
-        "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
+        "run.quote" | "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}}),
         "run.changed" | "run.workflow" => json!({"canvas":canvas()}),
         "run.start" => {
-            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]});
+            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}});
             let quote = session.dispatch("run.quote", &request).unwrap();
-            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true});
+            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"stop_at":{"USD":250_000}});
             request
         }
         "run.record" => {
-            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]}}]})
+            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]},"fill":true}]})
         }
         "usage.export_csv" => json!({}),
         // A real folder plus the fixture's own node, so a hunt reaches name rendering, collision
@@ -1010,6 +1009,7 @@ fn template(id: &str) -> (Session, Value) {
         "plugins.result" | "plugins.forget" => json!({"pending":pending.unwrap()}),
         "run.reuse" => json!({"canvas":canvas()}),
         "run.held" => json!({}),
+        "run.held_place_all" => json!({}),
         "run.held_retry" | "run.held_place" | "run.held_discard" => json!({"id":1}),
         "share.links" => json!({}),
         "share.link_create" => json!({"role":"comment","name":"Ana"}),

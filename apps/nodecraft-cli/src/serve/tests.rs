@@ -64,7 +64,14 @@ fn serve_loaded(policy: Policy, webhooks: Option<Webhooks>, loaded: fn() -> Resu
     let dir = tempfile::tempdir().unwrap();
     // The token file is only written to a folder no one else can read.
     let file = nodecraft_automation::control::private_dir(dir.path()).unwrap().join("serve.json");
-    let config = Config { listen: SocketAddr::from(([127, 0, 0, 1], 0)), token_file: Some(file.clone()), policy, webhooks, max_total: None };
+    let config = Config {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        token_file: Some(file.clone()),
+        policy,
+        webhooks,
+        max_total: None,
+        spend: crate::run::Spend::default(),
+    };
     let server = start(config, loaded).unwrap();
     let written: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(written["port"], server.addr.port());
@@ -702,7 +709,14 @@ fn painted_by(lines: Option<&'static str>, model: nodecraft_provider_testkit::mo
     let file = nodecraft_automation::control::private_dir(dir.path()).unwrap().join("serve.json");
     let mut policy = Policy::default();
     policy.max_cost.insert("USD".into(), 1_000_000);
-    let config = Config { listen: SocketAddr::from(([127, 0, 0, 1], 0)), token_file: Some(file), policy, webhooks: None, max_total: None };
+    let config = Config {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        token_file: Some(file),
+        policy,
+        webhooks: None,
+        max_total: None,
+        spend: crate::run::Spend::default(),
+    };
     let server = start(config, load).unwrap();
     let served = Served { addr: server.addr, token: server.token.to_hex(), _dir: dir };
     let (_, listed) = served.json("GET", "/techniques", &[], "");
@@ -758,3 +772,5 @@ fn a_paid_result_the_technique_cant_use_is_given_back() {
     let (status, _, bytes) = served.request("GET", output["url"].as_str().unwrap(), &[], "");
     assert_eq!((status, bytes.len() as u64), (200, output["bytes"].as_u64().unwrap()));
 }
+
+mod saved_caps;

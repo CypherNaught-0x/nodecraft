@@ -1,5 +1,8 @@
 ## 2026-10-18 · The accepted amounts and unknown-price job count are a cumulative per-run ceiling (#366)
 
+Amended by ["Stop at"](2026-12-22-stop-at.md), an amount that also counts what jobs of unknown price turn
+out to cost.
+
 - **What the caller accepts.** `run.start`'s `accept.amounts` are, per currency, the most the
   run may reserve; `accept.unpriced_jobs` is how many jobs of unknown price it may admit. The
   quote prices a deferred step (job count known only at run time) as one job and can't foresee

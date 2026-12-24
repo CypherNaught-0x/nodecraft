@@ -733,7 +733,7 @@ impl NodeCraftApp {
                 }
                 self.dispatch_sheet("sheet.reference_unwire", params)
             }
-            Action::Retry(rows) => self.request_runs(rows, super::generate::RunKind::Generate),
+            Action::Retry(rows) => self.request_runs(rows, super::generate::RunKind::Again),
             Action::Cancel(rows) => self.cancel_rows(&rows),
             Action::Rename(title) => self.dispatch_sheet("sheet.rename", json!({"canvas": canvas, "title": title})).map(|()| self.sheet.renaming = None),
         };

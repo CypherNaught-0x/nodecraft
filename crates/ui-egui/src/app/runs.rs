@@ -20,7 +20,7 @@ use nodecraft_engine::{
     plugin_runtime::{PluginSnapshot, is_plugin},
     provider_routing::{ProviderRouting, RegisteredProvider},
     provider_setup::{self, HostEnv, ProviderSetup, Readiness},
-    run_host::{HeldView, RunHost, RunNotice},
+    run_host::{HeldView, RunHost, RunNotice, VariationsLeft},
     run_jobs::{JobKey, JobState, JobView},
     run_journal::PluginGrant,
     secrets::SecretStore,
@@ -59,6 +59,8 @@ pub(super) struct CardJobs {
     pub(super) maybe_charged: bool,
     /// A paid result of it is held for a decision (#369).
     pub(super) held: bool,
+    /// A result made inside it is held, and its next run uses it instead of paying for it again.
+    pub(super) kept: bool,
 }
 
 /// The engine's runtime over a tokio runtime the app owns.
@@ -270,6 +272,15 @@ pub(super) struct Tick {
     pub news: Vec<nodecraft_engine::run_host::RunNews>,
 }
 
+/// What going on with the cards whose last run failed or was stopped has to make, as of a revision of
+/// a session.
+#[derive(Default)]
+struct Left {
+    /// In order, and whether it is a technique.
+    cards: Vec<((CanvasId, NodeId), VariationsLeft, bool)>,
+    at: Option<(Arc<()>, u64)>,
+}
+
 /// Why a card's last run gave nothing.
 struct Failure {
     reason: String,
@@ -342,6 +353,9 @@ pub(super) struct Runs {
     /// The cards whose last run was stopped, until they run again, and whether that was before
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
+    left: Left,
+    /// The last run of a card that ended without all it was asked for.
+    short: BTreeMap<(CanvasId, NodeId), u64>,
     asked_for: put_back::Asked,
     /// Cards with no job yet that wait for another's result, and the running cards something not
     /// sent yet waits for.
@@ -371,6 +385,9 @@ pub(super) struct Runs {
     key_settings: Arc<Mutex<ProviderSettings>>,
     /// Why the run journal couldn't be opened, told on the first frame.
     journal_problem: Option<String>,
+    /// The run journal wasn't there, or couldn't be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    journal_lost: bool,
     /// The plugin providers the provider thread may build brokers for (#174).
     plugins: Board,
     plugin_grants: Grants,
@@ -502,6 +519,8 @@ impl Runs {
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
+            left: Default::default(),
+            short: BTreeMap::new(),
             asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
@@ -519,6 +538,8 @@ impl Runs {
             #[cfg(not(target_arch = "wasm32"))]
             key_settings: Arc::default(),
             journal_problem: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            journal_lost: false,
             plugins: Board::default(),
             plugin_grants: Grants::new(Mutex::new(GrantCheck::this_window())),
             plugins_known: false,
@@ -585,7 +606,9 @@ impl Runs {
     pub(super) fn open_journal(&mut self, path: std::path::PathBuf) {
         let held = path.with_file_name("held");
         let mut problems = Vec::new();
+        self.journal_lost = !path.exists();
         if let Err(error) = self.host.open_journal(Box::new(FileJournal::at(path))) {
+            self.journal_lost = true;
             log::warn!("run journal: {}", error.message);
             problems.push(format!("Runs from the last session couldn't be restored: {}", error.message));
         }
@@ -598,6 +621,27 @@ impl Runs {
         if !problems.is_empty() {
             self.journal_problem = Some(problems.join("\n"));
         }
+    }
+
+    /// Counts what this computer's other NodeCraft programs spend (`nodecraft-cli`, further windows)
+    /// against the caps, and tells them what is spent here (#1239), in the settings folder `settings`.
+    /// `journal` is the run journal, in the window that keeps it. Call after [`Self::open_journal`]
+    /// and before [`Self::install`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn share_spending(&mut self, settings: &std::path::Path, journal: Option<&std::path::Path>) {
+        let shared = match journal {
+            Some(journal) => self.host.share_app_spending(settings, journal, self.journal_lost),
+            None => nodecraft_engine::spending::record::SpendingRecord::window(settings).map(|record| self.host.share_spending(Arc::new(record))),
+        };
+        if let Err(error) = shared {
+            log::warn!("spending record: {}", error.message);
+        }
+    }
+
+    /// What other NodeCraft programs that still run spent: it counts in the caps, and isn't in this
+    /// window's usage log yet.
+    pub(super) fn spent_elsewhere(&self) -> nodecraft_engine::spending::Outside {
+        self.host.spent_elsewhere()
     }
 
     /// Follows jobs restored from the journal whose provider is ready, and asks for the
@@ -690,7 +734,7 @@ impl Runs {
     ) -> Result<Route, Error> {
         let (adapters, inner) = adapters_of(session, canvas, settings);
         let mut reached: BTreeSet<NodeId> = match kind {
-            RunKind::Generate | RunKind::Continue => ids.iter().copied().collect(),
+            RunKind::Generate | RunKind::Continue | RunKind::Further | RunKind::Again => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
         };
         // A technique node runs the nodes inlined for it.
@@ -770,6 +814,7 @@ impl Runs {
         if let Some(waiting) = &mut self.waiting {
             waiting.settings = settings.clone();
         }
+        self.host.set_server_limits(settings);
         self.setup.forget(&provider_setup::comfy_slot(name));
         // A card that found no server tries again.
         self.setup.forget("comfyui");
@@ -807,6 +852,7 @@ impl Runs {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.keep_key_settings(settings);
+        self.host.set_server_limits(settings);
         self.forget_adapters(session)
     }
 
@@ -835,7 +881,9 @@ impl Runs {
         }
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
         let mut failed: Option<(String, (CanvasId, NodeId))> = None;
+        let mut any = false;
         for notice in self.host.pump(session) {
+            any = true;
             // The kind comes from one place for every run event (#1110).
             let kind = notices::kind_for(&notice).unwrap_or(NoticeKind::Info);
             let mut say = |text: String| told.push((kind, text));
@@ -856,17 +904,23 @@ impl Runs {
                 RunNotice::Cancelled { canvas, node } => {
                     self.failed.remove(&(canvas, node));
                     self.stopped.insert((canvas, node), false);
+                    self.fell_short((canvas, node));
                 }
                 RunNotice::Stopped { canvas, node } => {
                     self.failed.remove(&(canvas, node));
                     self.stopped.insert((canvas, node), true);
+                    self.fell_short((canvas, node));
                 }
                 RunNotice::Failed { canvas, node, reason, .. } | RunNotice::Unaccounted { canvas, node, reason } => {
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
                     let text = match card {
                         Some(card) => {
                             let title = crate::card::title(card, session.kinds().get(&card.kind).ok().map(|kind| kind.descriptor()));
-                            format!("“{title}” failed: {reason}")
+                            match nodecraft_engine::run_jobs::refused_for_money(&reason).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
+                                // What to do about it is on the card, in the words of its button.
+                                Some((_, limit)) => format!("“{title}” isn't finished: {}", limit.split_once(';').map_or(limit, |(limit, _)| limit)),
+                                None => format!("“{title}” failed: {reason}"),
+                            }
                         }
                         None => format!("A run failed: {reason}"),
                     };
@@ -876,6 +930,7 @@ impl Runs {
                     say(text);
                     self.stopped.remove(&(canvas, node));
                     self.failed.insert((canvas, node), Failure { reason, unsent });
+                    self.fell_short((canvas, node));
                 }
                 RunNotice::Partial { reason, .. } => say(reason),
                 RunNotice::Placed { canvas, node } => {
@@ -906,6 +961,7 @@ impl Runs {
         self.held = self.host.held_results();
         self.summarize();
         self.follow_document(session);
+        self.read_left(session, any);
         tick
     }
 
@@ -927,6 +983,11 @@ impl Runs {
         };
         let mut jobs = self.jobs.iter().filter(same).peekable();
         if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
+    }
+
+    /// Has batch items that a stop left waiting put on their cards (#1239).
+    pub(super) fn put_back(&self, session: &Session) {
+        self.host.put_back(session);
     }
 
     /// Reads the held results again, after a decision about one.
@@ -1098,17 +1159,19 @@ impl Runs {
         let mut cards: BTreeMap<(CanvasId, NodeId), CardJobs> = BTreeMap::new();
         for view in &self.jobs {
             let card = cards.entry((view.canvas, view.node)).or_default();
-            let held = card.held;
+            let (held, kept) = (card.held, card.kept);
             *card = CardJobs {
                 live: card.live || !view.state.is_final(),
                 cancelled: view.state == JobState::Cancelled,
                 // Stopped before it was sent: what the job before it may have cost still stands.
                 maybe_charged: if view.skipped { card.maybe_charged } else { view.may_have_been_charged() },
                 held,
+                kept,
             };
         }
         for view in &self.held {
-            cards.entry((view.canvas, view.node)).or_default().held = true;
+            let card = cards.entry((view.canvas, view.node)).or_default();
+            if view.reuse { card.kept = true } else { card.held = true }
         }
         // Remembered after its job view is gone ("clear finished", newer jobs pushing it out).
         self.charged.clone_from(self.host.possibly_charged());
@@ -1149,6 +1212,71 @@ impl Runs {
         self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
     }
 
+    fn fell_short(&mut self, card: (CanvasId, NodeId)) {
+        if let Some((run, _)) = self.host.made(card.0, card.1) {
+            self.short.insert(card, run);
+        }
+    }
+
+    /// Whether the last run of a card was one of this launch and made all it was asked for.
+    pub(super) fn finished(&self, canvas: CanvasId, node: NodeId) -> bool {
+        let here = self.host.made(canvas, node).filter(|(run, made)| *run != nodecraft_engine::run_host::RESUMED_RUN && !made.is_empty());
+        here.is_some_and(|(run, _)| self.short.get(&(canvas, node)) != Some(&run))
+    }
+
+    /// Whether a card whose last run failed or was stopped is a technique, as of this frame.
+    pub(super) fn is_technique(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.left_of(canvas, node).is_some_and(|(_, technique)| technique)
+    }
+
+    /// Whether a run can go on where the one stopped that sent `view`: it was the last of its card, the
+    /// card is still not finished, and what is missing can be run alone. A technique's cards run together,
+    /// and use what was paid for.
+    pub(super) fn goes_on_from(&self, session: &Session, view: &JobView) -> bool {
+        let exists = session.document().canvases().get(&view.canvas).is_some_and(|canvas| canvas.nodes().contains_key(&view.node));
+        let newest = self.jobs.iter().filter(|job| job.canvas == view.canvas && job.node == view.node).map(|job| job.key.run).max();
+        newest == Some(view.key.run)
+            && exists
+            && self.left(view.canvas, view.node).is_known()
+            && (self.is_running(view.canvas, view.node) || self.failure(view.canvas, view.node).is_some())
+    }
+
+    /// What going on with `nodes` has to make of the variations of each whose last run failed or was
+    /// stopped. One that another of them comes before isn't among them: it asks for something else once
+    /// that one has run, so what it has is no part of that.
+    pub(super) fn variations_left(&self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Vec<(NodeId, VariationsLeft)> {
+        let Some(on) = session.document().canvases().get(&canvas) else { return Vec::new() };
+        let ended = |node: &&NodeId| self.failed.contains_key(&(canvas, **node)) || self.stopped.contains_key(&(canvas, **node));
+        let alone = |node: &&NodeId| {
+            let before = nodecraft_graph::upstream_of(on, std::iter::once(**node));
+            !nodes.iter().any(|other| other != *node && before.contains(other))
+        };
+        nodes.iter().filter(ended).filter(alone).map(|node| (*node, self.host.variations_left(session, canvas, *node))).collect()
+    }
+
+    /// The same for one card, as of this frame.
+    pub(super) fn left(&self, canvas: CanvasId, node: NodeId) -> VariationsLeft {
+        self.left_of(canvas, node).map_or(VariationsLeft::All, |(left, _)| left)
+    }
+
+    fn left_of(&self, canvas: CanvasId, node: NodeId) -> Option<(VariationsLeft, bool)> {
+        let at = self.left.cards.binary_search_by_key(&(canvas, node), |(card, ..)| *card).ok()?;
+        self.left.cards.get(at).map(|(_, left, technique)| (*left, *technique))
+    }
+
+    /// Reads [`Runs::left`] again if a run or an edit may have changed it.
+    fn read_left(&mut self, session: &Session, told: bool) {
+        let at = (session.view_identity(), session.revision());
+        if !told && self.left.at.as_ref().is_some_and(|(seen, revision)| Arc::ptr_eq(seen, &at.0) && *revision == at.1) {
+            return;
+        }
+        let ended: BTreeSet<_> = self.failed.keys().chain(self.stopped.keys()).copied().collect();
+        let kind = |(canvas, node): &(CanvasId, NodeId)| Some(session.document().canvases().get(canvas)?.nodes().get(node)?.kind.as_str());
+        let left = |card: (CanvasId, NodeId)| (card, self.host.variations_left(session, card.0, card.1), kind(&card) == Some(nodecraft_nodes::technique::ID));
+        let cards = ended.into_iter().map(left).collect();
+        self.left = Left { cards, at: Some(at) };
+    }
+
     /// Whether the run behind a card's [`Runs::failure`] made no job for it: the jobs listed for the
     /// card are from before that run.
     pub(super) fn failed_unsent(&self, canvas: CanvasId, node: NodeId) -> bool {
@@ -1161,6 +1289,14 @@ impl Runs {
         self.failed.get(&(canvas, node)).filter(|failure| !failure.unsent)?;
         let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
         matches!(view.state, JobState::Failed { .. }).then_some(view.key)
+    }
+
+    /// Forgets how runs ended, as after a restart.
+    #[cfg(test)]
+    pub(super) fn test_forget_ends(&mut self) {
+        self.failed.clear();
+        self.stopped.clear();
+        self.clear_finished();
     }
 
     #[cfg(test)]
@@ -1394,6 +1530,7 @@ mod plugin_maker_tests {
             ended: false,
             plugin: None,
             request: None,
+            technique: None,
         };
         let journal = nodecraft_engine::run_journal::FileJournal::at(path.clone());
         journal.save(&Journal { version: JOURNAL_VERSION, usage, submitted: vec![job] }).unwrap();

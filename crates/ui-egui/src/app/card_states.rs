@@ -4,7 +4,11 @@ use super::queue_panel::{CardStatus, card_status};
 use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status};
-use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_skipped, says_may_be_billed};
+use nodecraft_engine::run_jobs::{
+    JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, refused_for_money, says_may_be_billed,
+};
+use nodecraft_engine::{run_host::VariationsLeft, run_jobs::LIMIT_AGAIN_HINT};
+use nodecraft_exec::run::Unfinished;
 
 /// How long a card says that it is done, in seconds.
 const DONE_FOR: f64 = 3.0;
@@ -105,15 +109,23 @@ impl Facts<'_> {
         }
         let mut status = Status::default();
         let (mut running, mut held_back) = (false, false);
+        let mut kept_too = None;
         if let Some(runs) = self.runs {
             let card = runs.card(canvas, node);
             running = runs.is_running(canvas, node);
+            let ended = runs.failure(canvas, node).is_some() || runs.stopped(canvas, node).is_some();
             held_back = card.held;
             if card.held {
                 held(runs, canvas, node, &mut status);
+            } else if card.kept && !card.live && !ended && !runs.finished(canvas, node) {
+                kept(runs, canvas, node, &mut status);
             }
-            if card.live || runs.failure(canvas, node).is_some() || runs.stopped(canvas, node).is_some() {
+            if card.live || ended {
                 ran(runs, canvas, node, t, &mut status);
+            }
+            // Its last run gave less than was paid for, and the next one makes up for it.
+            if card.kept && !card.held && ended && !card.live {
+                kept_too = Some(if paid_inside(runs, canvas, node) { KEPT_PAID } else { KEPT });
             }
         }
         // A failure NodeCraft can put right says how, whether a run or a live recompute met it.
@@ -130,6 +142,9 @@ impl Facts<'_> {
                 let more = status.message.take().and_then(|message| message.more);
                 status.message = Some(Message { more, ..fix });
             }
+        }
+        if let Some((message, kept)) = status.message.as_mut().zip(kept_too) {
+            message.about = format!("{} {kept}", sentence(&message.about));
         }
         if let Some((_, words)) = self.states.done.get(&node)
             && status.marks.is_empty()
@@ -158,7 +173,7 @@ impl Facts<'_> {
 /// A result that couldn't be put on its card. It is said to be paid for only when its job says so, as
 /// the queue does.
 fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
-    let Some(view) = runs.held().iter().find(|view| view.canvas == canvas && view.node == node) else { return };
+    let Some(view) = runs.held().iter().find(|view| view.canvas == canvas && view.node == node && !view.reuse) else { return };
     let paid = runs.held_paid(view);
     let waits = if paid { "A paid result isn't on its card" } else { "A result isn't on its card" };
     status.marks.push(Mark {
@@ -177,6 +192,37 @@ fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
         title: waits.into(),
         about: format!("{} Keeping it sends and charges nothing.", sentence(&view.reason)),
         main: Some(("Keep result", "Record it on its card; nothing is sent or charged", Act::Keep(view.id), why_not)),
+        more: Some(Act::Queue),
+    });
+}
+
+pub(super) const KEPT_PAID: &str = "What was paid for is kept. Running it again uses it unless something before it changed.";
+const KEPT: &str = "What was made is kept. Running it again uses it unless something before it changed.";
+
+/// The held results made inside a technique's card, which its next run uses.
+fn made_inside(runs: &Runs, canvas: CanvasId, node: NodeId) -> impl Iterator<Item = &nodecraft_engine::run_host::HeldView> {
+    runs.held().iter().filter(move |view| view.canvas == canvas && view.node == node && view.reuse)
+}
+
+fn paid_inside(runs: &Runs, canvas: CanvasId, node: NodeId) -> bool {
+    made_inside(runs, canvas, node).any(|view| runs.held_paid(view))
+}
+
+/// A technique's card whose last run isn't known any more, but not all that was made for it is on it.
+fn kept(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
+    let Some(view) = made_inside(runs, canvas, node).next() else { return };
+    let about = if paid_inside(runs, canvas, node) { KEPT_PAID } else { KEPT };
+    status.marks.push(Mark {
+        kind: Kind::Held,
+        word: "Needs you".into(),
+        said: "Needs you: an earlier run didn't finish".into(),
+        about: view.reason.clone().into(),
+        act: Some(Act::Queue),
+    });
+    status.message = Some(Message {
+        title: "An earlier run didn't finish".into(),
+        about: about.into(),
+        main: Some(("Run again", "The price is shown first", Act::Again, None)),
         more: Some(Act::Queue),
     });
 }
@@ -205,7 +251,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
             let reason = runs.failure(canvas, node).unwrap_or_default();
             let charged = runs.card(canvas, node).maybe_charged || says_may_be_billed(reason);
             let unsent = runs.failed_unsent(canvas, node) || is_skipped(reason);
-            status.message = Some(failure(reason, bill(mine, charged, unsent), details));
+            status.message = Some(failure(reason, runs.left(canvas, node), runs.is_technique(canvas, node), bill(mine, charged, unsent), details));
         }
         return;
     }
@@ -222,26 +268,58 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
             Some(BILLED) => ("It didn't finish", "It was stopped. A request that finished was billed."),
             _ => ("It didn't finish", "It was stopped. Your settings are kept."),
         };
-        let again = ("Run again", "Run this card again; the price is shown first", Act::Again, None);
+        let again = ("Run again", again(runs.left(canvas, node), "Run this card again; the price is shown first"), Act::Again, None);
         status.message = Some(Message { title: title.into(), about: about.into(), main: Some(again), more: None });
     }
 }
 
-/// Why a run gave nothing, what to do about it and what it cost.
-pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) -> Message {
+/// What running a card again makes, where it has some of its variations; `whole` for any other.
+fn again(left: VariationsLeft, whole: &'static str) -> &'static str {
+    match left {
+        VariationsLeft::All => whole,
+        VariationsLeft::Missing(0) => "It has all of its variations; this makes new ones. The price is shown first",
+        VariationsLeft::Missing(_) => "Make only the variations that are missing; the price is shown first",
+        VariationsLeft::Unknown => "Make all of its variations again; the price is shown first",
+    }
+}
+
+/// What to do about a failure. `goes_on`: a run stopped at its limit can be followed by one that makes
+/// only what is missing. Otherwise none is promised, nor for a technique: its steps run together, and
+/// what was free is made again.
+pub(super) fn hint(cause: nodecraft_providers::ErrorKind, reason: &str, goes_on: bool) -> &'static str {
+    if goes_on || !is_limit_stop(reason) { failure_hint(cause, reason) } else { LIMIT_AGAIN_HINT }
+}
+
+/// Why a run gave nothing or not everything, what to do about it and what it cost. `left`: what going
+/// on has to make of the card's variations.
+pub(super) fn failure(reason: &str, left: VariationsLeft, technique: bool, bill: Option<&str>, details: Option<Act>) -> Message {
+    let goes_on = is_limit_stop(reason) && left.is_known();
+    let unfinished = refused_for_money(reason).map_or_else(|| Unfinished::read(reason).0, |(unfinished, _)| unfinished);
     let (title, mut about) = match cause_of(reason) {
-        Some(cause) => (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), failure_hint(cause, reason).to_owned()),
+        Some(cause) => {
+            let hint = hint(cause, reason, left.is_known() && !technique);
+            let about = unfinished.map_or_else(|| hint.to_owned(), |unfinished| format!("{unfinished} didn't finish. {hint}"));
+            (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), about)
+        }
         None if is_skipped(reason) => {
             let why = reason.split_once(':').map_or(reason, |(_, why)| why);
             ("A card before it gave no result".to_owned(), sentence(why))
         }
         None => ("The run failed".to_owned(), sentence(reason)),
     };
-    if let Some(bill) = bill {
+    // What was billed of a card that made the rest is on it.
+    if let Some(bill) = bill.filter(|bill| *bill != BILLED || unfinished.is_none()) {
         about = format!("{} {bill}", sentence(&about));
     }
-    let (words, act) = if is_skipped(reason) { ("Run again", Act::Refresh) } else { ("Try again", Act::Again) };
-    Message { title, about, main: Some((words, "The price is shown first", act, None)), more: details }
+    const PRICE: &str = "The price is shown first";
+    let (words, hover, act) = if is_skipped(reason) {
+        ("Run again", PRICE, Act::Refresh)
+    } else if goes_on {
+        (generate::CONTINUE_HIGHER, again(left, PRICE), Act::Further)
+    } else {
+        ("Try again", again(left, PRICE), Act::Again)
+    };
+    Message { title, about, main: Some((words, hover, act, None)), more: details }
 }
 
 const MAYBE: &str = "It may still be billed.";
@@ -413,7 +491,8 @@ impl NodeCraftApp {
             // The button says what stopping a job already sent may cost, so clicking it accepts that.
             Act::Stop => self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": node})).map(|_| ()),
             Act::Refresh => self.request_run(node, generate::RunKind::Refresh),
-            Act::Again => self.request_run(node, generate::RunKind::Generate),
+            Act::Again => self.request_run(node, generate::RunKind::Again),
+            Act::Further => self.request_run(node, generate::RunKind::Further),
             Act::Mask => {
                 self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
                 Ok(())

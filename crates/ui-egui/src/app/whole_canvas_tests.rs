@@ -93,7 +93,13 @@ pub(in crate::app) fn everything() -> NodeCraftApp {
     app.card_states.off.insert(id(6));
     let mark = |kind, word: &'static str, act| Mark { kind, word: word.into(), said: word.into(), about: "".into(), act };
     let going = Some(Going { share: Some(0.42), stoppable: true, cost: Cost::Said("up to 0.60 USD".into()) });
-    let failed = card_states::failure("rate limited: the provider asked to wait", Some("Not charged."), Some(Act::Details));
+    let failed = card_states::failure(
+        "rate limited: the provider asked to wait",
+        nodecraft_engine::run_host::VariationsLeft::All,
+        false,
+        Some("Not charged."),
+        Some(Act::Details),
+    );
     app.card_states.posed = [
         (id(4), Status { marks: vec![mark(Kind::Running(Some(0.42)), "42 %", None)], note: Some("About 0:40 left".into()), going, message: None }),
         (id(7), Status { marks: vec![stale_badges::stale_mark()], note: Some("The prompt changed".into()), ..Status::default() }),

@@ -115,6 +115,7 @@ mod save_copy_cmds;
 pub mod search_cmds;
 pub mod share_cmds;
 pub mod soul_ids;
+pub mod spending;
 pub mod starter;
 pub mod storage_window_cmds;
 pub mod style_cmds;

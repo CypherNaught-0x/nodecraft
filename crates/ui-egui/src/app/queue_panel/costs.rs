@@ -57,6 +57,9 @@ pub(super) fn price(view: &JobView) -> String {
     if view.skipped {
         return "Not charged".into();
     }
+    if view.paid_before {
+        return "Paid before".into();
+    }
     if view.provider.is_none() {
         return "Free".into();
     }
@@ -223,6 +226,10 @@ mod tests {
         assert_eq!(says(&job(JobState::Cancelled, Some(moved))), ("With its newer job".into(), None));
         let free = with(job(JobState::Done, None), |job| (job.priced, job.estimate) = (false, Some(usd(0))));
         assert_eq!(says(&free), ("Free".into(), None));
+        // It uses what an earlier run paid for: it cost nothing, but isn't something for nothing.
+        let before = with(job(JobState::Done, None), |job| (job.priced, job.sent, job.paid_before) = (false, false, true));
+        assert_eq!((says(&before), status(&before)), (("Paid before".into(), None), "Done with a held result".into()));
+        assert!(totals([&before].into_iter()).is_empty());
     }
 
     /// Each thing once: the price says how much, the status that nobody knows whether it was billed.

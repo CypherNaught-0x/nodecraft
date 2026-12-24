@@ -168,5 +168,5 @@ fn the_dialog_counts_every_step_past_the_listed_ones_and_says_what_waits_for_a_b
     h.run_steps(60);
     assert!(h.query_by_label("This run has more steps than can be reviewed here").is_some());
     assert!(h.query_by_label("Accept the unknown part of the price first").is_none());
-    assert!(h.query_by_label_contains("700 card(s) after a batch wait for this run's results").is_some());
+    assert!(h.query_by_label_contains("700 cards after a batch wait for this run's results").is_some());
 }

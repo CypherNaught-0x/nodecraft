@@ -449,6 +449,11 @@ impl Session {
         Ok(())
     }
 
+    /// The provider chosen for each card, as far as they are set up.
+    pub(crate) fn provider_targets(&self) -> &nodecraft_types::TargetSelection {
+        self.routing.routing.targets()
+    }
+
     /// Changes whenever a routing is installed.
     pub fn provider_routing_stamp(&self) -> crate::provider_routing::RoutingStamp {
         self.routing.stamp()

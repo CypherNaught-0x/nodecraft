@@ -347,9 +347,6 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
     let both = |h: &mut Harness<'static, NodeCraftApp>| {
         h.state_mut().request_runs(vec![WRITER, READER], super::super::generate::RunKind::Generate).unwrap();
         frames_until(h, |app| app.run_confirm.is_some());
-        // The second card's price is certain only once it has the first one's text.
-        h.get_by_role_and_label(Role::CheckBox, "Accept the unknown part of the price").click();
-        h.run();
         accept(h);
     };
     both(&mut h);

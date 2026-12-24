@@ -332,7 +332,7 @@ fn a_by_usage_card_is_priced_by_its_providers_quote_before_it_runs() {
     // The dialog grew with the provider's price: let it settle where it is shown.
     h.run();
     h.run();
-    h.get_by_label_contains("priced by their provider's quote");
+    h.get_by_label_contains("1 step is priced by its provider's quote");
     let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
     assert!(label.ends_with("for 0.30 USD"), "the quoted price is the whole price: {label}");
     accept(&mut h);
@@ -724,9 +724,6 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
 /// [`chain_asked`], started.
 fn chain_running(make: Make) -> Harness<'static, NodeCraftApp> {
     let mut h = chain_asked(make);
-    // The second card's price is certain only once it has the first one's image.
-    h.get_by_role_and_label(Role::CheckBox, "Accept the unknown part of the price").click();
-    h.run();
     accept(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.sent)));
     h
@@ -2194,11 +2191,13 @@ fn budgets201_visual() {
 }
 
 mod app_mode;
+mod batch_back;
 mod card_says;
 mod known_media795;
 mod pictures;
 mod put_back;
 mod queue_costs;
+mod stop_at;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,

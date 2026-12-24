@@ -961,8 +961,12 @@ impl NodeCraftApp {
         app.key_results = results;
         if let Some(runs) = &mut runs {
             // Only a window that owns project storage (and so its folder's lock) keeps runs.
-            if owns_storage && let Some(path) = runs_journal {
-                runs.open_journal(path);
+            let journal = runs_journal.filter(|_| owns_storage);
+            if let Some(path) = &journal {
+                runs.open_journal(path.clone());
+            }
+            if let Some(settings) = store.dir() {
+                runs.share_spending(settings, journal.as_deref());
             }
             runs.install(&mut app.session);
         }
@@ -4291,6 +4295,9 @@ mod held_minimap_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod held_restart_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod shared_spending_tests;
 #[cfg(test)]
 mod stale_tests;
 

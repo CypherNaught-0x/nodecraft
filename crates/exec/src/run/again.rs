@@ -4,9 +4,12 @@
 //! one ([`Run::job_again`]): under its key, with its seeds, so the provider's answer is fetched
 //! rather than bought a second time.
 use super::{JobId, Run};
+use crate::planner::InputSource;
+use nodecraft_graph::Generation;
 use nodecraft_nodes::{JobSpec, comfy_workflow};
-use nodecraft_types::{Blake3, ParamValues, Value};
+use nodecraft_types::{Blake3, NodeId, ParamValues, Value};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// What a model job asks its provider for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,7 +61,7 @@ impl Run {
     /// second answer that can't be used ([`Run::job_may_be_billed`]). Call before
     /// [`Run::job_failed`] or [`Run::job_cancelled`].
     pub fn job_unanswered(&mut self, job: JobId) {
-        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done && state.key.is_some()) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done && !state.paid_before && state.key.is_some()) {
             state.billed_key.clone_from(&state.key);
         }
     }
@@ -101,5 +104,69 @@ impl Run {
         state.key = Some(key.to_owned());
         self.sent_again.insert(key.to_owned());
         true
+    }
+
+    /// Gives `job` the result an earlier run paid for and couldn't use, when it asks for the same
+    /// ([`Run::job_again`]): nothing is sent for it. Whatever becomes of its step, its key isn't
+    /// kept to ask a provider by, for there is nothing left to ask for.
+    pub fn job_paid_before(&mut self, job: JobId, key: &str, drawn: &ParamValues) -> bool {
+        let taken = self.job_again(job, key, drawn);
+        if let Some(state) = self.jobs.get_mut(&job).filter(|_| taken) {
+            state.paid_before = true;
+        }
+        taken
+    }
+
+    /// The batch item `job` is for, when its step is fanned out.
+    pub fn item_of(&self, job: JobId) -> Option<u32> {
+        let step = self.steps.get(&self.jobs.get(&job)?.step)?;
+        step.step.fanout.as_ref()?;
+        let index = step.jobs.iter().position(|of_step| *of_step == job)?;
+        step.job_items.get(index).and_then(|item| u32::try_from(*item).ok())
+    }
+
+    /// The model jobs of the steps inlined from technique node `node` that made nothing of its
+    /// `result`: those of batch items it lacks. A host that paid for what they made keeps it. None
+    /// for a whole result.
+    pub fn unused_jobs(&self, node: NodeId, result: &Generation) -> BTreeSet<JobId> {
+        let Some(incomplete) = &result.incomplete else { return BTreeSet::new() };
+        let lacks = |cell: usize| u32::try_from(cell).is_ok_and(|cell| incomplete.missing.iter().any(|missing| missing.item == cell));
+        // Back from what the result has, item by item: `None` is all of a step.
+        let mut used: BTreeSet<(NodeId, Option<usize>)> = BTreeSet::new();
+        let cells = self.steps.get(&node).and_then(|state| state.step.fanout.as_ref()).map_or(0, |fanout| fanout.cells.len());
+        let mut open: Vec<(NodeId, Option<usize>)> = (0..cells).filter(|cell| !lacks(*cell)).map(|cell| (node, Some(cell))).collect();
+        while let Some((at, cell)) = open.pop() {
+            if !used.insert((at, cell)) {
+                continue;
+            }
+            let Some(state) = self.steps.get(&at) else { continue };
+            let inputs: Vec<&crate::planner::PlannedInput> = match (&state.step.fanout, cell) {
+                (Some(fanout), Some(cell)) => fanout.cells.get(cell).into_iter().flatten().collect(),
+                (Some(fanout), None) => {
+                    open.extend((0..fanout.cells.len()).map(|cell| (at, Some(cell))));
+                    continue;
+                }
+                (None, _) => state.step.inputs.iter().collect(),
+            };
+            for source in inputs.into_iter().flat_map(|input| &input.from) {
+                match source {
+                    InputSource::Step { node, .. } => open.push((*node, None)),
+                    InputSource::Item { node, index, .. } => open.push((*node, Some(*index))),
+                    InputSource::Value(_) => {}
+                }
+            }
+        }
+        let mut unused = BTreeSet::new();
+        for (id, _) in self.inner.iter().filter(|(_, owner)| **owner == node) {
+            let Some(state) = self.steps.get(id) else { continue };
+            for (n, job) in state.jobs.iter().enumerate() {
+                let cell = state.step.fanout.as_ref().and_then(|_| state.job_items.get(n).copied());
+                let generates = self.jobs.get(job).is_some_and(|job| matches!(job.work, JobSpec::Generate { .. }));
+                if generates && !used.contains(&(*id, cell)) && !used.contains(&(*id, None)) {
+                    unused.insert(*job);
+                }
+            }
+        }
+        unused
     }
 }

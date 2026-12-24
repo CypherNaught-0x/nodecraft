@@ -64,14 +64,15 @@ fn settle(plan: &RunPlan, may: impl Fn(&NodeId) -> bool) -> BTreeSet<NodeId> {
 
 /// The cached results `plan`'s steps on `canvas` can reuse, if any. Nodes inlined from a
 /// technique aren't on the document and never reuse, nor do technique nodes (see the module
-/// docs). The changes stay within what one undo step may hold: past it, the latest hits in
+/// docs), nor does one that `may` refuses. The changes stay within what one undo step may hold: past it, the latest hits in
 /// dependency order run instead.
-pub(super) fn find(document: &Project, canvas: CanvasId, kinds: &Registry, plan: &RunPlan) -> Result<Option<Reuse>, Error> {
+pub(super) fn find(document: &Project, canvas: CanvasId, kinds: &Registry, plan: &RunPlan, may: impl Fn(NodeId) -> bool) -> Result<Option<Reuse>, Error> {
     let Some(on) = document.canvases().get(&canvas) else { return Ok(None) };
     let candidates: Vec<NodeId> = plan
         .steps
         .iter()
         .map(|step| step.node)
+        .filter(|id| may(*id))
         .filter(|id| !plan.inner.contains_key(id) && on.nodes().get(id).is_some_and(|node| node.kind != technique::ID && cache::enabled(node, kinds)))
         .collect();
     if candidates.is_empty() {

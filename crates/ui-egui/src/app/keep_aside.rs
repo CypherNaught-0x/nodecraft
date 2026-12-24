@@ -502,8 +502,12 @@ impl NodeCraftApp {
         }
         // Only a window that owns project storage (and so its folder's lock) keeps runs.
         if let Some(mut runs) = after.runs {
-            if owns && let Some(path) = after.runs_journal {
-                runs.open_journal(path);
+            let journal = after.runs_journal.filter(|_| owns);
+            if let Some(path) = &journal {
+                runs.open_journal(path.clone());
+            }
+            if let Some(settings) = self.store.as_ref().and_then(|store| store.dir()) {
+                runs.share_spending(settings, journal.as_deref());
             }
             runs.install(&mut self.session);
             self.runs = Some(runs);

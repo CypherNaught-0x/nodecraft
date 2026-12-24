@@ -354,9 +354,7 @@ fn a_fanned_result_that_cant_be_recorded_holds_every_items_result_as_one() {
     let held = f.host.held_results();
     let [view] = held.as_slice() else { panic!("{held:?}") };
     assert_eq!((view.canvas, view.node, view.outputs), (C, PAINTER, 3), "every item's images, in one");
-    assert!(!view.retry, "a fanned step can't be recorded from it alone");
-    let refused = f.session.dispatch("run.held_retry", &json!({"id": view.id})).unwrap_err();
-    assert!(refused.message.contains("put on the canvas or discarded"), "{}", refused.message);
+    assert!(view.retry, "each item was one job's, so they can go into a partial result (#1239)");
 
     // The card is gone: undoing its removal lets the images be placed beside it.
     f.session.dispatch("edit.undo", &json!({})).unwrap();
@@ -377,7 +375,7 @@ fn an_item_that_fails_doesnt_take_its_siblings_result_with_it() {
     let held = f.host.held_results();
     assert_eq!(held.len(), 2, "the owl's unconvertible result and the fox's unrecorded one: {held:?}");
     assert_eq!(held.iter().map(|h| h.outputs).sum::<usize>(), 2);
-    assert!(held.iter().all(|h| h.node == PAINTER && !h.retry), "{held:?}");
+    assert!(held.iter().all(|h| h.node == PAINTER), "{held:?}");
     for view in held {
         act(&mut f, "run.held_discard", view.id);
     }
