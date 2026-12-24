@@ -30,7 +30,8 @@ would push those out. Its copy is what stands there until the large one comes.
 **Work off the UI thread.** One thread reads, decodes, scales and works out differences. It keeps at most 128 MB
 of decoded pixels, so moving about doesn't decode again. A picture larger than that is decoded for each new part,
 never for each frame. What is no longer looked at is stopped. A browser has no such thread, so there pictures up
-to 16 MB of file and of 16 megapixels are worked on at once, and larger ones say that they are too large.
+to 16 MB of file and of 16 megapixels are worked on at once, and larger ones say that they are too large. SVG drawings
+have no such bound on their work, so a browser says that it can't show them.
 
 **The difference** is the distance of each colour channel, or of the transparency where that is larger, so that a
 change in transparency alone shows as well. **Show small differences brighter** multiplies it by 8. The number

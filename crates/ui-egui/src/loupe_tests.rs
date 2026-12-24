@@ -308,4 +308,5 @@ fn a_browser_says_what_it_cannot_show() {
     assert_eq!(why(INLINE_BYTES, false, [4096, 4096]), None);
     let large = Some("This picture is too large to show here");
     assert_eq!([why(INLINE_BYTES + 1, false, [1, 1]), why(10, false, [4097, 4096]), why(10, false, [u32::MAX; 2])], [large; 3]);
+    assert!(why(2048, true, [20, 10]).unwrap().contains("SVG"), "a small drawing isn't too large");
 }

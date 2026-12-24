@@ -552,7 +552,10 @@ impl Maker {
 /// shapes, or has `size` pixels.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn refused(len: u64, drawing: bool, size: impl FnOnce() -> Result<[u32; 2], Fault>) -> Result<(), Fault> {
-    if len > INLINE_BYTES || drawing {
+    if drawing {
+        return Err(Fault { why: "An SVG drawing can't be shown large in the browser. The desktop app can show it.", again: false });
+    }
+    if len > INLINE_BYTES {
         return Err(fault(PreviewReadError::TooLarge));
     }
     let [w, h] = size()?.map(u64::from);
