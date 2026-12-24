@@ -51,6 +51,10 @@ pub enum HistoryIntent {
         port: Option<String>,
         item: Option<usize>,
     },
+    /// Look at this result's picture in the viewer.
+    View(GenerationId),
+    /// Compare this result's picture with that of the result in use.
+    Compare(GenerationId),
     /// Put one text or image output (or list item) on the OS clipboard.
     Copy {
         generation: GenerationId,
@@ -319,6 +323,21 @@ fn result_menu(ui: &mut egui::Ui, node: &Node, result: &Generation, is_active: b
     }
     if ui.menu_row(Icon::Info, DETAILS, None).on_hover_text(DETAILS_ABOUT).clicked() {
         intent = Some(HistoryIntent::Details { generation, port: None, item: None });
+    }
+    let pictured = |result: &Generation| nodecraft_engine::split::pictured(result);
+    if pictured(result) {
+        if ui.menu_row(Icon::Expand, "View larger", None).clicked() {
+            intent = Some(HistoryIntent::View(generation));
+        }
+        let used = node.history.iter().find(|other| Some(other.id) == node.active);
+        let why_not = match used {
+            _ if is_active => Some("This is the one in use; compare another one with it"),
+            Some(used) if pictured(used) => None,
+            _ => Some("Its card shows no picture to compare it with"),
+        };
+        if ui.menu_row(Icon::Image, "Compare with the one in use", why_not).clicked() {
+            intent = Some(HistoryIntent::Compare(generation));
+        }
     }
     let targets = extract_targets(node, result);
     if let Some((_, port, item)) = one_of(ui, Icon::Plus, ["Extract to canvas"; 2], "It has no output to put there", &targets, |(label, ..)| label) {

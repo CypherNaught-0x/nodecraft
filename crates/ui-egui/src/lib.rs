@@ -23,6 +23,7 @@ pub mod history;
 pub mod icons;
 pub mod ids;
 pub mod keys;
+mod loupe;
 pub mod mesh_view;
 pub mod model_picker;
 pub mod navigation;
