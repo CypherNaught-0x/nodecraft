@@ -799,7 +799,8 @@ capability before widgets render; keyboard, scroll, other buttons and popup owne
 
 With two or more cards of one kind selected, **Shared parameters** (a sheet calls it **Row settings**) shows what
 they have in common in the rows the cards themselves use (`card::shared`), the model by its name. At the right of
-each row a button puts the default back for all of them; it is off while none of them has set anything.
+each row a button puts the default back for all of them; it is off while none of them has set anything. In a low
+window how many are selected stands beside the title, and the panel scrolls as a whole.
 Where they differ the row says **Mixed**: a choice offers its list, a switch **On for all** and **Off for all**, and
 anything typed **Edit for all…**, which starts empty and goes back to Mixed with Escape.
 

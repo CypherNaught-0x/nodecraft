@@ -344,18 +344,23 @@ impl Panel {
             Some(top) => ui.ctx().content_rect().right_top() + egui::vec2(-t.navigation_margin, top),
             None => crate::floating::bounds(ui.ctx(), t).home,
         };
+        let low = !crate::floating::roomy(ui.ctx(), t);
+        let selected = format!("{} selected {}{}", ids.len(), place.noun, if ids.len() == 1 { "" } else { "s" });
         let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), corner, t)
+            .hint(if low { selected.as_str() } else { "" })
             .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().interact_size.y = Role::Hint.line_height();
-                    let (n, noun) = (ids.len(), place.noun);
-                    ui.label(Role::Hint.text(format!("{n} selected {noun}{}", if n == 1 { "" } else { "s" }), t.text_muted));
-                    if let Some(snapshot) = &self.snapshot {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(Role::Hint.text(&snapshot.descriptor.label, t.text_muted)).truncate());
-                        });
-                    }
-                });
+                // In a low window it stands beside the title: every row counts there.
+                if !low {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = Role::Hint.line_height();
+                        ui.label(Role::Hint.text(selected.clone(), t.text_muted));
+                        if let Some(snapshot) = &self.snapshot {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(Role::Hint.text(&snapshot.descriptor.label, t.text_muted)).truncate());
+                            });
+                        }
+                    });
+                }
                 if let Some(message) = &said {
                     crate::feedback::inline_error(ui, t, message);
                 }
@@ -370,7 +375,8 @@ impl Panel {
                     if snapshot.fields.is_empty() {
                         controls::empty(ui, t, Icon::Sliders, "No parameters are shared by this selection.", "Select cards of one kind to set them together.", None);
                     }
-                    crate::floating::to_the_end(ui, t, |ui| {
+                    // A low panel scrolls as a whole, this in it too.
+                    let mut list = |ui: &mut egui::Ui| {
                             ui.add_enabled_ui(enabled, |ui| {
                                 ui.spacing_mut().item_spacing.y = t.space_xs;
                                 for spec in &snapshot.descriptor.params.params {
@@ -432,7 +438,8 @@ impl Panel {
                                     }); });
                                 }
                             });
-                        });
+                        };
+                    if low { list(ui) } else { crate::floating::to_the_end(ui, t, list) }
                 }
             });
         if self.problem() != said.as_deref() {
