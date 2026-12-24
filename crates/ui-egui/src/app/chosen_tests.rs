@@ -594,13 +594,30 @@ fn layers_that_cant_be_followed_are_named_in_the_notice() {
     assert!(h.state_mut().continue_with(&results, &t));
     settle(&mut h);
     let said = told(&h);
-    assert!(said.contains("run its upstream node first. “Poster” takes all 2 together"), "{said}");
+    assert!(
+        said.contains("but that can’t run yet: “Poster” needs the results in “Batch”, and a card in there has none. Run that card first. “Poster” takes all 2"),
+        "{said}"
+    );
     assert!(said.contains("A Batch before “Poster” has no result for one of its cards") && said.contains("Check it before you run it."), "{said}");
     // Nothing else says so: it waits for the person, but not for longer than there is something to check.
     h.run_steps((notices::TIMEOUT_SECS * 60.0) as usize + 60);
     assert_eq!(told(&h), said);
     run(&mut h, "edit.undo");
     assert!(h.state().notices.kind_of(&said).is_none());
+}
+
+/// The card in the way is bypassed and has nothing to pass on: running it would not help, so that is what is said.
+#[test]
+fn a_bypassed_card_that_stops_the_next_run_is_named_in_the_notice() {
+    let (mut h, _) = window();
+    poster_behind_a_batch(&mut h);
+    h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [NodeId::from_bytes([0xaa; 16])], "bypassed": true})).unwrap();
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(SNOW, g(20)), (SNOW, g(21))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    let said = told(&h);
+    assert!(said.contains("but that can’t run yet: Resize is bypassed and has nothing to pass on to Batch; switch bypass off or remove the wire."), "{said}");
 }
 
 /// A result file is looked at with its own colours, and so is the card it goes on in, whose menu offers the

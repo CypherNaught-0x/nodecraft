@@ -493,8 +493,8 @@ impl Quote {
         self.cards.iter().filter(|_| self.listed).try_fold(0u64, |sum, card| sum.checked_add(card.jobs?)).filter(|jobs| *jobs > 0)
     }
 
-    /// What is in the way, without the card it is about.
-    pub(super) fn refusal(&self) -> Option<&str> {
+    /// What is in the way, without the card it is about. That a card has nothing to read is in `reads`.
+    fn refusal(&self) -> Option<&str> {
         self.reasons.first().map(|reason| reason.split_once("]: ").map_or(reason.as_str(), |(_, why)| why))
     }
 

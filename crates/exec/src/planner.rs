@@ -1414,7 +1414,8 @@ impl<'a> Graph<'a> {
         if let Some(failed) = self.routing.invalid.keys().find(|(target, _)| *target == id).and_then(|key| self.routing.invalid.get(key)) {
             return Err(match self.passes_nothing(*failed) {
                 Reason::Bypassed => {
-                    Reason::PublicInvalid(format!("{} is bypassed and has nothing to pass on to it; switch bypass off or remove the wire", self.name(*failed)))
+                    let (off, batch) = (self.name(*failed), self.name(id));
+                    Reason::PublicInvalid(format!("{off} is bypassed and has nothing to pass on to {batch}; switch bypass off or remove the wire"))
                 }
                 reason => reason,
             });

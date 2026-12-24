@@ -308,13 +308,14 @@ impl NodeCraftApp {
                     let rest = if free { "" } else { " Nothing has run yet." };
                     format!("{what} {goes} on into {into}: {jobs}{price}.{rest}")
                 }
-                Some(quote) if quote.refusal().is_some() => {
-                    kind = NoticeKind::Warning;
-                    action = nodes.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
-                    let why = quote.refusal().unwrap_or_default();
-                    format!("{what} {goes} on into {into}, but that can’t run yet: {}", super::card_states::sentence(why))
-                }
-                _ => format!("{what} {goes} on into {into}."),
+                quote => match quote.and_then(|quote| self.refusal(&quote)) {
+                    Some(why) => {
+                        kind = NoticeKind::Warning;
+                        action = nodes.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
+                        format!("{what} {goes} on into {into}, but that can’t run yet: {}", super::card_states::sentence(&why))
+                    }
+                    None => format!("{what} {goes} on into {into}."),
+                },
             }
         };
         let together = once(feeds.iter().filter(|(_, takes)| takes == "together").map(|(node, _)| *node));

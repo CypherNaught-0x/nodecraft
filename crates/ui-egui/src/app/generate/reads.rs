@@ -40,6 +40,12 @@ impl Read {
 }
 
 impl NodeCraftApp {
+    /// Why the run of `quote` can't start, without the card it is about unless another one is in its way.
+    pub(in crate::app) fn refusal(&self, quote: &Quote) -> Option<String> {
+        let blocks: Vec<Read> = quote.reads.iter().filter(|read| read.state != State::Outdated).cloned().collect();
+        quote.refusal().map(str::to_owned).or_else(|| self.read_lines(&blocks).into_iter().next())
+    }
+
     pub(super) fn read_lines(&self, reads: &[Read]) -> Vec<String> {
         let canvas = self.session.document().canvases().get(&self.canvas);
         let named = |id: NodeId| {
@@ -47,9 +53,14 @@ impl NodeCraftApp {
                 .and_then(|canvas| canvas.nodes().get(&id))
                 .map_or_else(|| "A card".to_owned(), |node| format!("“{}”", bypass::named(node, self.session.kinds())))
         };
+        // A Batch has no run of its own: a card in it is what has no result.
+        let batch = |id: NodeId| canvas.and_then(|canvas| canvas.nodes().get(&id)).is_some_and(|node| node.kind == nodecraft_nodes::batch::ID);
         let mut lines: Vec<String> = Vec::new();
         for Read { node, from, state } in reads {
             let line = match state {
+                State::Missing if batch(*from) => {
+                    format!("{} needs the results in {}, and a card in there has none. Run that card first.", named(*node), named(*from))
+                }
                 State::Missing => format!("{} needs a result from {1}, which has none. Run {1} first.", named(*node), named(*from)),
                 State::Bypassed => format!("{} gets nothing from {}, which is bypassed and has nothing to pass on.", named(*node), named(*from)),
                 State::Outdated => format!("{} is out of date. Its result is used as it is.", named(*from)),
