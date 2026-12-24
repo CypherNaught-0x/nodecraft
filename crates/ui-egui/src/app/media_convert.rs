@@ -81,6 +81,10 @@ impl NodeCraftApp {
         let params = json!({"canvas": self.canvas, "id": video, "convert": convert, "edge": edge, "pos": {"x": pos.x, "y": pos.y}});
         let done = self.session.dispatch("video.convert", &params)?;
         let convert = done.get("id").and_then(|id| serde_json::from_value(id.clone()).ok()).unwrap_or(convert);
+        // Every card that was given the video has the converted one now.
+        let wired = self.session.document().canvases().get(&self.canvas).into_iter().flat_map(|canvas| canvas.edges().values());
+        let given: Vec<_> = wired.filter(|edge| edge.from.node == convert).map(|edge| (self.canvas, edge.to.node)).collect();
+        self.notices.settled(&given, &mut self.notice);
         self.bring_into_view(&[video, convert]);
         Ok(if video == node { convert } else { node })
     }

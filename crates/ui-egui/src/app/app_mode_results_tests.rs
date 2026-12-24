@@ -474,6 +474,28 @@ fn failed() -> Status {
     Status { marks: vec![mark(Kind::Failed, "Failed")], message: Some(message), ..Status::default() }
 }
 
+/// The form tells how its card failed, so no notice does too. What went wrong elsewhere is still told.
+#[test]
+fn a_failure_the_form_shows_is_not_told_twice() {
+    const HERE: &str = "\u{201c}Restyle\u{201d} failed: rate limited";
+    const ELSEWHERE: &str = "\u{201c}Backdrop\u{201d} failed: rate limited";
+    let mut h = opened();
+    pose(&mut h, failed());
+    let app = h.state_mut();
+    let canvas = app.canvas;
+    let show = |node| super::notices::NoticeAction { label: "Show card", target: super::notices::Target::Card(canvas, node) };
+    for (text, node) in [(ELSEWHERE, NodeId::from_bytes([9; 16])), (HERE, PLACED)] {
+        app.notice = app.notices.failure(super::notices::NoticeKind::Error, text, (canvas, node), Some(show(node)));
+    }
+    settle(&mut h);
+    let title = failed().message.unwrap().title;
+    assert!(says(&h, title.as_str()), "{:?}", names(&h));
+    assert!(h.query_by_label(HERE).is_none() && h.query_by_label(ELSEWHERE).is_some(), "{:?}", names(&h));
+    // What the form says is announced instead.
+    let live = h.query_all_by_label(&format!("{title}.")).any(|node| node.accesskit_node().live() == egui::accesskit::Live::Assertive);
+    assert!(live, "{:?}", names(&h));
+}
+
 #[test]
 fn a_run_says_what_it_does_and_how_it_ended_where_its_result_will_be() {
     let mut h = opened();

@@ -144,7 +144,11 @@ impl View<'_> {
                 Some(Mark::Held) => (Icon::Wallet, t.stale),
                 _ => (Icon::Error, t.danger),
             };
-            feedback::sign(ui, t, icon, color, end_with_stop(&message.title));
+            let title = feedback::sign(ui, t, icon, color, end_with_stop(&message.title));
+            if icon == Icon::Error {
+                // No notice tells it, so this is what a screen reader announces.
+                ui.ctx().accesskit_node_builder(title.id, |node| node.set_live(egui::accesskit::Live::Assertive));
+            }
             controls::note(ui, t, &message.about);
             ui.add_space(t.space_s);
             ui.horizontal_wrapped(|ui| {

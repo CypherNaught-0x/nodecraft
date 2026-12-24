@@ -210,6 +210,8 @@ impl NodeCraftApp {
         // The price dialog sits on top: its keys and the editor's undo keys are its own.
         let free = self.run_confirm.is_none() && !asked;
         let over = self.over_the_form(&ctx, free && !app.typing);
+        // The form says how its card failed, beside what puts it right.
+        self.notices.settled(&[(app.canvas, app.node)], &mut self.notice);
         let facts = super::card_states::Facts {
             runs: self.runs.as_ref(),
             states: &self.card_states,

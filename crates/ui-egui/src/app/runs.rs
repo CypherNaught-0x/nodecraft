@@ -261,6 +261,8 @@ pub(super) struct Tick {
     pub notice: Option<(NoticeKind, String)>,
     /// The card `notice` is about, when it says that card failed.
     pub failed: Option<(CanvasId, NodeId)>,
+    /// `notice` tells of more than that.
+    pub others: bool,
     /// Providers answered `run.estimate` requests (#663), or they couldn't ask them.
     pub estimated: Vec<Estimated>,
     /// A Soul ID training was recorded, so the account's Soul IDs are worth fetching again (#680).
@@ -894,6 +896,7 @@ impl Runs {
         #[cfg(not(target_arch = "wasm32"))]
         tick.news.extend_from_slice(self.host.news());
         tick.notice = lead(&told);
+        tick.others = told.len() > 1;
         tick.failed = failed.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
         self.running = self.host.running();
         self.waiting_cards = self.host.waiting_cards();

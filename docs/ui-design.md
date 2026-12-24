@@ -1741,7 +1741,9 @@ the time shown.
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
 cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
 `notice_width` wide; several stand in one frame with a line between them. Over an editor that fills the
-window they stand in the same frame, clear of its tools.
+window they stand in the same frame, clear of its tools. The notice that a card failed goes when a
+press puts that right (**Reduce to 16 MP**, **Convert for editing**), and isn't shown over the App mode form of that
+card, which says it itself.
 
 | Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|

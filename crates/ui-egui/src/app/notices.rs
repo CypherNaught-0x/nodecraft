@@ -105,6 +105,9 @@ pub(crate) enum Target {
     UndoCanvas(nodecraft_types::CanvasId),
 }
 
+/// A card, and the canvas it is on.
+type Card = (nodecraft_types::CanvasId, nodecraft_types::NodeId);
+
 /// A button on a notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NoticeAction {
@@ -117,6 +120,8 @@ pub(crate) struct Notice {
     pub kind: NoticeKind,
     pub text: String,
     pub action: Option<NoticeAction>,
+    /// The card whose failure it tells, which says so itself.
+    failed: Option<Card>,
     /// Stays until dismissed (errors).
     pub sticky: bool,
     id: u64,
@@ -238,6 +243,24 @@ impl Notices {
         self.push(kind, text.into(), Some(NoticeAction { label, target }))
     }
 
+    /// Queue `text`, which tells that the work of `card` failed, with a button that does something about it. It
+    /// goes when that is put right ([`Self::settled`]).
+    pub(crate) fn failure(&mut self, kind: NoticeKind, text: impl Into<String>, card: Card, action: Option<NoticeAction>) -> Option<String> {
+        let said = self.push(kind, text.into(), action);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.failed = Some(card);
+        }
+        said
+    }
+
+    /// Take back what was said about the failures of `cards`: it was put right, or is said where the
+    /// person is.
+    pub(crate) fn settled(&mut self, cards: &[Card], slot: &mut Option<String>) {
+        while let Some(id) = self.entries.iter().find(|entry| entry.failed.is_some_and(|card| cards.contains(&card))).map(|entry| entry.id) {
+            self.dismiss(id, slot);
+        }
+    }
+
     fn push(&mut self, kind: NoticeKind, text: String, action: Option<NoticeAction>) -> Option<String> {
         // The slot is about to hold this text, so the entry that mirrored it goes.
         self.entries.retain(|entry| !entry.legacy);
@@ -253,6 +276,7 @@ impl Notices {
             entry.remaining = TIMEOUT_SECS;
             entry.shown = false;
             if !legacy {
+                entry.failed = None;
                 entry.kind = kind;
                 entry.sticky = kind == NoticeKind::Error;
                 entry.action = action;
@@ -263,7 +287,7 @@ impl Notices {
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.entries.push(Notice { kind, text, action, sticky: kind == NoticeKind::Error, id, legacy, remaining: TIMEOUT_SECS, shown: false });
+        self.entries.push(Notice { kind, text, action, failed: None, sticky: kind == NoticeKind::Error, id, legacy, remaining: TIMEOUT_SECS, shown: false });
         while self.entries.len() > MAX_ENTRIES {
             let index = self.entries.iter().position(|entry| !entry.sticky).unwrap_or(0);
             if index >= self.entries.len() {

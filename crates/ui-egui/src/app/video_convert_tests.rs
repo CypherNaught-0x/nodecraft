@@ -9,6 +9,8 @@ fn id(n: u8) -> NodeId {
 }
 const VIDEO: u8 = 1;
 const TRIM: u8 = 2;
+const REFUSED: &str = "A connected video is 10-bit HEVC in HDR (HLG), which can't be edited as it is.";
+const OTHER: &str = "The separator is empty.";
 
 /// An app that can run its cards, with `clip` on one and a Trim video card it goes into.
 fn app_with(clip: &[u8]) -> Harness<'static, NodeCraftApp> {
@@ -78,6 +80,27 @@ fn a_video_that_needs_converting_says_what_it_is_and_one_press_converts_it() {
     // One undo step takes the card away and gives the video back to the Trim card.
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!((canvas(&h).nodes().len(), canvas(&h).edges().len()), (2, 1));
+}
+
+/// The failure of a card is no longer told once the video it couldn't take was converted for it.
+#[test]
+fn converting_a_video_takes_back_what_was_said_about_it() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    let mut h = app_with(&clip);
+    let hash = crate::video::video_of(&canvas(&h).nodes()[&id(VIDEO)]).unwrap().hash;
+    h.state_mut().videos.test_foreign(hash, "10-bit HEVC in HDR (HLG)");
+    // The Trim card was refused it, and a third card failed for a reason of its own.
+    let app = h.state_mut();
+    let canvas_id = app.canvas;
+    for (text, node) in [(REFUSED, id(TRIM)), (OTHER, id(9))] {
+        app.notice = app.notices.failure(super::notices::NoticeKind::Warning, text, (canvas_id, node), None);
+    }
+    h.run_steps(3);
+    h.get_by_label("Convert for editing").click();
+    until(&mut h, "the card is added", |h| conversion(h).is_some());
+    assert!(h.state().notices.kind_of(REFUSED).is_none(), "it was put right");
+    assert!(h.state().notices.kind_of(OTHER).is_some());
 }
 
 #[test]

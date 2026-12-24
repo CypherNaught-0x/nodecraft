@@ -546,7 +546,15 @@ impl NodeCraftApp {
         }
         if let Some((kind, notice)) = tick.notice {
             self.notice = match tick.failed {
-                Some((canvas, node)) => self.notices.with_target(kind, notice, "Show card", super::notices::Target::Card(canvas, node)),
+                Some((canvas, node)) => {
+                    let show = super::notices::NoticeAction { label: "Show card", target: super::notices::Target::Card(canvas, node) };
+                    if tick.others {
+                        // It tells of others as well, which putting this one right leaves as they are.
+                        self.notices.with_target(kind, notice, show.label, show.target)
+                    } else {
+                        self.notices.failure(kind, notice, (canvas, node), Some(show))
+                    }
+                }
                 None => self.notices.notify(kind, notice),
             };
         }
