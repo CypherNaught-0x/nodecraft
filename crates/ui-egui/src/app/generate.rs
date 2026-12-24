@@ -783,8 +783,9 @@ impl NodeCraftApp {
         let mut change_caps = false;
         let mut make_room = false;
         let costs = if stale { Vec::new() } else { self.cost_rows(&confirm.quote, &confirm.nodes) };
-        // A run of the whole canvas names the cards it runs (#965); a card's own run is that card.
-        let runs = (confirm.kind.whole() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
+        // Which cards it runs (#965, #1261); one card's own run is that card, named with its price.
+        let several = || confirm.quote.steps.iter().any(|card| Some(card) != confirm.quote.steps.first());
+        let runs = (!stale && (confirm.kind.whole() || several())).then(|| self.steps_line(&confirm.quote)).flatten();
         // A card still running from an earlier run would be generated, and charged, twice: a
         // whole-canvas run waits until it finishes (#965). Only listed steps are checked; a quote
         // with more steps than are listed can't be started from here at all.
@@ -1009,7 +1010,7 @@ impl NodeCraftApp {
         vec![CostRow { name, model, price: quote.price() }]
     }
 
-    /// Which cards a quoted run of the whole canvas runs, in run order: the first few by title.
+    /// Which cards a quoted run runs, in run order: the first few by title.
     fn steps_line(&self, quote: &Quote) -> Option<String> {
         let canvas = self.session.document().canvases().get(&self.canvas)?;
         let mut cards: Vec<NodeId> = Vec::new();

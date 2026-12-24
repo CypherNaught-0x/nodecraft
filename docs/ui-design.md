@@ -1619,6 +1619,8 @@ the same header, body and footer, its place and size from the shell, and is take
 - What a run costs is a list in the box: each card and its model at the left, its price at the right,
   and the total below when there are several. More than six cards, or a quote that doesn't list every
   step, is one line with the number of them and the whole price.
+  Above it **Runs 3 cards: …** names what runs, in order, whenever that is more than one card: a card
+  with what it needs first, a refresh, several selected cards and the whole canvas alike (#1261).
 - A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
   `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
