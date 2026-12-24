@@ -24,7 +24,7 @@ pub fn setting(spec: &ParamSpec, cell: &str) -> Result<Value, String> {
             let mut close = options.iter().filter(|option| option.value.to_lowercase() == wanted || option.label.to_lowercase() == wanted);
             match found.or_else(|| close.next().filter(|_| close.next().is_none())) {
                 Some(option) => Value::Text(option.value.clone()),
-                None => return Err(format!("{label} is one of {}", listed(options.iter().map(|option| option.value.as_str())))),
+                None => return Err(format!("{label} is one of {}", listed(options.iter().map(choice).collect::<Vec<_>>().iter().map(String::as_str)))),
             }
         }
         ParamControl::Toggle => match switch(trimmed) {
@@ -82,6 +82,11 @@ pub(super) fn shown(spec: &ParamSpec, value: &Value) -> String {
 }
 
 /// Up to [`LISTED`] of `names`, for a message.
+/// A choice as it can be written: its value, and the name people know it by.
+fn choice(option: &nodecraft_types::Choice) -> String {
+    if option.label.is_empty() || option.label == option.value { option.value.clone() } else { format!("{} ({})", option.value, option.label) }
+}
+
 fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let mut names = names.map(clip);
     let mut out = names.by_ref().take(LISTED).collect::<Vec<_>>().join(", ");

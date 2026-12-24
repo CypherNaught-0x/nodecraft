@@ -219,7 +219,7 @@ impl<'a> Importer<'a> {
         let mut wired: BTreeMap<&str, usize> = BTreeMap::new();
         for wire in &self.base.wires {
             let port = wire.to.port.as_str();
-            let taken = |node: &Node| node.inputs.iter().find(|input| input.name == port).map(|input| input.port_type.clone());
+            let taken = |node: &Node| node.inputs.iter().find(|input| input.name == port).map(|input| input.port_type);
             if taken(&node).is_none() || taken(&node) != taken(&self.base.node) {
                 return Err(invalid(format!("{} can't take a reference that every row has", self.label(id))));
             }
@@ -535,7 +535,7 @@ pub(super) fn spec() -> CommandSpec {
                     "skip_unusable": {"type": "boolean"},
                     "dry_run": {"type": "boolean"}})
             ),
-            "{canvas, seed: new UUID, columns: [{to: prompt|model|setting|variable, name?}], rows: [[cell]], template?, after?, kind?, skip_unusable?, dry_run?} -> {rows, count, unusable, blank, problems: [{row, column|null, value|null, problem}]}; one sheet row per table row, with its own prompt, model and settings, after `after` (the last row) and copying it like sheet.rows_add, as one undo step. `columns` says what each cell of a row is; a cell is text as a spreadsheet writes it, a number, a bool or null, and `=` or `@` in it is only text. A blank cell keeps what the copied row has, a blank row is left out and counted. A model is an id or a name; a row with another model keeps the settings both have, as node.set_model does. `template` is a prompt with `{{name}}` for each variable column, instead of a prompt column. A cell a setting doesn't take is a problem named with its row and column, both counted from 1, and never becomes another value: without skip_unusable one such row refuses them all. dry_run: {count, unusable, blank, problems, room, fits, problem, preview: first 5 rows as [{row, prompt, model, settings: [{label, value}]}]} without editing. At most 1000 rows, 64 columns and 200 listed problems. Rows are not run: quote and run them with run.quote/run.start.",
+            "{canvas, seed: new UUID, columns: [{to: prompt|model|setting|variable, name?}], rows: [[cell]], template?, after?, kind?, skip_unusable?, dry_run?} -> {rows, count, unusable, blank, problems: [{row, column|null, value|null, problem}]}; one sheet row per table row, with its own prompt, model and settings, after `after` (the last row) and copying it like sheet.rows_add, as one undo step. `columns` says what each cell of a row is; a cell is text as a spreadsheet writes it, a number, a bool or null, and `=` or `@` in it is only text. A blank cell keeps what the copied row has (as a variable it is empty text), a blank row is left out and counted. A model is an id or a name; a row with another model keeps the settings both have, as node.set_model does. `template` is a prompt with `{{name}}` for each variable column, instead of a prompt column. A cell a setting doesn't take is a problem named with its row and column, both counted from 1, and never becomes another value: without skip_unusable one such row refuses them all. dry_run: {count, unusable, blank, problems, room, fits, problem, preview: first 5 rows as [{row, prompt, model, settings: [{label, value}]}]} without editing. At most 1000 rows, 64 columns and 200 listed problems. Rows are not run: quote and run them with run.quote/run.start.",
             import
         )
     }

@@ -70,9 +70,9 @@ fn choices_go_by_their_value_or_label() {
         assert_eq!(is(control.clone(), cell), Ok(Value::Text(value.into())), "{cell}");
     }
     // Excel makes a time of 16:9; and `TWO` is one choice's value and another's label.
-    assert_eq!(is(control.clone(), "16:09:00").unwrap_err(), "It is one of 16:9, 1:1, A, a, Two");
+    assert_eq!(is(control.clone(), "16:09:00").unwrap_err(), "It is one of 16:9 (Wide), 1:1 (Square), A (One), a (Two), Two (x)");
     assert!(is(control, "TWO").is_err());
-    let many = ParamControl::Choice { options: (0..20).map(|n| choice(&n.to_string(), "n")).collect() };
+    let many = ParamControl::Choice { options: (0..20).map(|n| choice(&n.to_string(), &n.to_string())).collect() };
     assert!(is(many, "x").unwrap_err().ends_with("6, 7 and 12 more"));
 }
 

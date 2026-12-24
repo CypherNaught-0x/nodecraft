@@ -109,7 +109,7 @@ fn broken(what: &str) -> Error {
 fn bare_utf16(bytes: &[u8]) -> Option<fn([u8; 2]) -> u16> {
     let sample = bytes.get(..bytes.len().min(4096)).unwrap_or_default();
     let pairs = sample.len() / 2;
-    let zeros = |at: usize| sample.chunks_exact(2).filter(|pair| pair.get(at) == Some(&0)).count();
+    let zeros = |at: usize| sample.as_chunks::<2>().0.iter().filter(|pair| pair.get(at) == Some(&0)).count();
     let (first, second) = (zeros(0), zeros(1));
     let mostly = |some: usize, other: usize| pairs > 0 && some.saturating_mul(2) > pairs && other.saturating_mul(20) < pairs;
     if mostly(second, first) {
@@ -125,7 +125,7 @@ fn utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> Result<String, Error> {
     if !bytes.len().is_multiple_of(2) {
         return Err(broken("UTF-16"));
     }
-    let units = bytes.chunks_exact(2).filter_map(|pair| pair.first_chunk::<2>()).map(|pair| read(*pair));
+    let units = bytes.as_chunks::<2>().0.iter().map(|pair| read(*pair));
     char::decode_utf16(units).collect::<Result<_, _>>().map_err(|_| broken("UTF-16"))
 }
 
