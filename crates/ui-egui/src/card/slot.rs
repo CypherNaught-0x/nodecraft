@@ -37,7 +37,7 @@ pub(super) fn chip_corner(area: Rect, t: &Tokens) -> Pos2 {
 const NO_PREVIEW: &str = "No preview yet";
 
 /// How much of a clip's place its controls take, under its picture.
-pub(super) fn video_controls(t: &Tokens) -> f32 {
+pub(crate) fn video_controls(t: &Tokens) -> f32 {
     t.control_height + t.space_xs
 }
 
@@ -390,7 +390,7 @@ fn show_in(ui: &mut egui::Ui, area: Rect, radius: f32, image: &crate::preview::P
 
 /// A card's video (#105): the frame fitted to `area` above a row with play/pause, a scrubber and
 /// the time. Without a frame, why not.
-fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
+pub(crate) fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
     use crate::video::{VideoIntent, VideoView, clock};
     let (above, controls) = area.split_top_bottom_at_y(area.bottom() - video_controls(t));
     let VideoView::Frame { texture, size, position_us, duration_us, playing, mean, developed } = video else {
@@ -448,7 +448,7 @@ fn play_button(ui: &egui::Ui, place: Rect, playing: bool, name: &str, t: &Tokens
 
 /// A card's sound (#106): play/pause, its waveform, which a click or a drag seeks, and the time.
 /// Without the sound, why not. A `chip` this wide has room under the time.
-pub(super) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::AudioView, chip: f32, intents: &mut Vec<Intent>, t: &Tokens) -> egui::Response {
+pub(crate) fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::AudioView, chip: f32, intents: &mut Vec<Intent>, t: &Tokens) -> egui::Response {
     use crate::audio::{AudioIntent, AudioView, time_at};
     use crate::video::clock;
     let AudioView::Sound { peaks, position_us, duration_us, playing, notice } = audio else {

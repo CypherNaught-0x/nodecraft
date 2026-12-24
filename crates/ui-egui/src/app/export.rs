@@ -188,6 +188,13 @@ impl NodeCraftApp {
         self.pick_export(Target::File("timeline.export_interchange", json!({"canvas": canvas, "id": id})), name);
     }
 
+    /// Saves from now on as in a browser, which has no files of its own.
+    #[cfg(test)]
+    pub(super) fn saves_as_a_browser(&mut self) {
+        self.exports.runner = None;
+        self.exports.memory = Some(nodecraft_engine::zip_export::BROWSER_LIMIT);
+    }
+
     /// Asks for a folder and saves each of `targets` (output port, item, suggested name) of
     /// result `generation` of node `id` into it, numbered in order past files already there. The
     /// browser downloads them as one ZIP.

@@ -113,7 +113,36 @@ fn dock(ctx: &Context) -> Option<Option<Dock>> {
 }
 
 fn docked(ctx: &Context, id: Id) -> Option<Dock> {
-    dock(ctx).flatten().filter(|dock| dock.id == id)
+    let dock = dock(ctx).flatten().filter(|dock| dock.id == id)?;
+    raised(ctx, id).is_none().then_some(dock)
+}
+
+fn raised_id() -> Id {
+    Id::new("nodecraft.floating.raised")
+}
+
+/// From now on `panel` is drawn over the `form` that has the whole window, and alone can be used: the
+/// form is a question to egui, which lies over every panel. `None`: no panel is.
+pub fn raise(ctx: &Context, panel: Option<(Id, egui::LayerId)>) {
+    ctx.data_mut(|data| data.insert_temp(raised_id(), panel));
+}
+
+/// The form that panel `id` is drawn over.
+fn raised(ctx: &Context, id: Id) -> Option<egui::LayerId> {
+    ctx.data(|data| data.get_temp::<Option<(Id, egui::LayerId)>>(raised_id())).flatten().filter(|(panel, _)| *panel == id).map(|(_, form)| form)
+}
+
+/// Keeps a raised panel over its form, which egui brings to the front when it is pressed, and the
+/// keyboard in the panel.
+fn stay_raised(ctx: &Context, id: Id, form: egui::LayerId) {
+    let layer = drawn_in(ctx, id);
+    let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let height = |layer: egui::LayerId| order.iter().position(|shown| *shown == layer);
+    if height(layer) < height(form) {
+        ctx.move_to_top(layer);
+        ctx.request_repaint();
+    }
+    ctx.memory_mut(|m| m.set_modal_layer(layer));
 }
 
 /// Whether `ui` is in the docked panel, which is as tall as its place whatever it holds.
@@ -181,6 +210,11 @@ pub fn bounds(ctx: &Context, t: &Tokens) -> Bounds {
 /// The layer a floating panel with this id draws in.
 pub fn layer(id: Id) -> egui::LayerId {
     egui::LayerId::new(PANEL_ORDER, id)
+}
+
+/// The same as it is now: a panel over a form is above the others.
+pub fn drawn_in(ctx: &Context, id: Id) -> egui::LayerId {
+    if raised(ctx, id).is_some() { egui::LayerId::new(egui::Order::Foreground, id) } else { layer(id) }
 }
 
 /// The panels drawn recently, with the pass each was last drawn in.
@@ -563,6 +597,9 @@ impl<'open> Panel<'open> {
         if close && let Some(open) = open {
             *open = false;
             ctx.request_repaint();
+        }
+        if let Some(form) = raised(ctx, id) {
+            stay_raised(ctx, id, form);
         }
         shown.map(|shown| shown.response)
     }
@@ -1081,9 +1118,11 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
     // A panel drawn in this or the previous pass is open; anything older has closed.
     shown.retain(|(_, at)| at.saturating_add(1) >= pass);
     let opening = !shown.iter().any(|(shown, _)| *shown == id);
+    let over = raised(ctx, id).is_some();
     let others: Vec<Rect> = shown
         .iter()
-        .filter(|(other, _)| *other != id)
+        // Those under the form are out of sight.
+        .filter(|(other, _)| *other != id && !over)
         .filter_map(|(other, _)| egui::AreaState::load(ctx, *other).map(|state| state.rect()))
         .filter(|rect| rect.is_finite() && rect.is_positive())
         .collect();
@@ -1126,7 +1165,7 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
             t: *t,
         };
     }
-    let docks = home == Home::RightTop && dock(ctx).is_some();
+    let docks = home == Home::RightTop && dock(ctx).is_some() && !over;
     // A header drag in progress, applied before the window lays out (and is clamped).
     let moved = ctx.data(|data| data.get_temp::<Drag>(moved_id(id))).map(|drag| drag.to).filter(|to| to.is_finite());
 
@@ -1136,7 +1175,7 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
     let window = egui::Window::new(title.clone())
         .id(id)
         .title_bar(false)
-        .order(PANEL_ORDER)
+        .order(drawn_in(ctx, id).order)
         .collapsible(false)
         .movable(false)
         .resizable(true)

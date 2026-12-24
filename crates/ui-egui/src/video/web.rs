@@ -197,6 +197,13 @@ impl Videos {
         ctx.request_repaint();
     }
 
+    /// Pauses every card where it is.
+    pub fn stop(&mut self) {
+        for player in self.players.values() {
+            let _ = player.video.pause();
+        }
+    }
+
     /// Lets go of the players of cards no longer shown on the canvas.
     pub fn retain(&mut self, keep: impl Fn(NodeId) -> bool) {
         self.players.retain(|id, _| keep(*id));

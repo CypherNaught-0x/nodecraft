@@ -1,6 +1,8 @@
 //! How the form looks: a line at the top with its name, the fields in one column, and below them, always
-//! in sight, what a run costs and the one main action.
-use super::{Ask, Form, Input, exportable, fill_key, first_output, placed};
+//! in sight, what a run costs and the one main action. The results come after the fields, or beside them in
+//! a wide window ([`stage`]).
+use super::results::{Kind, Media, Results};
+use super::{Ask, Form, Input, fill_key, placed};
 use crate::card::EditTarget;
 use crate::controls::{self, Look, Size};
 use crate::feedback::{self, Tone};
@@ -8,14 +10,17 @@ use crate::icons::Icon;
 use crate::theme::Tokens;
 use crate::type_roles::Role;
 use egui::{Rect, Sense, Vec2};
-use nodecraft_graph::Generation;
-use nodecraft_types::{Blake3, GenerationId, Modality, Value};
+use nodecraft_types::{Modality, Value};
 use serde_json::json;
+
+mod stage;
+pub(super) use stage::stage_room;
 
 pub(super) struct View<'a> {
     pub app: &'a mut super::AppMode,
     pub form: &'a Form,
-    pub thumbnails: &'a std::collections::HashMap<Blake3, crate::preview::Preview>,
+    pub media: Media<'a>,
+    pub results: Results<'a>,
     /// The input a file is being chosen or read for.
     pub loading: Option<&'a str>,
     /// What its run does now, or how the last one ended.
@@ -25,14 +30,7 @@ pub(super) struct View<'a> {
 
 impl View<'_> {
     /// The whole window, `size` large. Returns whether to go back to the canvas.
-    pub(super) fn window(
-        &mut self,
-        ui: &mut egui::Ui,
-        size: Vec2,
-        title: &str,
-        (history, active): (&[Generation], Option<GenerationId>),
-        asks: &mut Vec<Ask>,
-    ) -> bool {
+    pub(super) fn window(&mut self, ui: &mut egui::Ui, size: Vec2, title: &str, asks: &mut Vec<Ask>) -> bool {
         let t = self.t;
         let size = size.max(Vec2::splat(1.0));
         ui.set_min_size(size);
@@ -46,11 +44,43 @@ impl View<'_> {
         let over = narrow(size, t) && self.standing().is_some();
         let foot = foot_height(size, over, t);
         let tall = (ui.available_height() - foot).max(t.control_height);
-        egui::ScrollArea::vertical().id_salt("app_form").max_height(tall).min_scrolled_height(tall).auto_shrink([false, false]).show(ui, |ui| {
-            column(ui, t, size.x, Vec2::new(margin, pad), |ui| self.fields(ui, history, active, asks));
+        let part = |ui: &mut egui::Ui, salt: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+            egui::ScrollArea::vertical().id_salt(salt).max_height(tall).min_scrolled_height(tall).auto_shrink([false, false]).show(ui, |ui| {
+                add(ui);
+                keep_focus_in_sight(ui);
+            });
+        };
+        let Some(left) = beside(size, t) else {
+            part(ui, "app_form", &mut |ui| {
+                column(ui, t, size.x, Vec2::new(margin, pad), |ui| {
+                    let first = self.fields(ui, asks);
+                    self.result(ui, first, asks);
+                });
+            });
+            line(ui, t);
+            column(ui, t, size.x, Vec2::new(margin, pad), |ui| self.foot(ui, over, asks));
+            return close;
+        };
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let half = |ui: &mut egui::Ui, salt: &str, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.allocate_ui_with_layout(Vec2::new(width, tall), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_size(Vec2::new(width, tall));
+                    part(ui, salt, &mut |ui| indented(ui, Vec2::new(margin, pad), width - margin * 2.0, &mut *add));
+                });
+            };
+            half(ui, "app_form", left, &mut |ui| {
+                if self.fields(ui, asks) {
+                    controls::note(ui, t, "There is nothing to fill in. Run it as it is.");
+                }
+            });
+            let (rule, _) = ui.allocate_exact_size(Vec2::new(t.stroke_hairline, tall), Sense::hover());
+            ui.painter().rect_filled(rule, 0.0, t.hairline);
+            half(ui, "app_result", size.x - left - t.stroke_hairline, &mut |ui| self.result(ui, true, asks));
         });
         line(ui, t);
-        column(ui, t, size.x, Vec2::new(margin, pad), |ui| self.foot(ui, over, asks));
+        // The run stays with the form it is a run of.
+        indented(ui, Vec2::new(margin, pad), left - margin * 2.0, |ui| self.foot(ui, over, asks));
         close
     }
 
@@ -136,7 +166,8 @@ impl View<'_> {
         });
     }
 
-    fn fields(&mut self, ui: &mut egui::Ui, history: &[Generation], active: Option<GenerationId>, asks: &mut Vec<Ask>) {
+    /// What the form asks for. Returns whether it has no section, so that the next one is the first.
+    fn fields(&mut self, ui: &mut egui::Ui, asks: &mut Vec<Ask>) -> bool {
         let t = self.t;
         let form = self.form;
         if !form.description.is_empty() {
@@ -144,18 +175,15 @@ impl View<'_> {
             ui.add_space(t.space_m);
         }
         for issue in &form.issues {
-            feedback::remark(ui, t, Tone::Error, issue);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_s;
+                feedback::remark(ui, t, Tone::Error, issue);
+            });
             ui.add_space(t.space_s);
         }
         let mut first = true;
         let mut head = |ui: &mut egui::Ui, title: &str| {
-            if std::mem::take(&mut first) {
-                controls::first_head(ui, t, title);
-            } else {
-                ui.add_space(t.space_s);
-                controls::section_head(ui, t, title, "");
-            }
-            ui.add_space(t.space_xs);
+            section(ui, t, title, std::mem::take(&mut first));
         };
         if !form.inputs.is_empty() {
             head(ui, "Inputs");
@@ -175,13 +203,7 @@ impl View<'_> {
             }
             ui.add_space(t.space_xs);
         }
-        head(ui, &format!("Results ({})", history.len()));
-        if history.is_empty() {
-            controls::note(ui, t, "Run it to see results here.");
-        }
-        tiles(ui, t, t.space_m, history.iter().rev(), |ui, generation| {
-            ui.push_id(generation.id, |ui| self.result(ui, generation, active == Some(generation.id), asks));
-        });
+        first
     }
 
     /// One exposed setting, and at its end the way back to the technique's own value.
@@ -267,7 +289,7 @@ impl View<'_> {
         } else if !shown.is_empty() {
             tiles(ui, t, t.space_s, shown.iter().enumerate(), |ui, (n, value)| {
                 ui.push_id(n, |ui| {
-                    let picture = self.thumbnail(ui, Some(value), false, false);
+                    let picture = self.tile(ui, t.app_thumbnail, Some(value), Kind::of(value).word(), None);
                     if !example && corner_button(ui, picture.rect, Icon::Trash, "Remove", Some("Remove"), None, t).clicked() {
                         asks.push(Ask::Fill(input.port.clone(), without(n), None));
                     }
@@ -329,82 +351,42 @@ impl View<'_> {
             controls::note(ui, t, &input.description);
         }
     }
-
-    /// One result: its picture shows it on the node, and below it is what else can be done with it.
-    fn result(&self, ui: &mut egui::Ui, generation: &Generation, active: bool, asks: &mut Vec<Ask>) {
-        let t = self.t;
-        ui.vertical(|ui| {
-            ui.set_width(t.app_thumbnail);
-            ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
-            let response = self.thumbnail(ui, first_output(generation), true, active);
-            let picture = response.rect;
-            if response.on_hover_text("Show this result on the node").clicked() {
-                asks.push(Ask::History(generation.id, false));
-            }
-            let (export, why_not) = match exportable(generation) {
-                Ok(Some(export)) => (Some(export), None),
-                Ok(None) => (None, None),
-                Err(error) => (None, Some(error.message)),
-            };
-            if export.is_some() || why_not.is_some() {
-                let about = why_not.is_none().then_some("Export…\nSave this result to a file");
-                let button = corner_button(ui, picture, Icon::Download, "Export…", about, why_not.as_deref(), t);
-                if let Some((item, name)) = export.filter(|_| button.clicked()) {
-                    asks.push(Ask::Export(generation.id, item, name));
-                }
-            }
-            // As far from the picture as the next result is.
-            ui.add_space(t.space_xs);
-            let send = controls::button("Send to canvas").size(Size::Card).at_least(t.app_thumbnail).show(ui, t);
-            if send.on_hover_text("Add this result to the canvas as its own node").clicked() {
-                asks.push(Ask::History(generation.id, true));
-            }
-        });
-    }
-
-    /// A square showing `value`: an image, the start of a text, or what kind of media it is. `press`: it
-    /// can be pressed.
-    fn thumbnail(&self, ui: &mut egui::Ui, value: Option<&Value>, press: bool, active: bool) -> egui::Response {
-        let t = self.t;
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(t.app_thumbnail), if press { Sense::click() } else { Sense::hover() });
-        let radius = f32::from(t.control_radius);
-        let caption = |ui: &mut egui::Ui, text: &str, color: egui::Color32| {
-            let inner = rect.shrink(t.space_s);
-            let mut job = egui::text::LayoutJob::single_section(text.to_owned(), Role::Hint.format(color));
-            let lines = (inner.height() / Role::Hint.line_height()).floor() as usize;
-            job.wrap = egui::text::TextWrapping { max_width: inner.width(), max_rows: lines.max(1), ..Default::default() };
-            let words = ui.painter().layout_job(job);
-            ui.painter().galley(inner.min, words, color);
-        };
-        ui.painter().rect_filled(rect, radius, t.prompt_fill);
-        match value {
-            Some(Value::Media(asset)) => match self.thumbnails.get(&asset.hash) {
-                Some(preview) => crate::card::show_tile_image(ui, rect.shrink(t.stroke_hairline), radius, preview, t),
-                None => caption(ui, asset.mime.essence(), t.text_muted),
-            },
-            Some(Value::Text(text)) => caption(ui, &text.chars().take(t.preview_chars).collect::<String>(), t.text),
-            Some(_) => caption(ui, "Result", t.text_muted),
-            None => caption(ui, "Empty", t.text_muted),
-        }
-        let stroke = if active {
-            egui::Stroke::new(t.stroke_strong, t.accent)
-        } else if press && response.contains_pointer() {
-            egui::Stroke::new(t.stroke_hairline, t.card_stroke_hover)
-        } else {
-            egui::Stroke::new(t.stroke_hairline, t.hairline)
-        };
-        ui.painter().rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
-        if press {
-            controls::ring(ui, &response, rect, radius, t);
-        }
-        response
-    }
 }
 
 /// How far what is at the top and at the bottom keeps from the window's sides, and from its own.
 pub(in crate::app) fn margins(size: Vec2, t: &Tokens) -> (f32, f32) {
     // Small windows have no room to give away.
     if size.x < t.app_form_width || size.y < t.app_form_width / 2.0 { (t.space_m, t.space_s) } else { (t.space_l, t.space_m) }
+}
+
+/// How wide the form is in a window with room for the results beside it.
+fn beside(size: Vec2, t: &Tokens) -> Option<f32> {
+    (size.x >= t.app_form_width * 2.0).then_some(t.app_form_width * 0.75)
+}
+
+/// The head of a part of the form.
+fn section(ui: &mut egui::Ui, t: &Tokens, title: &str, first: bool) {
+    if first {
+        controls::first_head(ui, t, title);
+    } else {
+        ui.add_space(t.space_s);
+        controls::section_head(ui, t, title, "");
+    }
+    ui.add_space(t.space_xs);
+}
+
+/// Scrolls to what the Tab key went to, where that is out of sight.
+fn keep_focus_in_sight(ui: &egui::Ui) {
+    if !ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+        return;
+    }
+    let focused = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
+    // What is cut off is cut off by what it scrolls in: the head and the foot are always whole.
+    if let Some(focused) = focused.filter(|focused| focused.layer_id == ui.layer_id() && focused.interact_rect != focused.rect)
+        && ui.clip_rect().x_range().contains(focused.rect.center().x)
+    {
+        ui.scroll_to_rect_animation(focused.rect.expand(ui.spacing().item_spacing.y), None, egui::style::ScrollAnimation::none());
+    }
 }
 
 fn narrow(size: Vec2, t: &Tokens) -> bool {
@@ -426,9 +408,14 @@ pub(in crate::app) fn notices(window: Rect, t: &Tokens) -> (Rect, f32) {
     (Rect::from_x_y_ranges(window.x_range(), head..=foot.max(head)), margin)
 }
 
+/// How many tiles as wide as a thumbnail and `gap` apart there is room for in a row.
+fn tiles_in_row(ui: &egui::Ui, t: &Tokens, gap: f32) -> usize {
+    (((ui.available_width() + gap) / (t.app_thumbnail + gap)).floor() as usize).max(1)
+}
+
 /// The rows that tiles as wide as a thumbnail make, `gap` apart, as many in each as there is room for.
 fn tiles<'a, T>(ui: &mut egui::Ui, t: &Tokens, gap: f32, all: impl Iterator<Item = T> + 'a, mut add: impl FnMut(&mut egui::Ui, T)) {
-    let columns = (((ui.available_width() + gap) / (t.app_thumbnail + gap)).floor() as usize).max(1);
+    let columns = tiles_in_row(ui, t, gap);
     let mut all = all.peekable();
     while all.peek().is_some() {
         ui.horizontal_top(|ui| {

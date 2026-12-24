@@ -304,6 +304,11 @@ impl Audios {
         self.failed.retain(|id, _| keep(*id));
     }
 
+    /// Stops whatever plays, and whatever would play on by itself.
+    pub fn quiet(&mut self) {
+        self.stop();
+    }
+
     /// Pauses every card.
     pub fn stop(&mut self) {
         for player in self.players.values_mut() {
