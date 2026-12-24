@@ -69,17 +69,17 @@ impl RunKind {
     /// The command that quotes this run of `nodes` on `canvas`, and its parameters. A run of the
     /// whole canvas is quoted by its own command (`run.changed`, `run.workflow`), the one the
     /// palette and CLI run too.
-    fn quote_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left) -> (&'static str, Json) {
+    fn quote_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left, between: &[NodeId]) -> (&'static str, Json) {
         match self {
             Self::Changed => ("run.changed", json!({"canvas": canvas})),
             Self::Workflow => ("run.workflow", json!({"canvas": canvas})),
-            Self::Generate | Self::Continue | Self::Further | Self::Again | Self::Refresh => ("run.quote", self.named(canvas, nodes, left)),
+            Self::Generate | Self::Continue | Self::Further | Self::Again | Self::Refresh => ("run.quote", self.named(canvas, nodes, left, between)),
         }
     }
 
     /// `run.start` parameters for this run, accepting `accept`.
-    fn start_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left, accept: Json) -> Json {
-        let mut request = self.estimate_request(canvas, nodes, left);
+    fn start_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left, between: &[NodeId], accept: Json) -> Json {
+        let mut request = self.estimate_request(canvas, nodes, left, between);
         if let Some(request) = request.as_object_mut() {
             request.insert("accept".into(), accept);
         }
@@ -87,17 +87,23 @@ impl RunKind {
     }
 
     /// `run.estimate` takes the parameters of `run.quote`.
-    fn estimate_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left) -> Json {
-        if self.whole() { json!({"canvas": canvas, "mode": self.mode()}) } else { self.named(canvas, nodes, left) }
+    fn estimate_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left, between: &[NodeId]) -> Json {
+        if self.whole() { json!({"canvas": canvas, "mode": self.mode()}) } else { self.named(canvas, nodes, left, between) }
     }
 
-    /// The parameters of a run of `nodes`, making only what is `left` of their variations.
-    fn named(self, canvas: CanvasId, nodes: &[NodeId], left: &Left) -> Json {
+    /// The parameters of a run of `nodes`, making only what is `left` of their variations and those
+    /// `between` the others only when what they have is out of date by then.
+    fn named(self, canvas: CanvasId, nodes: &[NodeId], left: &Left, between: &[NodeId]) -> Json {
         let mut request = json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes});
         if !left.is_empty()
             && let Some(request) = request.as_object_mut()
         {
             request.insert("variations".into(), json!(left));
+        }
+        if !between.is_empty()
+            && let Some(request) = request.as_object_mut()
+        {
+            request.insert("if_outdated".into(), json!(between));
         }
         request
     }
@@ -123,6 +129,8 @@ pub(super) struct RunConfirm {
     kind: RunKind,
     nodes: Vec<NodeId>,
     left: Left,
+    /// Those of `nodes` that are here only because they lie between others.
+    between: Vec<NodeId>,
     /// What it makes of cards some of whose variations are finished.
     makes: Vec<String>,
     pub(super) revision: u64,
@@ -159,6 +167,11 @@ impl RunConfirm {
     /// The nodes this confirmation would run, in order.
     pub(super) fn nodes(&self) -> &[NodeId] {
         &self.nodes
+    }
+
+    /// The cards the quote says run, in order.
+    pub(super) fn steps(&self) -> &[NodeId] {
+        &self.quote.steps
     }
 
     pub(super) fn unpriced_jobs(&self) -> u64 {
@@ -505,6 +518,13 @@ impl NodeCraftApp {
             let stale = self.stale_badges.as_ref().map(|badges| &badges.nodes).cloned().unwrap_or_default();
             nodes = super::runs::whole_roots(&self.session, self.canvas, kind == RunKind::Workflow, &stale);
         }
+        if kind.goes_on() && nodes.len() > 1 {
+            // A card that has its result by now may still be read by one of these after another of them
+            // ran again: left out, it would hand on what it made from the old result.
+            let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "the canvas is gone"))?;
+            let links = nodecraft_exec::planner::Links::of(canvas, self.session.kinds())?;
+            nodes.extend(links.between(&nodes.iter().copied().collect()));
+        }
         if self.runs.is_some() {
             // A synchronous browser key command can finish later in this same UI frame.
             #[cfg(any(test, target_arch = "wasm32"))]
@@ -530,15 +550,21 @@ impl NodeCraftApp {
                 }
             }
         }
-        let (left, makes) = self.part_made(&nodes, kind);
-        let (command, request) = kind.quote_request(self.canvas, &nodes, &left);
+        // Asked for are the cards whose last run failed or was stopped; what the others have stays
+        // unless it is out of date by then.
+        let between: Vec<NodeId> = match &self.runs {
+            Some(runs) if kind.goes_on() && nodes.len() > 1 => nodes.iter().copied().filter(|node| !runs.fell_out(self.canvas, *node)).collect(),
+            _ => Vec::new(),
+        };
+        let (left, makes) = self.part_made(&nodes, &between, kind);
+        let (command, request) = kind.quote_request(self.canvas, &nodes, &left, &between);
         let value = self.session.dispatch(command, &request)?;
         let quote = Quote::read(&value).ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
         if kind.whole() && quote.nothing() {
             self.notice = self.notices.warning(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN });
             return Ok(());
         }
-        let request = kind.estimate_request(self.canvas, &nodes, &left);
+        let request = kind.estimate_request(self.canvas, &nodes, &left, &between);
         // Jobs priced only while they run may have a price their provider can give now (#663),
         // which may also be what a budget needs to allow them; a host that can't ask refuses the
         // command.
@@ -560,6 +586,7 @@ impl NodeCraftApp {
             kind,
             nodes,
             left,
+            between,
             makes,
             revision: self.session.revision(),
             quote,
@@ -575,7 +602,7 @@ impl NodeCraftApp {
 
     /// Which variations a run of `nodes` leaves out because they are finished (#1239), and what is said
     /// about cards that have some: those are never bought again without a word.
-    fn part_made(&self, nodes: &[NodeId], kind: RunKind) -> (Left, Vec<String>) {
+    fn part_made(&self, nodes: &[NodeId], between: &[NodeId], kind: RunKind) -> (Left, Vec<String>) {
         let (mut left, mut said) = (Left::new(), Vec::new());
         let Some(runs) = self.runs.as_ref() else { return (left, said) };
         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return (left, said) };
@@ -599,7 +626,7 @@ impl NodeCraftApp {
             return (left, said);
         }
         let goes_on = if kind.goes_on() { runs.variations_left(&self.session, self.canvas, nodes) } else { Default::default() };
-        for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
+        for node in nodes.iter().filter(|id| !between.contains(id)).filter_map(|id| canvas.nodes().get(id)) {
             let all = nodecraft_exec::variations::requested(node);
             let about = match goes_on.iter().find(|(id, _)| *id == node.id).map(|(_, left)| left) {
                 Some(VariationsLeft::Missing(missing)) if *missing > 0 => {
@@ -647,7 +674,7 @@ impl NodeCraftApp {
         if confirm.revision != self.session.revision() || confirm.error.is_some() {
             return;
         }
-        let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes, &confirm.left);
+        let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between);
         match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?, StopAt::read(&value)))) {
             Some((quote, stop_at)) => {
                 confirm.quote = quote;
@@ -913,7 +940,7 @@ impl NodeCraftApp {
             if let Ok(Some(amounts)) = confirm.stop_at.accept() {
                 accept["stop_at"] = amounts;
             }
-            match self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, &confirm.left, accept)) {
+            match self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between, accept)) {
                 Ok(_) => {
                     self.notice = None;
                     close = true;

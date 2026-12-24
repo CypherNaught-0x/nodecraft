@@ -31,6 +31,7 @@ use nodecraft_engine::{held_store::FileHeld, run_journal::FileJournal};
 use nodecraft_exec::cost::{Budgets, UsageLog};
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_exec::driver::{Runtime, TaskFuture};
+use nodecraft_exec::planner::Links;
 use nodecraft_providers::{Provider, http::Http};
 use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -281,6 +282,14 @@ struct Left {
     at: Option<(Arc<()>, u64)>,
 }
 
+/// What feeds what on a canvas, as of a revision of a session.
+struct WiredAt {
+    session: Arc<()>,
+    revision: u64,
+    canvas: CanvasId,
+    links: Arc<Links>,
+}
+
 /// Why a card's last run gave nothing.
 struct Failure {
     reason: String,
@@ -293,30 +302,26 @@ pub(super) struct LeftWaiting {
     /// The cards whose last run failed or was stopped, and whether that was while they waited for
     /// another's result.
     failed: BTreeMap<NodeId, bool>,
-    after: BTreeMap<NodeId, Vec<NodeId>>,
-    before: BTreeMap<NodeId, Vec<NodeId>>,
+    links: Arc<Links>,
 }
 
 impl LeftWaiting {
-    /// `node`, the cards that were waiting for its result, and any other failed card those need
-    /// too; only `node` when none was, or when its result is there by now (a held one was kept):
-    /// making it again would only charge for it twice.
+    /// `node`, the cards that were waiting for its result, any other failed card those need too, and
+    /// whatever lies between two of them; only `node` when none was waiting, or when its result is
+    /// there by now (a held one was kept): making it again would only charge for it twice.
+    ///
+    /// What lies between is there whatever became of it since. A card can have its result by now
+    /// (worked out live, run by hand, put on it), and that is still made from what the card before it
+    /// had: left out, the next paid card would be bought with it.
     pub(super) fn with(&self, node: NodeId) -> Vec<NodeId> {
         if !self.failed.contains_key(&node) {
             return vec![node];
         }
-        let reached = |from: Vec<NodeId>, wires: &BTreeMap<NodeId, Vec<NodeId>>| {
-            let mut seen: BTreeSet<NodeId> = from.iter().copied().collect();
-            let mut next = from;
-            while let Some(id) = next.pop() {
-                next.extend(wires.get(&id).into_iter().flatten().copied().filter(|id| seen.insert(*id)));
-            }
-            seen
-        };
-        let mut cards: BTreeSet<NodeId> = reached(vec![node], &self.after).into_iter().filter(|id| *id == node || self.failed.get(id) == Some(&true)).collect();
+        let waited = |id: &NodeId| self.failed.get(id) == Some(&true);
+        let mut cards: BTreeSet<NodeId> = self.links.after(&[node].into()).into_iter().filter(waited).chain([node]).collect();
         if cards.len() > 1 {
-            let needed = reached(cards.iter().copied().collect(), &self.before);
-            cards.extend(needed.into_iter().filter(|id| self.failed.contains_key(id)));
+            cards.extend(self.links.before(&cards).into_iter().filter(|id| self.failed.contains_key(id)));
+            cards.extend(self.links.between(&cards));
         }
         cards.into_iter().collect()
     }
@@ -354,6 +359,8 @@ pub(super) struct Runs {
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
     left: Left,
+    /// How the canvas shown is wired, while cards on it were left without their turn.
+    links: Option<WiredAt>,
     /// The last run of a card that ended without all it was asked for.
     short: BTreeMap<(CanvasId, NodeId), u64>,
     asked_for: put_back::Asked,
@@ -520,6 +527,7 @@ impl Runs {
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
             left: Default::default(),
+            links: None,
             short: BTreeMap::new(),
             asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
@@ -962,6 +970,7 @@ impl Runs {
         self.summarize();
         self.follow_document(session);
         self.read_left(session, any);
+        self.read_links(session, canvas);
         tick
     }
 
@@ -1193,13 +1202,30 @@ impl Runs {
         if !failed.values().any(|skipped| *skipped) {
             return None;
         }
-        let mut after: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        let mut before: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        for edge in canvas.edges().values() {
-            after.entry(edge.from.node).or_default().push(edge.to.node);
-            before.entry(edge.to.node).or_default().push(edge.from.node);
+        let links = Arc::clone(&self.links.as_ref().filter(|at| at.canvas == canvas.id())?.links);
+        Some(LeftWaiting { failed, links })
+    }
+
+    /// Reads how `canvas` is wired, for [`Runs::left_waiting`], when it may have changed.
+    fn read_links(&mut self, session: &Session, canvas: CanvasId) {
+        let waited = self.failed.iter().any(|((on, _), why)| *on == canvas && nodecraft_engine::run_jobs::is_skipped(&why.reason))
+            || self.stopped.iter().any(|((on, _), unsent)| *on == canvas && *unsent);
+        if !waited {
+            self.links = None;
+            return;
         }
-        Some(LeftWaiting { failed, after, before })
+        let (now, revision) = (session.view_identity(), session.revision());
+        if self.links.as_ref().is_some_and(|at| Arc::ptr_eq(&at.session, &now) && at.revision == revision && at.canvas == canvas) {
+            return;
+        }
+        // One that can't be read offers nothing to go on with; each card's own Retry stays.
+        let links = session.document().canvases().get(&canvas).and_then(|on| Links::of(on, session.kinds()).ok());
+        self.links = links.map(|links| WiredAt { session: now, revision, canvas, links: Arc::new(links) });
+    }
+
+    /// Whether the last run of a card failed or was stopped, and it has nothing newer.
+    pub(super) fn fell_out(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.failed.contains_key(&(canvas, node)) || self.stopped.contains_key(&(canvas, node))
     }
 
     /// The results that the run card `node` tells about put on it: the one going on, else its last one.
@@ -1212,7 +1238,9 @@ impl Runs {
         self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
     }
 
-    /// A card has a new result that no run made, so how its last run ended says nothing any more.
+    /// A card has a new result that no run made, so how its last run ended says nothing any more on the
+    /// card. What going on after that run has to make is another matter: see
+    /// [`LeftWaiting::with`].
     pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) {
         self.failed.remove(&(canvas, node));
         self.stopped.remove(&(canvas, node));
@@ -1252,7 +1280,7 @@ impl Runs {
     /// that one has run, so what it has is no part of that.
     pub(super) fn variations_left(&self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Vec<(NodeId, VariationsLeft)> {
         let Some(on) = session.document().canvases().get(&canvas) else { return Vec::new() };
-        let ended = |node: &&NodeId| self.failed.contains_key(&(canvas, **node)) || self.stopped.contains_key(&(canvas, **node));
+        let ended = |node: &&NodeId| self.fell_out(canvas, **node);
         let alone = |node: &&NodeId| {
             let before = nodecraft_graph::upstream_of(on, std::iter::once(**node));
             !nodes.iter().any(|other| other != *node && before.contains(other))
