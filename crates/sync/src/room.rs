@@ -52,7 +52,7 @@ const MAX_SENT: usize = 4096;
 /// The most share links one room holds.
 pub const MAX_LINKS: usize = 256;
 /// The most links taken back that a room remembers, so nobody brings one back.
-const MAX_REVOKED: usize = 1024;
+pub const MAX_REVOKED: usize = 1024;
 
 /// One asker's wait for an asset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -290,6 +290,32 @@ impl Room {
             }
         }
         Ok(room)
+    }
+
+    /// The room with the links taken back in it, as [`Self::revoked`] gave them: none of them lets
+    /// anyone in, or comes back.
+    #[must_use]
+    pub fn with_revoked(mut self, revoked: impl IntoIterator<Item = [u8; 32]>) -> Self {
+        for hash in revoked {
+            self.links.remove(&hash);
+            self.remember_revoked(hash);
+        }
+        self
+    }
+
+    /// The links taken back that the room remembers, the latest last.
+    pub fn revoked(&self) -> impl Iterator<Item = &[u8; 32]> {
+        self.revoked.iter()
+    }
+
+    fn remember_revoked(&mut self, hash: [u8; 32]) {
+        if self.revoked.contains(&hash) {
+            return;
+        }
+        if self.revoked.len() >= MAX_REVOKED {
+            self.revoked.pop_front();
+        }
+        self.revoked.push_back(hash);
     }
 
     /// Whether an asset of `len` bytes still fits among those the room keeps.
@@ -649,12 +675,7 @@ impl Room {
             }
             Frame::LinkRevoke(hash) => {
                 self.links.remove(&hash);
-                if !self.revoked.contains(&hash) {
-                    if self.revoked.len() >= MAX_REVOKED {
-                        self.revoked.pop_front();
-                    }
-                    self.revoked.push_back(hash);
-                }
+                self.remember_revoked(hash);
                 self.put_out(hash, &Frame::Refused("the share link was revoked".into()))
             }
             Frame::CommentPut { .. } if member.role != Role::Comment => self.refuse(from, "editors change discussions in the document"),

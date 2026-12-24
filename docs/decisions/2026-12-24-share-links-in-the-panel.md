@@ -30,8 +30,12 @@ link holder's name still comes from the link, whatever their app says. The proto
 who never moved the pointer was invisible to the owner. Now they are announced on entry, and as gone on leaving.
 
 **Expiry is the relay's to decide.** Its clock counts, and whoever shares the project also takes a link back
-5 seconds after it ran out by their own clock, so a relay whose clock is behind doesn't keep it going. A room
-remembers which links were taken back, so an older copy of the project can't bring one back.
+5 seconds after it ran out by their own clock, so a relay whose clock is behind doesn't keep it going.
+
+**A link taken back stays so.** A room remembers the last 1024 links that were taken back, and a relay with a
+store keeps them with the room, so a window that still has one can't bring it back. A relay without a store
+forgets the room once it is empty. There, a window that resumes first takes over what other windows on the
+same computer revoked since.
 
 **Techniques are as private as the canvas they come from.** A version is a copy of its cards, so publishing
 from a private canvas makes a private version and `canvas.set_private` takes the versions along, both ways.

@@ -742,6 +742,7 @@ fn a_link_taken_back_does_not_come_back_from_another_window() {
     }
     assert_eq!(room.revoked.len(), MAX_REVOKED);
 }
+
 /// Which link someone came by is for the owners, and of those only for one that reads it.
 #[test]
 fn only_an_owner_who_reads_it_is_told_which_link_someone_came_by() {
@@ -767,3 +768,19 @@ fn only_an_owner_who_reads_it_is_told_which_link_someone_came_by() {
     assert!(link_told(&room.join_as(5, None, false), 5).iter().all(Option::is_none));
 }
 
+/// A relay that lets an empty room go, or restarts, still knows what was taken back.
+#[test]
+fn a_link_taken_back_does_not_come_back_after_the_room_was_restored() {
+    let (mut room, _) = shared();
+    room.handle(1, Frame::LinkRevoke([1; 32]));
+    let links: Vec<([u8; 32], Grant)> = room.links().map(|(hash, grant)| (*hash, grant.clone())).collect();
+    let revoked: Vec<[u8; 32]> = room.revoked().copied().collect();
+    assert_eq!(revoked, [[1; 32]]);
+    // Even if what was stored names it among the links that let people in.
+    let links = links.into_iter().chain([([1; 32], grant(Role::View, "Vi"))]);
+    let mut restored = Room::restore(&[room.document().unwrap()], links, []).unwrap().with_revoked(revoked);
+    assert!(restored.grant(&[1; 32]).is_none() && restored.grant(&[2; 32]).is_some());
+    restored.join(1);
+    restored.handle(1, Frame::LinkPut { hash: [1; 32], grant: grant(Role::View, "Vi") });
+    assert!(matches!(restored.join_link(2, [1; 32], 0)[..], [Out::Close(2, Frame::Refused(_))]));
+}

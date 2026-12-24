@@ -251,8 +251,19 @@ impl NodeCraftApp {
         if !typed.is_empty() {
             typed.parse::<AccessToken>()?;
         }
-        if let Some(Last { link, links, held, .. }) = sharing.last.take() {
-            let links = Links::restore(&links)?;
+        if let Some(Last { link, links, held, shared, .. }) = sharing.last.take() {
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+            let mut links = Links::restore(&links)?;
+            // Another window may have shared the project there since: a link it revoked must not be
+            // brought back from here. The browser keeps nothing another tab could read.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(rooms), Key::Room(room)) = (&sharing.disk.rooms, link.key())
+                && let Some((kept, at)) = rooms.links(self.session.document().id(), room)
+            {
+                links.learn(kept, at > shared);
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = shared;
             return self.enter_again(ctx, link, links, held);
         }
         #[cfg(not(target_arch = "wasm32"))]

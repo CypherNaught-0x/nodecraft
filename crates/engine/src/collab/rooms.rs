@@ -195,6 +195,13 @@ impl Rooms {
         Ok((Links::restore(&about.links)?, Agreed { document: document.to_vec(), project: project.to_vec() }))
     }
 
+    /// The share links kept of `project` in `room`, and when, in seconds since 1970: another window
+    /// on this computer may have changed or revoked some since this one stopped sharing.
+    pub fn links(&self, project: ProjectId, room: &RoomId) -> Option<(Links, u64)> {
+        let about = self.about(project).filter(|about| unhex(&about.room) == Some(name(room)))?;
+        Some((Links::restore(&about.links).ok()?, about.shared))
+    }
+
     /// Forgets the room of `project`.
     pub fn forget(&self, project: ProjectId) -> Result<(), Error> {
         let _writing = self.write();
@@ -327,6 +334,8 @@ mod tests {
         assert_eq!(rooms.find(id(1), Some(file(1))), None, "nothing to go on from before the project was saved");
         rooms.agree(id(1), &room(7), &agreed(id(1)), file(1)).unwrap();
         assert_eq!(rooms.find(id(1), Some(file(1))), Some(KeptRoom { relay: "wss://relay.example".into(), shared: 100, goes_on: true }));
+        assert!(rooms.links(id(1), &room(7)).is_some_and(|(kept, at)| kept.kept() == links() && at == 100));
+        assert!(rooms.links(id(1), &room(8)).is_none() && rooms.links(id(2), &room(7)).is_none(), "of another room, or project");
         let (kept, back) = rooms.load(id(1), &room(7), Some(file(1))).unwrap();
         assert_eq!(kept.kept(), links());
         assert_eq!(back, agreed_as(&back, id(1)));

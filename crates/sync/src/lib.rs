@@ -22,4 +22,4 @@ pub use frame::{
 pub use mirror::{Agreed, CommentChange, Materialized, Mirror, SCHEMA};
 pub use presence::{MAX_SELECTION, OWNER_NAME, Person, Presence};
 pub use role::{Grant, Role};
-pub use room::{Kept, MAX_LINKS, Out, Peer, Room};
+pub use room::{Kept, MAX_LINKS, MAX_REVOKED, Out, Peer, Room};

@@ -602,6 +602,51 @@ fn a_restarted_relay_learns_the_owners_links_and_revokes_again() {
     assert!(net.ended.contains_key(&4), "{:?}", net.ended);
 }
 
+/// Every link a project may have can be revoked while the relay is away, and it hears of each.
+#[test]
+fn every_link_revoked_while_the_relay_is_away_is_revoked_there_later() {
+    let mut links = Links::default();
+    let owner = Some(Role::Owner);
+    for n in 0..nodecraft_sync::MAX_LINKS {
+        links.request(owner, &json!({"op": "create", "role": "view", "name": format!("Guest {n}")}), NOW).unwrap();
+    }
+    let mut ids: Vec<String> = links.list(NOW).into_iter().map(|(id, _)| id).collect();
+    for id in &ids {
+        links.request(owner, &json!({"op": "revoke", "id": id}), NOW).unwrap();
+    }
+    // Kept over a restart too.
+    let mut links = Links::restore(&links.kept()).unwrap();
+    let mut said: Vec<String> = links
+        .again()
+        .iter()
+        .map(|frame| if let Frame::LinkRevoke(hash) = frame { hash.iter().map(|b| format!("{b:02x}")).collect() } else { panic!("{frame:?}") })
+        .collect();
+    ids.sort();
+    said.sort();
+    assert_eq!(said, ids);
+}
+
+/// What another window did about the links since this one stopped sharing counts here too.
+#[test]
+fn a_window_learns_what_another_did_about_the_links_of_the_room() {
+    let owner = Some(Role::Owner);
+    let mut here = Links::default();
+    let mut make = |name: &str| here.request(owner, &json!({"op": "create", "role": "edit", "name": name}), NOW).unwrap()["id"].as_str().unwrap().to_owned();
+    let (ana, bo, cy) = (make("Ana"), make("Bo"), make("Cy"));
+    let mut there = Links::restore(&here.kept()).unwrap();
+    here.request(owner, &json!({"op": "revoke", "id": cy}), NOW).unwrap();
+    there.request(owner, &json!({"op": "revoke", "id": ana}), NOW).unwrap();
+    there.request(owner, &json!({"op": "update", "id": bo, "role": "view", "name": "Bo"}), NOW).unwrap();
+    let made = there.request(owner, &json!({"op": "create", "role": "view", "name": "Di"}), NOW).unwrap();
+    for (later, role) in [(false, Role::Edit), (true, Role::View)] {
+        here.learn(Links::restore(&there.kept()).unwrap(), later);
+        let listed: BTreeMap<String, Role> = here.list(NOW).into_iter().map(|(id, grant)| (id, grant.role)).collect();
+        assert_eq!(listed, [(bo.clone(), role), (made["id"].as_str().unwrap().to_owned(), Role::View)].into(), "{later}");
+        let revoked = here.again().into_iter().filter(|frame| matches!(frame, Frame::LinkRevoke(_))).count();
+        assert_eq!(revoked, 2);
+    }
+}
+
 fn titled(session: &mut Session, n: u8, title: &str) {
     session.dispatch("node.title", &json!({"canvas": canvas(), "id": nid(n), "title": title})).unwrap();
 }

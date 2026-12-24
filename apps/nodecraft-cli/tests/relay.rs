@@ -490,7 +490,14 @@ fn a_room_and_its_links_survive_a_relay_restart() {
     let mut people = vec![Person::connect(&relay, Collab::join_link(comment_key.clone()), None)];
     until(&mut people, |p| same(p, 2));
     assert_eq!(people[0].collab.role(), Some(Role::Comment));
-    // The revoked one stays revoked.
+    // The revoked one stays revoked, also when a window that still has it sends it again.
+    let mut older = in_room(&relay.url);
+    let grant = nodecraft_sync::Grant { role: Role::View, name: "Bo".into(), expires: None };
+    for sent in [Frame::LinkPut { hash: view_key.hash(), grant }, Frame::Step1(vec![0])] {
+        older.send(Message::binary(sent.encode().unwrap())).unwrap();
+    }
+    // Answered in order, so the link was heard of too.
+    while !matches!(frame(&mut older), Frame::Step2(_)) {}
     people.push(Person::connect(&relay, Collab::join_link(view_key.clone()), None));
     until(&mut people, |p| p[1].ended.is_some());
 

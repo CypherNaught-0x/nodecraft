@@ -18,8 +18,9 @@ use super::Collab;
 /// and passes each request to [`Collab::links_request`].
 pub const LINKS_SERVICE: &str = "share.links";
 
-/// The most revoked links each connection takes back again.
-const MAX_REVOKED: usize = 64;
+/// The most revoked links each connection takes back again: every link a project may have can be
+/// revoked at once while the relay is away.
+const MAX_REVOKED: usize = MAX_LINKS;
 
 /// How long after a link runs out by this computer's clock its owner also takes it back
 /// ([`Links::expire`]), in seconds: the relay, whose clock decides, has then said so itself
@@ -127,11 +128,7 @@ impl Links {
                 self.links.remove(&hash);
                 // Another device of the owner's may still hold the link, so each connection
                 // takes it back again; only the latest revokes are kept for that.
-                self.revoked.retain(|old| *old != hash);
-                if self.revoked.len() >= MAX_REVOKED {
-                    self.revoked.remove(0);
-                }
-                self.revoked.push(hash);
+                self.remember_revoked(hash);
                 self.outbox.push(Frame::LinkRevoke(hash));
                 Ok(json!({"id": id, "revoked": true}))
             }
@@ -207,6 +204,30 @@ impl Links {
             links.revoked.push(unhex(id).ok_or_else(unreadable)?);
         }
         Ok(links)
+    }
+
+    /// Takes over what another window did about the links of the same room, as it was `kept`: what
+    /// it revoked is revoked, and if that was `later` than anything done here, its terms count.
+    pub fn learn(&mut self, kept: Links, later: bool) {
+        for (hash, grant) in kept.links {
+            let known = self.links.contains_key(&hash);
+            if !self.revoked.contains(&hash) && (known && later || !known && self.links.len() < MAX_LINKS) {
+                self.links.insert(hash, grant);
+            }
+        }
+        for hash in kept.revoked {
+            self.links.remove(&hash);
+            self.remember_revoked(hash);
+        }
+    }
+
+    /// Notes `hash` as taken back, as the latest; past [`MAX_REVOKED`] the oldest is forgotten.
+    fn remember_revoked(&mut self, hash: [u8; 32]) {
+        self.revoked.retain(|old| *old != hash);
+        if self.revoked.len() >= MAX_REVOKED {
+            self.revoked.remove(0);
+        }
+        self.revoked.push(hash);
     }
 
     fn put(&mut self, hash: [u8; 32], grant: Grant) {

@@ -989,7 +989,7 @@ impl Rooms {
         let room = self.rooms.get_mut(key)?;
         let _ = room.take_log();
         self.rewrite.insert(*key);
-        Some((at, room.links().map(|(hash, grant)| (*hash, grant.clone())).collect()))
+        Some((at, store::Links::of(room)))
     }
 
     /// The rooms someone is in, or is about to be.
@@ -1043,7 +1043,7 @@ impl Rooms {
         let stored = self.stored_assets.get(key);
         let assets =
             room.assets().filter(|(hash, _)| stored.is_none_or(|stored| !stored.contains(*hash))).map(|(hash, asset)| (*hash, asset.clone())).collect();
-        let links = room.links().map(|(hash, grant)| (*hash, grant.clone())).collect();
+        let links = store::Links::of(room);
         Some((at, Snapshot { document, links, assets, used: now() }, self.busy()))
     }
 

@@ -1080,6 +1080,54 @@ fn a_shared_project_goes_back_into_its_room_after_a_restart() {
     assert_ne!(link(&owner), shared);
 }
 
+/// A window that stopped sharing keeps its links for going on. One that another window has revoked since
+/// isn't brought back by it.
+#[test]
+fn a_link_another_window_revoked_is_not_brought_back_by_resuming() {
+    let (relay, peers) = relay_peers();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let ctx = egui::Context::default();
+    let mut first = stored(dir.path(), "first", &keys, None);
+    text_note(&mut first, NodeId::from_bytes([0x91; 16]));
+    first.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut first], |apps| chip(apps[0]) == "Live" && entered(apps[0]));
+    let mut make = |name: &str| first.session.dispatch("share.link_create", &json!({"role": "edit", "name": name})).unwrap()["id"].clone();
+    let (ana, bo) = (make("Ana"), make("Bo"));
+    first.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    until(&mut [&mut first], |apps| chip(apps[0]) == "Live");
+    first.session.dispatch("share.stop", &json!({})).unwrap();
+
+    // Once the first has kept the room with the file, a window that opened a copy goes on from it.
+    let copy = dir.path().join("copy.ncraft");
+    std::fs::copy(&file, &copy).unwrap();
+    let started = Instant::now();
+    let mut second = (0..)
+        .find_map(|n| {
+            assert!(started.elapsed() < Duration::from_secs(20), "the room was never kept");
+            first.tick_sharing(&ctx);
+            let mut second = stored(dir.path(), &format!("second-{n}"), &keys, Some(&copy));
+            second.tick_sharing(&ctx);
+            std::thread::sleep(Duration::from_millis(20));
+            second.sharing.as_ref().unwrap().resumable().is_some_and(|room| room.goes_on).then_some(second)
+        })
+        .unwrap();
+    second.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut second], |apps| chip(apps[0]) == "Live" && entered(apps[0]));
+    second.session.dispatch("share.link_revoke", &json!({"id": ana})).unwrap();
+    until(&mut [&mut second], |_| peers.lock().unwrap().0.links().count() == 1);
+    second.close_sharing();
+    second.close_storage();
+    drop(second);
+
+    first.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut first], |apps| chip(apps[0]) == "Live" && entered(apps[0]));
+    let listed = first.session.dispatch("share.links", &json!({})).unwrap();
+    let ids: Vec<_> = listed["links"].as_array().unwrap().iter().map(|link| link["id"].clone()).collect();
+    assert_eq!(ids, [bo]);
+}
+
 /// Stop and resume in one window, never saved: what was changed between goes out, and what the
 /// others changed isn't put back.
 #[test]

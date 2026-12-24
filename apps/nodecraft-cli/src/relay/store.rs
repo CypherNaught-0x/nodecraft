@@ -1,7 +1,7 @@
 //! Where the relay keeps its rooms across a restart (#1068), when it is given a folder to keep
 //! them in. Each room is a folder named by a hash of its id (the id itself, the key to the room,
-//! is never written): `links.json` holds its share links with their terms and when it was last
-//! used, `room` its document as one update, `log` the updates since, and `assets/` the media it
+//! is never written): `links.json` holds its share links with their terms, those taken back, and
+//! when it was last used, `room` its document as one update, `log` the updates since, and `assets/` the media it
 //! held, one file per content hash. A room that changes is saved by adding what changed to its
 //! log, so a large one costs no more than its edits. A log that has grown to half the size of the
 //! document is folded into it ([`Folding`]), from the files alone: nobody waits for that. Every
@@ -26,7 +26,19 @@ use serde_json::{Value, json};
 pub type RoomKey = [u8; 32];
 
 /// The share links of a room, by the hash of each one's key.
-pub type Links = Vec<([u8; 32], Grant)>;
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Links {
+    /// Those that let people in, with their terms.
+    pub open: Vec<([u8; 32], Grant)>,
+    /// Those taken back, the latest last: an older copy of the project must not bring one back.
+    pub revoked: Vec<[u8; 32]>,
+}
+
+impl Links {
+    pub fn of(room: &Room) -> Self {
+        Self { open: room.links().map(|(hash, grant)| (*hash, grant.clone())).collect(), revoked: room.revoked().copied().collect() }
+    }
+}
 
 /// The most rooms the store keeps.
 pub const MAX_STORED_ROOMS: usize = 256;
@@ -38,7 +50,7 @@ const MIN_AGE: u64 = 7 * 24 * 3600;
 const MAX_DOCUMENT_BYTES: u64 = 512 << 20;
 /// The most bytes one room's assets may take on disk, as a room keeps at most.
 const MAX_ASSET_BYTES: u64 = 512 << 20;
-/// The most bytes a links file may take: a room's 256 links and then some.
+/// The most bytes a links file may take: a room's 256 links, the 1024 taken back, and then some.
 const MAX_LINKS_BYTES: u64 = 1 << 20;
 /// What a room's document file starts with.
 const MAGIC: &[u8; 8] = b"NCRROOM1";
@@ -159,11 +171,17 @@ impl Store {
         let links = read_capped(&dir.join("links.json"), MAX_LINKS_BYTES)?;
         let value: Value = serde_json::from_slice(&links).ok()?;
         let used = value.get("used")?.as_u64()?;
-        let mut links = Vec::new();
+        let mut links = Links::default();
         for link in value.get("links")?.as_array()?.iter().take(nodecraft_sync::MAX_LINKS) {
             let hash = unhex(link.get("hash")?.as_str()?)?;
             let grant: Grant = serde_json::from_value(link.get("grant")?.clone()).ok()?;
-            links.push((hash, grant));
+            links.open.push((hash, grant));
+        }
+        // Not in what a relay from before it wrote.
+        if let Some(revoked) = value.get("revoked") {
+            for hash in revoked.as_array()?.iter().take(nodecraft_sync::MAX_REVOKED) {
+                links.revoked.push(unhex(hash.as_str()?)?);
+            }
         }
         let len = |name: &str| fs::metadata(dir.join(name)).map(|meta| meta.len()).unwrap_or(0);
         let (document, log) = (len("room"), len("log"));
@@ -195,7 +213,7 @@ impl Store {
                 total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 assets.push((*hash, bytes));
             }
-            Some((Room::restore(&updates, kept.links.clone(), assets).ok()?, log))
+            Some((Room::restore(&updates, kept.links.open.clone(), assets).ok()?.with_revoked(kept.links.revoked.iter().copied()), log))
         })();
         match (room, self.rooms.get_mut(key)) {
             (Some((room, log)), Some(kept)) => {
@@ -320,11 +338,11 @@ impl Store {
     /// so a link taken back since stays so. A room the store never had is forgotten, and so is
     /// one whose links have changed and can't be written either: what is on disk could let
     /// someone in who no longer may.
-    pub fn keep_links(&mut self, key: &RoomKey, links: &[([u8; 32], Grant)], used: u64) {
+    pub fn keep_links(&mut self, key: &RoomKey, links: &Links, used: u64) {
         let kept = self.rooms.get(key).is_some_and(|kept| {
             // Written even when they are the same, for when the room was used; but a full disk
             // then costs it nothing.
-            write_links(&self.room_dir(key), links, used).is_ok() || kept.links == links
+            write_links(&self.room_dir(key), links, used).is_ok() || kept.links == *links
         });
         // Read again: the save may have written some of what it was to.
         match kept.then(|| self.read_kept(key)).flatten() {
@@ -337,7 +355,7 @@ impl Store {
 
     /// The rooms the store keeps, and which of them holds each share link.
     pub fn index(&self) -> (BTreeSet<RoomKey>, BTreeMap<[u8; 32], RoomKey>) {
-        let links = self.rooms.iter().flat_map(|(key, kept)| kept.links.iter().map(|(hash, _)| (*hash, *key))).collect();
+        let links = self.rooms.iter().flat_map(|(key, kept)| kept.links.open.iter().map(|(hash, _)| (*hash, *key))).collect();
         (self.rooms.keys().copied().collect(), links)
     }
 
@@ -477,9 +495,10 @@ fn drop_file(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-fn write_links(dir: &Path, links: &[([u8; 32], Grant)], used: u64) -> Result<(), NotKept> {
-    let links: Vec<Value> = links.iter().map(|(hash, grant)| json!({"hash": hex(hash), "grant": grant})).collect();
-    let file = serde_json::to_vec(&json!({"version": 1, "used": used, "links": links})).map_err(|_| NotKept::Io)?;
+fn write_links(dir: &Path, links: &Links, used: u64) -> Result<(), NotKept> {
+    let revoked: Vec<String> = links.revoked.iter().map(|hash| hex(hash)).collect();
+    let links: Vec<Value> = links.open.iter().map(|(hash, grant)| json!({"hash": hex(hash), "grant": grant})).collect();
+    let file = serde_json::to_vec(&json!({"version": 1, "used": used, "links": links, "revoked": revoked})).map_err(|_| NotKept::Io)?;
     replace(dir, "links.json", &[&file])
 }
 
