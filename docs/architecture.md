@@ -853,7 +853,9 @@ open keys act, and when a dialog takes the input; a project opens on its first p
 project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
-Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status
+Expand stays disabled until the expansion fits. Pasted cells and a dropped or chosen CSV or TSV file open "Rows from a table"
+(`sheet_view/import.rs`), which reads them off the UI thread, guesses where the columns go (`import/columns.rs`), keeps a dry run of
+`sheet.rows_import` beside the choices (`import/dialog.rs`) and then dispatches it. A prompt filter (ignoring case) and a status
 filter (not run, running, done, out of date, partial, failed) narrow the rows shown, keep each
 row's own number, and "Select shown" selects exactly the rows a filter shows. A template
 variable is Text (with an optional empty value) or Images (image sources on the sheet). The
@@ -869,7 +871,7 @@ become sources; the menu disables a source the row's model can't take), retry th
 it can without paying twice and cancel the running ones. Rows show Held for a paid result
 waiting in the queue, and "No mode fits" when their references leave the model no mode. The Aspect column is the
 row contract's aspect parameter, or "Not offered". The box over the first
-column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, and `tools`
+column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, `import`, and `tools`
 (what the tools work out: references, what to retry, row contracts).
 
 ## Official workflow templates (#953)

@@ -291,9 +291,10 @@ impl NodeCraftApp {
         if hovering {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("drop_hint")));
             painter.rect_filled(viewport, 0.0, t.marquee_fill);
-            // On a sheet (#163) dropped files are sources to wire into rows, never rows.
+            // On a sheet (#163) dropped files are sources to wire into rows; only a table is rows (#1251).
             let hint = match self.files_refused() {
                 Some(why) => why,
+                None if self.on_sheet() && ui.input(|i| super::sheet_view::import::hovers(&i.raw.hovered_files)) => "Drop to add its rows".into(),
                 None if self.on_sheet() => "Drop to add as sources for the rows' references".into(),
                 None => "Drop to add as nodes".into(),
             };
@@ -316,7 +317,10 @@ impl NodeCraftApp {
             let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let position = Position { x: world.x, y: world.y };
-            let files = ui.input(|i| i.raw.dropped_files.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect());
+            let files: Vec<_> = ui.input(|i| i.raw.dropped_files.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect());
+            if self.take_table(ui.ctx(), &files) {
+                return;
+            }
             self.start_web_drop(ui.ctx(), files, position, step(t));
             ui.ctx().request_repaint();
         }
@@ -330,6 +334,9 @@ impl NodeCraftApp {
             let at: Pos2 = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let paths: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect());
+            if self.take_table(ui.ctx(), &paths) {
+                return;
+            }
             let position = crate::card::position(world - egui::Vec2::new(t.card_width, t.card_min_height) * 0.5, t);
             if self.drop_folders(&paths, world, position) {
                 ui.ctx().request_repaint();

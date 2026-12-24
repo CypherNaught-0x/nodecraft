@@ -26,7 +26,7 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use browser::pick_package;
 #[cfg(target_arch = "wasm32")]
-pub(super) use browser::{download, guard_unload, pick_files};
+pub(super) use browser::{download, guard_unload, pick_files, pick_table, read_table};
 
 pub(super) type PickFuture<T, E = String> = Pin<Box<dyn Future<Output = Result<T, E>>>>;
 

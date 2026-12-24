@@ -9,6 +9,10 @@ use crate::type_roles::Role;
 
 /// The button that opens the menu of what isn't in the row.
 pub(in crate::app) const MORE: &str = "More sheet tools";
+/// Rows from a file, and what else brings a table.
+pub(super) const TABLE: &str = "From a table…";
+pub(super) const TABLE_ABOUT: &str =
+    "Choose a CSV or TSV file and add a row for each of its rows. You can also drop the file on the sheet, or paste cells copied in a spreadsheet";
 /// The least the prompt filter is wide, and how wide it gets where there is room.
 const FILTER: [f32; 2] = [140.0, 220.0];
 /// The sheet's name keeps at least this much.
@@ -22,6 +26,7 @@ enum Tool {
     Rename,
     Add,
     Template,
+    Table,
     All,
     Shown,
     Duplicate,
@@ -147,6 +152,7 @@ impl Tool {
             Self::Rename => Icon::Text,
             Self::Add => Icon::Plus,
             Self::Template => Icon::Technique,
+            Self::Table => Icon::Table,
             Self::All | Self::Shown => Icon::Check,
             Self::Duplicate => Icon::Copy,
             Self::Remove => Icon::Trash,
@@ -169,6 +175,7 @@ impl Tool {
             Self::Rename => offer("Rename".into(), "Name this batch; the Canvases panel lists it by name", None),
             Self::Add => offer("Add row".into(), "A new row after the last, with its model and shared references", None),
             Self::Template => offer("From template".into(), "Write a prompt with {{variables}} and make one row per combination of their values", None),
+            Self::Table => offer(TABLE.into(), TABLE_ABOUT, None),
             Self::All => offer(all_name(now.all_selected()).into(), "", now.all.is_empty().then_some("Add a row first")),
             Self::Shown => {
                 let none = now.shown.as_ref().is_some_and(Vec::is_empty);
@@ -464,7 +471,7 @@ impl NodeCraftApp {
         let left = |tool: Tool| tool != now.main() && !plan.has(Piece::Tool(tool));
         let table = self.sheet.mode == ViewMode::Table;
         let groups: [&[Tool]; 5] = [
-            &[Tool::Add, Tool::Template, Tool::All, Tool::Shown, Tool::Duplicate, Tool::Remove],
+            &[Tool::Add, Tool::Template, Tool::Table, Tool::All, Tool::Shown, Tool::Duplicate, Tool::Remove],
             &[Tool::Model, Tool::Settings, Tool::References],
             &[Tool::RunSelected, Tool::RunAll, Tool::Retry, Tool::Cancel],
             &[Tool::Send, Tool::Export],
@@ -502,8 +509,8 @@ impl NodeCraftApp {
                 }
                 for group in groups {
                     let group = group.iter().copied().filter(|tool| match tool {
-                        // The empty table offers both itself.
-                        Tool::Add | Tool::Template if now.all.is_empty() => false,
+                        // The empty table offers them itself.
+                        Tool::Add | Tool::Template | Tool::Table if now.all.is_empty() => false,
                         // The head of the table does it.
                         Tool::All => !table && left(*tool),
                         Tool::Shown => now.shown.is_some() && left(*tool),
@@ -565,6 +572,7 @@ impl NodeCraftApp {
             Tool::References => return,
             Tool::Add => Action::Add,
             Tool::Template => Action::Template,
+            Tool::Table => Action::Table,
             Tool::All => Action::Select(if now.all_selected() { Vec::new() } else { now.all.clone() }),
             Tool::Shown => Action::Select(now.shown.clone().unwrap_or_default()),
             Tool::Duplicate => Action::Duplicate(now.selected.clone()),
