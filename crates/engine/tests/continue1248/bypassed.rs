@@ -221,6 +221,20 @@ fn chosen_pictures_go_on_past_a_bypassed_card_one_job_for_each() {
     assert!(!stale(&f, FILM));
 }
 
+/// A job lost while the picture came past the bypassed card is the one asked for after Continue as well, though
+/// the new card knows more about the picture.
+#[test]
+fn a_job_lost_past_a_bypassed_card_is_not_bought_again_after_continue() {
+    let mut f = small_film(A_CALL);
+    switch(&mut f, SMALL, true);
+    f.meter.lose("film 1", Lost::Accepted);
+    assert_eq!((f.run(&[FILM], None), results(&f, FILM).len()), (1, 0));
+    *f.meter.lost.lock().unwrap() = None;
+    go(&mut f.s, chosen(FOX, &[1, 2]));
+    assert_eq!(f.run(&[FILM], None), 1, "picture 2 alone");
+    assert_eq!((f.meter.of("film 1"), f.meter.of("film 2"), f.has(FILM)), (1, 1, vec![true; 2]));
+}
+
 /// Results of the bypassed card itself: they go straight into what it feeds, and the picture it passed on goes nowhere.
 #[test]
 fn chosen_results_of_a_bypassed_card_take_over_its_wire() {
