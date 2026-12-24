@@ -248,7 +248,7 @@ fn settle(h: &mut Window) {
     h.run();
 }
 
-/// An opened copy may be the only place its state is in: nothing takes it for the sample project.
+/// An opened copy may be the only place its state is in: nothing takes it for the starter project.
 #[test]
 fn an_opened_copy_is_unsaved_work_when_something_else_opens_and_when_the_app_quits() {
     let dir = tempfile::tempdir().unwrap();

@@ -226,3 +226,115 @@ fn a_hostile_page_count_in_the_project_file_is_capped_and_draws_only_rows_in_vie
     h.run();
     assert_eq!(page(&h), Some(u32::try_from(nodecraft_nodes::document::MAX_PAGE).unwrap() - 1));
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_reader() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (name, size) in [("reader-1000", (1000.0, 700.0)), ("reader-640", (640.0, 400.0)), ("reader-640-200", (320.0, 200.0))] {
+        let mut h = with_pdf();
+        connect_pages(&mut h);
+        h.state_mut().open_reader(PAGES);
+        h.state_mut().previews = Default::default();
+        let mut h = super::appearance::look_tests::shell(h.into_state(), size.into(), crate::theme::ThemeKind::Dark);
+        h.key_press(egui::Key::ArrowRight);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        super::appearance::look_tests::save_both(&mut h, &folder, name);
+    }
+}
+
+/// Opened from a card that reads pages, the reader shows the page at once, in the smallest window too: there the
+/// pages it reads are chosen from a menu.
+#[test]
+fn the_page_is_in_sight_as_soon_as_the_reader_opens() {
+    for size in [(1000.0, 700.0), (640.0, 400.0), (320.0, 200.0)] {
+        let mut h = with_pdf();
+        h.set_size(size.into());
+        connect_pages(&mut h);
+        h.state_mut().open_reader(PAGES);
+        for _ in 0..200 {
+            h.step();
+            if h.state().reader.as_ref().is_some_and(|reader| reader.area.is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.run_steps(4);
+        let area = h.state().reader.as_ref().unwrap().area.expect("the page is drawn");
+        let window = egui::AreaState::load(&h.ctx, egui::Id::new("pdf_reader")).unwrap().rect();
+        let seen = area.intersect(window);
+        assert!(seen.height() >= 24.0 && seen.width() >= 200.0, "{size:?}: {area:?} in {window:?}");
+        // Landscape pages stand one below the other, without the gaps portrait ones would need.
+        let thumbs: Vec<_> = ["Page 1", "Page 2"].iter().filter_map(|name| h.query_by_label(name)).map(|page| page.rect()).collect();
+        if let [first, second] = thumbs.as_slice() {
+            assert!((second.top() - first.bottom() - 32.0).abs() < 1.0, "{size:?}: {first:?} {second:?}");
+        }
+        h.get_by_label("Next").click();
+        h.run_steps(4);
+        if size.1 < 300.0 {
+            h.get_by_label("Choose the pages to read").click();
+            h.run_steps(4);
+        }
+        h.get_by_label("Only this page").click();
+        h.run_steps(4);
+        let node = nodes(&h).into_iter().find(|node| node.id == PAGES).unwrap();
+        assert_eq!((page_of(&node, "first"), page_of(&node, "last")), (Some(2), Some(2)), "{size:?}");
+    }
+}
+
+fn page_of(node: &Node, name: &str) -> Option<u64> {
+    match node.params.get(name) {
+        Some(Value::Unsigned(n)) => Some(n.0),
+        _ => None,
+    }
+}
+
+/// A card that reads pages of the PDF, wired to it.
+fn connect_pages(h: &mut Harness<'static, NodeCraftApp>) {
+    let canvas = h.state().canvas;
+    let card = h.state().session.kinds().get(nodecraft_nodes::document::PAGES).unwrap().instantiate_instance(PAGES, Default::default(), &Default::default());
+    let edge = nodecraft_graph::Edge {
+        id: nodecraft_types::EdgeId::from_bytes([72; 16]),
+        from: nodecraft_graph::Endpoint { node: PDF, port: "out".into() },
+        to: nodecraft_graph::Endpoint { node: PAGES, port: "document".into() },
+        order: 0,
+    };
+    let s = &mut h.state_mut().session;
+    s.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": card.unwrap()})).unwrap();
+    s.dispatch("edge.connect", &serde_json::json!({"canvas": canvas, "edge": edge})).unwrap();
+}
+
+/// At 640 x 400 the tools are one row, so that there is room for the page; at 200 % there they scroll away, and it can
+/// have all of the reader.
+#[test]
+fn the_page_can_be_read_in_a_small_window_and_every_tool_keeps_its_name() {
+    for size in [(640.0, 400.0), (320.0, 200.0)] {
+        let mut h = with_pdf();
+        h.set_size(size.into());
+        h.state_mut().open_reader(PDF);
+        h.run_steps(6);
+        let tools = ["Previous", "Next", "Zoom", "New Text node from page", "Extract page"].map(|name| h.get_by_label(name).rect());
+        assert!(tools.iter().all(|rect| (rect.center().y - tools[0].center().y).abs() < 1.0), "{size:?}: {tools:?}");
+        assert!(tools.windows(2).all(|pair| pair[0].right() <= pair[1].left() + 0.5) && tools[4].right() <= size.0, "{size:?}: {tools:?}");
+        h.get_by_label("Next").click();
+        h.run_steps(3);
+        assert_eq!(page(&h), Some(1));
+        if size.0 > 320.0 {
+            continue;
+        }
+        h.hover_at(tools[2].center());
+        for _ in 0..12 {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(4);
+        }
+        assert!(h.query_by_label("Next").is_none_or(|next| next.rect().bottom() < tools[0].top()), "{size:?}: the tools made way");
+    }
+}

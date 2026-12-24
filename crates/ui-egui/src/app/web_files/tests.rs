@@ -420,6 +420,8 @@ fn a_file_that_comes_later_doesnt_take_what_was_typed_meanwhile() {
     let picked = || Ok(Some(Picked { name: "forest.ncraft".into(), bytes: bytes.clone(), target: None }));
 
     let (mut app, script) = app();
+    let text = nodecraft_types::NodeId::from_bytes([61; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": text, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
     let start = app.session.document().clone();
     let open_later = |app: &mut NodeCraftApp, meanwhile: &dyn Fn(&mut NodeCraftApp)| {
         script.borrow_mut().hang = true;

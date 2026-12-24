@@ -1569,6 +1569,11 @@ fn what_was_set_aside_is_only_let_go_by_the_person() {
         h.run_steps(8);
         assert_eq!((h.state().session.document().id(), h.state().notice.as_deref()), (project, Some(HELD_GONE)), "{key:?}");
     }
+    // A project picked among files for the canvas is held back in the same way.
+    h.state_mut().notice = None;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().open_picked(&std::env::temp_dir().join("other.ncraft"), &ctx));
+    assert_eq!((h.state().session.document().id(), h.state().notice.as_deref()), (project, Some(HELD_GONE)));
     // Back before the button is pressed: it is there to be finished, so nothing is let go.
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     h.state_mut().discard_publishing(&[C]);

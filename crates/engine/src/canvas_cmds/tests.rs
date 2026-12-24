@@ -159,7 +159,7 @@ fn a_new_canvas_is_roomy_and_a_copy_or_an_undo_keeps_the_card_heights() {
     }
     assert_eq!(serde_json::to_vec(s.document()).unwrap(), old, "the same bytes as before");
 
-    let (project, canvas) = crate::starter::project(&kinds(), ProjectId::from_bytes([7; 16])).unwrap();
+    let (project, canvas) = crate::starter::project(ProjectId::from_bytes([7; 16])).unwrap();
     assert_eq!(project.canvases()[&canvas].card_layout(), roomy, "a new project's too");
 }
 

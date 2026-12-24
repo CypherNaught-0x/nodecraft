@@ -90,9 +90,12 @@ pub(super) fn show(
     let named = zoom >= NAME_MIN_ZOOM;
     let painter = ui.painter().with_clip_rect(card.intersect(ui.clip_rect()));
     // One still decoding, or that can't be shown, leaves the kind; its message needs reading size.
-    if let Some(Preview::Ready { texture, size, .. }) = image {
+    if let Some(Preview::Ready { texture, size, mean, developed, .. }) = image {
+        if *developed < 1.0 && !bypassed {
+            painter.rect_filled(card, t.card_radius, *mean);
+        }
         let faint = if bypassed { t.bypass_picture } else { 1.0 };
-        let shape = egui::epaint::RectShape::filled(card, t.card_radius, egui::Color32::WHITE.gamma_multiply(faint));
+        let shape = egui::epaint::RectShape::filled(card, t.card_radius, egui::Color32::WHITE.gamma_multiply(faint * developed));
         painter.add(shape.with_texture(*texture, crop(card.size(), *size)));
         if !bypassed {
             // A picture of the canvas's colour still ends somewhere.

@@ -35,7 +35,7 @@ pub use movie::{MovieInfo, probe_movie};
 pub use png_text::{PngText, PngTextWriter, is_png, png_texts};
 pub use sniff::{MediaKind, Sniffed, sniff};
 pub use sound::{SoundInfo, probe_sound};
-pub use thumb::{Thumbnail, ThumbnailCache, fit_within, thumbnail};
+pub use thumb::{Thumbnail, ThumbnailCache, fit_within, pixels, thumbnail};
 
 /// The `image` crate this API is built on, so callers use the same version of [`image::DynamicImage`].
 pub use image;

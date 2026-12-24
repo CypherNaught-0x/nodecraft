@@ -4,7 +4,7 @@ Photos from phones and cameras often embed a Display P3 or Adobe RGB profile. No
 numbers as sRGB, so they looked dull on the canvas and in everything made from them.
 
 - **One place converts.** `nodecraft_format::decode_image` decodes a project image and converts it
-  to sRGB. Actions, thumbnails, layers, stills and exports all read through it, so an image can't
+  to sRGB. Actions, thumbnails, the viewer, layers, stills and exports all follow it, so an image can't
   look one way on its card and another in a result. The pixels after it are always sRGB.
 - **The reference says whether to convert.** `MediaMeta::color_profile` names the profile in use.
   Import fills it in. An image that was already in a project has none, so its card, its results and

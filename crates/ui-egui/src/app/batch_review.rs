@@ -296,6 +296,7 @@ impl NodeCraftApp {
         let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, open_review.node));
         let mut open = true;
         let mut pick = None;
+        let mut view = false;
         // A tool the person works in beside the canvas: a floating review panel (#1116).
         crate::floating::panel(ctx, "Batch items", egui::Id::new(BATCH_REVIEW_ID), crate::floating::Home::CenterTop, t)
             .open(&mut open)
@@ -324,6 +325,10 @@ impl NodeCraftApp {
                     if controls::button("Next").icon_after(Icon::Right).size(Size::Card).enabled(last).show(ui, t).clicked() {
                         pick = Some(item.saturating_add(1));
                     }
+                    if matches!(shown, Shown::Images(..)) {
+                        let button = controls::button("View larger").icon(Icon::Expand).size(Size::Card).show(ui, t);
+                        view = button.on_hover_text("Zoom into it, and compare it with another item").clicked();
+                    }
                 });
                 for (axis, label) in review.axes.iter().zip(review.labels(item)) {
                     ui.label(Role::Hint.text(format!("{}: {label}", axis.title), t.text_muted));
@@ -342,7 +347,13 @@ impl NodeCraftApp {
             if let Some(item) = pick {
                 open_review.item = item;
             }
+            let node = open_review.node;
             self.batch_review = Some(open_review);
+            if view {
+                let spot = self.spot_of_item(node, item);
+                self.view_picture(node, spot, None);
+                ctx.request_repaint();
+            }
         }
     }
 

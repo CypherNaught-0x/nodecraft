@@ -216,7 +216,7 @@ impl NodeCraftApp {
 
     /// Closes `panel` as its close button does. What it kept to itself, a draft or a key being typed,
     /// it keeps or forgets by its own rule.
-    fn close_dockable(&mut self, panel: Dockable) {
+    pub(in crate::app) fn close_dockable(&mut self, panel: Dockable) {
         match panel {
             Dockable::Queue => self.queue_open = false,
             Dockable::Comments => self.comments.close(),

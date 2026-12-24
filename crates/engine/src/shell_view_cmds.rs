@@ -66,6 +66,7 @@ views! {
     Spending "view.spending" "Spending" None, "what jobs cost by day, model, provider and project";
     Versions "view.versions" "Versions" None, "the versions kept of the project and its earlier saves";
     Details "view.details" "Result details" None, "what the selected card's result was made with: prompt, model, settings, seed, inputs, time and cost";
+    Viewer "view.viewer" "View or compare pictures" None, "the picture of the selected card large, or those of two selected cards side by side";
     ApiKeys "view.api_keys" "API keys" None, "the provider keys panel; it shows no key";
     Comfy "view.comfyui" "ComfyUI" None, "the ComfyUI servers panel";
     Providers "view.providers" "Providers" None, "this site's provider server addresses";

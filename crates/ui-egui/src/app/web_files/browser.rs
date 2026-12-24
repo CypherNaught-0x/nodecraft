@@ -85,12 +85,24 @@ fn too_large(max: u64, what: &str) -> String {
 /// Waits for the person to choose a file in a hidden `<input type="file">`. Browsers that never
 /// report a cancelled choice leave this pending; the next open replaces it.
 async fn input_file(accept: &str) -> Result<Option<web_sys::File>, String> {
+    Ok(input_files(accept, false).await?.and_then(|files| files.get(0)))
+}
+
+/// Asks for files of any kind to put on the canvas; none when the person cancels or the page can't ask.
+pub(in crate::app) async fn pick_files() -> Vec<web_sys::File> {
+    let files = input_files("", true).await.ok().flatten();
+    files.map(|files| (0..files.length()).filter_map(|at| files.get(at)).collect()).unwrap_or_default()
+}
+
+/// [`input_file`], for as many as the person likes where `many`.
+async fn input_files(accept: &str, many: bool) -> Result<Option<web_sys::FileList>, String> {
     let failed = |_| "The browser couldn't open the file picker.".to_owned();
     let document = window()?.document().ok_or_else(|| "The page has no document.".to_owned())?;
     let input: web_sys::HtmlInputElement =
         document.create_element("input").map_err(failed)?.dyn_into().map_err(|_| "The page refused a file field.".to_owned())?;
     input.set_type("file");
     input.set_accept(accept);
+    input.set_multiple(many);
     let target = input.clone();
     let chosen = js_sys::Promise::new(&mut |resolve, _reject| {
         let done = resolve.clone();
@@ -110,7 +122,7 @@ async fn input_file(accept: &str) -> Result<Option<web_sys::File>, String> {
     });
     input.click();
     JsFuture::from(chosen).await.map_err(failed)?;
-    Ok(input.files().and_then(|files| files.get(0)))
+    Ok(input.files())
 }
 
 /// Asks for a plugin package file and reads it (#823); `None` when the person cancels.

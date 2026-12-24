@@ -77,8 +77,8 @@ pub const PAGE_BUCKETS: [u32; 3] = [256, 1024, 2048];
 /// profile. One file may be on the canvas both ways, so they are cached apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Picture {
-    hash: Blake3,
-    converts_colors: bool,
+    pub(crate) hash: Blake3,
+    pub(crate) converts_colors: bool,
 }
 impl From<Blake3> for Picture {
     fn from(hash: Blake3) -> Self {
@@ -88,6 +88,12 @@ impl From<Blake3> for Picture {
 impl From<&nodecraft_types::AssetRef> for Picture {
     fn from(asset: &nodecraft_types::AssetRef) -> Self {
         Self { hash: asset.hash, converts_colors: asset.meta.converts_colors() }
+    }
+}
+
+impl From<&nodecraft_format::PreviewAssetRead> for Picture {
+    fn from(source: &nodecraft_format::PreviewAssetRead) -> Self {
+        Self { hash: source.hash(), converts_colors: source.converts_colors() }
     }
 }
 
@@ -200,6 +206,8 @@ pub enum Preview {
         size: [u32; 2],
         source_size: [u32; 2],
         mean: Color32,
+        /// How far it has come in out of that colour: 1, but for a result that has just arrived.
+        developed: f32,
     },
     Pending,
     Unavailable(&'static str),
@@ -245,7 +253,7 @@ fn decode_unguarded(bytes: &[u8], edge: u32, page: u32, converts_colors: bool) -
 }
 
 /// The average colour of `image`, from at most a few thousand of its pixels.
-fn mean(image: &ColorImage) -> Color32 {
+pub(crate) fn mean(image: &ColorImage) -> Color32 {
     let step = (image.pixels.len() / 4096).max(1);
     let (mut sum, mut count) = ([0u64; 4], 0u64);
     for pixel in image.pixels.iter().step_by(step) {
@@ -703,7 +711,7 @@ impl Previews {
         match self.entries.get_mut(&wanted) {
             Some(Entry::Ready { texture, size, source_size, mean, used, .. }) => {
                 *used = clock;
-                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean };
+                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 };
             }
             Some(Entry::Failed { why, used, seen }) => {
                 (*used, *seen) = (clock, now);
@@ -717,7 +725,7 @@ impl Previews {
         for bucket in sizes.iter().rev() {
             if let Some(Entry::Ready { texture, size, source_size, mean, used, .. }) = self.entries.get_mut(&(hash, *bucket, page)) {
                 *used = clock;
-                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean });
+                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 });
                 break;
             }
         }
@@ -726,7 +734,7 @@ impl Previews {
         match self.entries.get(&wanted) {
             // Decoded inline just now.
             Some(Entry::Ready { texture, size, source_size, mean, .. }) => {
-                Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean }
+                Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 }
             }
             Some(Entry::Failed { why, .. }) => show.unwrap_or(Preview::Unavailable(why)),
             Some(Entry::Pending { .. }) => show.unwrap_or(Preview::Pending),
@@ -782,6 +790,18 @@ impl Previews {
     #[cfg(test)]
     pub(crate) fn test_pending_and_failed(&self) -> (usize, usize) {
         (self.in_flight, self.failed)
+    }
+
+    /// As in a browser, for tests: without a worker, only small files get a preview.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn without_worker() -> Self {
+        Self { worker_failed: true, ..Self::default() }
+    }
+
+    /// Too busy to get to any preview, for tests.
+    #[cfg(test)]
+    pub(crate) fn never_ready() -> Self {
+        Self { in_flight: MAX_IN_FLIGHT, ..Self::default() }
     }
 
     /// Decodes inline, for tests: no worker, so results are ready in the same frame.

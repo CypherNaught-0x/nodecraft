@@ -277,3 +277,17 @@ fn a_selection_reaching_into_a_chip_takes_all_of_it() {
     click_away(&mut h);
     assert_eq!(prompt(&h), "a Z");
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_list() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let (mut h, story) = editing();
+    stage(&mut h, story);
+    let mut h = super::appearance::look_tests::shell(h.into_state(), Vec2::new(1000.0, 700.0), crate::theme::ThemeKind::Dark);
+    prompt_field(&h).focus();
+    h.run_steps(3);
+    type_text(&mut h, "Fog over @");
+    h.run_steps(8);
+    super::appearance::look_tests::save_both(&mut h, &folder, "mention");
+}

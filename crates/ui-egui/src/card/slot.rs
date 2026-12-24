@@ -229,11 +229,11 @@ fn picture(
     use crate::preview::Preview;
     let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
     let said = match image {
-        Preview::Ready { texture, size, source_size, mean } => {
+        Preview::Ready { texture, size, source_size, mean, developed } => {
             let fitted = whole(area, *size);
             let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
             beside(&painter, area, fitted, *mean, t);
-            rounded(&painter, fitted, corners(area, fitted, t), *texture);
+            develop(&painter, fitted, corners(area, fitted, t), (*texture, *mean, *developed));
             edge(&painter, area, t);
             let [w, h] = *source_size;
             if let Some((rows, columns, full)) = grid {
@@ -292,9 +292,13 @@ fn edge(painter: &egui::Painter, area: Rect, t: &Tokens) {
     painter.rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.card_edge), StrokeKind::Inside);
 }
 
-fn rounded(painter: &egui::Painter, rect: Rect, corners: egui::CornerRadius, texture: egui::TextureId) {
+/// A picture as far as it has come in out of its average colour, and all of it once it has.
+fn develop(painter: &egui::Painter, rect: Rect, corners: egui::CornerRadius, (texture, mean, developed): (egui::TextureId, egui::Color32, f32)) {
+    if developed < 1.0 {
+        painter.rect_filled(rect, corners, mean);
+    }
     let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    painter.add(egui::epaint::RectShape::filled(rect, corners, egui::Color32::WHITE).with_texture(texture, all));
+    painter.add(egui::epaint::RectShape::filled(rect, corners, egui::Color32::WHITE.gamma_multiply(developed)).with_texture(texture, all));
 }
 
 /// Several images in `area`, a row each (one per batch item, #519), every tile the same size;
@@ -343,6 +347,15 @@ fn gallery(
 /// An image preview fitted in `area`, keeping its aspect; or a placeholder saying why not. For the
 /// places outside a card, which have a ground of their own.
 pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, t: &Tokens) {
+    show_in(ui, area, 0.0, image, grid, t);
+}
+
+/// [`show_image`] in a tile whose corners are round: the picture never sticks out of them.
+pub(crate) fn show_tile_image(ui: &mut egui::Ui, area: Rect, radius: f32, image: &crate::preview::Preview, t: &Tokens) {
+    show_in(ui, area, radius, image, None, t);
+}
+
+fn show_in(ui: &mut egui::Ui, area: Rect, radius: f32, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, t: &Tokens) {
     use crate::preview::Preview;
     let response = ui.interact(area, ui.id().with("image").with((0, 0)), Sense::hover());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
@@ -351,7 +364,10 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
             let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
             let scale = (area.width() / w).min(area.height() / h);
             let fitted = Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale));
-            painter.image(*texture, fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+            // Where the picture ends short of the area, its corners are clear of the round ones.
+            let short = (area.width() - fitted.width()).max(area.height() - fitted.height()) / 2.0;
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.add(egui::epaint::RectShape::filled(fitted, (radius - short).max(0.0), egui::Color32::WHITE).with_texture(*texture, whole));
             if let Some((rows, columns, full)) = grid {
                 draw_grid(&painter, fitted, rows, columns, full.unwrap_or(*source_size), t);
                 let label = format!("Image {}×{}, split preview {rows} rows by {columns} columns", source_size[0], source_size[1]);
@@ -377,7 +393,7 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
 fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
     use crate::video::{VideoIntent, VideoView, clock};
     let (above, controls) = area.split_top_bottom_at_y(area.bottom() - video_controls(t));
-    let VideoView::Frame { texture, size, position_us, duration_us, playing } = video else {
+    let VideoView::Frame { texture, size, position_us, duration_us, playing, mean, developed } = video else {
         let response = ui.interact(area, ui.id().with("video"), Sense::hover());
         let text = match video {
             VideoView::Unavailable(why) => *why,
@@ -391,7 +407,7 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     ground(ui.painter(), area, t);
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let fitted = whole(above, *size);
-    rounded(&painter, fitted, corners(area, fitted, t), *texture);
+    develop(&painter, fitted, corners(area, fitted, t), (*texture, *mean, *developed));
     edge(&painter, area, t);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Video, {}", clock(*duration_us))));
     let controls = controls.shrink2(Vec2::new(t.space_xs, 0.0));
@@ -403,21 +419,15 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     }
     let time = format!("{} / {}", clock(*position_us), clock(*duration_us));
     let time_width = controls::width_of(&row, &time, Role::Hint.weight(400.0)) + t.space_xs;
-    row.spacing_mut().slider_width = (row.available_width() - time_width - 2.0 * row.spacing().item_spacing.x).max(t.control_row_height);
-    row.visuals_mut().selection.bg_fill = t.text_muted;
-    row.visuals_mut().widgets.inactive.fg_stroke = Stroke::new(t.stroke_strong, t.text);
+    let width = (row.available_width() - time_width - 2.0 * row.spacing().item_spacing.x).max(t.control_row_height);
     let mut seconds = *position_us as f64 / 1_000_000.0;
     let end = *duration_us as f64 / 1_000_000.0;
-    let slider = row.add(egui::Slider::new(&mut seconds, 0.0..=end).show_value(false).trailing_fill(true).handle_shape(HANDLE));
-    slider.widget_info(|| egui::WidgetInfo::slider(true, seconds, "Video position"));
+    let slider = controls::scrubber(&mut row, t, "Video position", &mut seconds, 0.0..=end, width);
     if slider.changed() && seconds.is_finite() {
         intents.push(Intent::Video(VideoIntent::Seek((seconds.max(0.0) * 1_000_000.0).min(u64::MAX as f64) as u64)));
     }
     row.label(Role::Hint.text(time, t.text_muted));
 }
-
-/// Where a clip is on its line: a mark, not a knob as large as the button beside it.
-const HANDLE: egui::style::HandleShape = egui::style::HandleShape::Rect { aspect_ratio: 0.1 };
 
 /// A round play or pause button in `place`, named `name`.
 fn play_button(ui: &egui::Ui, place: Rect, playing: bool, name: &str, t: &Tokens) -> egui::Response {

@@ -130,7 +130,7 @@ pub struct MenuRow<'a> {
     pub keys: Option<&'a str>,
     /// It opens another menu.
     pub submenu: bool,
-    /// That menu is open.
+    /// That menu is open, or the keyboard is on the row while the focus is elsewhere.
     pub open: bool,
     /// It is one of several choices, and whether it is the one in use: that has a check where the
     /// others have no icon.
@@ -170,7 +170,7 @@ impl MenuRow<'_> {
         let column = pos2(inner.left() + t.icon_size / 2.0, rect.center().y);
         let dot = |at| ui.painter().circle_filled(at, t.tag_marker_width, self.dot.filter(|_| !off).unwrap_or(t.text_off));
         if let Some(on) = self.ticked {
-            super::tick_box(ui, &response, column, on, t);
+            super::tick_box(ui, &response, column, Some(on), t);
             if self.dot.is_some() {
                 dot(pos2(left + t.tag_marker_width, column.y));
                 left += t.tag_marker_width * 2.0 + t.space_s;
@@ -242,6 +242,39 @@ impl ChoiceRow<'_> {
             }
         }
         if whole { response } else { in_full(response, self.name, hint, t) }
+    }
+}
+
+/// A way to begin: a large button that says what it does and, under that, what to know first. An arrow at
+/// its right end says that it leads somewhere.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StartRow<'a> {
+    pub tile: Tile<'a>,
+    pub name: &'a str,
+    pub hint: &'a str,
+}
+
+impl StartRow<'_> {
+    /// `width` wide.
+    pub fn show(self, ui: &mut Ui, t: &Tokens, width: f32) -> Response {
+        let (rect, response) = ui.allocate_exact_size(vec2(width, t.object_row_low), Sense::click());
+        response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), self.name, None));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(self.hint));
+        if ui.is_rect_visible(rect) {
+            // It stands on the canvas, which has a control's colour in the light theme: a panel's fill then.
+            let ground = super::fill(ui, &response, t.panel_fill, t.control_fill_hover, t.control_fill_pressed);
+            ui.painter().rect_filled(rect, t.control_radius, ground);
+            super::outline(ui, rect, t.button_stroke, t);
+            let [strong, quiet] = inks(ui, &response, false, t);
+            let side = t.control_height;
+            let picture = Rect::from_center_size(rect.left_center() + vec2((rect.height() - side) / 2.0 + side / 2.0, 0.0), Vec2::splat(side));
+            self.tile.paint(ui, picture, false, t);
+            let arrow = Rect::from_center_size(pos2(rect.right() - t.space_m - t.icon_size / 2.0, rect.center().y), Vec2::splat(t.icon_size));
+            Icon::Right.paint(ui.ctx(), ui.painter(), arrow, quiet, t);
+            two_lines(ui, picture.right() + t.space_m, arrow.left() - t.space_xs, rect.center().y, [(self.name, strong), (self.hint, quiet)]);
+            ring(ui, &response, rect, f32::from(t.control_radius), t);
+        }
+        response
     }
 }
 

@@ -39,6 +39,8 @@ pub(super) enum Action {
     /// Publish the selection: as a new Technique, or as the next version of this one.
     Publish(Option<nodecraft_types::TechniqueId>),
     Review(NodeId),
+    /// The pictures of the two selected cards.
+    Compare,
 }
 
 /// What has to be free for some of the rows.
@@ -92,6 +94,10 @@ impl CardMenu<'_> {
             action = crate::result_save::menu(ui, self.targets, self.include_recipe, t).map(|intent| Action::Save(self.node.id, intent));
         });
         action = self.details(ui).or(action);
+        // As in the bar for them: only where there are two pictures.
+        if super::viewer::two_of(self.canvas, self.selection).is_ok() && ui.menu_row(Icon::Image, "Compare the two pictures", None).clicked() {
+            action = Some(Action::Compare);
+        }
         ui.menu_line();
         group(ui, |ui| action = self.own(ui, t).or(action.take()));
         action = self.shared(ui, t).or(action);
@@ -360,6 +366,7 @@ impl NodeCraftApp {
             Action::Style(action) => self.style_action(action),
             Action::Technique(action) => self.technique_action(action),
             Action::Publish(technique) => self.publish_selection(technique),
+            Action::Compare => self.compare_selected(),
             Action::Review(node) => self.batch_review = Some(batch_review::BatchReview::new(node)),
         }
     }
