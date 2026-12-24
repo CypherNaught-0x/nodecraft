@@ -173,16 +173,15 @@ impl Facts<'_> {
     }
 }
 
-/// A result that couldn't be put on its card. It is said to be paid for only when its job says so, as
-/// the queue does.
+/// A result that couldn't be put on its card. It is said to be paid for only when
+/// something was, as in the queue.
 fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
     let Some(view) = runs.held().iter().find(|view| view.canvas == canvas && view.node == node && !view.reuse) else { return };
-    let paid = runs.held_paid(view);
-    let waits = if paid { "A paid result isn't on its card" } else { "A result isn't on its card" };
+    let waits = if view.paid { "A paid result isn't on its card" } else { "A result isn't on its card" };
     status.marks.push(Mark {
         kind: Kind::Held,
         word: "Needs you".into(),
-        said: format!("Needs you: {}", if paid { "a paid result isn't on its card" } else { "a result isn't on its card" }).into(),
+        said: format!("Needs you: {}", if view.paid { "a paid result isn't on its card" } else { "a result isn't on its card" }).into(),
         about: view.reason.clone().into(),
         act: Some(Act::Queue),
     });
@@ -208,7 +207,7 @@ fn made_inside(runs: &Runs, canvas: CanvasId, node: NodeId) -> impl Iterator<Ite
 }
 
 fn paid_inside(runs: &Runs, canvas: CanvasId, node: NodeId) -> bool {
-    made_inside(runs, canvas, node).any(|view| runs.held_paid(view))
+    made_inside(runs, canvas, node).any(|view| view.paid)
 }
 
 /// A technique's card whose last run isn't known any more, but not all that was made for it is on it.

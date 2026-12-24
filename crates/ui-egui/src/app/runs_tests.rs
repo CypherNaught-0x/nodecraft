@@ -1047,14 +1047,33 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
         assert!(h.ctx.content_rect().contains_rect(*rect), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
+    // It is the result that says so, not another job of its card that happens to be listed.
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = false));
+    h.run();
+    h.get_by_label("Paid for, not on its card yet");
     // A free one isn't said to be paid for.
     let paid = |h: &mut Harness<'static, NodeCraftApp>, paid| {
-        h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = paid));
+        h.state_mut().runs.as_mut().unwrap().test_edit_held(|held| held.iter_mut().for_each(|view| view.paid = paid));
         h.run();
     };
     paid(&mut h, false);
     h.get_by_label("Made, not on its card yet");
-    paid(&mut h, true);
+    assert!(h.query_by_label("Paid for, not on its card yet").is_none());
+    // So many that nothing more runs: said of what is really held back, and only paid ones are called that.
+    for (free, heading) in [
+        (0, "16 paid results need a decision before anything else that costs something runs"),
+        (1, "16 results need a decision before anything else that costs something runs"),
+        (16, "16 results need a decision before anything else runs"),
+    ] {
+        h.state_mut().runs.as_mut().unwrap().test_edit_held(|held| {
+            let one = held[0].clone();
+            *held = (0..16).map(|at| nodecraft_engine::run_host::HeldView { id: u64::MAX - at, paid: at >= free, ..one.clone() }).collect();
+        });
+        h.run();
+        h.get_by_label(heading);
+    }
+    h.state_mut().runs.as_mut().unwrap().refresh_held();
+    h.run();
     // The result still knows that it cost something once its job has left the list.
     press(&mut h, Role::Button, "Clear finished");
     h.get_by_label("Paid for, not on its card yet");

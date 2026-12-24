@@ -29,3 +29,7 @@ charged" of a charge a person had released while the card still said "It may sti
   job was cancelled, it is held and its job counts as billed, also where its price was never known. It
   isn't an open question that a person would have to settle.
 - **Of free work nothing is said about money** when it is lost, nor that running it again avoids paying twice.
+- **A held result knows itself whether it was paid for** (`HeldView::paid`: one of its jobs cost something, or
+  may have). The card, the queue and the price question ask it, not the jobs of the same card that happen to
+  be listed. A ComfyUI workflow with partner nodes, and a model without a price, count as paid. The queue
+  says that nothing more runs at all only when that many free results wait.

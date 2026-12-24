@@ -62,7 +62,7 @@ pub(super) struct CardJobs {
     pub(super) open_charge: bool,
     /// Whether it was charged was open once, and it turned out that nothing was.
     pub(super) uncharged: bool,
-    /// A paid result of it is held for a decision (#369).
+    /// A result of it is held for a decision (#369).
     pub(super) held: bool,
     /// A result made inside it is held, and its next run uses it instead of paying for it again.
     pub(super) kept: bool,
@@ -388,7 +388,7 @@ pub(super) struct Runs {
     pub(super) converting: Vec<(CanvasId, Vec<NodeId>, NodeId)>,
     /// Every job the host is running or recently ran, for the queue panel.
     jobs: Vec<JobView>,
-    /// Paid results the host couldn't keep, waiting for a decision (#369).
+    /// Results the host couldn't keep, waiting for a decision (#369).
     held: Vec<HeldView>,
     /// What each card's jobs and held results say, rebuilt whenever they are read: a sheet asks
     /// for every row each frame, which must not scan every job per row (#163).
@@ -644,7 +644,7 @@ impl Runs {
         }
         if let Err(error) = self.host.open_held(Box::new(FileHeld::at(held))) {
             log::warn!("held results: {}", error.message);
-            problems.push(format!("Paid results held from the last session: {}", error.message));
+            problems.push(format!("Results held from the last session: {}", error.message));
         }
         // Restored results show in the queue panel before anything runs.
         self.read_held();
@@ -1022,16 +1022,6 @@ impl Runs {
         &self.held
     }
 
-    /// Whether `view` cost something, or may have: as the jobs of its card in the list say, or as was
-    /// noted when it was held once they have left it.
-    pub(super) fn held_paid(&self, view: &HeldView) -> bool {
-        let same = |job: &&JobView| {
-            job.node == view.node && job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str())
-        };
-        let mut jobs = self.jobs.iter().filter(same).peekable();
-        if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
-    }
-
     /// Has batch items that a stop left waiting put on their cards (#1239).
     pub(super) fn put_back(&self, session: &Session) {
         self.host.put_back(session);
@@ -1401,6 +1391,12 @@ impl Runs {
     #[cfg(test)]
     pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
         edit(&mut self.jobs);
+    }
+
+    /// Replaces the held results shown until the host's are read again.
+    #[cfg(test)]
+    pub(super) fn test_edit_held(&mut self, edit: impl FnOnce(&mut Vec<HeldView>)) {
+        edit(&mut self.held);
     }
 
     /// As if the last run of `node` failed for `reason`.

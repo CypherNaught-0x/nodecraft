@@ -677,7 +677,7 @@ impl NodeCraftApp {
         };
         // What was paid for but isn't on its card is no part of what the card has: a run makes it anew.
         for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
-            let of_it = runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && runs.held_paid(held));
+            let of_it = runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && held.paid);
             let (used, unused): (Vec<_>, Vec<_>) = of_it.partition(|held| held.reuse);
             for (held, reuse) in [(used.len(), true), (unused.len(), false)] {
                 if held > 0 {

@@ -2595,7 +2595,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             let usage = delivery.completed.usage;
             // A result with nothing in it is nothing to hold.
             if !outputs.is_empty() {
-                active.awaiting.insert(job, Awaiting { step, result: Some(kept(String::new(), delivery.completed)), paid: template.priced });
+                active.awaiting.insert(job, Awaiting { step, result: Some(kept(String::new(), delivery.completed)), paid: template.is_paid() });
             }
             Ok((outputs, usage))
         }
@@ -2678,7 +2678,7 @@ fn spare_delivered(active: &Active, held: &Mutex<held::Held>) {
             continue;
         }
         let sent = sent_key(active, job, &entry);
-        let room = held::Room::of_spare(entry.priced, active.journal.contains_key(&job));
+        let room = held::Room::of_spare(entry.is_paid(), active.journal.contains_key(&job));
         held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed)), room);
     }
 }
