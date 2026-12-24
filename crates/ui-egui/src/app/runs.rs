@@ -359,6 +359,8 @@ pub(super) struct Runs {
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
     left: Left,
+    /// Failed jobs whose card has its result by now without another run.
+    put_right: BTreeSet<JobKey>,
     /// How the canvas shown is wired, while cards on it were left without their turn.
     links: Option<WiredAt>,
     /// The last run of a card that ended without all it was asked for.
@@ -528,6 +530,7 @@ impl Runs {
             stopped: BTreeMap::new(),
             left: Default::default(),
             links: None,
+            put_right: BTreeSet::new(),
             short: BTreeMap::new(),
             asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
@@ -1238,12 +1241,20 @@ impl Runs {
         self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
     }
 
-    /// A card has a new result that no run made, so how its last run ended says nothing any more on the
-    /// card. What going on after that run has to make is another matter: see
+    /// A card has a new result that no run made, so how its last run ended says nothing any more, on the
+    /// card or in the queue. What going on after that run has to make is another matter: see
     /// [`LeftWaiting::with`].
     pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) {
         self.failed.remove(&(canvas, node));
         self.stopped.remove(&(canvas, node));
+        self.put_right.retain(|key| self.jobs.iter().any(|view| view.key == *key));
+        let failed = self.jobs.iter().filter(|view| view.canvas == canvas && view.node == node && matches!(view.state, JobState::Failed { .. }));
+        self.put_right.extend(failed.filter(|view| !view.may_have_been_charged()).map(|view| view.key));
+    }
+
+    /// Whether live recompute made what this failed job didn't.
+    pub(super) fn is_put_right(&self, job: JobKey) -> bool {
+        self.put_right.contains(&job)
     }
 
     fn fell_short(&mut self, card: (CanvasId, NodeId)) {

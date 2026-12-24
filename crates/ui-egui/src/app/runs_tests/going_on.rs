@@ -162,6 +162,7 @@ fn continuing_runs_a_card_between_two_paid_ones_that_was_worked_out_live() {
     asked(&mut h);
     assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), CARDS);
     assert_eq!(quoted(&h), CARDS, "in the order they feed each other");
+    shoot(&mut h, "continue-with-the-card-between.png");
     let start = start(&h);
     assert!(start.contains("0.08 USD"), "two paid cards: {start}");
     click(&mut h, &start);
@@ -223,4 +224,35 @@ fn a_paid_card_between_that_is_still_right_is_not_bought_again() {
     assert_eq!(painter.painted.load(Ordering::SeqCst), 4, "only the last card");
     assert_eq!((results(h.state(), N), results(h.state(), MIDDLE)), (1, 1));
     assert_eq!(out_of_date(&mut h), json!([]));
+}
+
+/// A step that failed in a run and was then worked out live needs nobody any more.
+#[test]
+fn a_failed_job_whose_card_was_worked_out_live_is_listed_as_finished() {
+    const SPLIT: NodeId = NodeId::from_bytes([97; 16]);
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.create", &json!({"canvas": C, "id": SPLIT, "kind": "text.split", "pos": {"x": 600.0, "y": 120.0}})).unwrap();
+    let set = |session: &mut Session, name: &str, value: &str| {
+        session.dispatch("node.param_set", &json!({"canvas": C, "id": SPLIT, "name": name, "value": Value::Text(value.into())})).unwrap();
+    };
+    set(session, "separator", "");
+    let words = json!({"canvas": C, "id": NodeId::from_bytes([98; 16]), "kind": "source.text", "pos": {"x": 150.0, "y": 600.0}});
+    session.dispatch("node.create", &words).unwrap();
+    let edge = json!({"id": EdgeId::from_bytes([99; 16]), "from": {"node": words["id"], "port": "out"}, "to": {"node": SPLIT, "port": "text"}, "order": 0});
+    session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    session.dispatch("node.param_set", &json!({"canvas": C, "id": words["id"], "name": "text", "value": Value::Text("a sea".into())})).unwrap();
+    ask(&mut h, &[SPLIT]);
+    go(&mut h);
+    frames_until(&mut h, |app| idle(app) && failed(app, SPLIT));
+    open_queue(&mut h);
+    h.get_by_label("Needs you");
+    shoot(&mut h, "queue-step-failed.png");
+    set(&mut h.state_mut().session, "separator", " ");
+    frames_until(&mut h, |app| results(app, SPLIT) == 1 && !failed(app, SPLIT));
+    h.run();
+    assert!(h.query_by_label("Needs you").is_none());
+    h.get_by_label("Finished");
+    shoot(&mut h, "queue-step-worked-out-live.png");
+    assert!(h.query_by_label(super::super::queue_panel::SHOW_DETAILS).is_some(), "what happened is still there to read");
 }

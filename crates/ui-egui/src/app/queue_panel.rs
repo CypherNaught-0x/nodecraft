@@ -98,7 +98,11 @@ impl NodeCraftApp {
             if jobs.len() > 1 {
                 totals_row(ui, jobs.iter().filter(|view| filter.has(view)), t);
             }
-            let of = |group: Group| jobs.iter().filter(move |view| Group::of(view) == group && filter.has(view)).peekable();
+            let group_of = |view: &JobView| match Group::of(view) {
+                Group::NeedsYou if runs.is_put_right(view.key) && !is_open(view) => Group::Finished,
+                group => group,
+            };
+            let of = |group: Group| jobs.iter().filter(move |view| group_of(view) == group && filter.has(view)).peekable();
             let held_too = !held.is_empty() && filter == Filter::All;
             // One can be left of a job that isn't listed any more.
             let charges = if matches!(filter, Filter::All | Filter::Unresolved) { charges } else { 0 };
