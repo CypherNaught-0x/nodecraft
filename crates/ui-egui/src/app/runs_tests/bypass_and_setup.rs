@@ -85,6 +85,25 @@ fn nobody_is_asked_for_the_key_that_only_a_bypassed_card_needs() {
     assert_eq!((count(&h, "Runway needs an API key before this can run"), count(&h, "OpenAI")), (1, 0));
 }
 
+/// More cards than a question lists are counted: the ones that run, not the ones that were chosen.
+#[test]
+fn a_long_run_from_here_counts_the_cards_that_run() {
+    let mut h = film(RUNWAY, &["bfl", "runway"], WINDOW);
+    bypass(&mut h, true);
+    let mut chosen = vec![SEA, EDIT, N];
+    for n in 110..115 {
+        let id = NodeId::from_bytes([n; 16]);
+        let values = [("model".into(), Value::Text(super::guide::FLUX.into())), ("prompt".into(), Value::Text("A dune".into()))].into();
+        let session = &mut h.state_mut().session;
+        let node = session.kinds().get("generation.image").unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+        session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+        chosen.push(id);
+    }
+    ask(&mut h, chosen, RunKind::FromHere);
+    h.get_by_label("7 cards");
+    assert_eq!(count(&h, "Runs 7 cards: "), 1);
+}
+
 /// The run that waits for a key is the same run once it is there, on the canvas as it is then.
 #[test]
 fn a_run_from_here_that_waited_for_a_key_goes_past_a_card_that_was_bypassed_meanwhile() {
