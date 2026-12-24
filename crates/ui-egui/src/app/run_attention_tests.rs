@@ -193,7 +193,144 @@ fn a_save_that_ends_out_of_sight_does_not_keep_the_runs_end_from_being_heard() {
     away.until(&mut h, |_, app| idle(app));
     assert_eq!(node(h.state()).history.len(), 1, "recorded out of sight");
     assert_eq!(away.asked, [CALL]);
-    assert_eq!(h.state_mut().session.poll_file().unwrap().unwrap()["saved"], true, "how the save went is still to be told");
+    assert_eq!(h.state().files.projects.recent(), ["/projects/away.ncraft"], "the save was taken in for what it was");
+}
+
+/// The running scene over storage of its own, whose disk work waits in `disk`. The file picker
+/// answers with `answers`, one after the other.
+fn running_on(dir: &std::path::Path, answers: Vec<std::path::PathBuf>) -> (Harness<'static, NodeCraftApp>, Stubborn, Arc<Disk>) {
+    let (mut h, provider) = running();
+    let disk = Arc::new(Disk::default());
+    let app = h.state_mut();
+    app.session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.join("journal")).unwrap())).unwrap();
+    app.session.set_save_runner(disk.clone());
+    let mut answers = answers.into_iter();
+    app.files.picker = Box::new(move |_| Ok(Box::pin(std::future::ready(Ok(answers.next())))));
+    (h, provider, disk)
+}
+
+impl Disk {
+    fn run(&self) {
+        let jobs = std::mem::take(&mut *self.0.lock().unwrap());
+        assert_eq!(jobs.len(), 1);
+        jobs.into_iter().for_each(nodecraft_engine::save_runner::SaveJob::run);
+    }
+}
+
+/// A drawn frame as eframe makes it: the logic, then the window.
+fn drawn(h: &mut Harness<'static, NodeCraftApp>) {
+    let ctx = h.ctx.clone();
+    eframe::App::logic(h.state_mut(), &ctx, &mut eframe::Frame::_new_kittest());
+    h.step();
+}
+
+fn told(app: &NodeCraftApp) -> Vec<(crate::app::notices::NoticeKind, String)> {
+    app.notices.visible().map(|notice| (notice.kind, notice.text.clone())).collect()
+}
+
+/// The result of a run waits for the window's own Save as. Recorded behind it, it is no change made
+/// while saving: the save says how it went, drawn or not.
+#[test]
+fn the_windows_own_save_says_how_it_went_though_a_result_waited_for_it() {
+    for (away, fails) in [(true, false), (true, true), (false, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("mine.ncraft");
+        let (mut h, provider, disk) = running_on(dir.path(), vec![file.clone()]);
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().begin_file("file.save_as", &ctx));
+        h.step();
+        assert!(h.state().session.file_status().saving);
+
+        let mut window = Away::from(&h);
+        let _clock = Later::by(LONG_MS);
+        provider.go.store(true, Ordering::SeqCst);
+        window.until(&mut h, |turns, _| turns == 10);
+        assert_eq!(node(h.state()).history.len(), 0, "it waits for the save");
+        if fails {
+            std::fs::remove_dir(&folder).unwrap();
+        }
+        disk.run();
+        if away {
+            window.until(&mut h, |_, app| idle(app));
+            assert_eq!(window.asked, [CALL]);
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !idle(h.state()) {
+                drawn(&mut h);
+                assert!(Instant::now() < deadline, "the run never ended");
+            }
+        }
+        drawn(&mut h);
+        assert_eq!(node(h.state()).history.len(), 1);
+        let (told, recent) = (told(h.state()), h.state().files.projects.recent());
+        if fails {
+            use crate::app::notices::NoticeKind;
+            assert!(matches!(told.as_slice(), [(NoticeKind::Error, text)] if !text.contains("changed")), "why it failed, once (away: {away}): {told:?}");
+            assert!(recent.is_empty());
+        } else {
+            assert_eq!(told, [], "away: {away}");
+            assert_eq!(recent, [file.to_str().unwrap()]);
+        }
+    }
+}
+
+fn opening(app: &NodeCraftApp) -> bool {
+    app.session.file_status().operation.is_some_and(|operation| operation.kind == nodecraft_engine::file_cmds::FileOperationKind::Open)
+}
+
+/// Save, in the question before another project opens: the open follows the save, and the result that
+/// waited is kept for the project it belongs to. If something else changed the file, that is asked
+/// about first, and the open follows the answer.
+#[test]
+fn a_result_that_waited_for_the_save_does_not_stop_the_open_after_it() {
+    for changed_on_disk in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mine, other) = (dir.path().join("mine.ncraft"), dir.path().join("other.ncraft"));
+        let mut seed = NodeCraftApp::headless().unwrap().session;
+        seed.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("seed")).unwrap())).unwrap();
+        seed.dispatch("file.save_as", &json!({"location": other.to_str().unwrap()})).unwrap();
+        let theirs = seed.document().id();
+        drop(seed);
+        let (mut h, provider, disk) = running_on(dir.path(), vec![other.clone(), mine.clone()]);
+        if changed_on_disk {
+            let session = &mut h.state_mut().session;
+            session.dispatch("file.save_as", &json!({"location": mine.to_str().unwrap()})).unwrap();
+            let card = json!({"canvas": C, "id": NodeId::from_bytes([98; 16]), "kind": "source.text", "pos": {"x": 0.0, "y": 500.0}});
+            session.dispatch("node.create", &card).unwrap();
+            std::fs::copy(&other, &mine).unwrap();
+        }
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().begin_file("file.open", &ctx));
+        crate::app::tests::pictures(&mut h);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        h.run_steps(3);
+        assert!(h.state().session.file_status().saving, "{:?}", told(h.state()));
+
+        let mut away = Away::from(&h);
+        let _clock = Later::by(LONG_MS);
+        provider.go.store(true, Ordering::SeqCst);
+        away.until(&mut h, |turns, _| turns == 10);
+        disk.run();
+        if changed_on_disk {
+            away.until(&mut h, |_, app| idle(app));
+            assert_eq!((away.asked.as_slice(), node(h.state()).history.len()), (&[CALL][..], 1), "recorded behind the save that wrote nothing");
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::Dialog, "mine.ncraft changed on disk");
+            h.get_by_role_and_label(Role::Button, "Save anyway").click();
+            h.run_steps(3);
+            disk.run();
+        }
+        away.until(&mut h, |_, app| opening(app));
+        disk.run();
+        away.until(&mut h, |_, app| app.session.document().id() == theirs && idle(app));
+        drawn(&mut h);
+        assert_eq!(h.state().files.projects.recent().first().map(String::as_str), other.to_str());
+        assert!(told(h.state()).iter().all(|(_, text)| !text.contains("changed")), "{:?}", told(h.state()));
+        assert_eq!(h.state().runs.as_ref().unwrap().held().len(), usize::from(!changed_on_disk), "a paid result that came too late is kept for its project");
+    }
 }
 
 #[test]

@@ -169,6 +169,8 @@ pub(super) struct FileDialogs {
     menu_was_open: bool,
     // Completed-frame number: every pass of the choice/completion frame stays owned.
     owner_frame: Option<u64>,
+    /// The frame in which something the window waited for finished: it gets none of that frame's input.
+    completed_frame: Option<u64>,
     storage_problem: Option<(Arc<()>, String, bool)>,
     /// Frame time the running background save or open was first seen, for the progress window.
     progress_since: Option<f64>,
@@ -189,6 +191,7 @@ impl Default for FileDialogs {
             menu_open: false,
             menu_was_open: false,
             owner_frame: None,
+            completed_frame: None,
             storage_problem: None,
             progress_since: None,
             startup: None,
@@ -256,6 +259,15 @@ impl FileDialogs {
     }
     fn own_frame(&mut self, ctx: &egui::Context) {
         self.owner_frame = Some(ctx.cumulative_frame_nr());
+    }
+    /// Something the window waited for finished. Its input is cleared when the frame is drawn
+    /// ([`NodeCraftApp::poll_save`]), since the app's logic before that still reads events of its own.
+    fn completed(&mut self, ctx: &egui::Context) {
+        self.own_frame(ctx);
+        self.completed_frame = self.owner_frame;
+    }
+    pub(super) fn completed_in(&self, ctx: &egui::Context) -> bool {
+        self.completed_frame == Some(ctx.cumulative_frame_nr())
     }
 }
 
@@ -672,7 +684,7 @@ impl NodeCraftApp {
     pub(super) fn file_save_completed(&mut self, ctx: &egui::Context, result: Result<serde_json::Value, Error>) {
         let opened = result.as_ref().is_ok_and(|value| value.get("opened").and_then(serde_json::Value::as_bool) == Some(true));
         if let Some(Pending { phase: Phase::Recovering(offer), stamp }) = self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Recovering(_))) {
-            self.files.own_frame(ctx);
+            self.files.completed(ctx);
             let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
             let recovered = result.as_ref().is_ok_and(|value| value.get("recovered").and_then(serde_json::Value::as_bool) == Some(true));
             match result {
@@ -681,13 +693,12 @@ impl NodeCraftApp {
                 Ok(_) => self.recovery_not_restored(*offer, &OpenFailed::Unfinished, false),
                 Err(error) => self.recovery_not_restored(*offer, &OpenFailed::from_error(&error), same_session),
             }
-            self.clear_file_input(ctx);
             return;
         }
         if let Some(Pending { phase: Phase::Opening { path, after }, stamp }) =
             self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Opening { .. }))
         {
-            self.files.own_frame(ctx);
+            self.files.completed(ctx);
             // A replaced session's open never reaches this poll, so the identity check is
             // all that's left to make.
             let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
@@ -698,11 +709,10 @@ impl NodeCraftApp {
                 Err(error) => Err(OpenFailed::from_error(&error)),
             };
             self.open_settled(path, after, outcome, same_session);
-            self.clear_file_input(ctx);
             return;
         }
         if let Some(Pending { phase: Phase::Copying(kept), stamp }) = self.files.pending.take_if(|pending| matches!(pending.phase, Phase::Copying(_))) {
-            self.files.own_frame(ctx);
+            self.files.completed(ctx);
             let same_session = Arc::ptr_eq(&stamp.session, &self.session.view_identity());
             let outcome = match result {
                 Ok(_) if opened && same_session => Ok(()),
@@ -711,7 +721,6 @@ impl NodeCraftApp {
                 Err(error) => Err(OpenFailed::from_error(&error)),
             };
             self.copy_settled(&kept, outcome);
-            self.clear_file_input(ctx);
             return;
         }
         if !self.files.pending.as_ref().is_some_and(|pending| matches!(pending.phase, Phase::Saving { .. })) {
@@ -735,7 +744,7 @@ impl NodeCraftApp {
             }
             return;
         }
-        self.files.own_frame(ctx);
+        self.files.completed(ctx);
         if let Some(Pending { stamp, phase: Phase::Saving { then_open, saved_path } }) = self.files.pending.take() {
             let result = result.and_then(|value| {
                 if value.get("saved").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -746,7 +755,6 @@ impl NodeCraftApp {
             });
             self.complete_file_save(stamp, then_open, saved_path, result);
         }
-        self.clear_file_input(ctx);
     }
     /// Called before canvas input. A completion/choice keeps ownership for this entire frame.
     pub(super) fn file_dialog_frame(&mut self, ctx: &egui::Context) -> bool {

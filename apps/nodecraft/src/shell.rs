@@ -54,6 +54,8 @@ impl eframe::App for Shell {
         // The project named at startup starts opening before any request is pumped, so one sent
         // meanwhile is refused as busy instead of landing on the sample project (#367).
         self.app.begin_startup_open();
+        // What the window waited for is done with before a request can change the project again.
+        self.app.take_in_files(ctx);
         self.start_storage_window(ctx);
         if let Some(window) = &mut self.storage_window {
             window.pump(&mut self.app, ctx);

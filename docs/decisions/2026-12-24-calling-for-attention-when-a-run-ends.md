@@ -21,7 +21,9 @@ Windows, the window manager's or compositor's mark on Linux. The setting **Call 
 - **It works without drawing.** eframe calls only `App::logic` for a minimised or covered window. The runs are pumped there and ask for the next call every 50 ms
   while one is going. In that call `input.focused` is still the last drawn frame's, so the raw input's is read. The tests drive the
   app through `Context::run_logic` alone, and only when the app itself asked for another turn; they fail without that request.
-  Results wait for a background save that still writes, so that call also takes in a save that has finished; how it went is told when the window is drawn.
+  Results wait for a background save that still writes, so that call first takes in what has finished with the project's file (`take_in_files`): a save, an
+  open, a recovery. It does all that a drawn frame did for it. The order matters: a result recorded, or a request answered, between a save's end and
+  what the window does about it would pass for a change made during the save.
 - **The person's own setting,** in `PERSON_ONLY`: an agent that turned it off would keep a failure or a question from them. The file is read again before
   asking, so turning it off in one window counts in all. Each window asks for its own runs.
 - **Not in the browser.** A page can't do it, and eframe ignores the request there, so the code isn't built in and the setting isn't shown.

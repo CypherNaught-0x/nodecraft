@@ -2016,6 +2016,12 @@ fn pictures_of_a_new_project() {
     }
 }
 
+/// One turn of a window that isn't drawn (minimised or covered): only the app's logic runs.
+fn out_of_sight(h: &mut Harness<'static, NodeCraftApp>) {
+    let ctx = h.ctx.clone();
+    let input = egui::RawInput { focused: false, ..Default::default() };
+    let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(h.state_mut(), ctx, &mut eframe::Frame::_new_kittest()));
+}
 /// Every notice of the stack that says something about a save or an open, by its kind.
 fn told(h: &Harness<'static, NodeCraftApp>) -> Vec<(NoticeKind, String)> {
     h.state().notices.visible().map(|notice| (notice.kind, notice.text.clone())).collect()
@@ -2100,6 +2106,41 @@ fn a_draft_while_saving_leaves_the_save_to_say_how_it_went() {
         assert!(!h.state().files.owns_input());
         assert_eq!(told(&h).iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), if fail { vec![NoticeKind::Error] } else { vec![] }, "{:?}", told(&h));
         assert_eq!(h.state().files.projects.recent().len(), usize::from(!fail));
+    }
+}
+
+/// Opening a project ends without a drawn frame, too, whoever asked for it.
+#[test]
+fn an_open_that_ends_out_of_sight_shows_its_project_at_once() {
+    for by_command in [false, true] {
+        let dir = Scratch::new("open-out-of-sight");
+        let target = saved(&dir, "target.ncraft", 103);
+        let mut app = dir.app("journal");
+        app.session.dispatch("file.save_as", &json!({"location":dir.file("initial.ncraft").to_str().unwrap()})).unwrap();
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        stub(&mut app, vec![Some(target.clone())]);
+        let mut h = harness(app);
+        settle(&mut h);
+        if by_command {
+            let params = json!({"location":target.to_str().unwrap(),"background":true});
+            assert_eq!(h.state_mut().session.dispatch("file.open", &params).unwrap()["opening"], true);
+        } else {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+            h.run_steps(2);
+        }
+        out_of_sight(&mut h);
+        assert!(!holds(h.state(), 103) && h.state().session.file_status().operation.is_some());
+        runner.run();
+        let frames = h.ctx.cumulative_pass_nr();
+        out_of_sight(&mut h);
+        let app = h.state();
+        assert!(holds(app, 103) && app.session.document().canvases().contains_key(&app.canvas));
+        assert!(!app.files.owns_input() && app.session.file_status().operation.is_none());
+        assert_eq!(app.files.projects.recent().first().map(String::as_str), target.to_str());
+        assert_eq!(h.ctx.cumulative_pass_nr(), frames, "nothing was drawn");
+        settle(&mut h);
+        assert_eq!(told(&h), []);
     }
 }
 

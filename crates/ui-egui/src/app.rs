@@ -3961,7 +3961,11 @@ impl eframe::App for NodeCraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Before anything else can reach the session (#367); a no-op once started.
         #[cfg(not(target_arch = "wasm32"))]
-        self.begin_startup_open();
+        {
+            self.begin_startup_open();
+            // Before the runs record what waited for a save.
+            self.take_in_files(ctx);
+        }
         self.tick_keys(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
