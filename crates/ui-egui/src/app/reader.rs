@@ -34,6 +34,8 @@ pub(super) struct Reader {
     drag: Option<Pos2>,
     /// Set when a key moved the page, so the thumbnail column scrolls to it.
     follow: bool,
+    /// How high a page is for its width, once one is drawn: every thumbnail has room for it.
+    shape: Option<f32>,
     /// The page pane's width last frame, so the shown page is asked for before the thumbnails.
     width: f32,
     /// Where the page was drawn last frame, once drawn at its real proportions.
@@ -42,7 +44,7 @@ pub(super) struct Reader {
 
 impl Reader {
     pub(super) fn new(node: NodeId, target: Option<NodeId>, page: u32) -> Self {
-        Self { node, target, page, zoom: 1.0, region: None, drag: None, follow: true, width: 0.0, area: None }
+        Self { node, target, page, zoom: 1.0, region: None, drag: None, follow: true, shape: None, width: 0.0, area: None }
     }
 
     /// Moves to page `page` (clamped to the document), dropping the selection when it changes.
@@ -94,6 +96,22 @@ enum Ask {
     Page,
     /// A page range for the target node (first, last; from 1, last 0 = the end).
     Range(u64, u64),
+}
+
+/// Which pages the card called `title` reads.
+fn reads(title: &str, (first, last): (u64, u64)) -> String {
+    let title = if title.trim().is_empty() { "This card" } else { title };
+    if last == 0 { format!("{title} reads pages {first} to the end") } else { format!("{title} reads pages {first} to {last}") }
+}
+
+/// What can be made of the `first` and `last` page a card reads while `page` (from 0) is shown.
+fn ranges(page: u32, (first, last): (u64, u64)) -> [(&'static str, Ask); 3] {
+    let here = u64::from(page) + 1;
+    [
+        ("Only this page", Ask::Range(here, here)),
+        ("Start here", Ask::Range(here, if last != 0 && last < here { here } else { last })),
+        ("End here", Ask::Range(first.min(here), here)),
+    ]
 }
 
 impl NodeCraftApp {
@@ -180,6 +198,9 @@ impl NodeCraftApp {
             .vscroll(short)
             .show(ctx, |ui| {
                 let brief = ui.available_width() < WIDE;
+                // With little height the pages the card reads are chosen from a menu: a line of their own would
+                // leave the page none.
+                let chooses = short && range.is_some();
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
                     let page = i64::from(reader.page);
@@ -191,8 +212,11 @@ impl NodeCraftApp {
                     if controls::tool_button(ui, &t, Icon::Right, "Next", None, "The page after. The right arrow key does the same.", last).clicked() {
                         reader.go(page + 1, pages);
                     }
-                    let zoom_width =
-                        if brief { (ui.available_size_before_wrap().x - (t.card_row_height + t.space_s) * 2.0).max(1.0) } else { t.choice_menu_width };
+                    let zoom_width = if brief {
+                        (ui.available_size_before_wrap().x - (t.control_height + t.space_s) * if chooses { 3.0 } else { 2.0 }).max(1.0)
+                    } else {
+                        t.choice_menu_width
+                    };
                     ui.allocate_ui(Vec2::new(zoom_width.min(t.choice_menu_width), t.control_height), |ui| {
                         let mut zoom = f64::from(reader.zoom);
                         let range = f64::from(MIN_ZOOM)..=f64::from(MAX_ZOOM);
@@ -215,37 +239,45 @@ impl NodeCraftApp {
                             ask = Some(what);
                         }
                     }
+                    if let (Some(range), Some(title), true) = (range, &target_title, chooses) {
+                        let about = reads(title, range);
+                        let button = controls::tool_button(ui, &t, Icon::Sliders, "Choose the pages to read", None, &about, None);
+                        crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
+                            ui.set_width(t.choice_menu_width.min(ui.ctx().content_rect().width() - t.navigation_margin * 2.0));
+                            for (name, chosen) in ranges(reader.page, range) {
+                                if (controls::MenuRow { name, ..Default::default() }).show(ui, &t).clicked() {
+                                    ask = Some(chosen);
+                                }
+                            }
+                        });
+                    }
                 });
-                if let (Some((first, last)), Some(title)) = (range, &target_title) {
-                    let here = u64::from(reader.page) + 1;
+                if let (Some(range), Some(title), false) = (range, &target_title, short) {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
-                        let title = if title.trim().is_empty() { "This card" } else { title.as_str() };
-                        let shown = if last == 0 { format!("{first} to the end") } else { format!("{first} to {last}") };
-                        ui.label(Role::Body.text(format!("{title} reads pages {shown}"), t.text));
-                        let button = |ui: &mut egui::Ui, name| controls::button(name).size(controls::Size::Card).show(ui, &t).clicked();
-                        if button(ui, "Only this page") {
-                            ask = Some(Ask::Range(here, here));
-                        }
-                        if button(ui, "Start here") {
-                            ask = Some(Ask::Range(here, if last != 0 && last < here { here } else { last }));
-                        }
-                        if button(ui, "End here") {
-                            ask = Some(Ask::Range(first.min(here), here));
+                        ui.label(Role::Body.text(reads(title, range), t.text));
+                        for (name, chosen) in ranges(reader.page, range) {
+                            if controls::button(name).size(controls::Size::Card).show(ui, &t).clicked() {
+                                ask = Some(chosen);
+                            }
                         }
                     });
                 }
-                ui.add_space(t.space_m);
+                ui.add_space(if short { t.space_xs } else { t.space_m });
                 // The shown page first, so the thumbnails never hold up the page being read.
                 if reader.width > 0.0 {
                     previews.request_page(ctx, asset.hash, reader.page, long_edge(reader.width) * ppp, || assets.preview_read(&asset));
                 }
                 ui.horizontal_top(|ui| {
                     let height = if short { room } else { ui.available_height() }.max(t.reader_thumb_width);
-                    // Every thumbnail takes one slot, a portrait page tall plus its number, so only
-                    // the rows in view are drawn and asked for.
-                    let slot = Vec2::new(t.reader_thumb_width, long_edge(t.reader_thumb_width));
-                    let row = slot.y + ui.spacing().item_spacing.y * 2.0 + Role::Hint.line_height();
+                    // Every thumbnail takes one slot as tall as the first page drawn, at most a portrait one,
+                    // plus its number, so only the rows in view are drawn and asked for.
+                    let tall = long_edge(t.reader_thumb_width);
+                    let slot = Vec2::new(t.reader_thumb_width, reader.shape.map_or(tall, |shape| (t.reader_thumb_width * shape).min(tall)));
+                    // The outline of the current one has its room above the page, also in the first row.
+                    let around = t.focus_ring_gap + t.stroke_hairline + t.selection_ring;
+                    let row = around + slot.y + t.space_xs + Role::Hint.line_height();
+                    ui.spacing_mut().item_spacing.y = t.space_m - around;
                     let mut thumbs = egui::ScrollArea::vertical().id_salt("pdf_reader_thumbs").max_height(height);
                     if reader.follow {
                         thumbs = thumbs.vertical_scroll_offset((row + ui.spacing().item_spacing.y) * reader.page as f32);
@@ -258,7 +290,9 @@ impl NodeCraftApp {
                                 ui.set_width(t.reader_thumb_width);
                                 for index in shown.filter_map(|index| u32::try_from(index).ok()) {
                                     let preview = previews.request_page(ui.ctx(), asset.hash, index, slot.y * ppp, || assets.preview_read(&asset));
-                                    let (cell, response) = ui.allocate_exact_size(slot, Sense::click());
+                                    let (place, _) = ui.allocate_exact_size(Vec2::new(slot.x, row), Sense::hover());
+                                    let cell = Rect::from_min_size(place.min + Vec2::new(0.0, around), slot);
+                                    let response = ui.interact(cell, ui.id().with(("page", index)), Sense::click());
                                     let area = Rect::from_center_size(cell.center(), fit(page_size(&preview, slot.x), slot));
                                     card::show_image(ui, area, &preview, None, &t);
                                     let number = index.saturating_add(1);
@@ -279,7 +313,6 @@ impl NodeCraftApp {
                                     }
                                     let ink = if current { t.text } else { t.text_muted };
                                     // The number stands right under its page, however low that is.
-                                    ui.allocate_exact_size(Vec2::new(slot.x, Role::Hint.line_height()), Sense::hover());
                                     let under =
                                         Rect::from_min_size(area.left_bottom() + Vec2::new(0.0, t.space_xs), Vec2::new(area.width(), Role::Hint.line_height()));
                                     let words = ui
@@ -299,6 +332,10 @@ impl NodeCraftApp {
                         // A selection is a fraction of the drawn page, so it waits for the page's
                         // real proportions.
                         let ready = matches!(preview, Preview::Ready { .. });
+                        if ready && reader.shape.is_none() {
+                            reader.shape = Some(size.y / size.x.max(1.0));
+                            reader.follow = true;
+                        }
                         let (area, response) = ui.allocate_exact_size(size, if ready { Sense::drag() } else { Sense::hover() });
                         reader.area = ready.then_some(area);
                         card::show_image(ui, area, &preview, None, &t);

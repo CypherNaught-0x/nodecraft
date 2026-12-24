@@ -878,8 +878,9 @@ placement, then invoke the same engine importer once; one undo removes the batch
 
 The PDF reader (#590) is a window over one PDF: thumbnails `reader_thumb_width` (112 screen points)
 wide on the left, the page on the right, zoomed from 50% to 400%. The tools are one row of shared controls; where they don't fit with their words, those that make
-cards are icons. In a short window (`floating::roomy`) the tools scroll away with the page, and in a narrow one the thumbnails
-go. Pages have a 1-point edge so a white
+cards are icons. In a short window (`floating::roomy`) the tools scroll away with the page, and which pages a card reads is chosen from
+a menu in their row, so that the page is in sight as soon as the reader opens; in a narrow one the thumbnails
+go. A thumbnail has the room its page's shape needs. Pages have a 1-point edge so a white
 page shows on a light window; the current thumbnail has an outline in the accent colour that stands off it, and its number under it. Dragging over the page selects a rectangle drawn with `marquee_fill` and
 `marquee_stroke`, the canvas's box-select tokens; "New Text node from selection" reads the text inside it.
 
