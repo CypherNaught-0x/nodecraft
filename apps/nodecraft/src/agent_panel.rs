@@ -367,7 +367,7 @@ impl AgentPanel {
             let status = self.agent.status();
             // A window too short for a list between fixed parts keeps only the message at the bottom: the rest
             // scrolls, down to what waits for an answer.
-            let short = !nodecraft_ui_egui::floating::roomy(ui.ctx(), t);
+            let short = ui.available_height() < t.agent_roomy_height;
             self.title(ui, status, &mut intents, t);
             if !short {
                 self.head(ui, status, &mut intents, t);
@@ -381,14 +381,20 @@ impl AgentPanel {
                 }
                 self.message(ui, app, status, if short { 1 } else { 3 }, &mut intents);
             });
-            egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            // A conversation is read from its end; the settings in its place, and the words before the first
+            // question, from their start. Each keeps where it was scrolled to.
+            let settings = short && self.draft.is_some();
+            let any = self.agent.timeline().next().is_some();
+            let list = egui::ScrollArea::vertical().id_salt(("nodecraft-agent-list", settings, any)).auto_shrink([false, false]);
+            list.stick_to_bottom(any && !settings).show(ui, |ui| {
                 if short {
+                    ui.add_space(t.space_s);
                     self.head(ui, status, &mut intents, t);
                 }
-                let mut any = false;
-                for step in self.agent.timeline() {
-                    any = true;
-                    step_row(ui, step, t);
+                if !settings {
+                    for step in self.agent.timeline() {
+                        step_row(ui, step, t);
+                    }
                 }
                 if !any && self.draft.is_none() {
                     controls::empty(

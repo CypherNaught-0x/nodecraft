@@ -154,6 +154,9 @@ pub struct Tokens {
     pub agent_width: f32,
     pub agent_min_width: f32,
     pub agent_max_fraction: f32,
+    /// How high the sidebar has to be for its answers and its settings to keep their place beside a
+    /// list; in a lower window they scroll with it.
+    pub agent_roomy_height: f32,
     /// Below this width or height the window is small: tighter bars, panels that fill it, and, below the
     /// height, no map (#1115).
     pub minimap_hide_width: f32,
@@ -528,6 +531,7 @@ pub const DARK: Tokens = Tokens {
     agent_width: 360.0,
     agent_min_width: 280.0,
     agent_max_fraction: 0.5,
+    agent_roomy_height: 560.0,
     minimap_hide_width: 720.0,
     minimap_hide_height: 480.0,
     minimap_width: 200.0,

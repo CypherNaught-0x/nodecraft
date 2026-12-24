@@ -884,8 +884,8 @@ the canvas (#1115); the sidebar never goes below its minimum. Its header shows t
 Auto, `segmented`) and icons for Settings and Clear, then says what that mode does, the model, and
 what auto mode has accepted of its budget; notices are inline errors. What the person asked stands in
 a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
-bottom; where the panel area is too low for that (`floating::roomy`) only the message does, and the rest scrolls down to
-the question. Steps waiting
+bottom; in a sidebar lower than `agent_roomy_height` (560) only the message does, one line high, and the
+rest scrolls: down to the question, or to the start of the settings while they are open. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, after a red
 sign; all parameters are under Details. Several steps are approved together or one at a time
