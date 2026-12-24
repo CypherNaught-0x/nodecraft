@@ -43,6 +43,8 @@ pub(super) struct Kept {
     pub value: Value,
     /// The setting as the model or the workflow has it now; `None` when it is gone.
     pub spec: Option<ParamSpec>,
+    /// The setting takes another type of value now, so this one can't go back.
+    pub other: bool,
     pub seed: Option<Chosen>,
     /// The ComfyUI setting that says how the seed changes from run to run.
     pub mode: Option<String>,
@@ -94,7 +96,7 @@ pub(super) fn kept(node: &Node, job: &JobSettings, model: Option<&GenerationMode
             Some(drawn) if drawn.contains(name) => Chosen::Run,
             Some(_) => Chosen::Card,
         };
-        Kept { name: name.clone(), value: value.clone(), spec: spec.cloned(), seed: seed.then_some(chosen), mode: None }
+        Kept { name: name.clone(), value: value.clone(), spec: spec.cloned(), other: false, seed: seed.then_some(chosen), mode: None }
     };
     let mut kept = Vec::new();
     for spec in specs {
@@ -117,7 +119,7 @@ fn workflow(node: &Node, job: &JobSettings) -> Vec<Kept> {
     for param in mapping.iter().flat_map(|mapping| &mapping.params) {
         let Some(json) = sent.remove(&format!("{}.{}", param.node, param.input)) else { continue };
         let Some(value) = typed(&param.spec.control, &json) else {
-            kept.push(Kept { name: param.spec.name.clone(), value: untyped(&json), spec: None, seed: None, mode: None });
+            kept.push(Kept { name: param.spec.name.clone(), value: untyped(&json), spec: Some(param.spec.clone()), other: true, seed: None, mode: None });
             continue;
         };
         let seed = param.seed.is_some() || matches!(param.spec.control, ParamControl::Seed { .. });
@@ -127,10 +129,10 @@ fn workflow(node: &Node, job: &JobSettings) -> Vec<Kept> {
             _ => Chosen::Card,
         };
         let mode = param.seed.as_ref().map(|seed| seed.name.clone());
-        kept.push(Kept { name: param.spec.name.clone(), value, spec: Some(param.spec.clone()), seed: seed.then_some(chosen), mode });
+        kept.push(Kept { name: param.spec.name.clone(), value, spec: Some(param.spec.clone()), other: false, seed: seed.then_some(chosen), mode });
     }
     // The values of every setting are recorded, so what is left belongs to no setting now.
-    kept.extend(sent.into_iter().map(|(name, json)| Kept { name, value: untyped(&json), spec: None, seed: None, mode: None }));
+    kept.extend(sent.into_iter().map(|(name, json)| Kept { name, value: untyped(&json), spec: None, other: false, seed: None, mode: None }));
     kept
 }
 

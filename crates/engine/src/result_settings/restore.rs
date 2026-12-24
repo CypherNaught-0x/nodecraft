@@ -160,8 +160,8 @@ fn wanted(kept: Vec<Kept>, what: What, owner: &str) -> Wanted {
             }
             continue;
         }
-        if kept.spec.is_none() {
-            let why = format!("{owner} no longer has this setting");
+        if kept.spec.is_none() || kept.other {
+            let why = if kept.other { unfit(owner) } else { format!("{owner} no longer has this setting") };
             wanted.left_out.push(LeftOut { label: kept.label(), name: crate::recipe::shown(&kept.name), why });
             continue;
         }
@@ -171,6 +171,11 @@ fn wanted(kept: Vec<Kept>, what: What, owner: &str) -> Wanted {
         wanted.values.push((kept.name, kept.value));
     }
     wanted
+}
+
+/// Why a setting that is still there wasn't put back.
+fn unfit(owner: &str) -> String {
+    format!("{owner} doesn\u{2019}t take the value it had now")
 }
 
 /// Edits one card, by the rules `node.set_param` and `node.set_model` have.
@@ -240,7 +245,7 @@ impl<'a> Edit<'a> {
     fn drop(&mut self, dropped: Vec<String>, specs: &[&ParamSpec], owner: &str) {
         for name in dropped {
             let label = label(specs, &name);
-            self.left_out.push(LeftOut { name, label, why: format!("{owner} doesn\u{2019}t take the value it had now") });
+            self.left_out.push(LeftOut { name, label, why: unfit(owner) });
         }
     }
 
@@ -297,10 +302,14 @@ impl<'a> Edit<'a> {
         let same = matches!(self.node.params.get(MODEL), Some(Value::Text(id)) if *id == model.id);
         if same {
             // Not sent, so the card had no value of its own, unless the model has modes that leave
-            // the setting out: then nothing is known about it.
-            let known = |name: &str| model.modes.iter().all(|mode| mode.sends(name));
-            let schema = model.parameters.schema.params.iter().map(|spec| &spec.name);
-            wanted.clear.extend(schema.filter(|name| !self.job.params.contains_key(*name) && known(name)).cloned());
+            // the setting out or the others switched it off: then nothing is known about it.
+            let mut then = self.job.params.clone();
+            then.insert(MODEL.into(), Value::Text(model.id.clone()));
+            let used = self.contract()?.resolve(&then, false)?.params;
+            let used = used.iter().filter(|state| state.enabled && !self.job.params.contains_key(&state.name));
+            let own = |name: &String| model.parameters.schema.params.iter().any(|spec| spec.name == *name);
+            let sent = |name: &String| own(name) && model.modes.iter().all(|mode| mode.sends(name));
+            wanted.clear.extend(used.map(|state| &state.name).filter(|name| sent(name)).cloned());
             self.apply(wanted, &owner)?;
         } else {
             in_use(self.c, model)?;
@@ -539,11 +548,7 @@ fn new_card(
     let Made { changes, sources, dropped, notes: more } =
         again(c, Again { canvas: canvas.id(), id, at: pos, kind, model, job, settings: values, feeds: wired })?;
     let specs: Vec<&ParamSpec> = model.parameters.schema.params.iter().collect();
-    left_out.extend(dropped.into_iter().map(|name| LeftOut {
-        label: label(&specs, &name),
-        name,
-        why: format!("{owner} doesn\u{2019}t take the value it had now"),
-    }));
+    left_out.extend(dropped.into_iter().map(|name| LeftOut { label: label(&specs, &name), name, why: unfit(&owner) }));
     notes.extend(more);
     if prompt(job).is_none() && job.inputs.is_empty() {
         notes.push("No prompt or inputs were stored with this result, so the new card has none.".into());

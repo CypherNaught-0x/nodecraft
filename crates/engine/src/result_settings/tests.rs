@@ -271,6 +271,53 @@ fn a_cost_that_cant_be_traced_is_not_known() {
     assert_eq!((other.traced, other.says.as_str()), (true, "No charge recorded on this computer"));
 }
 
+/// A setting the others switched off was never sent, so nobody knows what the card had there.
+#[test]
+fn a_setting_that_was_switched_off_stays_as_it_is_on_the_card() {
+    use nodecraft_types::{Condition, Contract, ParamOwner, ParamRule};
+    let mut model = catalog(50).run_catalog().catalog().get("fixture.painter").unwrap().clone();
+    let mut contract = Contract::from_schema("fixture.painter", ParamOwner::Model, model.params.clone());
+    let many = Condition::Equals { param: "steps".into(), value: whole(30) };
+    contract.rules.push(ParamRule { enabled_when: Some(many), ..ParamRule::implied("strength") });
+    model.parameter_contract = Some(contract);
+    let catalog = GenerationCatalog::new(RunCatalog::new(Catalog::from_models(vec![model]).unwrap()).unwrap()).unwrap();
+    let mut settings = made("a red fox", false);
+    settings.params.remove("strength");
+    let strength = Value::Number(nodecraft_types::Number::new(0.9).unwrap());
+    let before = [("steps", whole(30)), ("strength", strength.clone()), ("checkpoint", text("other.safetensors"))];
+    let mut s = session("fixture.painter", &before, vec![result(OLD, vec![settings])], &catalog);
+    let done = restore(&mut s, json!({})).unwrap();
+    let node = card(&s, CARD);
+    assert_eq!((&node.params["steps"], node.params.get("strength")), (&whole(12), Some(&strength)));
+    assert!(done.changed.contains(&"Checkpoint".to_owned()) && !done.changed.contains(&"Strength".to_owned()), "{:?}", done.changed);
+}
+
+/// A workflow edited since, whose setting is still there with another type of value.
+#[test]
+fn a_workflow_setting_of_another_type_is_said_not_to_take_the_value() {
+    use nodecraft_nodes::comfy_workflow::{MAPPING, VALUES_ROLE, VERSION, WORKFLOW, WORKFLOW_ROLE};
+    let api = r#"{"12":{"class_type":"Mock","inputs":{"steps":"few"}}}"#;
+    let mapping = json!({"inputs": [], "params": [{"node": "12", "input": "steps", "spec": {"name": "steps", "label": "Steps", "required": false,
+        "control": {"type": "text", "multiline": false, "max_bytes": 64}}}], "outputs": [{"node": "12", "label": "Mock", "modality": "image"}]});
+    let mut node = Node::new(NodeId::from_bytes([8; 16]), nodecraft_nodes::comfy_workflow::ID);
+    node.config = [(VERSION.into(), whole(1)), (MAPPING.into(), text(&mapping.to_string())), (WORKFLOW.into(), text(api))].into();
+    let input = |role: &str, value: &str| JobInput { role: role.into(), value: text(value) };
+    let sent = JobSettings { inputs: vec![input(WORKFLOW_ROLE, "{}"), input(VALUES_ROLE, r#"{"12.steps": 20}"#)], ..made("", false) };
+    let kept = values::kept(&node, &sent, None);
+    let [steps] = kept.as_slice() else { panic!("one setting") };
+    assert!(steps.spec.is_some() && steps.other && steps.label() == "Steps");
+    node.history.push(result(OLD, vec![sent]));
+    let mut s = session_with("fixture.painter", &[], vec![], Some(node), &catalog(50));
+    let at = json!({"canvas": C, "id": NodeId::from_bytes([8; 16]), "generation": OLD});
+    let said: Details = serde_json::from_value(s.dispatch("history.settings", &at).unwrap()).unwrap();
+    assert_eq!((said.settings[0].value.as_str(), said.settings[0].known), ("20", true));
+    let done = s.dispatch("history.restore_settings", &at).unwrap();
+    assert_eq!(
+        (&done["left_out"][0]["label"], &done["left_out"][0]["why"]),
+        (&json!("Steps"), &json!("The workflow doesn\u{2019}t take the value it had now"))
+    );
+}
+
 #[test]
 fn a_batch_has_the_settings_of_each_item() {
     let key = |n| ItemKey { batch: NodeId::from_bytes([7; 16]), item: ItemId::from_bytes([n; 16]) };
