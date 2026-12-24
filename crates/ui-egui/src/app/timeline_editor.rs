@@ -486,7 +486,6 @@ impl NodeCraftApp {
         let mut commands: Commands = Vec::new();
         let mut close = false;
         let mut export = false;
-        let notice = self.notices.line(self.notice.as_ref());
         editor_frame::window(&ctx, &t, "timeline_editor", |ui| {
             let unknown = placed.iter().any(|p| !p.known);
             let length = format!("{}{}", if unknown { "at least " } else { "" }, duration(total));
@@ -528,12 +527,6 @@ impl NodeCraftApp {
                     }
                 }
                 None => {}
-            }
-            // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = notice {
-                editor_frame::say(ui, &t, |ui| {
-                    notice.show(ui, &t);
-                });
             }
             if shown.iter().any(|s| s.trim_warning().is_some()) {
                 editor_frame::say(ui, &t, |ui| {

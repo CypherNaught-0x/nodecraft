@@ -290,6 +290,11 @@ impl NodeCraftApp {
                         }
                     });
                 });
+            // An editor that takes the window comes to the top when it is pressed. What there is to say stays
+            // over it, though not over its menus or a question.
+            if self.window_editor() && editor_frame::on_top(ui.ctx()) {
+                ui.ctx().move_to_top(area.response.layer_id);
+            }
             // A changed bottom-anchored area needs a settled frame before its controls are hit-tested.
             if previous_size != Some(area.response.rect.size()) {
                 ui.ctx().request_repaint();

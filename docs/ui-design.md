@@ -1126,7 +1126,9 @@ is learned in one holds in the others:
 - **One row at the top** (`editor_frame::head`): what is edited and the card's name; the tools that add or change something, in groups;
   at the right what is done with the whole (**Export**, **Present**), then **Undo**, **Redo** (`Quiet`) and **Done**, which stand at the
   same place in all of them (a mask's says **Close**, since an edit may still be wanted). There is no `Primary` but a mask's **Create edit**,
-  which puts a card on the canvas: nothing here runs or costs anything. A message, or what is wrong with a clip, is a line below it.
+  which puts a card on the canvas: nothing here runs or costs anything. What is wrong with a clip is a line below it. A message floats
+  over what is edited, below this row (`editor_frame::notices`), as it does over the canvas, and is said only there; a menu or a question
+  in front of the editor stays in front of it.
 - What **adds** something is in that row. What **orders or removes** the picked thing is a small tool at the head of its list, under the
   name it always had (**Raise**, **Up**, **Earlier**), and says on hover why it is off.
 - **Lists at the left, settings at the right**, the picture or the tracks between them on `canvas_bg`, from edge to edge. Settings are rows
@@ -1621,8 +1623,8 @@ the time shown.
 
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
 cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
-`notice_width` wide; several stand in one frame with a line between them. An editor that fills the
-window says the latest one on a line below its title, with the same icon.
+`notice_width` wide; several stand in one frame with a line between them. Over an editor that fills the
+window they stand in the same frame, clear of its tools.
 
 | Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|

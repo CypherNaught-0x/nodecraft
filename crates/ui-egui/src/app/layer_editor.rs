@@ -702,7 +702,6 @@ impl NodeCraftApp {
 
         let mut commands: Commands = Vec::new();
         let mut close = false;
-        let notice = self.notices.line(self.notice.as_ref());
         editor_frame::window(&ctx, &t, "layer_editor", |ui| {
             let shapes = shapes(|new| new);
             let head = Head {
@@ -719,12 +718,6 @@ impl NodeCraftApp {
                 Some(Asked::Done) => close = true,
                 Some(Asked::Tool(new)) => add_new(&mut editor, &listing, new, &mut commands),
                 None => {}
-            }
-            // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = notice {
-                editor_frame::say(ui, &t, |ui| {
-                    notice.show(ui, &t);
-                });
             }
             let panes = editor_frame::panes(ui, &t, ["Layers"], "Edit", editor.holds().then_some(1));
             let [list] = panes.lists;

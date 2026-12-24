@@ -233,7 +233,6 @@ impl NodeCraftApp {
         let mut close = false;
         let mut create = false;
         let (canvas, id) = (self.canvas, editor.mask);
-        let notice = self.notices.line(self.notice.as_ref());
         editor_frame::window(&ctx, &t, "mask_editor", |ui| {
             match editor_frame::head(ui, &t, &head(&editor, &target, &name)) {
                 Some(Asked::Undo) => commands.push(("edit.undo", json!({}))),
@@ -247,11 +246,6 @@ impl NodeCraftApp {
                 }
                 Some(Asked::Tool(Ask::Clear)) => commands.push(("node.mask_set", json!({"canvas": canvas, "id": id, "strokes": []}))),
                 None => {}
-            }
-            if let Some(notice) = notice {
-                editor_frame::say(ui, &t, |ui| {
-                    notice.show(ui, &t);
-                });
             }
             drift_banner(ui, &target, canvas, id, &t, &mut commands);
             if let Some(warning) = &editor.warning {

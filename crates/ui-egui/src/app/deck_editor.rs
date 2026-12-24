@@ -337,7 +337,6 @@ impl NodeCraftApp {
         let mut present = false;
         // Where an export goes: (as one PDF, the slides as PNGs).
         let mut export: Option<(bool, Vec<String>)> = None;
-        let notice = self.notices.line(self.notice.as_ref());
         let frame_params = FrameParams {
             width: frame.width,
             height: frame.height,
@@ -378,12 +377,6 @@ impl NodeCraftApp {
                 },
             ];
             let asked = editor_frame::head(ui, &t, &Head { title: "Slides", name: &node.title, note: "", make, give, close: editor_frame::DONE });
-            // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = notice {
-                editor_frame::say(ui, &t, |ui| {
-                    notice.show(ui, &t);
-                });
-            }
             if let Some(entry) = current.filter(|e| e.unsupported > 0) {
                 let what = if entry.unsupported == 1 {
                     "1 layer here needs a newer NodeCraft; it stays as it is.".to_owned()

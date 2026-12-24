@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use crate::type_roles::Role;
-use egui::{Color32, Id, Rect, Sense, UiBuilder, Vec2};
+use egui::{Color32, Id, Pos2, Rect, Sense, Shape, Stroke, UiBuilder, Vec2};
 
 /// The button with the tools a narrow window has no room for.
 pub(super) const MORE: &str = "More tools";
@@ -90,8 +90,12 @@ fn plan(room: f32, tools: &[(f32, Option<f32>)], make: usize, more: f32) -> Vec<
     steps.map(|(from, kept)| faces(from, kept)).find(|faces| fits(faces)).unwrap_or_else(|| faces(0, 0))
 }
 
+/// Where the id of the editor's window is kept.
+const WINDOW: &str = "editor_frame.window";
+
 /// The window itself, all of it; `id` tells one editor from another.
 pub(super) fn window<R>(ctx: &egui::Context, t: &Tokens, id: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ctx.data_mut(|data| data.insert_temp(Id::new(WINDOW), Id::new(id)));
     let size = ctx.content_rect().size().max(Vec2::splat(1.0));
     let shell = egui::Frame::NONE.fill(t.panel_fill);
     let shown = egui::Modal::new(Id::new(id)).frame(shell).backdrop_color(t.canvas_bg).show(ctx, |ui| {
@@ -103,7 +107,29 @@ pub(super) fn window<R>(ctx: &egui::Context, t: &Tokens, id: &str, add: impl FnO
     shown.inner
 }
 
-/// A line under the row of tools, such as a message, while there is something to say.
+/// Whether an editor's window is over everything else: no menu, question or notice is.
+pub(super) fn on_top(ctx: &egui::Context) -> bool {
+    let id = ctx.data(|data| data.get_temp::<Id>(Id::new(WINDOW)));
+    // What was closed keeps its place among the areas for later.
+    let top = ctx.memory(|memory| memory.layer_ids().filter(|layer| layer.order == egui::Order::Foreground && memory.areas().is_visible(layer)).last());
+    id.is_some() && top.map(|layer| layer.id) == id
+}
+
+/// Where notices go while an editor has the `window`, and how far from the edges: below the row of tools.
+pub(super) fn notices(window: Rect, t: &Tokens) -> (Rect, f32) {
+    let (margin, pad) = margins(window.size(), t);
+    let head = window.top() + t.control_height + pad * 2.0 + t.stroke_hairline;
+    (window.with_min_y(head.min(window.bottom())), margin)
+}
+
+/// A line over a picture, `closed` or not, that shows on every ground: the accent with its opposite around it.
+pub(super) fn traced(painter: &egui::Painter, points: Vec<Pos2>, closed: bool, width: f32, t: &Tokens) {
+    let line = if closed { Shape::closed_line } else { Shape::line };
+    painter.add(line(points.clone(), Stroke::new(width + t.stroke_hairline * 2.0, t.accent_ink)));
+    painter.add(line(points, Stroke::new(width, t.accent)));
+}
+
+/// A line under the row of tools, such as a warning, while there is something to say.
 pub(super) fn say(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
     band(ui, Vec2::new(t.space_m, t.space_s), add);
     line(ui, t);

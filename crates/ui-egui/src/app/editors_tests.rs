@@ -329,6 +329,37 @@ fn an_editor_nobody_touches_asks_for_no_frame() {
     }
 }
 
+/// An editor says a message once, in the same frame as the canvas does: over what it edits, also after that was
+/// pressed, clear of the tools, and it can be put away.
+#[test]
+fn a_message_floats_over_the_editor_once() {
+    const SAID: &str = "The provider refused the request.";
+    for (kind, _) in KINDS {
+        for size in [Vec2::new(1440.0, 900.0), Vec2::new(640.0, 400.0)] {
+            let mut h = opened(kind, size, crate::theme::ThemeKind::Dark);
+            let app = h.state_mut();
+            app.notice = app.notices.error(SAID);
+            h.run_steps(6);
+            // A press on the editor brings its window to the top.
+            let at = Pos2::new(size.x / 2.0, size.y / 2.0);
+            h.hover_at(at);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.step();
+            }
+            h.run_steps(4);
+            let said = h.query_all_by_label(SAID).map(|node| node.rect()).collect::<Vec<_>>();
+            assert_eq!(said.len(), 1, "{kind:?} {size:?}: {said:?}");
+            let close = if matches!(kind, Kind::Mask) { "Close" } else { "Done" };
+            let tools = h.get_all_by_role_and_label(egui::accesskit::Role::Button, close).next().unwrap().rect();
+            assert!(said[0].top() > tools.bottom() && said[0].bottom() < size.y, "{kind:?} {size:?}: {said:?} under {tools:?}");
+            let window = egui::Id::new(["layer_editor", "deck_editor", "timeline_editor", "mask_editor"][kind as usize]);
+            let over = h.ctx.layer_id_at(said[0].center()).unwrap();
+            assert!(over.id != window, "{kind:?} {size:?}: the editor covers it");
+        }
+    }
+}
+
 /// Pictures of the editors: `NODECRAFT_SHOTS=/abs/folder … nextest run --run-ignored only -E 'test(pictures_of_the_editors)'`.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
@@ -369,6 +400,12 @@ fn pictures_of_the_editors() {
                 h.get_by_label("Dunes at dusk").click();
                 h.run_steps(3);
                 save_both(&mut h, folder, &format!("{name}-{at}-caption"));
+            }
+            if matches!(kind, Kind::Timeline | Kind::Layers) && size.x != 1440.0 {
+                let app = h.state_mut();
+                app.notice = app.notices.error("The provider refused the request: invalid size.");
+                h.run_steps(8);
+                save_both(&mut h, folder, &format!("{name}-{at}-said"));
             }
         }
     }
