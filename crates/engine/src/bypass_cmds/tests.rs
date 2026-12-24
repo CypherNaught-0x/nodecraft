@@ -1,7 +1,7 @@
 use crate::Session;
 use crate::live_actions::{apply, compute, pending};
 use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
-use nodecraft_types::{AssetRef, CanvasId, GenerationId, MediaMeta, NodeId, Number, Value};
+use nodecraft_types::{AssetRef, Blake3, CanvasId, GenerationId, MediaMeta, NodeId, Number, Value};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
@@ -154,8 +154,15 @@ fn cards_with_nothing_to_leave_out_refuse_the_switch() {
 /// Another take of `id`, which is up to date, as running it again makes: from the same inputs, but a
 /// picture of its own.
 fn another(s: &mut Session, id: NodeId, seed: u8) -> GenerationId {
-    let canvas = s.document().canvases().get(&CANVAS).unwrap();
-    let hash = nodecraft_exec::staleness::input_hash(canvas, s.kinds(), id).unwrap();
+    let hash = made_from(s, id);
+    arrives(s, id, seed, hash)
+}
+/// What `id` reads now.
+fn made_from(s: &Session, id: NodeId) -> Blake3 {
+    nodecraft_exec::staleness::input_hash(s.document().canvases().get(&CANVAS).unwrap(), s.kinds(), id).unwrap()
+}
+/// A result of `id` made from what `hash` stands for, as a run that started then records it.
+fn arrives(s: &mut Session, id: NodeId, seed: u8, hash: Blake3) -> GenerationId {
     let pixels = [seed, 1, 2, 255].repeat(16 * 12);
     let png = nodecraft_media::encode_png(16, 12, &pixels, &nodecraft_media::Limits::default()).unwrap();
     let asset = AssetRef { hash: s.import_asset(&png).unwrap(), mime: "image/png".parse().unwrap(), meta: MediaMeta::default() };
@@ -180,8 +187,7 @@ fn switching_back_shows_the_result_that_was_shown_not_the_newest() {
     assert_eq!(shown(&s, SOFTER), b2);
     show(&mut s, SOFTER, b1);
     assert!(stale(&s).is_empty());
-    let hash = |s: &Session, id| nodecraft_exec::staleness::input_hash(s.document().canvases().get(&CANVAS).unwrap(), s.kinds(), id).unwrap();
-    let before = [SOFT, SOFTER, LAST].map(|id| hash(&s, id));
+    let before = [SOFT, SOFTER, LAST].map(|id| made_from(&s, id));
 
     set(&mut s, &[SOFT], true);
     assert!(settle(&mut s) > 0);
@@ -189,7 +195,7 @@ fn switching_back_shows_the_result_that_was_shown_not_the_newest() {
     assert_eq!(set(&mut s, &[SOFT], false), json!({"changed": [SOFT], "reselected": [SOFTER, LAST]}));
     assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], [b1, c1]);
     assert!(stale(&s).is_empty(), "and nothing has to be made again");
-    assert_eq!([SOFT, SOFTER, LAST].map(|id| hash(&s, id)), before);
+    assert_eq!([SOFT, SOFTER, LAST].map(|id| made_from(&s, id)), before);
     // Nothing of it is left in the project once no card is bypassed.
     assert!(!node(&s, SOFT).config.contains_key(SHOWN_CONFIG));
 
@@ -241,6 +247,99 @@ fn an_out_of_date_result_that_was_shown_comes_back_too() {
     assert_eq!(stale(&s), [LAST]);
 }
 
+/// LAST with a result that is out of date and one bypassed card before it, and what its next run, which was
+/// started before that, is made from.
+fn running() -> (Session, GenerationId, Blake3) {
+    let mut s = session();
+    settle(&mut s);
+    let old = shown(&s, LAST);
+    let sigma = json!({"canvas": CANVAS, "id": LAST, "name": "sigma", "value": Value::Number(Number::new(7.0).unwrap())});
+    s.dispatch("node.param_set", &sigma).unwrap();
+    let hash = made_from(&s, LAST);
+    set(&mut s, &[SOFT], true);
+    (s, old, hash)
+}
+
+/// What a run gives that was started before the switch stays, and the old result doesn't come back for it.
+#[test]
+fn a_result_that_came_meanwhile_is_shown_instead_of_the_old_one() {
+    // With or without a result made while the card was bypassed.
+    for made_without in [true, false] {
+        let (mut s, old, hash) = running();
+        let came = arrives(&mut s, LAST, 101, hash);
+        if made_without {
+            settle(&mut s);
+            assert_ne!(shown(&s, LAST), came);
+        }
+        set(&mut s, &[SOFT], false);
+        assert_eq!(shown(&s, LAST), came);
+        assert!(stale(&s).is_empty(), "nothing has to be made again");
+        // The old one is there for whoever wants it, over the next switch too.
+        show(&mut s, LAST, old);
+        set(&mut s, &[SOFT], true);
+        set(&mut s, &[SOFT], false);
+        assert_eq!(shown(&s, LAST), old);
+    }
+}
+
+/// Of two that came the newer one is shown, unless the other was chosen.
+#[test]
+fn of_two_results_that_came_the_newer_or_the_chosen_one_is_shown() {
+    for choose_first in [false, true] {
+        let (mut s, _, hash) = running();
+        let [first, second] = [101, 102].map(|seed| arrives(&mut s, LAST, seed, hash));
+        if choose_first {
+            show(&mut s, LAST, first);
+        } else {
+            // Made without the card since.
+            settle(&mut s);
+        }
+        set(&mut s, &[SOFT], false);
+        assert_eq!(shown(&s, LAST), if choose_first { first } else { second });
+        assert!(stale(&s).is_empty());
+    }
+}
+
+/// A free card's live result is on its way when the card before it is bypassed: that is no result of the
+/// canvas as it is now, and each side ends with its own.
+#[test]
+fn a_live_result_on_its_way_belongs_to_neither_side() {
+    let mut s = session();
+    settle(&mut s);
+    let sigma = json!({"canvas": CANVAS, "id": LAST, "name": "sigma", "value": Value::Number(Number::new(7.0).unwrap())});
+    s.dispatch("node.param_set", &sigma).unwrap();
+    let job = pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap();
+    set(&mut s, &[SOFT], true);
+    apply(&mut s, compute(job).unwrap()).unwrap();
+    settle(&mut s);
+    assert!(stale(&s).is_empty());
+    let without = shown(&s, LAST);
+    set(&mut s, &[SOFT], false);
+    settle(&mut s);
+    assert!(stale(&s).is_empty());
+    assert_ne!(shown(&s, LAST), without);
+    let made = node(&s, LAST).history.len();
+    set(&mut s, &[SOFT], true);
+    assert_eq!((shown(&s, LAST), settle(&mut s)), (without, 0));
+    assert_eq!(node(&s, LAST).history.len(), made);
+}
+
+/// The newest result of then is gone: nothing says what came after it, so what was shown comes back.
+#[test]
+fn a_removed_result_leaves_what_was_shown() {
+    let mut s = session();
+    settle(&mut s);
+    let c1 = shown(&s, LAST);
+    let c2 = another(&mut s, LAST, 101);
+    show(&mut s, LAST, c1);
+    set(&mut s, &[SOFT], true);
+    settle(&mut s);
+    let gone = nodecraft_graph::Change::RemoveGeneration { canvas: CANVAS, id: LAST, generation: c2 };
+    s.apply_remote(nodecraft_graph::Changeset::new(vec![gone])).unwrap();
+    set(&mut s, &[SOFT], false);
+    assert_eq!(shown(&s, LAST), c1);
+}
+
 /// Two bypassed cards switched off one after the other: what is remembered stays until the last one.
 #[test]
 fn what_was_shown_is_remembered_until_the_last_card_is_back() {
@@ -272,8 +371,11 @@ fn a_damaged_memory_is_ignored() {
     settle(&mut s);
     set(&mut s, &[SOFT], true);
     settle(&mut s);
-    let gone = format!("{LAST} {} {}", nodecraft_types::Blake3::from_bytes([1; 32]), GenerationId::from_bytes([77; 16]));
-    for value in [Value::Text("x".into()), Value::List(vec![Value::Bool(true), Value::Text(String::new()), Value::Text("a b c d".into()), Value::Text(gone)])] {
+    let nowhere = GenerationId::from_bytes([77; 16]);
+    let gone = format!("{LAST} {} {nowhere} {nowhere}", Blake3::from_bytes([1; 32]));
+    let short = format!("{LAST} {} {}", made_from(&s, LAST), node(&s, LAST).history[0].id);
+    let words = ["", "a b c d", &gone, &short].map(|line| Value::Text(line.into()));
+    for value in [Value::Text("x".into()), Value::List([vec![Value::Bool(true)], words.into()].concat())] {
         let mut soft = node(&s, SOFT);
         soft.config.insert(SHOWN_CONFIG.into(), value);
         s.apply_remote(nodecraft_graph::Changeset::new(vec![nodecraft_graph::Change::SetNode { canvas: CANVAS, node: soft }])).unwrap();

@@ -185,15 +185,15 @@ pub fn lookup(
     Ok(Lookup { hits: found, current: up_to_date, project: scratch })
 }
 
-/// Which result a card showed while it read what this input hash stands for, one for each card and hash.
-/// A short list: a map of this key would bring 7 kB of code to the browser.
-pub type Shown = Vec<(NodeId, Blake3, GenerationId)>;
+/// Which result a card showed while it read what this input hash stands for, and the newest one it had
+/// then; one for each card and hash. A short list: a map of this key would bring 7 kB of code to the browser.
+pub type Shown = Vec<(NodeId, Blake3, [GenerationId; 2])>;
 
 /// Most results a [`Shown`] holds; the ones noted first go first.
 const MAX_SHOWN: usize = 512;
 
 /// Sets what `shown` says for `node` and `hash`.
-pub fn note(shown: &mut Shown, node: NodeId, hash: Blake3, result: Option<GenerationId>) {
+pub fn note(shown: &mut Shown, node: NodeId, hash: Blake3, result: Option<[GenerationId; 2]>) {
     shown.retain(|(of, made_from, _)| (*of, *made_from) != (node, hash));
     if shown.len() >= MAX_SHOWN && result.is_some() {
         shown.remove(0);
@@ -215,14 +215,25 @@ pub fn note_shown(canvas: &Canvas, kinds: &Registry, nodes: &BTreeSet<NodeId>, s
         let (Some(active), Some(now)) = (node.active, hasher.hash(canvas, kinds, *id, &BTreeMap::new())?) else { continue };
         let mut made = made_from(node, now);
         let clear = made.next().map(|g| g.id) == Some(active) && made.next().is_none();
-        note(shown, *id, now, (!clear).then_some(active));
+        note(shown, *id, now, node.history.last().filter(|_| !clear).map(|newest| [active, newest.id]));
     }
     Ok(())
 }
 
+/// What `node` shows once it reads what `now` stands for again, where it `showed` a result then that is still
+/// there: that one, unless a run that was still going ended since. What came of that is what the card would
+/// show now, however out of date the other one was, and is paid for.
+fn as_before(node: &Node, now: Blake3, [showed, newest]: [GenerationId; 2]) -> GenerationId {
+    // A part of a batch counts too: the rest of it is all that has to be paid for.
+    let own = |g: &&Generation| g.input_hash == Some(now);
+    let mut since = node.history.iter().rev().take_while(|g| g.id != newest).filter(own);
+    let came = since.next().filter(|_| node.history.iter().any(|g| g.id == newest));
+    node.history.iter().find(|g| Some(g.id) == node.active).filter(own).or(came).map_or(showed, |g| g.id)
+}
+
 /// The results of their own that `nodes` could show again: each whose active result isn't the one it
-/// showed when it last read what it reads now (`shown`), or else was made from something else, with a
-/// result that was made from just that. Chains are followed: a card is looked at once those it reads
+/// showed when it last read what it reads now (`shown`, [`as_before`]), or else was made from something else,
+/// with a result that was made from just that. Chains are followed: a card is looked at once those it reads
 /// show what they will. Whether a node reuses results doesn't matter: this selects what is there
 /// already, and the result it replaces is out of date or was shown for something else.
 pub fn own_again(
@@ -246,9 +257,9 @@ pub fn own_again(
             let Some(node) = canvas.nodes().get(id) else { continue };
             let Some(now) = hasher.hash(canvas, kinds, *id, &BTreeMap::new())? else { continue };
             let before = shown.iter().find(|(of, made_from, _)| (*of, *made_from) == (*id, now)).map(|(.., before)| *before);
-            let again = match before.filter(|before| node.history.iter().any(|g| g.id == *before)) {
-                Some(before) => Some(before),
-                None if made_from(node, now).any(|g| Some(g.id) == node.active) => None,
+            let again = match before.filter(|[showed, _]| node.history.iter().any(|g| g.id == *showed)) {
+                Some(before) => Some(as_before(node, now, before)),
+                None if node.history.iter().any(|g| Some(g.id) == node.active && g.input_hash == Some(now)) => None,
                 None => best_of(canvas, kinds, node, now, &wanted, &mut tries)?,
             };
             if let Some(again) = again.filter(|again| Some(*again) != node.active) {

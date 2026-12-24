@@ -5,7 +5,8 @@
 //! history holds a result made from exactly what it reads after the switch shows that one again, in
 //! the same undo step: comparing with and without a card buys each side once. Where it has several of
 //! those, or showed something else, a bypassed card remembers which one it was ([`bypass::SHOWN_CONFIG`]);
-//! nothing of that is left once no card is bypassed.
+//! nothing of that is left once no card is bypassed. What a run that was still going then gave since is
+//! shown instead, as it would be without the switch.
 use crate::cache::{Shown, note};
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
 use nodecraft_graph::{Canvas, CanvasKind, Change, Changeset, Node};
@@ -76,10 +77,10 @@ fn remembered(canvas: &Canvas) -> Shown {
         for line in lines {
             let Wire::Text(line) = line else { continue };
             let mut parts = line.split(' ');
-            let (Some(node), Some(hash), Some(result)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            let (Ok(node), Ok(hash), Ok(result)) = (node.parse::<NodeId>(), hash.parse(), result.parse()) else { continue };
+            let (Some(node), Some(hash), Some(result), Some(newest)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+            let (Ok(node), Ok(hash), Ok(result), Ok(newest)) = (node.parse::<NodeId>(), hash.parse(), result.parse(), newest.parse()) else { continue };
             if canvas.nodes().get(&node).is_some_and(|node| node.history.iter().any(|g| g.id == result)) {
-                note(&mut shown, node, hash, Some(result));
+                note(&mut shown, node, hash, Some([result, newest]));
             }
         }
     }
@@ -92,7 +93,7 @@ fn remember(canvas: &Canvas, kinds: &Registry, changed: &BTreeSet<NodeId>, chang
     let on = changing.first().is_some_and(Node::bypass_switch);
     let off = |node: &&Node| if changed.contains(&node.id) { on } else { bypass::is_on(canvas, kinds, node) };
     let keeper = canvas.nodes().values().find(|node| !shown.is_empty() && off(node)).map(|node| node.id);
-    let lines = Wire::List(shown.iter().map(|(node, hash, result)| Wire::Text(format!("{node} {hash} {result}"))).collect());
+    let lines = Wire::List(shown.iter().map(|(node, hash, [result, newest])| Wire::Text(format!("{node} {hash} {result} {newest}"))).collect());
     for node in canvas.nodes().values().filter(|node| !changed.contains(&node.id)) {
         if node.config.get(bypass::SHOWN_CONFIG) != (keeper == Some(node.id)).then_some(&lines) {
             changing.push(node.clone());
