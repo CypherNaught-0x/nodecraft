@@ -93,7 +93,10 @@ fn a_card_offers_to_use_or_ignore_the_profile_its_image_embeds() {
     assert_eq!(profile(&h), Some(nodecraft_types::ColorProfile::DisplayP3));
 
     let plain = nodecraft_media::encode_png(2, 2, &[9; 16], &Default::default()).unwrap();
-    let mut h = app_with(&[("plain.png", &plain)]);
-    open_menu(&mut h, id(1));
-    assert!(h.query_by_label("Use embedded color profile").is_none() && h.query_by_label("Ignore embedded color profile").is_none());
+    for png in [plain, nodecraft_media::unusable_profile_png().unwrap()] {
+        let mut h = app_with(&[("plain.png", &png)]);
+        open_menu(&mut h, id(1));
+        assert!(h.query_by_label("Use embedded color profile").is_none() && h.query_by_label("Ignore embedded color profile").is_none());
+    }
 }
+    // One without a profile, and one whose profile can't be used, have nothing to choose.

@@ -1,4 +1,4 @@
-//! Making media the canvas holds fit to work on: using the colour profile an image embeds, and
+//! Making media the canvas holds fit to work on: using the color profile an image embeds, and
 //! making a large photo smaller for a card that can't take it.
 //! Each command is one undo step and leaves the original file as it is.
 use crate::command_schemas::{id, object, position};
@@ -62,13 +62,14 @@ fn use_profile(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: ProfileParams = params(value)?;
     let (node, asset) = source(c, p.canvas, p.id)?;
     if node.kind != "source.image" {
-        return Err(invalid("only an image has a colour profile to use"));
+        return Err(invalid("only an image has a color profile to use"));
     }
     let profile = if p.apply {
         let found = embedded(c, asset)?;
-        Some(found.ok_or_else(|| Error::new(ErrorKind::Unsupported, "this image has no RGB colour profile NodeCraft can use"))?)
+        Some(found.ok_or_else(|| Error::new(ErrorKind::Unsupported, "this image has no RGB color profile NodeCraft can use"))?)
     } else {
-        None
+        // One that can't be used isn't in use either: what is known about it stays.
+        asset.meta.color_profile.filter(|profile| *profile == ColorProfile::Unsupported)
     };
     let result = json!({"profile": profile, "changed": asset.meta.color_profile != profile});
     if asset.meta.color_profile == profile {

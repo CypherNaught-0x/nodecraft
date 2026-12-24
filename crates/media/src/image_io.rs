@@ -2,13 +2,14 @@
 
 mod color;
 mod encode;
+#[cfg(any(test, feature = "fixtures"))]
+mod fixtures;
 mod profile;
 mod reader;
 pub use encode::{Encoded, encode_png, encode_within};
-pub use profile::RgbProfile;
-/// A one-colour PNG with an embedded Display P3 profile, for other crates' tests.
 #[cfg(any(test, feature = "fixtures"))]
-pub use profile::display_p3_png;
+pub use fixtures::{display_p3_png, photo_jpeg, unusable_profile_png};
+pub use profile::RgbProfile;
 pub use reader::{MAX_IMAGE_PROBE_BYTES, probe_image_reader};
 
 use std::io::Cursor;

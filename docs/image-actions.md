@@ -61,7 +61,8 @@ actions, thumbnails, layers, stills, exports), so nothing after it knows about p
   ProPhoto RGB, Rec. 2020 and custom monitor profiles). Colors outside sRGB are clipped, not
   compressed. Alpha is untouched, and a 16-bit image is converted before it is reduced to 8 bits.
 - Left as they are: CMYK, gray and lookup-table profiles, and HDR (PQ or HLG) profiles. Such an
-  image has no `color_profile` and is read as sRGB, as before.
+  image is read as sRGB, as before. Its `color_profile` is `unsupported`, so its card says the
+  profile can't be used and doesn't offer to.
 - An image added now gets its `color_profile` when it is added. One added by an older version
   keeps the pixels it always had, and so do the results made from it, until the card's **Use
   embedded color profile** (`image.use_profile`) turns the conversion on. The source card names

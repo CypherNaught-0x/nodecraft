@@ -95,6 +95,22 @@ fn an_image_without_a_usable_profile_says_so() {
     assert!(s.dispatch("image.use_profile", &json!({"canvas": C, "id": id(9)})).is_err());
 }
 
+/// A profile that can't be applied is recorded as looked at, so nothing offers to use it.
+#[test]
+fn an_added_image_whose_profile_cannot_be_used_is_not_offered_it() {
+    let bytes = nodecraft_media::unusable_profile_png().unwrap();
+    let mut s = session(&[&bytes]);
+    let added = asset(&s, 1);
+    assert_eq!((added.meta.color_space, added.meta.color_profile), (Some(ColorSpace::IccProfile), Some(ColorProfile::Unsupported)));
+    assert!(!added.meta.converts_colors());
+    assert!(!profile_unused(s.document().canvases().get(&C).unwrap().nodes().get(&id(1)).unwrap()));
+    let error = s.dispatch("image.use_profile", &json!({"canvas": C, "id": id(1)})).unwrap_err();
+    assert_eq!(error.message, "this image has no RGB color profile NodeCraft can use");
+    let ignored = s.dispatch("image.use_profile", &json!({"canvas": C, "id": id(1), "apply": false})).unwrap();
+    assert_eq!(ignored, json!({"profile": "unsupported", "changed": false}));
+    assert_eq!(asset(&s, 1), added);
+}
+
 /// An image that is `width` by `height` as far as its reference says; its bytes are never read.
 fn photo(s: &mut Session, node: u8, width: u32, height: u32) {
     let meta = nodecraft_types::MediaMeta { width: Some(width), height: Some(height), ..Default::default() };

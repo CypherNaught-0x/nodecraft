@@ -8,7 +8,7 @@ use crate::stock::StockUi as _;
 use egui::Vec2;
 use nodecraft_engine::{Session, action_exec, media_cmds};
 use nodecraft_graph::Node;
-use nodecraft_types::{CanvasId, ColorProfile, Error, ErrorKind, NodeId, Value};
+use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub(super) fn message(session: &Session, canvas: CanvasId, node: NodeId, reason:
 /// The rows of `node`'s menu for its media.
 pub(super) fn menu(ui: &mut egui::Ui, node: &Node) -> Option<Fix> {
     let profile = match node.params.get("asset") {
-        Some(Value::Media(asset)) if node.kind == "source.image" => asset.meta.color_profile.filter(|profile| *profile != ColorProfile::Srgb),
+        Some(Value::Media(asset)) if node.kind == "source.image" => asset.meta.color_profile.filter(|_| asset.meta.converts_colors()),
         _ => None,
     };
     if media_cmds::profile_unused(node) {

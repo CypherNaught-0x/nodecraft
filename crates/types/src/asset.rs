@@ -154,6 +154,9 @@ pub enum ColorProfile {
     Rec2020,
     /// Another RGB profile made of primaries and curves, or one a newer build has a name for.
     OtherRgb,
+    /// The file's profile was looked at and is of a kind that isn't applied (gray, CMYK, a lookup
+    /// table, HDR, or damaged): the pixels are read as sRGB, and there is nothing to offer.
+    Unsupported,
 }
 
 impl From<ColorProfile> for &'static str {
@@ -165,13 +168,14 @@ impl From<ColorProfile> for &'static str {
             ColorProfile::ProPhotoRgb => "pro_photo_rgb",
             ColorProfile::Rec2020 => "rec2020",
             ColorProfile::OtherRgb => "other_rgb",
+            ColorProfile::Unsupported => "unsupported",
         }
     }
 }
 
 impl From<String> for ColorProfile {
     fn from(name: String) -> Self {
-        let known = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb, Self::ProPhotoRgb, Self::Rec2020];
+        let known = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb, Self::ProPhotoRgb, Self::Rec2020, Self::Unsupported];
         known.into_iter().find(|profile| <&str>::from(*profile) == name).unwrap_or(Self::OtherRgb)
     }
 }
@@ -186,6 +190,7 @@ impl ColorProfile {
             Self::ProPhotoRgb => "ProPhoto RGB",
             Self::Rec2020 => "Rec. 2020",
             Self::OtherRgb => "own color profile",
+            Self::Unsupported => "color profile can't be used",
         }
     }
 }
@@ -233,7 +238,7 @@ pub struct MediaMeta {
 impl MediaMeta {
     /// Whether decoding converts the image's colours to sRGB with its embedded profile.
     pub fn converts_colors(&self) -> bool {
-        self.color_profile.is_some_and(|profile| profile != ColorProfile::Srgb)
+        self.color_profile.is_some_and(|profile| !matches!(profile, ColorProfile::Srgb | ColorProfile::Unsupported))
     }
 
     /// Whether this claims anything an image header can confirm: its size, alpha, bit depth or
@@ -352,11 +357,12 @@ mod tests {
             (ColorProfile::ProPhotoRgb, "pro_photo_rgb"),
             (ColorProfile::Rec2020, "rec2020"),
             (ColorProfile::OtherRgb, "other_rgb"),
+            (ColorProfile::Unsupported, "unsupported"),
         ] {
             assert_eq!(serde_json::to_value(profile).unwrap(), serde_json::json!(name));
             assert_eq!(serde_json::from_value::<ColorProfile>(serde_json::json!(name)).unwrap(), profile);
             let meta = MediaMeta { color_profile: Some(profile), ..Default::default() };
-            assert_eq!(meta.converts_colors(), profile != ColorProfile::Srgb);
+            assert_eq!(meta.converts_colors(), !matches!(profile, ColorProfile::Srgb | ColorProfile::Unsupported));
             assert!(meta.claims_image_header());
         }
         // An image added before profiles were applied, and a profile a newer build names.

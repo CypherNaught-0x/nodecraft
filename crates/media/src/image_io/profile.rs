@@ -164,17 +164,6 @@ fn name(profile: &ColorProfile, srgb: &ColorProfile, curves: &[Curve; 3]) -> Rgb
     .map_or(RgbProfile::Other, |(_, name)| name)
 }
 
-#[cfg(any(test, feature = "fixtures"))]
-pub fn display_p3_png(width: u32, height: u32, rgb: [u8; 3]) -> Option<Vec<u8>> {
-    use image::{ImageEncoder, codecs::png::PngEncoder};
-    let mut out = Vec::new();
-    let mut encoder = PngEncoder::new(&mut out);
-    encoder.set_icc_profile(ColorProfile::new_display_p3().encode().ok()?).ok()?;
-    let pixels = rgb.repeat(usize::try_from(width.checked_mul(height)?).ok()?);
-    encoder.write_image(&pixels, width, height, image::ExtendedColorType::Rgb8).ok()?;
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

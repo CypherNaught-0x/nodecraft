@@ -25,4 +25,5 @@ numbers as sRGB, so they looked dull on the canvas and in everything made from t
   `nodecraft-media`, so the browser build doesn't carry the library's much larger
   transform code.
 - Profiles are capped at 256 KiB and curves at 8192 points. Lookup-table, CMYK, gray and HDR
-  profiles are not applied; those images are read as sRGB, as before.
+  profiles are not applied; those images are read as sRGB, as before. An image added with one is
+  recorded as `unsupported`, so that its card doesn't offer what can't be done.
