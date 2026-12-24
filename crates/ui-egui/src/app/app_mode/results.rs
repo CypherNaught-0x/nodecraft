@@ -28,7 +28,7 @@ pub(super) struct Stage {
     known: Option<[Option<GenerationId>; 2]>,
     /// It ran in the last frame.
     live: bool,
-    /// It was run from the form, and nothing is seen of that yet.
+    /// A run of it was accepted over the form, and nothing is seen of that yet.
     awaits: bool,
     /// The result is to be scrolled to.
     pub(super) reveal: bool,
@@ -40,8 +40,8 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    pub(super) fn await_run(&mut self) {
-        self.awaits = true;
+    pub(super) fn await_run(&mut self, begins: bool) {
+        self.awaits = begins;
     }
 
     /// Looks at another result of the node.

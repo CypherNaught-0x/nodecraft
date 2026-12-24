@@ -220,6 +220,10 @@ impl NodeCraftApp {
         if app.stage.follow(&node, said.going.is_some()) {
             self.hush_stage();
         }
+        if self.runs.as_ref().is_some_and(|runs| !runs.is_busy()) {
+            // It was refused, or ended before it was seen.
+            app.stage.await_run(false);
+        }
         self.name_items(&mut app.stage, &node);
         let locked = self.locked(&node);
         let content = ctx.content_rect();
@@ -259,6 +263,13 @@ impl NodeCraftApp {
         true
     }
 
+    /// A run of `nodes` was accepted: the form goes to what comes of it, if it is of its card.
+    pub(super) fn form_awaits(&mut self, canvas: CanvasId, nodes: &[NodeId]) {
+        if let Some(app) = self.app_mode.as_mut().filter(|app| app.canvas == canvas && nodes.contains(&app.node)) {
+            app.stage.await_run(true);
+        }
+    }
+
     /// Applies one thing the form asked for. False when it failed, so nothing after it runs.
     fn app_ask(&mut self, ctx: &egui::Context, app: &mut AppMode, ask: Ask, t: &Tokens) -> bool {
         let (command, params, target) = match ask {
@@ -279,10 +290,7 @@ impl NodeCraftApp {
             Ask::Run => {
                 self.hush_stage();
                 return match self.request_runs(vec![app.node], super::generate::RunKind::Refresh) {
-                    Ok(()) => {
-                        app.stage.await_run();
-                        true
-                    }
+                    Ok(()) => true,
                     Err(error) => {
                         self.notice = self.notices.error(error.message);
                         false

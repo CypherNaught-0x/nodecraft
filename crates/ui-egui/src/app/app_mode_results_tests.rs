@@ -254,7 +254,7 @@ fn a_worker_can_ask_for_a_frame_while_something_is_over_the_form() {
 }
 
 #[test]
-fn a_long_text_scrolls_by_keyboard_and_all_of_it_is_copied() {
+fn a_long_text_scrolls_by_keyboard_and_words_of_it_are_copied() {
     let mut h = everything(Vec2::new(1000.0, 700.0));
     press(&mut h, "6 of 6, text, Words");
     let text = |h: &App| {
@@ -287,14 +287,34 @@ fn a_long_text_scrolls_by_keyboard_and_all_of_it_is_copied() {
     h.step();
     h.event(egui::Event::Copy);
     h.step();
-    let copied = h
-        .output()
-        .platform_output
-        .commands
-        .iter()
-        .find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None });
-    let copied = copied.expect("the words are copied");
+    let copied = copied(&h).expect("the words are copied");
     assert!("The hills lie still at noon".starts_with(&copied) && copied.len() > 5, "{copied:?}");
+}
+
+/// What was last put on the clipboard as text.
+fn copied(h: &App) -> Option<String> {
+    let commands = &h.output().platform_output.commands;
+    commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None })
+}
+
+/// A run nobody agreed to is not waited for: a result that comes later by itself leaves the form where it is.
+#[test]
+fn only_an_accepted_run_brings_its_result_into_sight() {
+    let mut h = swap(window(Vec2::new(1000.0, 400.0)));
+    show(&mut h);
+    let brief = |h: &App| one(h, "Brief").top();
+    let before = brief(&h);
+    press(&mut h, "Run");
+    assert!(h.state().run_confirm.is_some());
+    press(&mut h, "Cancel");
+    assert!(h.state().run_confirm.is_none());
+    again(&mut h, 2);
+    assert_eq!(brief(&h), before, "the form stays where it was");
+    press(&mut h, "Run");
+    press(&mut h, "Refresh now");
+    assert!(h.state().run_confirm.is_none());
+    again(&mut h, 3);
+    assert!(h.query_all_by_label("Result").last().is_some_and(|head| head.rect().top() < 120.0), "it goes to the result");
 }
 
 #[test]
