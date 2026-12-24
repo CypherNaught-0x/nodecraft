@@ -423,6 +423,27 @@ fn a_failure_is_no_longer_told_once_its_card_is_bypassed() {
     assert_eq!((bypassed(&h), told(&h)), (vec![], [false, true]));
 }
 
+/// Gives the picture cards results with something to see: a dune at dusk, and the same warmer.
+fn painted(h: &mut Harness<'static, NodeCraftApp>) {
+    let session = &mut h.state_mut().session;
+    for (n, card) in (1u8..).zip([N, GRADE, POSTER]) {
+        let warm = if card == N { 0.0 } else { 60.0 };
+        let pixels = (0..360 * 270).flat_map(|at: u32| {
+            let (x, y) = ((at % 360) as f32 / 360.0, (at / 360) as f32 / 270.0);
+            let ridge = 0.62 + 0.14 * (x * 5.0 + 0.6).sin();
+            let sand = y > ridge;
+            let (r, g, b) = if sand { (206.0 - y * 90.0, 150.0 - y * 70.0, 98.0) } else { (70.0 + y * 150.0, 90.0 + y * 90.0, 150.0 - y * 20.0) };
+            [r + warm, g, b - warm, 255.0].map(|channel| channel as u8)
+        });
+        let png = nodecraft_media::encode_png(360, 270, &pixels.collect::<Vec<_>>(), &Default::default()).unwrap();
+        let file = nodecraft_types::AssetRef { hash: session.import_asset(&png).unwrap(), mime: "image/png".parse().unwrap(), meta: Default::default() };
+        let canvas = &session.document().canvases()[&C];
+        let mut result = nodecraft_graph::Generation::new(nodecraft_types::GenerationId::from_bytes([n; 16]), vec![Value::List(vec![Value::Media(file)])]);
+        result.input_hash = Some(nodecraft_exec::staleness::input_hash(canvas, session.kinds(), card).unwrap());
+        session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": card, "generation": result}]})).unwrap();
+    }
+}
+
 /// `NODECRAFT_SHOTS=<folder> cargo nextest run … pictures_of_bypass --run-ignored only`.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
@@ -457,9 +478,12 @@ fn pictures_of_bypass_and_run_from_here() {
         ("small-chain", small, 1.0, Vec2::new(-650.0, -30.0), grade),
         ("small-price", small, 1.0, Vec2::new(-300.0, -30.0), price),
     ] {
-        let (mut h, _) = made();
+        // Into the window first: a picture is shown by the window that read it.
+        let mut h = shell(made().0.into_state(), size, crate::theme::ThemeKind::Dark);
+        painted(&mut h);
+        // The mock needs no key; without the name of any the question would say that no provider is set up.
+        h.state_mut().key_accounts.remember(&nodecraft_engine::secrets::Account::new("openai").unwrap());
         act(&mut h);
-        let mut h = shell(h.into_state(), size, crate::theme::ThemeKind::Dark);
         h.state_mut().set_agent_open(false);
         h.state_mut().view = CanvasView { zoom, pan };
         h.state_mut().navigation.visible = size == wide;
