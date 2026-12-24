@@ -65,7 +65,9 @@ store a whole version's worth of prompts and inputs with every result.
 shows one result; comparing two is a separate task. `result_settings::differences` already lists
 which recorded settings differ between two results, by the same reading, for that.
 The panel asks `Session::result_settings`, which gives what the command answers before it is JSON:
-reading that JSON back took room in the browser module. The whole feature adds about 122 kB to it.
+reading that JSON back took room in the browser module. The whole feature adds about 122 kB to it, about
+twice what was aimed for. That is accepted: the module stays well inside its budget of 24,000,000 bytes, and
+the growth is spread over so many functions that no one saving is worth what it would take away.
 
 **The history search reads prompts.** `library.history` matches the cleaned text, so a search can't
 confirm what was taken out. It no longer fills in the card's model now for a result that recorded
