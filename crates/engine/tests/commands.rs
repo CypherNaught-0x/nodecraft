@@ -388,6 +388,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "history.clear",
         "history.extract",
         "history.settings",
+        "history.compare_settings",
         "history.restore_settings",
         "history.export",
         "history.copy",

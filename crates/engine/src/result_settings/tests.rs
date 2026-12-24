@@ -590,6 +590,16 @@ fn two_results_name_what_they_were_made_with_differently() {
             ("Image", None, Some("A file this project doesn\u{2019}t have")),
         ]
     );
+    // The command says the same, and changes nothing.
+    let (mut s, before) = (s, found);
+    let of = |generation| json!({"canvas": C, "id": CARD, "generation": generation});
+    let said = s.dispatch("history.compare_settings", &json!({"first": of(OLD), "second": of(LATE)})).unwrap();
+    assert_eq!(said, json!({"differences": before}));
+    assert_eq!(said["differences"][0], json!({"name": "setting steps", "label": "Steps", "first": "12", "second": "20"}));
+    assert!(!s.can_undo());
+    for bad in [json!({}), json!({"first": of(OLD)}), json!({"first": of(OLD), "second": {"canvas": C, "id": CARD}})] {
+        assert_eq!(s.dispatch("history.compare_settings", &bad).unwrap_err().kind, ErrorKind::InvalidInput);
+    }
     let s = session("fixture.painter", &[], vec![result(OLD, vec![]), result(LATE, vec![made("x", false)])], &catalog(50));
     assert_eq!(differences(&s.context(Phase::Preview), at(LATE), at(OLD)).unwrap_err().kind, ErrorKind::Conflict);
     // What was taken out of a text still counts as different.

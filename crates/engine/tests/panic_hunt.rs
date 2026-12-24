@@ -331,7 +331,7 @@ fn template(id: &str) -> (Session, Value) {
             let generation = nodecraft_graph::Generation::new(gen_id(n), vec![nodecraft_types::Value::Text(format!("take {n}"))]);
             nodecraft_graph::Change::AddGeneration { canvas: canvas(), id: node_id(1), index: usize::from(n - 0x21), generation }.apply(&mut document).unwrap();
         }
-        if matches!(id, "history.settings" | "history.restore_settings") {
+        if matches!(id, "history.settings" | "history.compare_settings" | "history.restore_settings") {
             // A model card with a recorded result, so a hunt reaches the reading, the fitting and
             // the new card's wiring rather than stopping at a result without settings.
             let asset = nodecraft_types::AssetRef {
@@ -915,6 +915,10 @@ fn template(id: &str) -> (Session, Value) {
         }
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
         "history.settings" => json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0}),
+        "history.compare_settings" => {
+            let result = json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0});
+            json!({"first":result,"second":result})
+        }
         "history.restore_settings" => {
             json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0,"what":"both","node":node_id(0x24),"pos":{"x":1,"y":2}})
         }
