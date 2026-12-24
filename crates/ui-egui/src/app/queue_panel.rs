@@ -469,13 +469,14 @@ impl NodeCraftApp {
         let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
         // Nothing already paid for is paid for again on the side: a held result waits for its
         // own decision, and another card that may have been charged for its own Retry.
-        let waiting = waiting.filter(|cards| {
+        let now = left.zip(waiting.as_ref()).map(|(left, cards)| left.now(cards)).unwrap_or_default();
+        let waiting = waiting.filter(|_| {
             self.runs.as_ref().is_some_and(|runs| {
                 let paid = |node: NodeId| {
                     let card = runs.card(view.canvas, node);
                     card.held || (node != view.node && card.maybe_charged)
                 };
-                !cards.iter().copied().any(paid)
+                !now.iter().copied().any(paid)
             })
         });
         if let Some(runs) = self.runs.as_ref().filter(|_| self.goes_on(view)) {
@@ -501,8 +502,12 @@ impl NodeCraftApp {
             }
             // Retry runs this card alone, and what needed its result would still wait.
             if let Some(cards) = waiting {
-                let others = cards.len().saturating_sub(1);
-                let hint = format!("Quote this card and the {others} card{} that couldn't run without it as one run", if others == 1 { "" } else { "s" });
+                let others = now.iter().filter(|id| **id != view.node).count();
+                let hint = match (others, if others == 1 { "" } else { "s" }) {
+                    (_, s) if !now.contains(&view.node) => format!("Quote the {others} card{s} whose results this one waits for as one run"),
+                    (0, _) => "Quote this card again. The cards after a batch wait for its result".into(),
+                    (_, s) => format!("Quote this card and the {others} card{s} that couldn't run without it as one run"),
+                };
                 if controls::button(super::generate::CONTINUE).size(Size::Card).show(ui, t).on_hover_text(hint).clicked() {
                     *action = Some(Action::Continue(cards));
                 }

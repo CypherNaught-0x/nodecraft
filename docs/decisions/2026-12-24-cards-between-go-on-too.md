@@ -18,5 +18,11 @@ B made from the old A.
   card made from it is out of date, so it is bought again and the quote says so.
 - **The quote's token covers `if_outdated`**, so a run can't start with other cards than were priced.
 
+- **What comes after a batch is left for the next run.** A batch only takes results that are there, so
+  one run can't make a card and what a batch hands on from it. A card between that sits behind such a
+  batch got the whole quote refused. Going on now leaves out that card and what comes after it, as a
+  run of the whole canvas does and by the same code (`Links::going_on`), and the question says how many
+  cards wait and that Run changed runs them. `run.quote` with named cards still refuses them.
+
 Not changed: `run.selected`, and a run of several cards selected by hand, make exactly the cards they
 name.

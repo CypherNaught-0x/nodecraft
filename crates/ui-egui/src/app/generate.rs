@@ -131,6 +131,8 @@ pub(super) struct RunConfirm {
     left: Left,
     /// Those of `nodes` that are here only because they lie between others.
     between: Vec<NodeId>,
+    /// The cards it would go on with too, if they weren't after a batch that it feeds.
+    later: Vec<NodeId>,
     /// What it makes of cards some of whose variations are finished.
     makes: Vec<String>,
     pub(super) revision: u64,
@@ -223,7 +225,8 @@ pub(super) struct Quote {
     cards: Vec<CardCost>,
     /// How many steps the run has, listed or not.
     steps_total: usize,
-    /// Nodes a whole-canvas run leaves for the next one, after a batch it feeds (#965).
+    /// Nodes a whole-canvas run (#965), or one that goes on after another (#1256), leaves for the next
+    /// one, after a batch it feeds.
     waiting: usize,
     /// Whether applying cached results is the only work in this quote.
     cached_only: bool,
@@ -384,9 +387,11 @@ fn priced_while_running(jobs: u64) -> String {
     if jobs == 1 { "1 job is priced only while it runs.".into() } else { format!("{jobs} jobs are priced only while they run.") }
 }
 
-fn wait_for_batch(cards: usize, shortcut: &str) -> String {
+/// `again`: the run is one of the whole canvas already.
+fn wait_for_batch(cards: usize, shortcut: &str, again: bool) -> String {
     let who = if cards == 1 { "1 card after a batch waits".to_owned() } else { format!("{cards} cards after a batch wait") };
-    format!("{who} for this run's results: press {shortcut} (Run changed) again once it finishes.")
+    let again = if again { " again" } else { "" };
+    format!("{who} for this run's results: press {shortcut} (Run changed){again} once it finishes.")
 }
 
 fn still_running(cards: usize) -> String {
@@ -470,6 +475,12 @@ impl Quote {
             capped,
             no_room,
         })
+    }
+
+    /// The quote of a run that goes on, with the cards the window left out of it for `later`.
+    fn leaving(mut self, later: &[NodeId]) -> Self {
+        self.waiting = self.waiting.saturating_add(later.len());
+        self
     }
 
     /// Nothing runs and nothing is reused, and nothing is in the way: every result is current.
@@ -559,12 +570,19 @@ impl NodeCraftApp {
             let stale = self.stale_badges.as_ref().map(|badges| &badges.nodes).cloned().unwrap_or_default();
             nodes = super::runs::whole_roots(&self.session, self.canvas, kind == RunKind::Workflow, &stale);
         }
+        let mut later = Vec::new();
         if kind.goes_on() && nodes.len() > 1 {
             // A card that has its result by now may still be read by one of these after another of them
             // ran again: left out, it would hand on what it made from the old result.
             let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "the canvas is gone"))?;
             let links = nodecraft_exec::planner::Links::of(canvas, self.session.kinds())?;
-            nodes.extend(links.between(&nodes.iter().copied().collect()));
+            let (run, waiting) = links.going_on(&nodes.iter().copied().collect());
+            // Nothing is left only where the wires go in circles: the quote says what is wrong.
+            if !run.is_empty() {
+                nodes.retain(|id| run.contains(id));
+                nodes.extend(run.into_iter().filter(|id| !nodes.contains(id)).collect::<Vec<_>>());
+                later.extend(waiting);
+            }
         }
         if self.runs.is_some() {
             // A synchronous browser key command can finish later in this same UI frame.
@@ -581,6 +599,7 @@ impl NodeCraftApp {
                 match runs.route(&mut self.session, self.canvas, &nodes, kind, &stale, &settings)? {
                     super::runs::Route::Ready => {}
                     super::runs::Route::Waiting => {
+                        runs.leaves(&later);
                         self.notice = Some(super::runs::SETTING_UP.into());
                         return Ok(());
                     }
@@ -600,7 +619,9 @@ impl NodeCraftApp {
         let (left, makes) = self.part_made(&nodes, &between, kind);
         let (command, request) = kind.quote_request(self.canvas, &nodes, &left, &between);
         let value = self.session.dispatch(command, &request)?;
-        let quote = Quote::read(&value).ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
+        let quote = Quote::read(&value)
+            .map(|quote| quote.leaving(&later))
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
         if kind.whole() && quote.nothing() {
             self.notice = self.notices.warning(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN });
             return Ok(());
@@ -628,6 +649,7 @@ impl NodeCraftApp {
             nodes,
             left,
             between,
+            later,
             makes,
             revision: self.session.revision(),
             quote,
@@ -716,7 +738,7 @@ impl NodeCraftApp {
             return;
         }
         let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between);
-        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?, StopAt::read(&value)))) {
+        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?.leaving(&confirm.later), StopAt::read(&value)))) {
             Some((quote, stop_at)) => {
                 confirm.quote = quote;
                 // Consent was to the price shown before.
@@ -869,7 +891,7 @@ impl NodeCraftApp {
                     ui.label(line);
                 }
                 if quote.waiting > 0 {
-                    ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter")));
+                    ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter"), confirm.kind.whole()));
                 }
                 if busy > 0 {
                     remark(ui, &t, Tone::Error, still_running(busy));
@@ -1000,7 +1022,9 @@ impl NodeCraftApp {
             }
         }
         if requote {
-            if let Err(error) = self.request_runs(confirm.nodes, confirm.kind) {
+            // What it leaves for later as well: the canvas may be wired differently by now.
+            let cards = confirm.nodes.into_iter().chain(confirm.later).collect();
+            if let Err(error) = self.request_runs(cards, confirm.kind) {
                 self.notice = self.notices.error(error.message);
             }
             return true;
@@ -1241,10 +1265,13 @@ mod tests {
         assert_eq!(priced_by_quote(1), "1 step is priced by its provider's quote.");
         assert_eq!(priced_by_quote(3), "3 steps are priced by their provider's quote.");
         assert_eq!(
-            wait_for_batch(1, "Ctrl+Enter"),
+            wait_for_batch(1, "Ctrl+Enter", true),
             "1 card after a batch waits for this run's results: press Ctrl+Enter (Run changed) again once it finishes."
         );
-        assert!(wait_for_batch(2, "Ctrl+Enter").starts_with("2 cards after a batch wait for this run's results"));
+        assert_eq!(
+            wait_for_batch(2, "Ctrl+Enter", false),
+            "2 cards after a batch wait for this run's results: press Ctrl+Enter (Run changed) once it finishes."
+        );
         assert!(still_running(1).starts_with("1 card in this run is still running") && still_running(1).contains("so it isn't generated"));
         assert!(still_running(2).starts_with("2 cards in this run are still running") && still_running(2).contains("so they aren't generated"));
         for (held, reuse) in [(1, true), (1, false), (2, true), (2, false)] {

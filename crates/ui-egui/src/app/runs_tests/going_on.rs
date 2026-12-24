@@ -114,8 +114,11 @@ fn go(h: &mut Harness<'static, NodeCraftApp>) {
 
 /// The dialog's button that starts the run.
 fn start(h: &Harness<'static, NodeCraftApp>) -> String {
-    let starts =
-        |label: &str| ["Generate for", "Generate now", "Retry and continue for", "Continue for", "Continue now"].iter().any(|start| label.starts_with(start));
+    let starts = |label: &str| {
+        ["Generate for", "Generate now", "Retry and continue for", "Continue for", "Continue now", "Run changed for"]
+            .iter()
+            .any(|start| label.starts_with(start))
+    };
     let labels = h.query_all_by_role(Role::Button).filter_map(|button| button.accesskit_node().label());
     labels.rev().find(|label| starts(label)).unwrap()
 }
@@ -224,6 +227,56 @@ fn a_paid_card_between_that_is_still_right_is_not_bought_again() {
     assert_eq!(painter.painted.load(Ordering::SeqCst), 4, "only the last card");
     assert_eq!((results(h.state(), N), results(h.state(), MIDDLE)), (1, 1));
     assert_eq!(out_of_date(&mut h), json!([]));
+}
+
+/// The card between sits behind a batch, which takes results that are there and none this run makes. The
+/// quote was refused for it; now it and what comes after it are left for the next run, and told of.
+#[test]
+fn a_card_between_that_is_behind_a_batch_is_left_for_the_next_run() {
+    const BATCH: NodeId = NodeId::from_bytes([95; 16]);
+    let (mut h, painter) = row(PRICED, false);
+    let session = &mut h.state_mut().session;
+    session.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([81; 16])})).unwrap();
+    let pictures = nodecraft_nodes::batch::config(nodecraft_types::Modality::Image);
+    let mut batch = session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(BATCH, pictures, &Default::default()).unwrap();
+    batch.pos = nodecraft_graph::Position { x: 380.0, y: 620.0 };
+    session.dispatch("node.add", &json!({"canvas": C, "node": batch})).unwrap();
+    for (n, from, to) in [(85u8, (N, "out"), (BATCH, "in")), (86, (BATCH, "item"), (MIDDLE, nodecraft_nodes::layers::INPUT))] {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": 0});
+        session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    frames_until(&mut h, |app| idle(app) && app.live.settled());
+    let told = |h: &Harness<'static, NodeCraftApp>| h.query_by_label_contains("2 cards after a batch wait for this run's results: press").is_some();
+    // Both ways to go on, the card between named by nobody, or because it had failed itself.
+    for (kind, broken) in [(RunKind::Further, false), (RunKind::Continue, true), (RunKind::Continue, false)] {
+        let runs = h.state_mut().runs.as_mut().unwrap();
+        runs.test_failed(C, N, "it has no picture of that");
+        runs.test_never_started(C, EDITED);
+        if broken {
+            runs.test_failed(C, MIDDLE, "it needed a picture");
+        }
+        let cards = if broken { vec![N, MIDDLE, EDITED] } else { vec![N, EDITED] };
+        h.state_mut().request_runs(cards, kind).unwrap();
+        asked(&mut h);
+        assert_eq!((quoted(&h), h.state().run_confirm.as_ref().unwrap().nodes()), (vec![N], &[N][..]), "{kind:?} {broken}");
+        assert!(told(&h), "{kind:?} {broken}");
+        assert!(h.query_by_label_contains("again once it finishes").is_none(), "nobody pressed Run changed before");
+        if (kind, broken) != (RunKind::Continue, false) {
+            click(&mut h, "Cancel");
+        }
+    }
+    shoot(&mut h, "continue-before-a-batch.png");
+    go(&mut h);
+    frames_until(&mut h, |app| idle(app) && results(app, N) == 2);
+    assert_eq!(painter.painted.load(Ordering::SeqCst), 3, "only the first card was bought");
+    // The next run finds them, with what the batch has by then.
+    frames_until(&mut h, |app| app.live.settled());
+    h.state_mut().request_whole(RunKind::Changed).unwrap();
+    asked(&mut h);
+    assert!(!told(&h) && quoted(&h).contains(&EDITED) && !quoted(&h).contains(&N), "{:?}", quoted(&h));
+    go(&mut h);
+    frames_until(&mut h, |app| idle(app) && results(app, EDITED) == 2);
+    assert_eq!((painter.painted.load(Ordering::SeqCst), out_of_date(&mut h)), (4, json!([])));
 }
 
 /// A step that failed in a run and was then worked out live needs nobody any more.

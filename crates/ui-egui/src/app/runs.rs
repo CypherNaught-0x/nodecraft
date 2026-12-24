@@ -327,6 +327,12 @@ impl LeftWaiting {
         }
         cards.into_iter().collect()
     }
+
+    /// Those of `cards`, from [`Self::with`], that one run can make. The others come after a batch
+    /// that this run makes results for, and wait for a later one.
+    pub(super) fn now(&self, cards: &[NodeId]) -> BTreeSet<NodeId> {
+        self.links.going_on(&cards.iter().copied().collect()).0
+    }
 }
 
 /// How the `run.estimate` that returned `request` ended.
@@ -788,6 +794,14 @@ impl Runs {
         let ready = adapters.iter().filter(|(_, a)| self.setup.readiness(a) == Some(&Readiness::Ready)).map(|(node, a)| (*node, a.as_str()));
         session.set_provider_routing(self.setup.routing_for(ready, settings)?)?;
         Ok(Route::Ready)
+    }
+
+    /// The cards that a run waiting for its provider leaves for a later one, to be told of when it is
+    /// quoted.
+    pub(super) fn leaves(&mut self, cards: &[NodeId]) {
+        if let Some(waiting) = &mut self.waiting {
+            waiting.nodes.extend(cards);
+        }
     }
 
     /// Asks the provider thread for `adapter`, unless it already was in this epoch.
