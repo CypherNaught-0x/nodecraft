@@ -119,11 +119,10 @@ fn enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 
 fn schema() -> Json {
     let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "from", "shot", "id", "edge", "pos"],
         "properties": {"canvas": uuid, "id": uuid, "edge": uuid,
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "from": {"type": "object", "required": ["node", "port"], "additionalProperties": false, "properties": {"node": uuid, "port": {"type": "string", "maxLength": 256}}},
             "shot": {"enum": ["photo", "views", "turntable"]},
             "yaw": {"type": "number", "description": "Degrees round the model; 0 looks at its front, along -z."},

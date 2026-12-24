@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 fn id() -> Value {
     json!({"type":"string", "format":"uuid"})
 }
-fn position() -> Value {
+/// A place on a canvas.
+pub(crate) fn position() -> Value {
     json!({"type":"object", "required":["x","y"], "properties":{
     "x":{"type":"number","minimum":-10000000,"maximum":10000000},
     "y":{"type":"number","minimum":-10000000,"maximum":10000000}}, "additionalProperties":false})
