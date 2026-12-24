@@ -1,11 +1,13 @@
 //! The Timeline editor's choice of file for the finished video.
+use crate::controls::MenuRow;
 use crate::stock::StockChoice as _;
+use crate::theme::Tokens;
 use nodecraft_graph::Node;
 use nodecraft_nodes::video_edit::{FORMAT, MP4, WEBM};
 use nodecraft_types::Value;
 
 /// A row with the file type, in the editor's two-column grid; the newly picked one, if any.
-pub(super) fn file_type(ui: &mut egui::Ui, node: &Node) -> Option<Value> {
+pub(super) fn file_type(ui: &mut egui::Ui, node: &Node, t: &Tokens) -> Option<Value> {
     let current = match node.params.get(FORMAT) {
         Some(Value::Text(text)) if text == MP4 => MP4,
         _ => WEBM,
@@ -15,8 +17,10 @@ pub(super) fn file_type(ui: &mut egui::Ui, node: &Node) -> Option<Value> {
     ui.label("File type");
     let chosen = egui::ComboBox::from_id_salt("timeline_format").selected_text(named(current)).show_choice(ui, |ui| {
         for option in [WEBM, MP4] {
-            if ui.selectable_label(current == option, named(option)).clicked() && current != option {
-                picked = Some(Value::Text(option.into()));
+            let row = MenuRow { name: named(option), chosen: Some(current == option), ..Default::default() };
+            if row.show(ui, t).clicked() {
+                picked = (current != option).then(|| Value::Text(option.into()));
+                ui.close();
             }
         }
     });
