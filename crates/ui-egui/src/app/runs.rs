@@ -31,6 +31,7 @@ use nodecraft_engine::{held_store::FileHeld, run_journal::FileJournal};
 use nodecraft_exec::cost::{Budgets, UsageLog};
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_exec::driver::{Runtime, TaskFuture};
+use nodecraft_exec::run::Unfinished;
 use nodecraft_providers::{Provider, http::Http};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -896,8 +897,10 @@ impl Runs {
                     let text = match card {
                         Some(card) => {
                             let title = crate::card::title(card, session.kinds().get(&card.kind).ok().map(|kind| kind.descriptor()));
-                            match reason.strip_prefix(nodecraft_engine::jobs::REFUSAL_PREFIX).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
-                                Some(limit) => format!("“{title}” isn't finished: {limit}"),
+                            let (_, why) = Unfinished::read(&reason);
+                            match why.strip_prefix(nodecraft_engine::jobs::REFUSAL_PREFIX).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
+                                // What to do about it is on the card, in the words of its button.
+                                Some(limit) => format!("“{title}” isn't finished: {}", limit.split_once(';').map_or(limit, |(limit, _)| limit)),
                                 None => format!("“{title}” failed: {reason}"),
                             }
                         }
@@ -1179,6 +1182,26 @@ impl Runs {
 
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {
         self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
+    }
+
+    /// Whether a run can go on where the one stopped that sent `view`: it was the last of its card, the
+    /// card is still not finished, and what is missing can be run alone. The cards of a technique only
+    /// run together.
+    pub(super) fn goes_on_from(&self, session: &Session, view: &JobView) -> bool {
+        let card = session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
+        let newest = self.jobs.iter().filter(|job| job.canvas == view.canvas && job.node == view.node).map(|job| job.key.run).max();
+        newest == Some(view.key.run)
+            && card.is_some_and(|card| card.kind != nodecraft_nodes::technique::ID)
+            && (self.is_running(view.canvas, view.node) || self.failure(view.canvas, view.node).is_some())
+    }
+
+    /// How many variations are left to make of each of `nodes` whose last run made only some.
+    pub(super) fn variations_left(&self, canvas: CanvasId, nodes: &[NodeId]) -> super::generate::Left {
+        let left = |node: &NodeId| {
+            let (unfinished, _) = Unfinished::read(self.failure(canvas, *node)?);
+            unfinished.filter(|unfinished| unfinished.variations && unfinished.missing > 0).map(|unfinished| (*node, unfinished.missing))
+        };
+        nodes.iter().filter_map(left).collect()
     }
 
     /// Whether the run behind a card's [`Runs::failure`] made no job for it: the jobs listed for the

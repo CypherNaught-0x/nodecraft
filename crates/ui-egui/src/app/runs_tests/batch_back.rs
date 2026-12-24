@@ -41,7 +41,7 @@ impl Provider for Painter {
     }
 }
 
-fn picture([r, g, b]: [u8; 3]) -> nodecraft_providers::Completed {
+pub(super) fn picture([r, g, b]: [u8; 3]) -> nodecraft_providers::Completed {
     let png = nodecraft_media::encode_png(64, 48, &[r, g, b, 255].repeat(64 * 48), &nodecraft_media::Limits::default()).unwrap();
     nodecraft_providers::Completed::new(vec![nodecraft_providers::Output::Bytes { mime: "image/png".into(), bytes: png.into() }])
 }

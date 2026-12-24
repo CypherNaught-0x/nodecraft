@@ -437,9 +437,12 @@ impl NodeCraftApp {
             })
         });
         // Every such job of the card says the same, and one run makes them all.
-        if matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason)) {
+        let runs = self.runs.as_ref().filter(|runs| runs.goes_on_from(&self.session, view));
+        if let Some(runs) = runs.filter(|_| matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason))) {
+            // What is held may be what is missing, and paid for.
+            let held = runs.card(view.canvas, view.node).held.then_some("Keep, place or discard its held result first");
             controls::entry_buttons(ui, t, |ui| {
-                let more = controls::button(super::generate::CONTINUE_HIGHER).size(Size::Card).enabled((!can).then_some(WAIT)).show(ui, t);
+                let more = controls::button(super::generate::CONTINUE_HIGHER).size(Size::Card).enabled((!can).then_some(WAIT).or(held)).show(ui, t);
                 if more.on_hover_text("Quote only what is missing, and choose how much more it may cost").clicked() {
                     *action = Some(Action::Further(waiting.unwrap_or_else(|| vec![view.node])));
                 }

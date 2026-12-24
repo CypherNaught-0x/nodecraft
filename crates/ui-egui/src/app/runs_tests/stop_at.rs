@@ -5,9 +5,10 @@ use super::*;
 use nodecraft_providers::{BoxFuture, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission};
 
 const SECOND: NodeId = NodeId::from_bytes([97; 16]);
+const BATCH: NodeId = NodeId::from_bytes([98; 16]);
 const CONSENT: &str = "Accept the unknown part of the price";
 
-/// The mock, one job at a time.
+/// The mock, one job at a time, its images ones that can be shown.
 #[derive(Clone)]
 struct OneAtATime {
     mock: MockProvider,
@@ -21,7 +22,14 @@ impl Provider for OneAtATime {
         Some(1)
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        self.mock.submit(job)
+        let sent = self.mock.submit(job);
+        Box::pin(async move {
+            let mut sent = sent.await?;
+            if let Submission::Finished(completed) = &mut sent {
+                completed.outputs = batch_back::picture([200, 110, 50]).outputs;
+            }
+            Ok(sent)
+        })
     }
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
         if self.go.load(Ordering::SeqCst) {
@@ -94,6 +102,7 @@ fn start_button(h: &Harness<'static, NodeCraftApp>, label: &str) -> bool {
 }
 
 pub(super) fn pictured(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    super::super::tests::pictures(h);
     for (kind, theme) in [(crate::theme::ThemeKind::Light, "light"), (crate::theme::ThemeKind::Dark, "dark")] {
         h.state_mut().theme = kind;
         crate::theme::apply(&h.ctx, kind);
@@ -178,4 +187,111 @@ fn a_job_that_waits_for_another_run_says_so_in_the_queue() {
     h.run();
     assert!(h.query_by_label("Waiting for another run").is_none());
     assert_eq!(provider.mock.billed(), 2);
+}
+
+fn press_first(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    super::super::tests::pictures(h);
+    super::super::tests::cards_done(h);
+    let pos = h.query_all_by_role_and_label(Role::Button, label).next().unwrap().rect().center();
+    h.hover_at(pos);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+}
+
+/// How many jobs without a price the open confirmation asks to accept.
+fn unpriced(h: &Harness<'static, NodeCraftApp>) -> u64 {
+    h.state().run_confirm.as_ref().unwrap().unpriced_jobs()
+}
+
+/// Generates N until `limit`, of which it makes the first two jobs.
+fn stopped_after_two(h: &mut Harness<'static, NodeCraftApp>, limit: &str) {
+    ask(h, &[N]);
+    type_amount(h, limit);
+    h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+    h.run();
+    click(h, "Generate now");
+    frames_until(h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+}
+
+/// Goes on from the open confirmation with an amount that covers the rest.
+fn go_on(h: &mut Harness<'static, NodeCraftApp>) {
+    type_amount(h, "1");
+    h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+    h.run();
+    click(h, "Continue now");
+}
+
+fn limit_rows(h: &Harness<'static, NodeCraftApp>) -> usize {
+    h.query_all_by_label("Failed: the run reached its limit").count()
+}
+
+/// Two of four variations were made: the card says so and goes on with the other two alone.
+#[test]
+fn a_card_goes_on_with_the_variations_it_lacks() {
+    let (mut h, provider) = two_on("mock-metered", 0);
+    h.state_mut().session.dispatch("node.variations_set", &json!({"canvas": C, "id": N, "count": 4})).unwrap();
+    stopped_after_two(&mut h, "0.09");
+    assert_eq!((provider.mock.billed(), made(h.state(), N)), (2, 2));
+    h.run();
+    h.get_by_label_contains("2 of 4 variations didn't finish.");
+    pictured(&mut h, "variations-left-card");
+    press_first(&mut h, CONTINUE_HIGHER);
+    asked(&mut h);
+    assert_eq!((h.state().run_confirm.as_ref().unwrap().nodes(), unpriced(&h)), (&[N][..], 2), "not all four again");
+    pictured(&mut h, "variations-left-price");
+    go_on(&mut h);
+    frames_until(&mut h, |app| idle(app) && made(app, N) == 4);
+    assert_eq!(provider.mock.billed(), 4, "each was paid for once");
+    // The jobs that weren't sent are still listed, but nothing is missing now: going on from them would
+    // buy the card again under another name.
+    open_queue(&mut h);
+    h.run();
+    assert_eq!(limit_rows(&h), 2);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, CONTINUE_HIGHER).count(), 0);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Retry").count(), 2);
+}
+
+/// Two of a batch's five items were made: the card and the queue both offer the rest.
+#[test]
+fn a_batch_goes_on_with_the_items_it_lacks() {
+    let (mut h, provider) = two_on("mock-metered", 0);
+    let app = h.state_mut();
+    let mut batch = app.session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(BATCH, Default::default(), &Default::default()).unwrap();
+    batch.params.insert("text".into(), Value::Text("A fox\nAn owl\nA hen\nA cow\nA pig".into()));
+    batch.pos = nodecraft_graph::Position { x: -230.0, y: 420.0 };
+    let edge = json!({"id": EdgeId::from_bytes([99; 16]), "from": {"node": BATCH, "port": "item"}, "to": {"node": N, "port": "prompt"}, "order": 0});
+    app.session.dispatch("node.add", &json!({"canvas": C, "node": batch})).unwrap();
+    app.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    app.session.dispatch("node.param_set", &json!({"canvas": C, "id": N, "name": "prompt", "value": {"type": "text", "value": ""}})).unwrap();
+    stopped_after_two(&mut h, "0.09");
+    assert_eq!(provider.mock.billed(), 2);
+    h.run();
+    h.get_by_label_contains("3 of 5 items didn't finish.");
+    pictured(&mut h, "items-left-card");
+    press_first(&mut h, CONTINUE_HIGHER);
+    asked(&mut h);
+    assert_eq!(unpriced(&h), 3, "from the card");
+    click(&mut h, "Cancel");
+    open_queue(&mut h);
+    h.run();
+    assert_eq!(limit_rows(&h), 3);
+    pictured(&mut h, "items-left-queue");
+    // The panel is at the right of the window, beside the card.
+    let buttons: Vec<_> = h.query_all_by_role_and_label(Role::Button, CONTINUE_HIGHER).map(|button| button.rect()).collect();
+    assert_eq!(buttons.len(), 4, "the card's, and one for each item: {buttons:?}");
+    let queued = buttons.iter().max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+    h.hover_at(queued.center());
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: queued.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    asked(&mut h);
+    assert_eq!(unpriced(&h), 3, "from the queue");
+    go_on(&mut h);
+    frames_until(&mut h, |app| idle(app) && node(app).history.iter().any(|made| made.incomplete.is_none()));
+    assert_eq!(provider.mock.billed(), 5);
 }

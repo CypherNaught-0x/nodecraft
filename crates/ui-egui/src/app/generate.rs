@@ -66,28 +66,48 @@ impl RunKind {
     /// The command that quotes this run of `nodes` on `canvas`, and its parameters. A run of the
     /// whole canvas is quoted by its own command (`run.changed`, `run.workflow`), the one the
     /// palette and CLI run too.
-    fn quote_request(self, canvas: CanvasId, nodes: &[NodeId]) -> (&'static str, Json) {
+    fn quote_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left) -> (&'static str, Json) {
         match self {
             Self::Changed => ("run.changed", json!({"canvas": canvas})),
             Self::Workflow => ("run.workflow", json!({"canvas": canvas})),
-            Self::Generate | Self::Continue | Self::Further | Self::Refresh => ("run.quote", json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes})),
+            Self::Generate | Self::Continue | Self::Further | Self::Refresh => ("run.quote", self.named(canvas, nodes, left)),
         }
     }
 
     /// `run.start` parameters for this run, accepting `accept`.
-    fn start_request(self, canvas: CanvasId, nodes: &[NodeId], accept: Json) -> Json {
-        if self.whole() {
-            json!({"canvas": canvas, "mode": self.mode(), "accept": accept})
-        } else {
-            json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes, "accept": accept})
+    fn start_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left, accept: Json) -> Json {
+        let mut request = self.estimate_request(canvas, nodes, left);
+        if let Some(request) = request.as_object_mut() {
+            request.insert("accept".into(), accept);
         }
+        request
     }
 
     /// `run.estimate` takes the parameters of `run.quote`.
-    fn estimate_request(self, canvas: CanvasId, nodes: &[NodeId]) -> Json {
-        if self.whole() { json!({"canvas": canvas, "mode": self.mode()}) } else { json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes}) }
+    fn estimate_request(self, canvas: CanvasId, nodes: &[NodeId], left: &Left) -> Json {
+        if self.whole() { json!({"canvas": canvas, "mode": self.mode()}) } else { self.named(canvas, nodes, left) }
+    }
+
+    /// The parameters of a run of `nodes`, making only what is `left` of their variations.
+    fn named(self, canvas: CanvasId, nodes: &[NodeId], left: &Left) -> Json {
+        let mut request = json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes});
+        if !left.is_empty()
+            && let Some(request) = request.as_object_mut()
+        {
+            request.insert("variations".into(), json!(left));
+        }
+        request
+    }
+
+    /// Whether it goes on after a run that made some of a card's variations: those aren't made, and
+    /// paid for, again.
+    fn goes_on(self) -> bool {
+        matches!(self, Self::Continue | Self::Further)
     }
 }
+
+/// How many variations are left to make of the cards whose last run made only some.
+pub(super) type Left = std::collections::BTreeMap<NodeId, usize>;
 
 /// What Command+Enter and Run workflow say when the canvas has nothing to run (#965).
 pub(super) const NOTHING_TO_RUN: &str = "Nothing to run: every card's result is up to date.";
@@ -99,6 +119,7 @@ pub(super) struct RunConfirm {
     canvas: CanvasId,
     kind: RunKind,
     nodes: Vec<NodeId>,
+    left: Left,
     pub(super) revision: u64,
     quote: Quote,
     /// Unsaved edits on the card, which the quoted run does not include.
@@ -128,6 +149,10 @@ impl RunConfirm {
     /// The nodes this confirmation would run, in order.
     pub(super) fn nodes(&self) -> &[NodeId] {
         &self.nodes
+    }
+
+    pub(super) fn unpriced_jobs(&self) -> u64 {
+        self.quote.unpriced_jobs
     }
 
     /// Whether it warns that unsaved edits are not part of the run.
@@ -459,14 +484,15 @@ impl NodeCraftApp {
                 }
             }
         }
-        let (command, request) = kind.quote_request(self.canvas, &nodes);
+        let left = self.runs.as_ref().filter(|_| kind.goes_on()).map(|runs| runs.variations_left(self.canvas, &nodes)).unwrap_or_default();
+        let (command, request) = kind.quote_request(self.canvas, &nodes, &left);
         let value = self.session.dispatch(command, &request)?;
         let quote = Quote::read(&value).ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
         if kind.whole() && quote.nothing() {
             self.notice = self.notices.warning(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN });
             return Ok(());
         }
-        let request = kind.estimate_request(self.canvas, &nodes);
+        let request = kind.estimate_request(self.canvas, &nodes, &left);
         // Jobs priced only while they run may have a price their provider can give now (#663),
         // which may also be what a budget needs to allow them; a host that can't ask refuses the
         // command.
@@ -487,6 +513,7 @@ impl NodeCraftApp {
             canvas: self.canvas,
             kind,
             nodes,
+            left,
             revision: self.session.revision(),
             quote,
             drafts,
@@ -523,7 +550,7 @@ impl NodeCraftApp {
         if confirm.revision != self.session.revision() || confirm.error.is_some() {
             return;
         }
-        let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes);
+        let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes, &confirm.left);
         match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?, StopAt::read(&value)))) {
             Some((quote, stop_at)) => {
                 confirm.quote = quote;
@@ -797,7 +824,7 @@ impl NodeCraftApp {
             if let Ok(Some(amounts)) = confirm.stop_at.accept() {
                 accept["stop_at"] = amounts;
             }
-            match self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, accept)) {
+            match self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, &confirm.left, accept)) {
                 Ok(_) => {
                     self.notice = None;
                     close = true;

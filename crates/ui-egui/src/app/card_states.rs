@@ -5,6 +5,7 @@ use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status};
 use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, says_may_be_billed};
+use nodecraft_exec::run::Unfinished;
 
 /// How long a card says that it is done, in seconds.
 const DONE_FOR: f64 = 3.0;
@@ -207,17 +208,22 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
     }
 }
 
-/// Why a run gave nothing, what to do about it and what it cost.
+/// Why a run gave nothing or not everything, what to do about it and what it cost.
 pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) -> Message {
     let (title, mut about) = match cause_of(reason) {
-        Some(cause) => (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), failure_hint(cause, reason).to_owned()),
+        Some(cause) => {
+            let hint = failure_hint(cause, reason);
+            let about = Unfinished::read(reason).0.map_or_else(|| hint.to_owned(), |unfinished| format!("{unfinished} didn't finish. {hint}"));
+            (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), about)
+        }
         None if is_skipped(reason) => {
             let why = reason.split_once(':').map_or(reason, |(_, why)| why);
             ("A card before it gave no result".to_owned(), sentence(why))
         }
         None => ("The run failed".to_owned(), sentence(reason)),
     };
-    if let Some(bill) = bill {
+    // What was billed of a card that made the rest is on it.
+    if let Some(bill) = bill.filter(|bill| *bill != BILLED || Unfinished::read(reason).0.is_none()) {
         about = format!("{} {bill}", sentence(&about));
     }
     let (words, act) = if is_skipped(reason) {
