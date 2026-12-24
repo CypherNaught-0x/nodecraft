@@ -191,7 +191,9 @@ fn several_cards_that_stopped_at_the_limit_are_told_until_they_all_go_on() {
     assert_eq!(provider.mock.billed(), 1);
     let said = h.state().notice.clone().unwrap();
     assert!(said.contains("isn't finished") && said.ends_with("(and 1 more)"), "{said}");
-    for (card, stays) in [(SECOND, true), (THIRD, false)] {
+    // It names one of them. Going on with that one leaves the other, which it only counts.
+    let (named, counted) = if said.contains("Third card") { (THIRD, SECOND) } else { (SECOND, THIRD) };
+    for (card, stays) in [(named, true), (counted, false)] {
         h.state_mut().request_runs(vec![card], RunKind::Further).unwrap();
         asked(&mut h);
         h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
