@@ -268,6 +268,52 @@ fn a_menu_fades_in_where_it_stays() {
     }
 }
 
+/// Panels and notices come as menus do, whichever way they are opened.
+#[test]
+fn panels_and_notices_fade_in_and_are_there_at_once_with_less_motion() {
+    use super::shell::{dock::Dockable, dock_tests::open_panel};
+    const SAID: &str = "The provider is busy. Nothing was charged.";
+    type Open = fn(&mut NodeCraftApp);
+    let shown: [(&str, Open); 8] = [
+        ("Canvases", |app| assert!(open_panel(app, Dockable::Sheets))),
+        ("Versions", |app| assert!(open_panel(app, Dockable::Versions))),
+        ("Settings", |app| assert!(open_panel(app, Dockable::Settings))),
+        ("Share live", |app| assert!(open_panel(app, Dockable::Share))),
+        ("Result details", |app| assert!(open_panel(app, Dockable::Details))),
+        ("Project storage", |app| assert!(open_panel(app, Dockable::Storage))),
+        ("Publish as Technique", |app| assert!(app.publish_canvas(None))),
+        (SAID, |app| app.notice = app.notices.error(SAID)),
+    ];
+    for (name, open) in shown {
+        for motion in ["full", "less"] {
+            let mut h = scene();
+            h.state_mut().card_states.posed.clear();
+            let mut sharing = super::sharing::tests::crowd(&["Mara"]);
+            sharing.panel.open = false;
+            h.state_mut().sharing = Some(sharing);
+            less(&mut h, motion);
+            h.run_steps(8);
+            open(h.state_mut());
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                h.step();
+                seen.push(opacity(&h, name));
+            }
+            seen.retain(|seen| *seen > 0.0);
+            assert_eq!(seen.last(), Some(&1.0), "{name}: {seen:?}");
+            // Not back and forth: it never gets fainter.
+            assert!(seen.is_sorted(), "{name}: {seen:?}");
+            let half = seen.iter().filter(|seen| **seen < 1.0).count();
+            if motion == "full" {
+                assert!((3..=12).contains(&half), "{name}: {seen:?}");
+            } else {
+                assert_eq!(half, 0, "{name} is there at once: {seen:?}");
+            }
+            assert_still(&mut h, name);
+        }
+    }
+}
+
 /// The wires of a running card, at reading size and with less motion, and a menu halfway in.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
