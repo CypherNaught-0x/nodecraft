@@ -1018,15 +1018,22 @@ pub fn answer_keys(ctx: &Context, id: Id, field: Option<Id>, keys: Keys) -> Answ
 pub struct Pinned {
     window: egui::Window<'static>,
     title: String,
+    hint: String,
     t: Tokens,
 }
 
 impl Pinned {
+    /// Muted words after the title.
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+
     pub fn show<R>(self, ctx: &Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
-        let Pinned { window, title, t } = self;
+        let Pinned { window, title, hint, t } = self;
         let short = !roomy(ctx, &t);
         window.show(ctx, |ui| {
-            header_row(ui, [&title, ""], 0, &t);
+            header_row(ui, [&title, &hint], 0, &t);
             // Where there is hardly room for a row, what stands above the list scrolls with it.
             if short { to_the_end(ui, &t, add_contents) } else { add_contents(ui) }
         })
@@ -1063,7 +1070,7 @@ pub fn pinned(ctx: &Context, title: impl Into<String>, id: Id, corner: Pos2, t: 
         .collapsible(false)
         .movable(false)
         .frame(frame(ctx, t));
-    Pinned { window, title, t: *t }
+    Pinned { window, title, hint: String::new(), t: *t }
 }
 
 /// A floating panel's window. Every panel behaves the same: see the module documentation.

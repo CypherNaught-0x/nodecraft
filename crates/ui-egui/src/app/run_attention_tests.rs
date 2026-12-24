@@ -163,6 +163,52 @@ fn a_window_that_is_not_drawn_hears_of_the_end_and_calls_once() {
     assert_eq!(drawn_until(&mut h, true, |_| true), []);
 }
 
+/// The light along the wire into the running card is drawn only while the window is: minimised, the app
+/// goes on by the runs' own turns, and still calls once at the end.
+#[test]
+fn the_light_along_a_wire_neither_wakes_a_minimised_window_nor_keeps_it_from_calling() {
+    const TEXT: NodeId = NodeId::from_bytes([96; 16]);
+    let provider = stubborn();
+    let made = provider.clone();
+    let mut h = scene_with(Box::new(move |_, _| Ok(Arc::new(made.clone()))), |project, kinds| {
+        let words = [("text".into(), Value::Text("A red square".into()))].into();
+        let mut node = kinds.get("source.text").unwrap().instantiate_instance(TEXT, Default::default(), &words).unwrap();
+        node.pos = nodecraft_graph::Position { x: -300.0, y: 120.0 };
+        Change::AddNode { canvas: C, node }.apply(project).unwrap();
+        let edge = nodecraft_graph::Edge {
+            id: nodecraft_types::EdgeId::from_bytes([97; 16]),
+            from: nodecraft_graph::Endpoint { node: TEXT, port: "out".into() },
+            to: nodecraft_graph::Endpoint { node: N, port: "prompt".into() },
+            order: 0,
+        };
+        Change::Connect { canvas: C, edge }.apply(project).unwrap();
+    });
+    start(&mut h);
+    h.state_mut().view.pan.x += 320.0;
+    let light = |h: &Harness<'static, NodeCraftApp>| {
+        let color = egui::epaint::ColorMode::Solid(h.state().theme.tokens().current);
+        h.output().shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Path(path) if path.stroke.color == color))
+    };
+    let mut lit = 0;
+    drawn_until(&mut h, true, |_| true);
+    for _ in 0..60 {
+        h.step();
+        lit += usize::from(light(&h));
+    }
+    assert!(lit > 10, "{lit}: light runs into the card");
+
+    let passes = h.ctx.cumulative_pass_nr();
+    let mut away = Away::from(&h);
+    away.until(&mut h, |turns, _| turns == 5);
+    let _clock = Later::by(LONG_MS);
+    provider.go.store(true, Ordering::SeqCst);
+    away.until(&mut h, |_, app| idle(app));
+    assert_eq!((away.asked, h.ctx.cumulative_pass_nr()), (vec![CALL], passes));
+    drawn_until(&mut h, true, |_| true);
+    h.run_steps(30);
+    assert!(!light(&h), "and it is over with the run");
+}
+
 /// A save's disk work, run when the test says so.
 #[derive(Default)]
 struct Disk(Mutex<Vec<nodecraft_engine::save_runner::SaveJob>>);

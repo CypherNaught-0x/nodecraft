@@ -81,6 +81,8 @@ impl Ground {
 #[derive(Clone, Default)]
 struct Above {
     place: Option<Place>,
+    /// There are notices below it.
+    notices: bool,
     /// In the order they came, with the pass they were last drawn in and how much room they take.
     shown: Vec<(Id, u64, f32)>,
 }
@@ -96,9 +98,19 @@ pub(in crate::app) fn height_above(ctx: &Context) -> f32 {
     above.shown.iter().filter(|(_, pass, _)| pass.saturating_add(1) >= now).map(|(_, _, height)| height).sum()
 }
 
-/// Says where the notices ended up, for what stands above them.
-pub(in crate::app) fn publish(ctx: &Context, place: Place) {
-    ctx.data_mut(|data| data.get_temp_mut_or_default::<Above>(above_id()).place = Some(place));
+/// Says where the notices ended up, if there are any, for what stands above them.
+pub(in crate::app) fn publish(ctx: &Context, place: Place, notices: bool) {
+    ctx.data_mut(|data| {
+        let above = data.get_temp_mut_or_default::<Above>(above_id());
+        (above.place, above.notices) = (Some(place), notices);
+    });
+}
+
+/// Where all that stands at the window's bottom begins, for what would rather not lie below it.
+pub(in crate::app) fn top(ctx: &Context) -> Option<f32> {
+    let height = height_above(ctx);
+    let above = ctx.data(|data| data.get_temp::<Above>(above_id())).unwrap_or_default();
+    above.place.filter(|_| above.notices || height > 0.0).map(|place| place.foot.y - height)
 }
 
 /// Shows something that goes on for a while above the notices. `add` is told how wide it may be.

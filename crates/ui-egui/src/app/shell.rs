@@ -280,9 +280,26 @@ impl NodeCraftApp {
         frame.content.left().max(frame.project.left())
     }
 
+    /// Whether an editor has the whole window.
+    pub(super) fn window_editor(&self) -> bool {
+        self.layer_editor.is_some() || self.deck_editor.is_some() || self.timeline_editor.is_some() || self.mask_editor.is_some()
+    }
+
     /// What notices keep clear of.
     pub(super) fn notice_ground(&self, ctx: &egui::Context) -> notice_place::Ground {
         let t = self.theme.tokens();
+        if self.app_mode.is_some() {
+            // Over the form, not over its price and its run.
+            let (viewport, margin) = super::app_mode::notices(ctx.content_rect(), t);
+            let (center, strip) = (viewport.center().x, viewport.height() / 2.0);
+            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), left: None, strip, panels: Vec::new() };
+        }
+        if self.window_editor() {
+            // Below the editor's row of tools; nothing else of the canvas is in sight.
+            let (viewport, margin) = super::editor_frame::notices(ctx.content_rect(), t);
+            let (center, strip) = (viewport.center().x, viewport.height() / 2.0);
+            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), left: None, strip, panels: Vec::new() };
+        }
         let frame = self.shell_frame();
         let beside = self.beside_dock();
         let mut fixed: Vec<_> = frame.pieces().filter(|(name, _)| !matches!(*name, "rail" | "dock")).map(|(_, rect)| rect).collect();
@@ -409,7 +426,7 @@ pub(super) fn bar(ui: &egui::Ui, id: egui::Id, rect: Rect, t: &Tokens, add: impl
 
 #[cfg(test)]
 #[path = "shell/dock_tests.rs"]
-mod dock_tests;
+pub(in crate::app) mod dock_tests;
 #[cfg(test)]
 #[path = "shell/tests.rs"]
 mod tests;

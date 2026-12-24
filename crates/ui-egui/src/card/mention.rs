@@ -4,6 +4,8 @@
 //! token as `@Title`, and the hint under the prompt names what each mention reads or why it can't.
 use super::composer::{Note, Tone};
 use super::*;
+use crate::controls::MenuRow;
+use crate::icons::Icon;
 use nodecraft_nodes::mention;
 use nodecraft_types::NodeId;
 
@@ -168,11 +170,13 @@ pub(super) fn list(
     let at_field = Pos2::new(ui.min_rect().left(), below);
     let pos = ctx.layer_transform_to_global(ui.layer_id()).map_or(at_field, |transform| transform * at_field);
     egui::Area::new(id.with("mention list")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
+        crate::stock::menu_rows(ui.style_mut());
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_max_width(ui.max_rect().width().min(t.card_width));
+            ui.set_width(ui.max_rect().width().min(t.file_menu_width));
             for (row, candidate) in found.iter().enumerate() {
-                let label = format!("@{}", candidate.title);
-                let r = ui.selectable_label(row == chosen, label);
+                let name = format!("@{}", candidate.title);
+                let r = MenuRow { icon: Some(Icon::Text), name: &name, open: row == chosen, ..Default::default() }.show(ui, t);
+                ctx.accesskit_node_builder(r.id, |node| node.set_selected(row == chosen));
                 if r.clicked() {
                     picked = Some(*candidate);
                 }

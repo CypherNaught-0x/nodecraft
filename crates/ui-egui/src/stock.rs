@@ -4,10 +4,10 @@
 //! spacing as a panel's, so one style can't fit both. [`StockUi`] has the few calls that differ:
 //! use it for anything that takes a value and for every menu.
 
-use egui::containers::menu::{MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, is_in_menu, menu_style};
+use egui::containers::menu::{MenuConfig, MenuState, SubMenu, menu_style};
 use egui::{InnerResponse, Popup, PopupCloseBehavior, Response, RichText, Stroke, Ui, UiKind, UiStackInfo, Widget};
 
-use crate::controls::MenuRow;
+use crate::controls::{Button, MenuRow};
 use crate::icons::Icon;
 use crate::theme::{ThemeKind, Tokens};
 use crate::type_roles::Role;
@@ -19,19 +19,11 @@ pub trait StockUi {
     fn field<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R;
     /// `ui.add` for a text field or a number, as tall as the buttons beside it.
     fn add_field(&mut self, widget: impl Field) -> Response;
-    /// `ui.add_enabled`, dimmed when `enabled` is false even on a surface that waits ([`inert`]), where
-    /// egui dims nothing further.
-    fn add_when(&mut self, enabled: bool, widget: impl Widget) -> Response;
-    /// `ui.checkbox`.
-    fn check<'a>(&mut self, on: &'a mut bool, text: impl egui::IntoAtoms<'a>) -> Response;
     /// Runs `add` with a checkbox's box: a field's outline and small corners, so that it can't be
     /// taken for a radio button, and the accent under its check when it is `on`.
     fn tick<R>(&mut self, on: bool, add: impl FnOnce(&mut Ui) -> R) -> R;
-    /// `ui.small_button`: a button in a line of words, `icon_button_height` tall, or as tall as the
-    /// controls around it where those are lower (a card's).
-    fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response;
-    /// `ui.menu_button`, in a menu or outside one.
-    fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
+    /// The menu that `button` opens. In a menu, [`submenu`](Self::submenu) is the way to another one.
+    fn menu(&mut self, button: Button<'_>, contents: impl FnOnce(&mut Ui)) -> Response;
     /// A row of a menu that opens another one, `width` wide.
     fn submenu<R>(&mut self, icon: Icon, name: &str, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> Option<R>;
     /// A row of a menu: what it does. `why_not` switches it off and is said on hover.
@@ -69,10 +61,6 @@ impl StockUi for Ui {
         self.field(|ui| ui.add(widget))
     }
 
-    fn check<'a>(&mut self, on: &'a mut bool, text: impl egui::IntoAtoms<'a>) -> Response {
-        self.tick(*on, |ui| ui.checkbox(on, text))
-    }
-
     fn tick<R>(&mut self, on: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
         let t = tokens(self);
         // egui writes the words in the colour of the check, unless told.
@@ -104,37 +92,15 @@ impl StockUi for Ui {
         added
     }
 
-    fn add_when(&mut self, enabled: bool, widget: impl Widget) -> Response {
-        if enabled || self.is_enabled() {
-            return self.add_enabled(enabled, widget);
-        }
-        let shown = self.opacity();
-        self.multiply_opacity(self.visuals().disabled_alpha());
-        let response = self.add(widget);
-        self.set_opacity(shown);
+    fn menu(&mut self, button: Button<'_>, contents: impl FnOnce(&mut Ui)) -> Response {
+        let response = button.show(self, tokens(self));
+        menu_popup(Popup::menu(&response)).show(|ui| {
+            let t = tokens(ui);
+            menu_width(ui, t);
+            let room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
+            egui::ScrollArea::vertical().max_height(room).show(ui, contents);
+        });
         response
-    }
-
-    fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response {
-        let t = tokens(self);
-        let height = t.icon_button_height.min(self.spacing().interact_size.y);
-        let padding = std::mem::replace(&mut self.spacing_mut().button_padding.x, t.space_s);
-        let response = self.add(egui::Button::new(text).small().min_size(egui::vec2(0.0, height)));
-        self.spacing_mut().button_padding.x = padding;
-        response
-    }
-
-    fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
-        let (response, shown) = if is_in_menu(self) {
-            // It closes the way its parent does.
-            let config = MenuConfig::find(self).style(menu_rows);
-            let (button, shown) = SubMenuButton::new(name).config(config).ui(self, contents);
-            over_parent(self, shown.as_ref());
-            (button, shown)
-        } else {
-            MenuButton::new(name).config(menu_config()).ui(self, contents)
-        };
-        InnerResponse::new(shown.map(|shown| shown.inner), response)
     }
 
     fn submenu<R>(&mut self, icon: Icon, name: &str, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> Option<R> {
@@ -258,14 +224,6 @@ impl Field for egui::DragValue<'_> {
     }
 }
 
-/// How many lines of body text fit in a field `height` tall with egui's own margin, at least one:
-/// a field asked for more would show a scroll bar before anything is typed.
-pub(crate) fn lines_in(ui: &Ui, height: f32) -> usize {
-    const MARGIN: f32 = 4.0;
-    let lines = (height - MARGIN) / ui.text_style_height(&egui::TextStyle::Body).max(1.0);
-    if lines.is_finite() { (lines.floor() as usize).max(1) } else { 1 }
-}
-
 /// The outline and fill of what takes a value, in every state.
 pub(crate) fn field_visuals(visuals: &mut egui::Visuals, t: &Tokens) {
     let widgets = &mut visuals.widgets;
@@ -300,8 +258,8 @@ pub(crate) fn menu_rows(style: &mut egui::Style) {
 }
 
 /// Stops `ui` taking input without fading it: what is behind a menu or a question still shows its
-/// true colours. A control in it that is off for its own reasons is dimmed by [`StockUi::add_when`]
-/// and `ui.add_enabled_ui`, but not by `ui.add_enabled`.
+/// true colours. A control in it that is off for its own reasons has colours for that; egui's own ones are
+/// dimmed by `ui.add_enabled_ui`, but not by `ui.add_enabled`.
 pub(crate) fn inert(ui: &mut Ui) {
     waiting(ui, true, Ui::disable);
 }
@@ -485,44 +443,6 @@ mod tests {
         assert_eq!(field.top(), button.top());
     }
 
-    /// A small button can be hit, looks like the others and is lower where all controls are.
-    #[test]
-    fn a_small_button_is_a_target_of_its_own() {
-        let mut harness = Harness::builder().with_size([400.0, 200.0]).build_ui(|ui| {
-            crate::theme::apply(ui.ctx(), ThemeKind::Dark);
-            ui.set_style(ui.ctx().global_style());
-            let _ = ui.low_button("Rename");
-            ui.spacing_mut().interact_size.y = 20.0;
-            let _ = ui.low_button("On a card");
-        });
-        harness.run();
-        assert_eq!(harness.get_by_label("Rename").rect().height(), 24.0);
-        assert_eq!(harness.get_by_label("On a card").rect().height(), 20.0);
-    }
-
-    /// What is off for its own reasons looks off, also while the surface it is on waits.
-    #[test]
-    fn a_control_that_is_off_stays_dimmed_on_a_surface_that_waits() {
-        let mut harness = Harness::builder().with_size([400.0, 200.0]).build_ui(|ui| {
-            crate::theme::apply(ui.ctx(), ThemeKind::Dark);
-            ui.set_style(ui.ctx().global_style());
-            let off = ui.visuals().disabled_alpha();
-            assert!(off < 1.0);
-            for live in [true, false] {
-                live_ui(ui, live, |ui| {
-                    for (on, strength) in [(true, 1.0), (false, off), (true, 1.0)] {
-                        ui.add_when(on, |ui: &mut Ui| {
-                            assert_eq!((ui.opacity(), ui.is_enabled()), (strength, on && live), "on {on}, live {live}");
-                            ui.button("Improve prompt")
-                        });
-                    }
-                    assert_eq!(ui.opacity(), 1.0);
-                });
-            }
-        });
-        harness.run();
-    }
-
     /// egui's checkbox and the shell's own can stand in one panel: both have the accent under the check.
     #[test]
     fn a_ticked_box_looks_like_the_shells_own() {
@@ -530,10 +450,10 @@ mod tests {
             crate::theme::apply(ui.ctx(), ThemeKind::Dark);
             ui.set_style(ui.ctx().global_style());
             let before = ui.visuals().clone();
-            ui.check(&mut true, "Ticked");
+            ui.tick(true, |ui| ui.add(egui::Checkbox::new(&mut true, "Ticked")));
             assert_eq!(ui.visuals(), &before);
             crate::controls::checkbox(ui, tokens(ui), "Own", &mut true);
-            ui.check(&mut false, "Empty");
+            ui.tick(false, |ui| ui.add(egui::Checkbox::new(&mut false, "Empty")));
         });
         harness.run();
         let t = ThemeKind::Dark.tokens();
@@ -631,12 +551,12 @@ mod tests {
     fn a_menus_rows_are_tall_and_touch() {
         let mut harness = Harness::builder().with_size([400.0, 300.0]).build_ui(|ui| {
             crate::theme::apply(ui.ctx(), ThemeKind::Dark);
-            ui.menu("More", |ui| {
-                let _ = ui.button("First");
-                let _ = ui.button("Second");
-                ui.menu("Inner", |ui| {
-                    let _ = ui.button("Deep one");
-                    let _ = ui.button("Deep two");
+            ui.menu(crate::controls::button("More"), |ui| {
+                ui.menu_row(Icon::Copy, "First", None);
+                ui.menu_row(Icon::File, "Second", None);
+                ui.submenu(Icon::Table, "Inner", 200.0, |ui| {
+                    ui.menu_row(Icon::Copy, "Deep one", None);
+                    ui.menu_row(Icon::File, "Deep two", None);
                 });
             });
         });

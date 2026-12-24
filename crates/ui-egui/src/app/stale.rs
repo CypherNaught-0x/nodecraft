@@ -303,12 +303,17 @@ impl NodeCraftApp {
                         }
                     });
                 });
+            // An editor that takes the window comes to the top when it is pressed. What there is to say stays
+            // over it, though not over its menus or a question.
+            if self.window_editor() && editor_frame::on_top(ui.ctx()) {
+                ui.ctx().move_to_top(area.response.layer_id);
+            }
             // A changed bottom-anchored area needs a settled frame before its controls are hit-tested.
             if previous_size != Some(area.response.rect.size()) {
                 ui.ctx().request_repaint();
             }
             let taken = area.response.rect.height() + t.space_s;
-            shell::notice_place::publish(ui.ctx(), shell::notice_place::Place { foot: place.foot - Vec2::new(0.0, taken), ..place });
+            shell::notice_place::publish(ui.ctx(), shell::notice_place::Place { foot: place.foot - Vec2::new(0.0, taken), ..place }, true);
             if dismiss_check {
                 self.stale_snapshot = None;
             }
@@ -328,7 +333,7 @@ impl NodeCraftApp {
             self.notices.idle();
             let tall = shell::notice_place::height_above(ui.ctx());
             let place = ground.beside(tall, 0.0, t).unwrap_or_else(|| ground.below(tall, t));
-            shell::notice_place::publish(ui.ctx(), place);
+            shell::notice_place::publish(ui.ctx(), place, false);
         }
     }
 }

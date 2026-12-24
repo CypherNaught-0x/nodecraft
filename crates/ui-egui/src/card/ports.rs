@@ -222,7 +222,7 @@ impl<'a> Ports<'a> {
                 let busy = r.contains_pointer() || r.has_focus() || r.dragged();
                 // An output says what can be done with it as soon as its card is looked at.
                 let open = side == Side::Output && (busy || selected && framed);
-                let open = ui.ctx().animate_bool_with_time(r.id.with("open"), open, ui.style().animation_time);
+                let open = ui.ctx().animate_bool_with_time(r.id.with("open"), open, crate::theme::press_time(ui.ctx()));
                 let mut reach = radius;
                 if framed || busy {
                     let color = t.wire(port.port_type.modality);

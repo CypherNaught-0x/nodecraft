@@ -206,7 +206,8 @@ impl NodeCraftApp {
                     }
                     _ => (missing_reason.to_owned(), false),
                 };
-                let mut app = Self::with_services(services)?;
+                let (document, canvas) = Self::starter_document()?;
+                let mut app = Self::from_session(Session::new(document)?.with_services(services), canvas)?;
                 let problem = app.remember_storage_problem(reason, owner_busy);
                 app.notice = app.notices.error(problem);
                 Ok((app, None, false))
@@ -217,8 +218,7 @@ impl NodeCraftApp {
     /// to keep aside or offer, the session is built over it here; otherwise the keep-aside
     /// starts on `spawn` and the session starts without storage.
     fn start_storage(setup: StorageSetup, spawn: &super::keep_aside::Spawn) -> Result<Started, Error> {
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (document, canvas) = Self::starter_document()?;
         if let Some(folder) = setup.recovery.parent() {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
@@ -234,13 +234,13 @@ impl NodeCraftApp {
         let snapshot = Snapshot { project: document.clone(), assets: AssetStore::default(), epoch: 0 };
         let mut session = Session::new(document)?;
         session.set_save_runner(Arc::new(ThreadSaves));
-        // Nothing may change the sample project meanwhile, from any surface (the control
+        // Nothing may change the starter project meanwhile, from any surface (the control
         // channel, MCP, the agent): the startup open and the question come once it settles.
         session.hold_for_storage(true);
         let job = super::keep_aside::KeepAside::start(setup.recovery, storage, snapshot, spawn);
         Ok(Started::KeepingAside(Box::new(job), session, canvas, setup.open))
     }
-    /// A session over native storage, starting from the sample project, and the canvas to show,
+    /// A session over native storage, starting from the starter project, and the canvas to show,
     /// plus where an earlier session's unrecovered journal was kept and the file in `setup` still
     /// to open. That open is not made here (#367): it runs in the background from the window's
     /// first frame ([`Self::begin_startup_open`]), so a large project shows its progress and
@@ -250,8 +250,7 @@ impl NodeCraftApp {
     /// ([`Self::from_storage_setup`]).
     #[cfg(test)]
     pub(super) fn storage_session(setup: StorageSetup) -> Result<(Session, nodecraft_types::CanvasId, Option<PathBuf>, Option<PathBuf>), Error> {
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (document, canvas) = Self::starter_document()?;
         if let Some(folder) = setup.recovery.parent() {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
@@ -262,7 +261,7 @@ impl NodeCraftApp {
         let progress = super::keep_aside::Progress::default();
         let kept = super::keep_aside::keep(&setup.recovery, &storage, &nodecraft_format::asset_source::TransferCancel::default(), &progress, false)?.kept;
         let snapshot = Snapshot { project: document, assets: AssetStore::default(), epoch: 0 };
-        // This first checkpoint is of the small sample project, so it stays inline.
+        // This first checkpoint is of the small starter project, so it stays inline.
         let mut session = Session::with_sendable_storage(snapshot, Box::new(storage))?;
         session.set_save_runner(Arc::new(ThreadSaves));
         Ok((session, canvas, kept, setup.open))

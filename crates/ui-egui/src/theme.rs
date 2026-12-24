@@ -154,6 +154,9 @@ pub struct Tokens {
     pub agent_width: f32,
     pub agent_min_width: f32,
     pub agent_max_fraction: f32,
+    /// How high the sidebar has to be for its answers and its settings to keep their place beside a
+    /// list; in a lower window they scroll with it.
+    pub agent_roomy_height: f32,
     /// Below this width or height the window is small: tighter bars, panels that fill it, and, below the
     /// height, no map (#1115).
     pub minimap_hide_width: f32,
@@ -348,9 +351,13 @@ pub struct Tokens {
     pub sheet_column_width: f32,
     pub sheet_title_width: f32,
     pub sheet_thumbnail: f32,
-    /// The Layer Editor (#101): the width of its layers and properties panels, how near (screen
+    /// How tall a row of a sheet's table is: two lines of its prompt.
+    pub sheet_row_height: f32,
+    /// The Layer Editor (#101): how wide its list of layers is at most, how near (screen
     /// points) an edge or centre snaps to a guide, and how far above a layer its rotate handle sits.
     pub layers_panel_width: f32,
+    /// How wide the settings are at most in the editors that take the whole window.
+    pub editor_settings_width: f32,
     pub layer_snap_distance: f32,
     pub layer_rotate_offset: f32,
     /// App mode (#95): the width of its form and side of a result or media thumbnail.
@@ -514,7 +521,7 @@ pub const DARK: Tokens = Tokens {
     shader_editor_width: 560.0,
     shader_editor_height: 240.0,
     shader_name_width: 90.0,
-    shader_message_height: 72.0,
+    shader_message_height: 96.0,
     comment_marker_size: 30.0,
     comment_marker_tail: 6.0,
     comment_marker_ring: 3.0,
@@ -523,6 +530,7 @@ pub const DARK: Tokens = Tokens {
     agent_width: 360.0,
     agent_min_width: 280.0,
     agent_max_fraction: 0.5,
+    agent_roomy_height: 560.0,
     minimap_hide_width: 720.0,
     minimap_hide_height: 480.0,
     minimap_width: 200.0,
@@ -656,7 +664,9 @@ pub const DARK: Tokens = Tokens {
     sheet_column_width: 120.0,
     sheet_title_width: 250.0,
     sheet_thumbnail: 160.0,
+    sheet_row_height: 56.0,
     layers_panel_width: 250.0,
+    editor_settings_width: 280.0,
     layer_snap_distance: 6.0,
     layer_rotate_offset: 24.0,
     app_form_width: 640.0,
@@ -903,6 +913,11 @@ pub fn set_reduced_motion(ctx: &egui::Context, less: bool) {
     ctx.data_mut(|data| data.insert_temp(motion_id(), less));
 }
 
+/// How long a control's colour takes to follow the pointer: no time at all with less motion.
+pub fn press_time(ctx: &egui::Context) -> f32 {
+    if reduced_motion(ctx) { 0.0 } else { applied(ctx).unwrap_or(ThemeKind::Dark).tokens().motion_press }
+}
+
 /// Text sizes, spacing and motion of egui's own widgets, so one the shell hasn't replaced still
 /// belongs. egui's `Small` text (`.small()`, 9 pt by default) is never smaller than a label (#1124).
 fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
@@ -914,7 +929,10 @@ fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
         (TextStyle::Heading, FontId::proportional(t.title_size)),
         (TextStyle::Monospace, FontId::monospace(t.label_size)),
     ]);
-    style.animation_time = if less { 0.0 } else { t.motion_press };
+    // What egui fades by itself is mostly a menu or a panel that opens. The shell's own controls answer
+    // the pointer in `press_time`.
+    style.animation_time = if less { 0.0 } else { t.motion_open };
+    style.scroll_animation = if less { egui::style::ScrollAnimation::none() } else { Default::default() };
     let spacing = &mut style.spacing;
     spacing.item_spacing = vec2(t.space_s, t.space_s);
     spacing.button_padding = vec2(t.space_m, t.button_padding_y);
@@ -1223,7 +1241,7 @@ mod tests {
             assert_eq!(style.spacing.interact_size.y, 32.0, "{kind:?}");
             assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 7.0), "{kind:?}");
             assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 8.0), "{kind:?}");
-            assert_eq!(style.animation_time, t.motion_press, "{kind:?}");
+            assert_eq!((style.animation_time, press_time(&ctx)), (t.motion_open, t.motion_press), "{kind:?}");
             assert_eq!(style.visuals, visuals(kind), "{kind:?}");
             let w = &style.visuals.widgets;
             assert!([w.inactive, w.hovered, w.active, w.open].iter().all(|widget| widget.expansion == 0.0), "{kind:?} nothing grows under the pointer");

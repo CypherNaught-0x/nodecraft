@@ -423,7 +423,7 @@ impl NodeCraftApp {
     /// The startup open (#367), started before anything else can reach the session: the host
     /// calls it first in its frame logic, ahead of the control channel, MCP and the agent, so a
     /// command sent meanwhile is refused as busy ("still opening") rather than applied to the
-    /// sample project and then discarded. Should something have changed the sample project all
+    /// starter project and then discarded. Should something have changed the starter project all
     /// the same, the file isn't opened over it. The progress window shows at once rather than
     /// after [`progress::SHOW_AFTER`], since the open is all this window is doing.
     pub fn begin_startup_open(&mut self) {
@@ -518,7 +518,7 @@ impl NodeCraftApp {
         }
         self.choose_next(Next::File(path), stamp);
     }
-    /// Whether this window has work a new project would lose. The sample project nobody touched is
+    /// Whether this window has work a new project would lose. The starter project nobody touched is
     /// none, though no file holds it.
     fn unsaved_work(&self) -> bool {
         let status = self.session.file_status();
@@ -564,7 +564,7 @@ impl NodeCraftApp {
         }
         self.files.own_frame(ctx);
         self.notice = None;
-        // The sample project nobody touched is nothing to ask about.
+        // The starter project nobody touched is nothing to ask about.
         if self.session.file_status().location.is_none() && self.session.untouched() {
             self.start_copy(kept, true);
         } else {
@@ -1174,6 +1174,7 @@ impl NodeCraftApp {
     }
 }
 
+mod picked;
 pub(in crate::app) mod progress;
 #[cfg(test)]
 mod tests;

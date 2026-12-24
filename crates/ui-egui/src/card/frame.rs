@@ -44,7 +44,7 @@ pub(super) fn ground(ui: &egui::Ui, card: Rect, response: &egui::Response, zoom:
     let hairline = t.stroke_hairline / zoom;
     // Its outline shows as the pointer arrives, and stays while it is over what the card holds.
     let over = ui.is_enabled() && response.contains_pointer();
-    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), over, ui.style().animation_time);
+    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), over, crate::theme::press_time(ui.ctx()));
     if zoom < BODY_MIN_ZOOM {
         let edge = Stroke::new(hairline, t.card_stroke.lerp_to_gamma(t.card_stroke_hover, near));
         painter.rect(card, t.card_radius, t.card_fill, edge, StrokeKind::Inside);

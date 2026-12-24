@@ -75,7 +75,8 @@ fn magnific38_test_key_reports_unverifiable_without_any_http() {
         let mut state = sync_state(store, &["magnific"]);
         state.session = session(services);
         state.results = Some(results);
-        let mut harness = themed_state(Harness::builder().with_step_dt(1. / 60.), theme, state);
+        // Enough of these short frames for the panel to have faded in.
+        let mut harness = themed_state(Harness::builder().with_step_dt(1. / 60.).with_max_steps(20), theme, state);
         harness.get_by_label("Test").click();
         harness.run_steps(1);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

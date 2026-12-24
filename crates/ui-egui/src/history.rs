@@ -211,12 +211,6 @@ fn chips_that_fit(ui: &egui::Ui, count: usize, width: f32, t: &Tokens) -> usize 
     (room / chip).floor().clamp(1.0, MAX_CHIPS as f32) as usize
 }
 
-/// Gives a glyph button a spoken name.
-pub(crate) fn named(response: egui::Response, name: &str) -> egui::Response {
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), name));
-    response
-}
-
 /// A pointer click doesn't focus an egui button; take focus so ←/→ keep stepping from here.
 fn focus_on_click(response: &egui::Response) -> bool {
     if response.clicked() {

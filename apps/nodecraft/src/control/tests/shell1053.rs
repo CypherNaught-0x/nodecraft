@@ -1,5 +1,5 @@
 //! While an earlier session's journal is kept aside at startup (#1053), the window has no storage
-//! yet: a control request that would change the sample project is refused as busy rather than
+//! yet: a control request that would change the starter project is refused as busy rather than
 //! applied unjournalled (and then blocking the startup open and Recover), and once the keep-aside
 //! settles the window takes the journal over and starts its focus endpoint (#968).
 use super::*;

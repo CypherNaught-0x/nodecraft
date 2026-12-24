@@ -182,6 +182,8 @@ pub enum Preview {
         size: [u32; 2],
         source_size: [u32; 2],
         mean: Color32,
+        /// How far it has come in out of that colour: 1, but for a result that has just arrived.
+        developed: f32,
     },
     Pending,
     Unavailable(&'static str),
@@ -225,7 +227,7 @@ fn decode_unguarded(bytes: &[u8], edge: u32, page: u32) -> Result<DecodedPreview
 }
 
 /// The average colour of `image`, from at most a few thousand of its pixels.
-fn mean(image: &ColorImage) -> Color32 {
+pub(crate) fn mean(image: &ColorImage) -> Color32 {
     let step = (image.pixels.len() / 4096).max(1);
     let (mut sum, mut count) = ([0u64; 4], 0u64);
     for pixel in image.pixels.iter().step_by(step) {
@@ -685,7 +687,7 @@ impl Previews {
         match self.entries.get_mut(&wanted) {
             Some(Entry::Ready { texture, size, source_size, mean, used, .. }) => {
                 *used = clock;
-                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean };
+                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 };
             }
             Some(Entry::Failed { why, used, seen }) => {
                 (*used, *seen) = (clock, now);
@@ -699,7 +701,7 @@ impl Previews {
         for bucket in sizes.iter().rev() {
             if let Some(Entry::Ready { texture, size, source_size, mean, used, .. }) = self.entries.get_mut(&(hash, *bucket, page)) {
                 *used = clock;
-                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean });
+                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 });
                 break;
             }
         }
@@ -708,7 +710,7 @@ impl Previews {
         match self.entries.get(&wanted) {
             // Decoded inline just now.
             Some(Entry::Ready { texture, size, source_size, mean, .. }) => {
-                Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean }
+                Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 }
             }
             Some(Entry::Failed { why, .. }) => show.unwrap_or(Preview::Unavailable(why)),
             Some(Entry::Pending { .. }) => show.unwrap_or(Preview::Pending),

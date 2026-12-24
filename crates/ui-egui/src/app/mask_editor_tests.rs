@@ -332,3 +332,19 @@ fn a_new_image_of_the_same_shape_offers_to_keep_the_strokes() {
     assert_eq!(kept.over.map(|o| (o.width, o.height)), Some((32, 24)));
     assert!(h.query_by_label("Keep strokes").is_none());
 }
+
+/// At 640 x 400 and 200 % what to do about a new image is one row, whose buttons keep their names.
+#[test]
+fn a_low_window_offers_to_keep_or_fit_the_strokes_in_one_row() {
+    let mut h = opened();
+    stroke(&mut h, Vec2::new(0.2, 0.5), Vec2::new(0.8, 0.5));
+    swap_image(&mut h, 32, 12);
+    h.set_size(Vec2::new(320.0, 200.0));
+    h.run_steps(6);
+    let [said, keep, fit] = ["The image has a new shape.", "Keep strokes", "Fit to new image"].map(|name| h.get_by_label(name).rect());
+    assert!((said.center().y - keep.center().y).abs() < 2.0 && (keep.center().y - fit.center().y).abs() < 1.0, "{said:?} {keep:?} {fit:?}");
+    assert!(said.right() <= keep.left() && keep.right() <= fit.left() && fit.right() <= 320.0, "{said:?} {keep:?} {fit:?}");
+    h.get_by_label("Fit to new image").click();
+    h.run_steps(3);
+    assert_eq!(strokes(&h).over.map(|o| (o.width, o.height)), Some((32, 12)), "{:?}", h.state().notice);
+}

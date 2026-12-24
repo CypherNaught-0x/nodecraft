@@ -18,9 +18,7 @@ use nodecraft_engine::{
     Session,
     settings::{CanvasSettings, NodeCraftSettings, Theme},
 };
-#[cfg(test)]
-use nodecraft_graph::Change;
-use nodecraft_graph::{Canvas, Endpoint, Node, Project};
+use nodecraft_graph::{Canvas, Change, Endpoint, Node, Project};
 use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, FieldId, Modality, NodeId, PortType, ProjectId, Value};
 use serde_json::json;
 use std::{
@@ -355,6 +353,7 @@ pub(crate) mod admission;
 
 mod app_mode;
 mod appearance;
+mod arrivals;
 pub mod automation;
 #[cfg(not(target_arch = "wasm32"))]
 mod backup;
@@ -373,11 +372,13 @@ mod comfy_nodes;
 mod comfy_server;
 mod comments;
 mod copy_result;
+mod current;
 mod deck_editor;
 mod deck_presenter;
 mod deck_thumbnails;
 mod diagnostics;
 mod drop;
+mod editor_frame;
 mod element_library_view;
 mod elements;
 pub(crate) mod empty_canvas;
@@ -385,6 +386,7 @@ mod export;
 mod fields;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_dialogs;
+mod first_start;
 mod floating_bounds;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_import;
@@ -571,6 +573,7 @@ pub struct NodeCraftApp {
     prices: price_cache::PriceCache,
     mask_badges: Option<mask_badges::MaskBadges>,
     card_states: card_states::CardStates,
+    arrivals: arrivals::Arrivals,
     #[cfg(not(target_arch = "wasm32"))]
     drop_acquisition: drop::Acquisition,
     /// A folder being picked or read, to become a Folder card.
@@ -718,9 +721,11 @@ pub struct NodeCraftApp {
     /// The plugin packages panel (#172).
     pub plugin_panel: crate::plugins::PluginsPanel,
     pub key_accounts: nodecraft_engine::settings::KeySettings,
-    /// First-run guidance on an empty canvas and beside the sample card (#1119): on in the
+    /// First-run guidance on an empty canvas and beside a lone Text card (#1119): on in the
     /// desktop and browser apps, off in headless sessions.
     pub guidance: bool,
+    /// What is typed on an empty canvas, and the files being chosen for it (#1231).
+    first_start: first_start::FirstStart,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
     spending: spending_view::Spending,
@@ -1261,10 +1266,16 @@ impl NodeCraftApp {
         ctx.request_repaint();
     }
 
-    /// The headless app with these host services on its session (the keychain, for one).
+    /// The headless app with these host services on its session (the keychain, for one), and a sample
+    /// Text card on its canvas.
     pub fn with_services(services: nodecraft_engine::commands::Services) -> Result<Self, Error> {
         let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (mut document, canvas) = Self::starter_document()?;
+        let mut values = BTreeMap::new();
+        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
+        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
+        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
+        Change::AddNode { canvas, node }.apply(&mut document)?;
         let session = Session::new(document)?.with_services(services);
         Self::from_session(session, canvas)
     }
@@ -1345,9 +1356,9 @@ impl NodeCraftApp {
         self.after_file_open();
     }
 
-    /// The project a new window starts with: one canvas holding a sample Text node.
-    fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
-        nodecraft_engine::starter::project(kinds, ProjectId::from_bytes(starter_id()))
+    /// The project a new window starts with: one empty canvas, which asks what to make.
+    fn starter_document() -> Result<(Project, CanvasId), Error> {
+        nodecraft_engine::starter::project(ProjectId::from_bytes(starter_id()))
     }
     pub fn from_session(mut session: Session, canvas: CanvasId) -> Result<Self, Error> {
         if !session.document().canvases().contains_key(&canvas) {
@@ -1447,6 +1458,7 @@ impl NodeCraftApp {
             prices: Default::default(),
             mask_badges: None,
             card_states: Default::default(),
+            arrivals: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drop_acquisition: drop::Acquisition::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1542,6 +1554,7 @@ impl NodeCraftApp {
             plugin_panel: crate::plugins::PluginsPanel::default(),
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
+            first_start: Default::default(),
             budgets: crate::budgets::BudgetsPanel::default(),
             spending: Default::default(),
             project_storage: Default::default(),
@@ -2116,6 +2129,8 @@ impl NodeCraftApp {
         self.refresh_mask_badges();
         self.refresh_prices(ui.input(|i| i.time));
         self.card_states.refresh(self.runs.as_ref(), self.canvas, ui.ctx());
+        self.arrivals.refresh(self.runs.as_ref().map(runs::Runs::jobs).unwrap_or_default(), self.canvas, ui.ctx());
+        let mut current = current::Current::new(ui.ctx(), self.view.zoom);
         // The cards in sight with a run button, whose price is wanted.
         let mut priced = Vec::new();
         let tag_menu_allowed = !self.text_focused
@@ -2212,10 +2227,11 @@ impl NodeCraftApp {
                     let edge = t.card_width / columns * self.view.zoom * ui.ctx().pixels_per_point();
                     let assets = preview.map_or(self.session.assets(), |(_, staged)| staged);
                     let previews = &mut self.previews;
-                    let rows = rows
-                        .iter()
-                        .map(|row| row.iter().map(|asset| previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset))).collect())
-                        .collect();
+                    let mut request = |asset: &&nodecraft_types::AssetRef| {
+                        let picture = previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset));
+                        if preview.is_some() { picture } else { self.arrivals.picture(ui.ctx(), node.id, asset.hash, picture) }
+                    };
+                    let rows = rows.iter().map(|row| row.iter().map(&mut request).collect()).collect();
                     // Each step of a drag makes new images: the last ones stay until these decode.
                     let rows = if preview.is_some() { self.live.steady(node.id, rows) } else { rows };
                     (rows, count)
@@ -2233,7 +2249,7 @@ impl NodeCraftApp {
                             _ => (false, 0),
                         };
                         self.audios.follow(ui.ctx(), node.id, asset, playing, at, || assets.preview_read(asset));
-                        view
+                        self.arrivals.clip(ui.ctx(), node.id, asset.hash, view)
                     });
                 // And sounds; which card plays, and where, is view state too (#106). A sound
                 // still arriving plays from its job's latest preview, then its result (#875).
@@ -2396,6 +2412,7 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
+                    current.note(node.id, &status);
                     if !selected.contains(node.id) {
                         arrived |= !painted_before.contains_key(&node.id);
                     } else if self.raised.insert(node.id) || arrived {
@@ -2682,16 +2699,20 @@ impl NodeCraftApp {
                     ));
                 }
                 let hovered = hovered_edge == Some(*id);
+                let fed = current.feeds(canvas.edges().get(id));
+                // Where no light moves along it, the wire says by itself that its card runs.
+                let bright = fed && !current.moves();
                 let width = if self.selection.contains_edge(*id) {
                     t.wire_width_selected
-                } else if hovered {
+                } else if hovered || bright {
                     t.wire_width_hover
                 } else {
                     t.wire_width
                 };
                 let color = t.wire(*modality);
                 // Beside a selection the wires it has nothing to do with stand back.
-                let touched = self.selection.is_empty()
+                let touched = bright
+                    || self.selection.is_empty()
                     || self.selection.contains_edge(*id)
                     || canvas.edges().get(id).is_some_and(|edge| [&edge.from, &edge.to].iter().any(|end| self.selection.contains(end.node)));
                 let color = match (hovered, touched) {
@@ -2700,7 +2721,11 @@ impl NodeCraftApp {
                     (false, false) => t.canvas_bg.lerp_to_gamma(color, t.wire_rest),
                 };
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, egui::Stroke::new(width, color)));
+                if fed {
+                    current.paint(&painter, &points, viewport, t);
+                }
             }
+            current.go_on(ui.ctx());
             if visibility.is_some() {
                 self.frame_workload = Some(nodecraft_engine::perf::Workload {
                     visible_nodes: self.painted.len(),
@@ -2928,7 +2953,7 @@ impl NodeCraftApp {
             self.palette = None;
         }
         self.quote_one(ui.ctx(), &priced);
-        // First-run guidance on an empty canvas or beside the sample card (#1119).
+        // First-run guidance on an empty canvas or beside a lone Text card (#1119).
         self.empty_canvas(ui, viewport, canvas_blocks, t);
         if !self.model_frame_owned {
             self.drop_files(ui, viewport, t);
@@ -4200,9 +4225,13 @@ fn starter_id() -> [u8; 16] {
 #[cfg(test)]
 mod centering_tests;
 #[cfg(test)]
+mod editors_tests;
+#[cfg(test)]
 mod empty_canvas1119_tests;
 #[cfg(test)]
 mod focus1108_tests;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod names1118_tests;
 #[cfg(test)]

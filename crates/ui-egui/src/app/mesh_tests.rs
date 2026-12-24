@@ -505,3 +505,14 @@ fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
         assert_eq!(h.state().session.document().canvases()[&canvas].nodes()[&convert].params["format"], Value::Text("stl".into()));
     }
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_tools() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let mut h = harness();
+    add_cube(&mut h);
+    let mut h = super::appearance::look_tests::shell(h.into_state(), Vec2::new(1000.0, 700.0), crate::theme::ThemeKind::Dark);
+    assert!(wait_for(&mut h, "3D model, 12 triangles, shaded view"));
+    super::appearance::look_tests::save_both(&mut h, &folder, "mesh");
+}

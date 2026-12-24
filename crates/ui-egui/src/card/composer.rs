@@ -215,7 +215,7 @@ fn connected(ui: &mut egui::Ui, name: &str, wired: &Wired, own: Option<&Value>, 
     };
     let place = Place::Block { label: name, height: ui.available_height(), hint: &hint, off: false };
     // It is what counts, so it isn't dimmed.
-    crate::stock::waiting(ui, true, |ui| ui.push_id(PROMPT, |ui| ui.add_enabled_ui(false, |ui| place.show(ui, text, true, t))));
+    crate::stock::waiting(ui, true, |ui| ui.push_id(PROMPT, |ui| ui.add_enabled_ui(false, |ui| place.show(ui, text, t))));
 }
 
 /// The prompt itself in the room `ui` has.

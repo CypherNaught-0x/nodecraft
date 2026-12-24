@@ -362,6 +362,35 @@ fn opening_another_copy_of_the_project_ends_sharing_and_sends_nothing() {
     assert!(owner.notice.as_deref().is_some_and(|notice| notice.contains("another project was opened")), "{:?}", owner.notice);
 }
 
+/// A project picked among files for the canvas takes a shared one's place as one opened from the File
+/// menu does: the sharing ends, and none of it goes into the room.
+#[test]
+fn a_project_picked_for_the_canvas_ends_sharing_as_opening_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let (first, second) = (dir.path().join("first.ncraft"), dir.path().join("second.ncraft"));
+    for (journal, file) in [("one", &first), ("two", &second)] {
+        let mut app = stored(dir.path(), journal, &keys, None);
+        app.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    }
+    let mut owner = stored(dir.path(), "three", &keys, Some(&first));
+    owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut h = egui_kittest::Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().open_picked(&second, &ctx));
+    let started = Instant::now();
+    while chip(h.state()) != "Share" {
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", h.state().notice);
+        h.step();
+        h.state_mut().tick_sharing(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(second)));
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("another project was opened")), "{:?}", h.state().notice);
+}
+
 #[test]
 fn joining_opens_a_window_with_the_link_and_never_hands_it_back() {
     let opened = Rc::new(RefCell::new(Vec::new()));
