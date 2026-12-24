@@ -389,6 +389,7 @@ fn an_already_active_cached_result_confirms_without_promising_an_edit_or_running
         settings: Vec::new(),
         incomplete: None,
         source_versions: Vec::new(),
+        job_keys: None,
     };
     h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": N, "generation": generation}]})).unwrap();
     let revision = h.state().session.revision();
@@ -825,6 +826,7 @@ fn the_reuse_switch_turns_caching_on_and_a_reused_result_is_not_paid_for() {
         settings: Vec::new(),
         incomplete: None,
         source_versions: Vec::new(),
+        job_keys: None,
     };
     h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": N, "generation": generation}]})).unwrap();
     let quote = h.state_mut().session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [N]})).unwrap();

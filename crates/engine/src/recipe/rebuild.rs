@@ -8,11 +8,12 @@ use crate::generation_catalog::GenerationCatalog;
 use crate::history_cmds::source_kind;
 use crate::library_browse_cmds::{Located, locate_all, short_label};
 use crate::technique_cmds::derive;
-use nodecraft_graph::{Change, Changeset, Edge, Endpoint, Node, Position};
+use nodecraft_exec::planner::value_without_running;
+use nodecraft_graph::{Canvas, Change, Changeset, Edge, Endpoint, JobSettings, Node, Position};
 use nodecraft_nodes::generation::{GenerationModel, MODEL, PROMPT, is_generation};
 use nodecraft_types::{Blake3, CanvasId, EdgeId, Error, ErrorKind, Integer, NodeId, Number, ParamControl, ParamValues, Unsigned, Value};
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The distance between the source column and the cards.
 const COLUMN: f32 = 400.0;
@@ -78,9 +79,18 @@ pub(super) fn changes(c: &Context<'_>, canvas: CanvasId, seed: NodeId, at: Posit
         }
         let id = if placed.is_empty() { seed } else { NodeId::from_bytes(derive(seed, "recipe card", placed.len())) };
         let row = placed.len() as f32;
-        let node = build.card(kind, model, job, id, Position { x: at.x, y: at.y + CARD_STEP * row })?;
+        let mut wanted = Vec::new();
+        for (name, stored) in &job.params {
+            let spec = model.parameters.schema.params.iter().find(|spec| spec.name == *name);
+            match spec.and_then(|spec| value(&spec.control, stored)) {
+                Some(value) => wanted.push((name.clone(), value)),
+                None => build.dropped(model, name),
+            }
+        }
+        let prompt = job.inputs.iter().find(|input| input.role == PROMPT).and_then(|input| input.text.as_deref());
+        let node = build.card(kind, model, prompt, wanted, id, Position { x: at.x, y: at.y + CARD_STEP * row })?;
         placed.push(json!({"id": id, "kind": kind, "model": model.id}));
-        build.wire(&node, model, job)?;
+        build.wire(&node, model, &job.inputs, &HashMap::new())?;
         build.nodes.push(node);
     }
     if placed.is_empty() {
@@ -97,6 +107,128 @@ pub(super) fn changes(c: &Context<'_>, canvas: CanvasId, seed: NodeId, at: Posit
         .chain(build.edges.into_iter().map(|edge| Change::Connect { canvas, edge }))
         .collect();
     Ok((Changeset::new(changes), result))
+}
+
+/// `make` with `base` and every setting in `wanted` it accepts, and the names of those it doesn't:
+/// all of them at once, else each on its own, in their order. Fails only when `base` alone does.
+pub(crate) fn fit(
+    mut base: ParamValues,
+    wanted: Vec<(String, Value)>,
+    make: &dyn Fn(&ParamValues) -> Result<Node, Error>,
+) -> Result<(Node, Vec<String>), Error> {
+    let mut all = base.clone();
+    all.extend(wanted.iter().cloned());
+    if let Ok(made) = make(&all) {
+        return Ok((made, Vec::new()));
+    }
+    let mut node = make(&base)?;
+    let mut dropped = Vec::new();
+    for (name, value) in wanted {
+        let mut next = base.clone();
+        next.insert(name.clone(), value);
+        match make(&next) {
+            Ok(made) => (node, base) = (made, next),
+            Err(_) => dropped.push(name),
+        }
+    }
+    Ok((node, dropped))
+}
+
+/// Outputs on the canvas that give a file a call used, by the role it was used in.
+pub(crate) type Feeds = HashMap<(String, Blake3), (NodeId, String)>;
+
+/// One recorded call as a card of its own, for a result of this project: its text is taken as it
+/// was, and a file is wired from the output in `feeds` that gives it, where there is one.
+pub(crate) struct Again<'a> {
+    pub canvas: CanvasId,
+    /// The new card's id.
+    pub id: NodeId,
+    pub at: Position,
+    pub kind: &'static str,
+    pub model: &'a GenerationModel,
+    pub job: &'a JobSettings,
+    /// The settings to use, in the model's order.
+    pub settings: Vec<(String, Value)>,
+    pub feeds: Feeds,
+}
+
+/// The files the Elements named in the prompt of `node` give it, once it is on `canvas`.
+fn brought(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, node: &Node) -> HashSet<Blake3> {
+    let mut files = HashSet::new();
+    for mention in nodecraft_exec::mentions::of(canvas, kinds, node) {
+        let nodecraft_exec::mentions::Resolved::Element(id) = mention.resolved else { continue };
+        let element = canvas.nodes().get(&id);
+        match element.and_then(|element| value_without_running(kinds, element, nodecraft_nodes::element::REFERENCE)) {
+            Some(Value::Media(asset)) => drop(files.insert(asset.hash)),
+            Some(Value::List(items)) => files.extend(items.iter().filter_map(|item| if let Value::Media(asset) = item { Some(asset.hash) } else { None })),
+            _ => {}
+        }
+    }
+    files
+}
+
+/// What [`again`] made.
+pub(crate) struct Made {
+    /// The change that adds it.
+    pub changes: Changeset,
+    /// The source cards it needed.
+    pub sources: Vec<NodeId>,
+    /// The settings left out, by name.
+    pub dropped: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// The change that adds the card `again` describes, with the source cards it needs.
+pub(crate) fn again(c: &Context<'_>, again: Again<'_>) -> Result<Made, Error> {
+    let Again { canvas, id, at, kind, model, job, settings, feeds } = again;
+    let target = c.document.canvases().get(&canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "canvas does not exist"))?;
+    if target.nodes().contains_key(&id) {
+        return Err(Error::new(ErrorKind::Conflict, "a new card id is already taken; choose a fresh id"));
+    }
+    let inputs: Vec<Input> = job
+        .inputs
+        .iter()
+        .filter_map(|input| {
+            let (text, asset) = match &input.value {
+                Value::Text(text) => (Some(text.clone()), None),
+                Value::Media(asset) => (None, Some(asset)),
+                _ => return None,
+            };
+            Some(Input { role: input.role.clone(), text, blake3: asset.map(|asset| asset.hash), mime: asset.map(|asset| asset.mime.essence().to_owned()) })
+        })
+        .collect();
+    let wants_media = inputs.iter().any(|input| input.blake3.is_some());
+    let mut build = Builder {
+        c,
+        canvas,
+        seed: id,
+        at,
+        source_step: source_step(target, LOW_SOURCE_STEP),
+        located: if wants_media { locate_all(c.document) } else { HashMap::new() },
+        sources: BTreeMap::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        notes: Notes::default(),
+    };
+    let prompt = inputs.iter().find(|input| input.role == PROMPT).and_then(|input| input.text.as_deref());
+    let kinds = c.kinds.get(kind)?;
+    let mut base = ParamValues::from([(MODEL.into(), Value::Text(model.id.clone()))]);
+    base.extend(prompt.map(|text| (PROMPT.to_owned(), Value::Text(text.to_owned()))));
+    let (mut node, dropped) = fit(base, settings, &|values| kinds.instantiate_instance(id, BTreeMap::new(), values))?;
+    node.pos = at;
+    // What an Element named in the prompt brings needs no wire: the new card names it too.
+    let brought = brought(target, c.kinds, &node);
+    let inputs: Vec<Input> = inputs.into_iter().filter(|input| input.blake3.is_none_or(|hash| !brought.contains(&hash))).collect();
+    build.wire(&node, model, &inputs, &feeds)?;
+    build.nodes.push(node);
+    let sources = build.sources.values().map(|(id, _)| *id).collect();
+    let changes = build
+        .nodes
+        .into_iter()
+        .map(|node| Change::AddNode { canvas, node })
+        .chain(build.edges.into_iter().map(|edge| Change::Connect { canvas, edge }))
+        .collect();
+    Ok(Made { changes: Changeset::new(changes), sources, dropped, notes: build.notes.0 })
 }
 
 /// The catalog model a recorded call names: by the catalog's id, else by the provider's name.
@@ -127,38 +259,24 @@ fn value(control: &ParamControl, stored: &Scalar) -> Option<Value> {
 
 impl Builder<'_> {
     /// A card of `kind` on `model` with the call's prompt and every setting the model accepts.
-    fn card(&mut self, kind: &str, model: &GenerationModel, job: &Job, id: NodeId, pos: Position) -> Result<Node, Error> {
+    fn card(
+        &mut self,
+        kind: &str,
+        model: &GenerationModel,
+        prompt: Option<&str>,
+        wanted: Vec<(String, Value)>,
+        id: NodeId,
+        pos: Position,
+    ) -> Result<Node, Error> {
         let kinds = self.c.kinds.get(kind)?;
-        let make = |supplied: &ParamValues| kinds.instantiate_instance(id, BTreeMap::new(), supplied);
         let mut supplied = ParamValues::new();
         supplied.insert(MODEL.into(), Value::Text(model.id.clone()));
-        if let Some(text) = job.inputs.iter().find(|input| input.role == PROMPT).and_then(|input| input.text.as_ref()) {
-            supplied.insert(PROMPT.into(), Value::Text(text.clone()));
+        if let Some(text) = prompt {
+            supplied.insert(PROMPT.into(), Value::Text(text.to_owned()));
         }
-        let mut node = make(&supplied)?;
-        let mut wanted = Vec::new();
-        for (name, stored) in &job.params {
-            let spec = model.parameters.schema.params.iter().find(|spec| spec.name == *name);
-            match spec.and_then(|spec| value(&spec.control, stored)) {
-                Some(value) => wanted.push((name, value)),
-                None => self.dropped(model, name),
-            }
-        }
-        let mut all = supplied.clone();
-        all.extend(wanted.iter().map(|(name, value)| ((*name).clone(), value.clone())));
-        match make(&all) {
-            Ok(made) => node = made,
-            // One of them no longer fits this model: keep each that does.
-            Err(_) => {
-                for (name, value) in wanted {
-                    let mut next = supplied.clone();
-                    next.insert(name.clone(), value);
-                    match make(&next) {
-                        Ok(made) => (node, supplied) = (made, next),
-                        Err(_) => self.dropped(model, name),
-                    }
-                }
-            }
+        let (mut node, dropped) = fit(supplied, wanted, &|values| kinds.instantiate_instance(id, BTreeMap::new(), values))?;
+        for name in dropped {
+            self.dropped(model, &name);
         }
         node.pos = pos;
         Ok(node)
@@ -169,10 +287,11 @@ impl Builder<'_> {
         self.notes.add(format!("the setting \u{201c}{}\u{201d} doesn\u{2019}t fit {} and was left out", shown(label), shown(&model.id)));
     }
 
-    /// Wires the call's inputs into `node`, from source cards holding what the project has.
-    fn wire(&mut self, node: &Node, model: &GenerationModel, job: &Job) -> Result<(), Error> {
+    /// Wires the call's inputs into `node`: from the outputs in `feeds` that give them already,
+    /// else from source cards holding what the project has.
+    fn wire(&mut self, node: &Node, model: &GenerationModel, inputs: &[Input], feeds: &Feeds) -> Result<(), Error> {
         let mut order: BTreeMap<&str, u32> = BTreeMap::new();
-        for input in &job.inputs {
+        for input in inputs {
             if input.role == PROMPT && input.text.is_some() {
                 continue;
             }
@@ -180,7 +299,9 @@ impl Builder<'_> {
                 self.notes.add(format!("{} has no input \u{201c}{}\u{201d} now", shown(&model.id), shown(&input.role)));
                 continue;
             };
-            let Some((source, output)) = self.source(input, port.port_type.modality)? else { continue };
+            let fed = input.blake3.and_then(|hash| feeds.get(&(input.role.clone(), hash)).cloned());
+            let source = if fed.is_some() { fed } else { self.source(input, port.port_type.modality)? };
+            let Some((source, output)) = source else { continue };
             let next = order.entry(input.role.as_str()).or_insert(0);
             self.edges.push(Edge {
                 id: EdgeId::from_bytes(derive(self.seed, "recipe wire", self.edges.len())),

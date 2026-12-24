@@ -32,7 +32,8 @@ enum Ask {
     /// The connection has something.
     Wake,
     Turn(Turn),
-    /// Frames for the next publish: the owner's share links.
+    /// Frames to send at once, if there is a connection: the owner's share links, which the
+    /// window says again on each new one.
     Queue(Vec<Frame>),
     /// A while has passed: assets put off are tried again.
     Retry,
@@ -83,7 +84,7 @@ pub(super) struct Status {
     pub(super) unusable_assets: usize,
     pub(super) caught_up: bool,
     pub(super) project_id: Option<ProjectId>,
-    /// The others who have said where they are.
+    /// The others in the room.
     pub(super) people: Vec<Person>,
     pub(super) needs_newer: NeedsNewer,
 }
@@ -336,7 +337,8 @@ impl Worker {
 
     /// Lets go of the room; what was agreed is there at once.
     pub(super) fn finish(self) -> Option<Finishing> {
-        let agreed = self.inline.into_inner().running.and_then(|(_, collab)| collab.agreed().ok().flatten());
+        let inline = self.inline.try_borrow().ok()?;
+        let agreed = inline.running.as_ref().and_then(|(_, collab)| collab.agreed().ok().flatten());
         Some(Finishing(agreed))
     }
 
@@ -348,6 +350,21 @@ impl Worker {
         inline.asks.push_back(ask);
         (inline.wake)();
         Ok(())
+    }
+}
+
+/// What was said about share links last still goes out: the browser sends it before it closes the
+/// connection.
+#[cfg(target_arch = "wasm32")]
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let Inline { asks, running, .. } = self.inline.get_mut();
+        let Some((thread, _)) = running else { return };
+        for ask in asks.drain(..) {
+            if let Ask::Queue(frames) = ask {
+                let _ = thread.send(frames);
+            }
+        }
     }
 }
 
@@ -363,7 +380,7 @@ impl Worker {
         self.ask(Ask::Taken { revision, document, applied })
     }
 
-    /// Frames for the next publish.
+    /// Sends `frames` at once, or not at all while there is no connection.
     pub(super) fn queue(&self, frames: Vec<Frame>) -> Result<(), String> {
         if frames.is_empty() { Ok(()) } else { self.ask(Ask::Queue(frames)) }
     }
@@ -415,8 +432,9 @@ fn run(mut thread: Thread, mut collab: Collab, inbox: &Receiver<Ask>, outbox: &S
         let stop = asks.iter().position(|ask| matches!(ask, Ask::Stop(_)));
         if let Some(at) = stop {
             let answer = asks.drain(at..).any(|ask| matches!(ask, Ask::Stop(true)));
-            // What is to be kept for the next time is, even if nobody waits for it.
-            if answer || asks.iter().any(|ask| matches!(ask, Ask::Keep(_) | Ask::Links(_))) {
+            // What is to be kept for the next time is, and a link taken back is, even if nobody
+            // waits for it.
+            if answer || asks.iter().any(|ask| matches!(ask, Ask::Keep(_) | Ask::Links(_) | Ask::Queue(_))) {
                 work(&mut thread, &mut collab, asks);
             }
             if answer {
@@ -516,10 +534,7 @@ impl Thread {
                     }
                 }
             }
-            Ask::Queue(frames) => {
-                collab.queue(frames);
-                report.dirty = true;
-            }
+            Ask::Queue(frames) => self.send(frames)?,
             Ask::Retry => {
                 // The next turn seals what waits, and asks again for what was put off and fits.
                 let asks = collab.retry_put_off();

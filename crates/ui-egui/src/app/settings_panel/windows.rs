@@ -48,6 +48,7 @@ impl NodeCraftApp {
         self.files.projects = ProjectSettings { recent: kept.projects.recent() };
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(kept.share.relay.clone());
+            sharing.set_called(kept.share.name.clone());
         }
         self.follow_providers(&before, &kept);
         self.settle_desk();

@@ -150,6 +150,9 @@ impl NodeCraftApp {
         if let Some(done) = self.canvas_command(id) {
             return done;
         }
+        if id == "share.stop" && self.asks_before_stop() {
+            return true;
+        }
         // The draft is filled in further in its panel.
         if id == super::publish_technique::COMMAND {
             return self.publish_canvas(None);

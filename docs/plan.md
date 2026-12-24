@@ -321,8 +321,9 @@ See [provider availability](providers.md#retired-apis) before reviving this work
 
 Desktop and browser peers share canvas edits through `nodecraft-cli relay`. The engine maps the
 project to a yrs document and applies remote changes through the same graph API as local edits.
-Share links grant view, comment or edit access. Named pointers and selections show who is working
-where, and private canvases stay out of the room. See [live sharing](architecture.md#live-sharing-119)
+The Share panel makes a link for each person, to view, comment or edit, changes and revokes it, lists
+who is here and shows which canvases they get; private ones stay out of the room (#1237). Named
+pointers and selections show who is working where. See [live sharing](architecture.md#live-sharing-119)
 and [relay setup](install.md#live-sharing-in-the-browser).
 
 ---
@@ -803,7 +804,7 @@ M10's feature and exit-criterion checklist (#381 closes the documentation follow
   transport (#699), paced large-asset transfer on desktop (#700), and asset queue, retry and
   cancellation fixes (#842, #855, #880).
 - [x] Named presence and selections (#120). View/comment/edit links, signed comments, revocation
-  and private canvases (#121).
+  and private canvases (#121), with their controls in the Share and Canvases panels (#1237).
 - [x] Deck presentation, slide editor and sorter, PDF/PNG export, per-deck fonts and remapped
   sources on copy (#122, #692–#695).
 - [x] Exit criterion. The [real relay integration test](../apps/nodecraft-cli/tests/relay.rs)

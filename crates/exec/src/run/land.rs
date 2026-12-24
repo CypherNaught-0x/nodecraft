@@ -125,6 +125,8 @@ fn begin(id: GenerationId, outputs: usize, now: Layout) -> Result<Generation, St
         items: now.items,
         // They didn't finish before NodeCraft stopped. Nothing here knows of a charge for one: a job
         // that may have been billed is kept, and asked for again, by the run host.
+        // The calls of what is put in it are added with it.
+        job_keys: Some(Vec::new()),
         incomplete: Some(Incomplete { missing: (0..count).map(|item| MissingItem::new(item, Missing::Cancelled)).collect() }),
         ..Generation::new(id, Vec::new())
     })
@@ -147,6 +149,13 @@ fn put(result: &mut Generation, index: u32, made: Generation) -> Result<(), Stri
     if let Some(incomplete) = &mut result.incomplete {
         incomplete.missing.retain(|missing| missing.item != index);
     }
+    // A result that doesn't know one of the calls behind it knows none (#1232): a list without that
+    // one would be taken for all of them.
+    result.job_keys = result.job_keys.take().zip(made.job_keys).and_then(|(mut keys, more)| {
+        let known: BTreeSet<String> = keys.iter().cloned().collect();
+        keys.extend(more.into_iter().filter(|key| !known.contains(key)));
+        (keys.len() <= nodecraft_graph::MAX_JOB_KEYS).then_some(keys)
+    });
     Ok(())
 }
 

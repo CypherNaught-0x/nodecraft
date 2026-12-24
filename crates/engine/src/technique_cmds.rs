@@ -561,7 +561,8 @@ fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, 
         node.field = None;
         // Only the result in use comes along, as the version's example. One a batch fanned out
         // names that batch's items on the source canvas, so it stays behind.
-        node.history = original.history.iter().filter(|generation| Some(generation.id) == original.active && generation.items.is_empty()).cloned().collect();
+        let example = original.history.iter().find(|generation| Some(generation.id) == original.active && generation.items.is_empty());
+        node.history = example.cloned().map(nodecraft_graph::Generation::without_charges).into_iter().collect();
         node.active = None;
         if let Some(generation) = node.history.first_mut() {
             generation.id = GenerationId::from_bytes(derive(seed, "generation", n));
@@ -776,7 +777,12 @@ fn publish(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::InvalidInput, format!("can't publish yet: {}", built.issues.problems.join(" "))));
     };
     let count = published.nodes().len();
-    let changes = crate::canvas_cmds::with_room(c, vec![Change::AddCanvas { canvas: published }])?;
+    let mut changes = vec![Change::AddCanvas { canvas: published }];
+    // It holds copies of the canvas's cards, so it is no less private.
+    if source(c, p.canvas)?.is_private() {
+        changes.push(Change::SetCanvasPrivate { canvas: p.published, private: true });
+    }
+    let changes = crate::canvas_cmds::with_room(c, changes)?;
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result: json!({"canvas": p.published, "technique": p.technique, "version": built.version, "nodes": count}), gesture: None })
 }

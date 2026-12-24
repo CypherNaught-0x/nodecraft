@@ -33,6 +33,10 @@ pub struct ResumeRecipe {
     /// For the only job of a batch item (#1239): which item it made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<RecipeItem>,
+    /// For a technique node: the keys of the other model calls behind its result (#1232). `None`
+    /// when they aren't all known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<String>>,
 }
 
 /// Which item of a fanned step a job made.
@@ -77,7 +81,7 @@ impl Run {
     /// it. Call when the job is queued: its inputs are known then, so the input hash is the one the
     /// run would stamp.
     pub fn resume_recipe(&mut self, kinds: &Registry, job: JobId) -> Option<ResumeRecipe> {
-        let JobState { step: node, work, catalog, .. } = self.jobs.get(&job)?;
+        let JobState { step: node, work, catalog, seeds, .. } = self.jobs.get(&job)?;
         let node = *node;
         let JobSpec::Generate { provider, instance, model, params, inputs, .. } = work else { return None };
         let mut settings = JobSettings {
@@ -91,6 +95,7 @@ impl Run {
             billable_units: None,
             execution_ms: None,
             cut_short: false,
+            drawn: Some(seeds.keys().cloned().collect()),
         };
         let state = self.steps.get(&node)?;
         let position = state.jobs.iter().position(|j| *j == job)?;
@@ -148,6 +153,7 @@ impl Run {
         if item.is_some() && input_hash.is_none() {
             return None;
         }
+        let others = if owner == node { None } else { self.other_calls(owner, node, item.map(|(index, _)| index)) };
         let later = (variant.saturating_add(1)..count).map(|later| self.generation_id(owner, later)).collect();
         Some(ResumeRecipe {
             node: owner,
@@ -157,7 +163,28 @@ impl Run {
             ports,
             later,
             item: item.map(|(index, items)| RecipeItem { index, items }),
+            others,
         })
+    }
+
+    /// The keys of the model calls that the steps inlined from technique node `owner` made for its
+    /// result, or for `item` of it, besides `node`'s. `None` while one of them isn't done: what it
+    /// will send isn't known.
+    fn other_calls(&self, owner: NodeId, node: NodeId, item: Option<u32>) -> Option<Vec<String>> {
+        let mut keys = Vec::new();
+        for (id, _) in self.inner.iter().filter(|(id, of)| **of == owner && **id != node) {
+            let Some(state) = self.steps.get(id) else { continue };
+            if !matches!(state.status, super::Status::Done) {
+                return None;
+            }
+            for (n, job) in state.jobs.iter().enumerate() {
+                let of_other = item.is_some() && state.job_items.get(n).is_some_and(|index| u32::try_from(*index).ok() != item);
+                if !of_other && matches!(self.jobs.get(job), Some(JobState { work: JobSpec::Generate { .. }, unsent: false, .. })) {
+                    keys.push(self.key(*job));
+                }
+            }
+        }
+        Some(keys)
     }
 
     /// The outputs of technique node `owner`, when each is one that the inlined step `node` makes:
@@ -196,9 +223,30 @@ impl ResumeRecipe {
         }
     }
 
+    /// The keys of every call behind the result of a job sent under `sent`, `None` when one isn't known.
+    fn keys_behind(&self, sent: &[String], technique: bool) -> Option<Vec<String>> {
+        let mut keys = if technique { self.others.clone()? } else { Vec::new() };
+        for key in sent {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        let known = !sent.is_empty() && keys.len() <= nodecraft_graph::MAX_JOB_KEYS && keys.iter().all(|key| nodecraft_graph::is_sent_key(key));
+        known.then_some(keys)
+    }
+
     /// The generation to record from the job's `outputs` (`(output port, value)`), like the run
-    /// assembles a single-job step (for a batch item, what that item alone made), with provider-reported units and execution time (#339).
-    pub fn assemble(&self, outputs: Vec<(String, Value)>, billable_units: Option<BillableUnits>, execution_ms: Option<u64>) -> Result<Generation, String> {
+    /// assembles a single-job step (for a batch item, what that item alone made), with
+    /// provider-reported units and execution time (#339). `sent` are the keys the job was sent under;
+    /// without any, or where another call behind a technique's result isn't known, the result says
+    /// of none ([`Generation::job_keys`]).
+    pub fn assemble(
+        &self,
+        outputs: Vec<(String, Value)>,
+        sent: &[String],
+        billable_units: Option<BillableUnits>,
+        execution_ms: Option<u64>,
+    ) -> Result<Generation, String> {
         let mut per_port: Vec<Vec<Value>> = vec![Vec::new(); self.ports.len()];
         let technique = self.ports.iter().any(|port| port.from.is_some());
         for (port, value) in outputs {
@@ -238,6 +286,7 @@ impl ResumeRecipe {
             items: Vec::new(),
             settings: self.settings.iter().cloned().map(|settings| JobSettings { billable_units, execution_ms, ..settings }).collect(),
             source_versions: Vec::new(),
+            job_keys: self.keys_behind(sent, technique),
             incomplete: None,
         };
         // An item is only ever recorded among the others ([`super::land`]).

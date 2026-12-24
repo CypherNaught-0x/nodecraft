@@ -506,7 +506,8 @@ Further out it is a poster. See the decisions on
   with what the run was admitted at; a card without one, or too far out to press it, has a square in the
   title row.
 - **Several results** are a chip on the result, "2 of 3" with an arrow either side (`card/results.rs`). Press
-  the number for all of them, in one row under the picture and as wide as it, with **Clear**; ← and → step
+  the number for all of them, in one row under the picture and as wide as it, with **Details**
+  ([Result details](#result-details)) and **Clear**; ← and → step
   through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
   opens what can be done with it. The chip never makes a card taller: it stands on the picture, beside the time
   of a sound, or, where a card has neither, on its first row of ports without an output (`layout::Chips`).
@@ -790,7 +791,7 @@ palette, picked by their place in the room), above the cards and clipped to the 
 `presence_pointer` tall, outlined `presence_outline` in `presence_ink`, with a pill holding their name in `presence_ink`, and a `presence_ring`
 outline round each card they have selected, its title row with it. Their initials sit beside the Share chip, each a
 `presence_avatar` circle; hovering one says who and what they may do, and clicking it opens their
-canvas centred on their pointer. Nobody is drawn while the connection is being made again, and
+canvas centred on their pointer. The Share panel's **People** lists the same circles with each person's role. Nobody is drawn while the connection is being made again, and
 nothing is said about where you are while a private canvas is open.
 
 ### Fields
@@ -1074,7 +1075,13 @@ asks, and quitting keeps it for the next start. See the decisions on [named vers
 
 **Tag filter** opens the tag panel below the bars, and closes it again. While a filter is active its chip
 stands beside the project bar, named "Tag filter (3 matches)"; its cross clears the filter. Sharing status is
-available on Share's tooltip and collaborator avatars are in its panel. For a project that was
+available on Share's tooltip. While a project is shared, its panel has, in this order: **People**, **Links**, **What
+others see** and **Your other devices** (the join link), with Stop sharing in the footer; a window that joined has
+only what its role may do, and **Leave**. The first link's form is open from the start, since inviting someone is what the
+panel is for; it offers to edit, for 7 days. Rows are `controls::Entry`, six of each until **Show all**. A question
+that Enter doesn't answer comes before revoking a link, removing someone, stopping while links exist, showing others a private canvas (also
+by undo or redo), and keeping one private in a window that joined. The editors that fill the window can't ask over themselves, so such an
+undo isn't taken there, and a notice says to take it on the canvas. See the [decision](decisions/2026-12-24-share-links-in-the-panel.md). For a project that was
 shared before, the panel offers Resume sharing beside New room, or says why this isn't the file to
 go back with. The end of a joined session, and
 closing its window, ask in a centred question whether to keep a copy. See the
@@ -1170,10 +1177,12 @@ draws more than a page.
   search field filter it. **Insert** adds a source card holding the asset in the middle of the
   view, selected, as one `node.add` undo step.
 - **History** (`library.history`) lists the open canvas's past results, card by card and newest
-  first, with the first image's thumbnail or a quote of the text, the model, and whether the card
-  uses it now. **Use this result** restores it (`history.select`); **Place** puts its value on the
-  canvas as a source card in the middle of the view (`history.extract`). **Selected card only**
-  narrows it to one card.
+  first, with the first image's thumbnail or a quote of the text, the model by its name in the catalog, and
+  whether the card uses it now. The search field finds card titles, models (by name or id) and the prompts recorded with the results; a row
+  quotes its prompt, around the words that were found. A text result quotes its own text, and its prompt
+  only while something is searched. **Use this result** restores it (`history.select`); **Place** puts its
+  value on the canvas as a source card in the middle of the view (`history.extract`); **Details** opens
+  [Result details](#result-details). **Selected card only** narrows it to one card.
 - **Styles** (`library.styles`) lists every Train style card on every canvas: its family and
   trigger, a **Soul ID** mark (`accent_text`) for a trained identity, and "Kept by provider": the
   weights or the identity stay with that provider and only that account can use the handle. A
@@ -1443,7 +1452,7 @@ the same header, body and footer, its place and size from the shell, and is take
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Canvases, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Settings, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
+| Canvases, Techniques, Elements, Queue, Result details, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Settings, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Publish as Technique, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
@@ -1488,11 +1497,12 @@ and no crossing controls inside their `Dialog` node.
 | Canvases, Techniques, Elements; Budgets, Spending, API keys | rail; project menu | floating panel | `menus959_tests` (open, area, overlap, close) |
 | ComfyUI servers, Plugins | project menu (disabled without their service) | floating panel | `menus959_tests` (opened through their state), `topbar_tests` (disabled state) |
 | Queue | run bar (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
+| Result details | a card's results, its menu, the image viewer, the History tab, palette `view.details` | floating panel | `result_details_tests` (every way in; restoring, undo, the seed, a new card, copying; with pictures at 640 × 400), `shell::whole_tests` |
 | Automation | project menu (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
 | Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
 | Keyboard shortcuts | project menu, palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
-| Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
+| Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900), `sharing::tests::panel` (every control; long lists and the questions down to 320 × 240 and at 200 %) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
@@ -1686,6 +1696,35 @@ one undo step, puts the cards in free space beside the picture, brings them into
 nothing; a notice lists what couldn't be restored. A ComfyUI workflow needs the server's nodes:
 until they are read the offer stays and a notice has **Read nodes**. See the [recipe
 decision](decisions/2026-12-22-recipes-in-images.md).
+
+## Result details
+
+**Result details** (`app/result_details.rs`, `view.details`) says how one result was made and puts its
+settings back. It is one panel in the dock at the right, the same from everywhere: **Details** beside a
+card's results and in a result's menu, **Result details** in the card's menu, **Details** in the image
+viewer and on every row of the History tab. Open, it follows the card's result in use and moves to another
+card that is selected and has a result; a result picked by hand (the arrows at the top, a row of the
+History tab) stays.
+
+- **What it shows**, from `history.settings`: the prompt, at most 10 lines until **Show all of it**, with
+  **Copy prompt**; the model, the settings in the order the card has them, the seed and who chose it; the
+  inputs, with a picture and the card they came from; and the time, units and cost. The cost is for the
+  whole result, the cards inside a Technique included, from the charges recorded on this computer, and says
+  when it is estimated, not settled, known for a part only or not known. A copied canvas's results never cost
+  anything themselves, so theirs isn't known.
+- **What isn't known is said.** A result from before settings were recorded, one that came from elsewhere, and
+  one made without a model or by a Technique have a sentence instead of the lists, and no buttons. A setting its model no longer has
+  is a warning at that setting; a model that is gone or switched off is one at the model.
+- **A batch, or a result of several model calls,** has a second row of arrows: each item has settings of
+  its own.
+- **Use these settings** is the primary action, and **New card** beside it makes a card with them, wired to
+  the same inputs, in free space beside this one. Both are `history.restore_settings`: one undo step, and
+  nothing runs. What was put back, and every setting that was left out with the reason, then stands at the
+  top of the panel, where it stays until another result is shown. **Reuse this seed** stands at the seed and changes only that.
+- No key, address or file path is shown or copied, and never which account or server made the result. What
+  was taken out of the prompt is said under it.
+
+The rules are in the [decision](decisions/2026-12-22-show-and-reuse-settings.md).
 
 ## Control icons
 

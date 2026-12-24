@@ -502,6 +502,7 @@ mod tests {
             ports: vec![nodecraft_exec::run::RecipePort { name: "text".into(), many: false, from: Some("out".into()) }],
             later: Vec::new(),
             item: Some(nodecraft_exec::run::RecipeItem { index: 2, items: nodecraft_types::Blake3::from_bytes([5; 32]) }),
+            others: None,
         };
         let batch = HeldRecord { items: vec![HeldItem { recipe, outputs: 5, billable_units: None, execution_ms: Some(9) }], ..free };
         assert_eq!(HeldRecord::from_bytes(&batch.to_bytes().unwrap()).unwrap(), batch);

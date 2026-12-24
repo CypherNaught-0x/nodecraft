@@ -128,7 +128,7 @@ impl Ids {
     }
 
     fn generation(&self, old: &Generation) -> Result<Generation, Error> {
-        let mut generation = old.clone();
+        let mut generation = old.clone().without_charges();
         generation.id = new(&self.generations, old.id)?;
         for tag in &mut generation.items {
             for key in tag.iter_mut() {

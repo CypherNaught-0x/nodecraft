@@ -77,6 +77,7 @@ fn generation(item: &Value) -> Result<(), Error> {
         || item.get("settings").is_some()
         || item.get("incomplete").is_some()
         || item.get("source_versions").is_some()
+        || item.get("job_keys").is_some()
     {
         return Err(unsupported());
     }
@@ -276,6 +277,7 @@ pub(crate) fn project(project: &nodecraft_graph::Project) -> Result<(), Error> {
                     || !generation.items.is_empty()
                     || !generation.settings.is_empty()
                     || !generation.source_versions.is_empty()
+                    || generation.job_keys.is_some()
                     || generation.is_partial()
             }) {
                 return Err(unsupported());
@@ -311,6 +313,7 @@ mod tests {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         nodes.push(hashed);
@@ -324,6 +327,7 @@ mod tests {
             items: vec![vec![key]],
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         let mut v1 = Project::new(ProjectId::from_bytes([4; 16]), "Items").unwrap();
@@ -345,6 +349,7 @@ mod tests {
             billable_units: None,
             execution_ms: None,
             cut_short: false,
+            drawn: None,
         });
         set.history.push(job);
         nodes.push(set);
@@ -353,6 +358,11 @@ mod tests {
         generation.source_versions.push(nodecraft_graph::SourceVersion { role: "clip".into(), hash: nodecraft_types::Blake3::from_bytes([6; 32]), item: None });
         rendered.history.push(generation);
         nodes.push(rendered);
+        let mut called = nodes[0].clone();
+        let mut generation = Generation::new(GenerationId::from_bytes([5; 16]), vec![]);
+        generation.job_keys = Some(vec!["nodecraft:x".into()]);
+        called.history.push(generation);
+        nodes.push(called);
         for value in [
             serde_json::json!({"type":"bool","value":true}),
             serde_json::json!({"type":"number","value":1.5}),
@@ -373,6 +383,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
             nodes.push(output);

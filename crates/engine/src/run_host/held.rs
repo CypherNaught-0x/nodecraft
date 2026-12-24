@@ -224,6 +224,9 @@ impl HeldResult {
             return (self.clone(), taken);
         }
         let mut first = self.clone();
+        if first.sent.len() == first.items.len() {
+            first.sent.truncate(taken);
+        }
         first.items.truncate(taken);
         first.completed.outputs.truncate(outputs);
         (first, taken)
@@ -1286,6 +1289,7 @@ mod tests {
             billable_units: None,
             execution_ms: None,
             cut_short: false,
+            drawn: None,
         };
         let recipe = ResumeRecipe {
             node: id,
@@ -1295,6 +1299,7 @@ mod tests {
             ports: Vec::new(),
             later: Vec::new(),
             item: None,
+            others: None,
         };
         let store = crate::held_store::MemoryHeld::default();
         let stopped = new(Arc::new(Inline));
@@ -1323,6 +1328,7 @@ mod tests {
             ports: Vec::new(),
             later: Vec::new(),
             item: Some(nodecraft_exec::run::RecipeItem { index: job, items: nodecraft_types::Blake3::from_bytes([6; 32]) }),
+            others: None,
         };
         let mut result = HeldResult { recipe: Some(recipe), ..part(u64::from(job), cut_short, None) };
         result.completed.outputs = vec![nodecraft_providers::Output::Text(text)];

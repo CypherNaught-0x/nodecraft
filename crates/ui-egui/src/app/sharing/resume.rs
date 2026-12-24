@@ -251,8 +251,19 @@ impl NodeCraftApp {
         if !typed.is_empty() {
             typed.parse::<AccessToken>()?;
         }
-        if let Some(Last { link, links, held, .. }) = sharing.last.take() {
-            let links = Links::restore(&links)?;
+        if let Some(Last { link, links, held, shared, .. }) = sharing.last.take() {
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+            let mut links = Links::restore(&links)?;
+            // Another window may have shared the project there since: a link it revoked must not be
+            // brought back from here. The browser keeps nothing another tab could read.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(rooms), Key::Room(room)) = (&sharing.disk.rooms, link.key())
+                && let Some((kept, at)) = rooms.links(self.session.document().id(), room)
+            {
+                links.learn(kept, at > shared);
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = shared;
             return self.enter_again(ctx, link, links, held);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -288,9 +299,9 @@ impl NodeCraftApp {
         let sharing = self.sharing.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "this window can't share live"))?;
         let typed = sharing.typed_token()?;
         let Key::Room(room) = link.key().clone() else { return Err(Error::new(ErrorKind::InvalidInput, "a share link joins a project; it can't share one")) };
-        let (keys, relay) = (Arc::clone(&sharing.keys), link.relay().to_owned());
+        let (keys, relay, called) = (Arc::clone(&sharing.keys), link.relay().to_owned(), sharing.called.clone());
         let make = move || {
-            let collab = Collab::resume(room, &*held.wait()?)?;
+            let collab = Collab::resume(room, &*held.wait()?)?.called(called);
             Ok(match access(&*keys, &relay, typed) {
                 Some(token) => collab.with_access(token),
                 None => collab,

@@ -16,6 +16,11 @@ fn card(p: &Project) -> Layout {
     layout(&expanded, &kinds(), id(2), &Default::default()).unwrap().unwrap()
 }
 
+/// The key item `index` of the run behind the result `step` was sent under.
+fn key(step: u8, index: u32) -> String {
+    format!("nodecraft:{}:{index}", format!("{step:02x}").repeat(16))
+}
+
 /// Item `index` of node 2 of a run whose result would have been `step`, sent when it was `then`.
 fn part(then: &Layout, step: u8, index: u32, made: &str) -> Part {
     let recipe = ResumeRecipe {
@@ -26,8 +31,10 @@ fn part(then: &Layout, step: u8, index: u32, made: &str) -> Part {
         ports: vec![RecipePort { name: "out".into(), many: false, from: None }],
         later: Vec::new(),
         item: Some(RecipeItem { index, items: items_digest(&then.items) }),
+        others: None,
     };
-    Part { made: recipe.assemble(vec![("out".into(), text(made))], None, None).unwrap(), recipe }
+    let sent = [key(step, index)];
+    Part { made: recipe.assemble(vec![("out".into(), text(made))], &sent, None, None).unwrap(), recipe }
 }
 
 /// Puts `parts` on the card as the engine does. `Ok(false)`: they were there.
@@ -135,4 +142,34 @@ fn filling_never_loses_what_a_result_has() {
     fresh.id = GenerationId::from_bytes([9; 16]);
     Changeset::new(fill_changes(C, node(&p), fresh).unwrap()).apply(&mut p).unwrap();
     assert_eq!(node(&p).history.len(), 2);
+}
+
+/// Its charges are found by the keys of every call behind it (#1232), those of the run that made
+/// the rest of it too; where one of them isn't known, it names none.
+#[test]
+fn a_result_put_together_after_a_restart_knows_all_its_calls() {
+    let mut p = batched();
+    let then = card(&p);
+    assert_eq!(put(&mut p, vec![part(&then, 7, 1, "OWL")]), Ok(true));
+    assert_eq!(node(&p).history[0].job_keys, Some(vec![key(7, 1)]));
+    // The other item comes from a later run, which was cut off too.
+    assert_eq!(put(&mut p, vec![part(&then, 8, 0, "FOX")]), Ok(true));
+    assert_eq!(node(&p).history[0].job_keys, Some(vec![key(7, 1), key(8, 0)]));
+
+    let mut p = batched();
+    let unknown = Part { made: Generation { job_keys: None, ..part(&then, 7, 1, "OWL").made }, ..part(&then, 7, 1, "OWL") };
+    assert_eq!(put(&mut p, vec![unknown]), Ok(true));
+    assert_eq!(put(&mut p, vec![part(&then, 7, 0, "FOX")]), Ok(true));
+    assert_eq!(node(&p).history[0].job_keys, None, "one call isn't known, so none is claimed to be all");
+}
+
+#[test]
+fn a_techniques_result_names_the_calls_of_its_other_cards() {
+    let p = batched();
+    let recipe = part(&card(&p), 7, 0, "FOX").recipe;
+    let port = RecipePort { name: "out".into(), many: false, from: Some("inner".into()) };
+    let of_technique = ResumeRecipe { ports: vec![port], item: None, others: Some(vec![key(7, 3)]), ..recipe };
+    let made = |recipe: &ResumeRecipe| recipe.assemble(vec![("inner".into(), text("FOX"))], &[key(7, 4)], None, None).unwrap().job_keys;
+    assert_eq!(made(&of_technique), Some(vec![key(7, 3), key(7, 4)]));
+    assert_eq!(made(&ResumeRecipe { others: None, ..of_technique }), None);
 }

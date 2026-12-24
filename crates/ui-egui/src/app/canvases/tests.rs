@@ -513,3 +513,50 @@ fn canvases_made_here_have_room_for_tall_cards() {
     assert!(h.state_mut().start_new_project(true));
     assert_eq!(h.state().card_heights(), nodecraft_graph::CardLayout::Roomy);
 }
+
+/// Kept private from a row's menu, it is marked in the list, its copy is private too, and each is one step to undo.
+#[test]
+fn a_canvas_is_kept_private_from_its_menu_and_its_copy_stays_private() {
+    let mut h = harness(app());
+    let private = |h: &Harness<'static, NodeCraftApp>| -> Vec<String> {
+        h.state().listed_canvases().into_iter().filter(|row| h.state().is_private(row.id)).map(|row| row.title).collect()
+    };
+    let says = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, "Moods").accesskit_node().description().unwrap_or_default();
+    press(&mut h, "Canvases");
+    press(&mut h, "Options for Moods");
+    let row = h.get_by_role_and_label(Role::CheckBox, "Keep private");
+    assert_ne!(row.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    let at = row.rect().center();
+    click(&mut h, at, egui::PointerButton::Primary);
+    assert_eq!((private(&h), says(&h).as_str()), (vec!["Moods".to_owned()], "Private · 0 cards"));
+    assert_eq!(notice(&h), "“Moods” is private: it stays with you when you share this project.");
+    assert_eq!(h.state().canvas, C, "and nothing is opened");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert!(private(&h).is_empty(), "nothing is shared, so nothing is asked");
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(private(&h), ["Moods"]);
+
+    press(&mut h, "Options for Moods");
+    press(&mut h, "Duplicate");
+    assert_eq!(private(&h), ["Moods", "Moods copy"], "the copy of a private canvas is private");
+
+    // By keyboard, back again.
+    h.get_by_role_and_label(Role::Button, "Options for Moods").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let row = h.get_by_role_and_label(Role::CheckBox, "Keep private");
+    assert_eq!(row.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    row.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!((private(&h), says(&h).as_str()), (vec!["Moods copy".to_owned()], "0 cards"));
+
+    // The palette's is for the open canvas.
+    h.state_mut().canvas = C;
+    assert!(h.state_mut().dispatch_palette_command("canvas.set_private"));
+    assert_eq!(private(&h), ["Canvas", "Moods copy"]);
+}

@@ -83,6 +83,7 @@ fn current_writers_admit_new_values_while_v1_envelopes_refuse_every_replay_role(
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let mut canvas_data = Canvas::new(canvas(), "Canvas");
@@ -252,6 +253,7 @@ fn typed_generation_hashes_require_v2_but_absent_hash_stays_genuine_v1() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     assert!(serde_json::to_value(&generation).unwrap().get("input_hash").is_none());

@@ -38,5 +38,6 @@ asks, and its recovery checkpoint counts as unsaved work from the first moment, 
 leaves it to be offered at the next start. Copies of earlier saves and recovery copies are the same.
 
 **They aren't shared.** A project shared live sends neither the versions nor their states: what someone
-kept may hold what they removed before sharing. A file sent as a copy does hold them.
+kept may hold what they removed before sharing. A file sent as a copy does hold them. What a restore brings
+back while the project is shared is private ([share links](2026-12-24-share-links-in-the-panel.md)).
 Agents may keep, compare and restore versions; deleting and opening one are a person's.

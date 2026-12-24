@@ -13,26 +13,31 @@ use serde_json::json;
 use std::borrow::Cow;
 
 /// Puts `completed`, the results of batch `items` in order, on `node` on `canvas` as items of a
-/// partial result. Ones that are there already go nowhere. `Err` says why they can't go there.
+/// partial result. `sent` are the keys their jobs were sent under, one for each item; where there
+/// aren't as many, which item is whose isn't known, and none is kept with the result. Ones that are there already go nowhere. `Err` says why they can't go there.
 pub(super) fn record_items(
     session: &mut Session,
-    canvas: CanvasId,
-    node: NodeId,
+    (canvas, node): (CanvasId, NodeId),
     routes: &[GenerateOutput],
     items: &[HeldItem],
+    sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
 ) -> Result<(), String> {
     let prepared = assets::ready(routes, completed, prepared)?;
     let mut outputs = prepared.outputs().iter().cloned();
     let mut parts = Vec::with_capacity(items.len());
-    for item in items {
+    for (n, item) in items.iter().enumerate() {
+        let key = if sent.len() == items.len() { sent.get(n) } else { None };
         let count = usize::try_from(item.outputs).map_err(|_| "it has too many outputs")?;
         let own: Vec<_> = outputs.by_ref().take(count).collect();
         if own.len() != count {
             return Err("its outputs don't match its items".into());
         }
-        parts.push(Part { made: item.recipe.assemble(own, item.billable_units, item.execution_ms)?, recipe: item.recipe.clone() });
+        parts.push(Part {
+            made: item.recipe.assemble(own, key.map(std::slice::from_ref).unwrap_or_default(), item.billable_units, item.execution_ms)?,
+            recipe: item.recipe.clone(),
+        });
     }
     if outputs.next().is_some() {
         return Err("its outputs don't match its items".into());

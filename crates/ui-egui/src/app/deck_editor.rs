@@ -180,6 +180,10 @@ impl NodeCraftApp {
             {
                 params.insert("expected_revision".into(), json!(expected));
             }
+            if let Some(why) = self.step_needs_asking(command) {
+                self.notice = self.notices.warning(why);
+                break;
+            }
             match self.session.dispatch(command, &params) {
                 Ok(_) => self.notice = None,
                 Err(error) => {

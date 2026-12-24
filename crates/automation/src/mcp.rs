@@ -213,6 +213,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "history.delete",
     "history.clear",
     "history.extract",
+    "history.settings",
+    "history.restore_settings",
     "export.status",
     "canvas.fit_all",
     "canvas.fit_selection",
@@ -478,6 +480,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     "view.budgets",
     "view.spending",
     "view.versions",
+    "view.details",
     "view.api_keys",
     "view.comfyui",
     "view.providers",
@@ -532,6 +535,8 @@ pub const HUMAN_ONLY: &[&str] = &[
     "share.start",
     "share.resume",
     "share.join",
+    // What the person is called to the others is theirs to say.
+    "share.set_name",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).
     "comment.compose",

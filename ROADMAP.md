@@ -232,9 +232,11 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
 - **Live sharing** lets people edit the same canvas through `nodecraft-cli relay` (#119).
   Open **Share** on desktop or in the browser to start a room or join with a link. Desktop Join
   opens a window, while browser Join uses the current tab and asks you to resolve unsaved work
-  first (#698, #699). Links grant view, comment or edit access with expiry and revocation (#121).
-  Private canvases stay out of the room. Named cursors, selection outlines and initials show
-  who is working where (#120). Desktop peers can transfer large assets in parts (#700).
+  first (#698, #699). In the panel you make a link for each person, to view, comment or edit, with an
+  expiry, and change or revoke it for whoever is already in (#121, #1237). It lists who is here, with
+  **Remove** for people who came by a link, and what others see; **Keep private** leaves a canvas out.
+  The join link is for your own other devices: it gives full control and can't be taken back. Named
+  cursors, selection outlines and initials show who is working where (#120). Desktop peers can transfer large assets in parts (#700).
   Browser peers keep assets within the tab's memory limits.
 
 ## What does not work yet

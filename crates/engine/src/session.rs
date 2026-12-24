@@ -421,6 +421,12 @@ impl Session {
     pub fn can_undo(&self) -> bool {
         !self.undo.entries.is_empty()
     }
+    /// The private canvases the next `edit.undo` (or `edit.redo`, if `redo`) would share: a host
+    /// asks the person first while the project is shared live ([`crate::private_cmds::MayShare`]).
+    pub fn step_would_share(&self, redo: bool) -> Vec<CanvasId> {
+        let entries = if redo { &self.redo.entries } else { &self.undo.entries };
+        entries.back().map(|entry| crate::private_cmds::would_share(&self.document, &entry.inverse)).unwrap_or_default()
+    }
     /// Whether the next `edit.undo` puts canvas `id` back, or takes it away again: a notice that
     /// offers Undo for one of those must not take back something else.
     pub fn undoes_canvas(&self, id: CanvasId) -> bool {
@@ -1261,6 +1267,12 @@ impl Session {
     /// Inspect the exact fresh node described by a creation command, without publishing or
     /// executing services. Hosts can measure it before supplying the final position.
     pub fn preview_created_node(&self, command: &str, params: &Value, id: nodecraft_types::NodeId) -> Result<nodecraft_graph::Node, Error> {
+        let created = self.preview_created_nodes(command, params)?;
+        created.into_iter().find(|node| node.id == id).ok_or_else(|| invalid("command does not create that node"))
+    }
+
+    /// As [`Self::preview_created_node`], every card a command makes that may add several.
+    pub fn preview_created_nodes(&self, command: &str, params: &Value) -> Result<Vec<nodecraft_graph::Node>, Error> {
         guard(|| {
             let spec = self.registry.get(command)?;
             let effect = Self::describe(spec, &self.context(Phase::Preview), params)?;
@@ -1268,14 +1280,8 @@ impl Session {
                 Effect::Edit { changes, .. } | Effect::Place { changes, .. } => changes,
                 _ => return Err(invalid("command does not describe a node creation")),
             };
-            changes
-                .changes
-                .into_iter()
-                .find_map(|change| match change {
-                    Change::AddNode { node, .. } if node.id == id => Some(node),
-                    _ => None,
-                })
-                .ok_or_else(|| invalid("command does not create that node"))
+            let created = changes.changes.into_iter().filter_map(|change| if let Change::AddNode { node, .. } = change { Some(node) } else { None });
+            Ok(created.collect())
         })
     }
 
@@ -1970,6 +1976,9 @@ impl Session {
         if !remote {
             self.access.permits(&forward)?;
             crate::canvas_cmds::takes_no_paid_canvas(&context, &forward)?;
+            if matches!(direction, Direction::Undo | Direction::Redo) {
+                crate::private_cmds::shares_nothing_unasked(&context, &forward)?;
+            }
         }
         let bytes = history_bytes(&inverse)?;
         if imported && self.persistence.is_none() {
@@ -2233,6 +2242,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2245,6 +2255,7 @@ mod tests {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![Change::AddGeneration { canvas, id, index: 3, generation }]);
@@ -2302,6 +2313,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2334,6 +2346,7 @@ mod tests {
                 meta: Default::default(),
             })])],
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![

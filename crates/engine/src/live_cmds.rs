@@ -5,6 +5,8 @@
 //! - `share.resume` (human only): shares this project again in the room it was last shared in from
 //!   this computer, so its links and the people who have them find it again.
 //! - `share.join {link}` (human only): opens the project a join link shares, in a new window.
+//! - `share.set_name {name}` (human only): what this person is called to the others in a room they
+//!   come into by the join link; the relay passes it on and nobody checks it.
 //! - `share.stop`: stops sharing; the project stays open here as it is.
 //! - `share.status` (read-only): whether this session is shared, and how it is going.
 //!
@@ -18,9 +20,10 @@ use nodecraft_types::{Error, ErrorKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The host service the `share.start`, `share.resume`, `share.join`, `share.stop` and
-/// `share.status` commands ask. Requests are `{op: "start", relay?}`, `{op: "resume"}`,
-/// `{op: "join", link}`, `{op: "stop"}` and `{op: "status"}`; the relay is checked and the link read before they reach it.
+/// The host service the `share.start`, `share.resume`, `share.join`, `share.set_name`,
+/// `share.stop` and `share.status` commands ask. Requests are `{op: "start", relay?}`,
+/// `{op: "resume"}`, `{op: "join", link}`, `{op: "name", name}`, `{op: "stop"}` and
+/// `{op: "status"}`; the relay and the name are checked and the link read before they reach it.
 pub const LIVE_SERVICE: &str = "share.session";
 
 #[derive(Deserialize)]
@@ -34,6 +37,25 @@ struct StartParams {
 #[serde(deny_unknown_fields)]
 struct JoinParams {
     link: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameParams {
+    /// Null for none, but never left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    name: Option<String>,
+}
+
+impl NameParams {
+    /// The name without surrounding spaces, if it will do; `None` for none.
+    fn checked(self) -> Result<Option<String>, Error> {
+        let name = self.name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
+        if let Some(name) = &name {
+            nodecraft_graph::validate_author(name)?;
+        }
+        Ok(name)
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,6 +88,17 @@ fn run_join(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     enabled_join(c, value)?;
     let link = params::<JoinParams>(value)?.link.parse::<JoinLink>()?;
     Ok(Effect::Service { capability: LIVE_SERVICE, request: json!({"op": "join", "link": link.reveal()}) })
+}
+
+fn enabled_name(c: &Context<'_>, value: &Value) -> Result<(), Error> {
+    params::<NameParams>(value)?.checked()?;
+    host(c)
+}
+
+fn run_name(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+    enabled_name(c, value)?;
+    let name = params::<NameParams>(value)?.checked()?;
+    Ok(Effect::Service { capability: LIVE_SERVICE, request: json!({"op": "name", "name": name}) })
 }
 
 fn enabled_plain(c: &Context<'_>, value: &Value) -> Result<(), Error> {
@@ -106,6 +139,13 @@ fn join_schema() -> Value {
     )
 }
 
+fn name_schema() -> Value {
+    schema(
+        &["name"],
+        json!({"name": {"type": ["string", "null"], "maxLength": nodecraft_graph::MAX_AUTHOR_BYTES, "description": "What the others see: at most 128 bytes, no control characters. Null or blank for none."}}),
+    )
+}
+
 fn plain_schema() -> Value {
     schema(&[], json!({}))
 }
@@ -143,12 +183,22 @@ pub fn specs() -> Vec<CommandSpec> {
             run: run_join,
         },
         CommandSpec {
+            id: "share.set_name",
+            label: "Set your name for live sharing",
+            shortcut: None,
+            alternate_shortcuts: &[],
+            input_schema: name_schema,
+            params_doc: "{name: string|null} -> {name}. What this person is called to the others in a shared project they share or join with the join link (#room=), kept in settings for the next time; null for none, and they are called Owner. It is taken up on the next connection, not the one open now. Nobody checks it. Who comes in with a share link is called what the link says instead. Human only.",
+            enabled: enabled_name,
+            run: run_name,
+        },
+        CommandSpec {
             id: "share.stop",
             label: "Stop sharing live",
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: plain_schema,
-            params_doc: "{} -> {sharing: false}. Leaves the shared session; the project stays open here as it is, and others keep theirs. Refused when nothing is shared.",
+            params_doc: "{} -> {sharing: false}. Leaves the shared session; the project stays open here as it is, and others keep theirs. Share links are not taken back by it: a relay that keeps projects goes on letting their holders in (`share.link_revoke` stops that). Refused when nothing is shared.",
             enabled: enabled_plain,
             run: run_stop,
         },

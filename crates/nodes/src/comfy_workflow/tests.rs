@@ -477,6 +477,7 @@ fn counting_goes_on_from_the_last_counted_result() {
                 execution_ms: None,
                 catalog: None,
                 cut_short: false,
+                drawn: None,
             }
         });
         let id = nodecraft_types::GenerationId::from_bytes([u8::try_from(sent.len()).unwrap(); 16]);

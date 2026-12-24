@@ -1314,6 +1314,11 @@ impl AuthorizedRun {
     pub fn job_unanswered(&mut self, job: nodecraft_exec::scheduler::JobId) {
         self.run.job_unanswered(job)
     }
+    /// Nothing was ever sent for `job`; see [`nodecraft_exec::run::Run::job_not_sent`]. Call before
+    /// [`Self::job_failed`].
+    pub fn job_not_sent(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_not_sent(job)
+    }
     pub fn job_failed(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_failed(kinds, job, reason)
     }

@@ -130,9 +130,14 @@ fn live_sharing_is_asked_of_the_host_with_a_checked_relay_and_link() {
     use nodecraft_engine::live_cmds::LIVE_SERVICE;
     let room = format!("ws://relay.example:7070/#room={}", "ab".repeat(32));
     let mut s = Session::new(common::project()).unwrap();
-    for (command, params) in
-        [("share.start", json!({})), ("share.join", json!({"link": room})), ("share.resume", json!({})), ("share.stop", json!({})), ("share.status", json!({}))]
-    {
+    for (command, params) in [
+        ("share.start", json!({})),
+        ("share.join", json!({"link": room})),
+        ("share.resume", json!({})),
+        ("share.stop", json!({})),
+        ("share.status", json!({})),
+        ("share.set_name", json!({"name": "Ana"})),
+    ] {
         assert_eq!(s.dispatch(command, &params).unwrap_err().kind, ErrorKind::Unsupported, "{command}");
     }
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -155,6 +160,11 @@ fn live_sharing_is_asked_of_the_host_with_a_checked_relay_and_link() {
     s.dispatch("share.start", &json!({"relay": "wss://relay.example"})).unwrap();
     s.dispatch("share.join", &json!({"link": format!("  {room}\n")})).unwrap();
     s.dispatch("share.resume", &json!({})).unwrap();
+    for bad in [json!({}), json!({"name": 3}), json!({"name": "two\nlines"}), json!({"name": "x".repeat(129)}), json!({"name": "Ana", "role": "owner"})] {
+        assert_eq!(s.dispatch("share.set_name", &bad).unwrap_err().kind, ErrorKind::InvalidInput, "{bad}");
+    }
+    s.dispatch("share.set_name", &json!({"name": "  Ana "})).unwrap();
+    s.dispatch("share.set_name", &json!({"name": "  "})).unwrap();
     s.dispatch("share.stop", &json!({})).unwrap();
     assert_eq!(
         *asked.borrow(),
@@ -164,6 +174,8 @@ fn live_sharing_is_asked_of_the_host_with_a_checked_relay_and_link() {
             json!({"op": "start", "relay": "wss://relay.example"}),
             json!({"op": "join", "link": room}),
             json!({"op": "resume"}),
+            json!({"op": "name", "name": "Ana"}),
+            json!({"op": "name", "name": null}),
             json!({"op": "stop"})
         ]
     );

@@ -458,6 +458,7 @@ mod queue_panel;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
+mod result_details;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
@@ -723,6 +724,7 @@ pub struct NodeCraftApp {
     spending: spending_view::Spending,
     project_storage: project_storage::ProjectStoragePanel,
     versions: versions::VersionsPanel,
+    details: result_details::ResultDetails,
     upkeep: journal_upkeep::Upkeep,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
@@ -1062,6 +1064,7 @@ impl NodeCraftApp {
         }
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(settings.share.relay.clone());
+            sharing.set_called(settings.share.name.clone());
         }
         theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
@@ -1309,6 +1312,7 @@ impl NodeCraftApp {
         self.selection.clear();
         self.editors.clear();
         self.mesh_views.clear();
+        self.details.replaced();
         self.centred = false;
         self.sheet.project_replaced();
         self.close_editors();
@@ -1543,6 +1547,7 @@ impl NodeCraftApp {
             spending: Default::default(),
             project_storage: Default::default(),
             versions: Default::default(),
+            details: Default::default(),
             upkeep: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
@@ -2750,7 +2755,6 @@ impl NodeCraftApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            #[cfg(not(target_arch = "wasm32"))]
             self.draw_people(ui, viewport, t);
         } else {
             self.selection.clear();
@@ -3046,6 +3050,7 @@ impl NodeCraftApp {
         self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.versions_panel(ctx, t);
+        self.details_panel(ctx, t);
         self.settings_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
@@ -3147,13 +3152,12 @@ impl NodeCraftApp {
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
+        let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
         // One that can't be seen isn't what the person means to close, and may hold what they typed.
+        // `covered` asks egui too, so never from inside `memory`: that holds egui's lock, and a worker
+        // asking for a frame in between would leave both waiting for ever.
         let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
-        let front = ctx.memory(|m| {
-            let order: Vec<egui::LayerId> = m.layer_ids().collect();
-            open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
-        });
-        let (tool, _) = front?;
+        let (tool, _) = open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
     }
 
@@ -3503,6 +3507,10 @@ impl NodeCraftApp {
             }
             HistoryIntent::SaveToFolder { generation, port, item } => {
                 self.start_results_save(Some(vec![nodecraft_engine::results_export::ResultSelector { node: id, generation, port, item }]));
+                return None;
+            }
+            HistoryIntent::Details { generation, port, item } => {
+                self.open_details_of(id, generation, port.as_deref(), item);
                 return None;
             }
             HistoryIntent::Copy { generation, port, item } => {

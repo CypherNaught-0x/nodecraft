@@ -174,6 +174,8 @@ struct JobState {
     /// The key it may have been billed under without finishing (#517), kept with its item when
     /// the item fails.
     billed_key: Option<String>,
+    /// It ended before anything was sent for it, so it is none of the calls its result took.
+    unsent: bool,
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
     /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
@@ -312,13 +314,55 @@ pub fn record_before_changes(canvas: CanvasId, node: &Node, generation: Generati
     Ok(changes)
 }
 
+/// The id of the result a run `run` records on `node` for its `variant`th variation.
+pub fn result_id(run: &[u8; 16], node: NodeId, variant: usize) -> GenerationId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"nodecraft.run.generation");
+    hasher.update(run);
+    hasher.update(node.as_bytes());
+    if variant > 0 {
+        hasher.update(&u64::try_from(variant).unwrap_or(u64::MAX).to_le_bytes());
+    }
+    let mut bytes = [0u8; 16];
+    if let Some(head) = hasher.finalize().as_bytes().get(..16) {
+        bytes.copy_from_slice(head);
+    }
+    GenerationId::from_bytes(bytes)
+}
+
+/// The run an idempotency key was made in and the job's number in it, or `None` for a key of
+/// another form. What a provider or the engine adds to a key (a retry) is left out.
+pub fn run_of_key(key: &str) -> Option<([u8; 16], u32)> {
+    let (run, job) = key.strip_prefix("nodecraft:")?.split_once(':')?;
+    if run.len() != 32 || !run.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (at, byte) in id.iter_mut().enumerate() {
+        let from = at.checked_mul(2)?;
+        *byte = u8::from_str_radix(run.get(from..from.checked_add(2)?)?, 16).ok()?;
+    }
+    let digits = job.bytes().take_while(u8::is_ascii_digit).count();
+    Some((id, job.get(..digits)?.parse().ok()?))
+}
+
+/// The run and job a charge's `key` names, when the result `generation` of `node` was recorded by
+/// that run: a result's id is derived from its run, so a charge is matched to a result exactly,
+/// never by its time or price. A run of several variations shares one charge list among them.
+pub fn job_behind(key: &str, node: NodeId, generation: GenerationId) -> Option<([u8; 16], u32)> {
+    let (run, job) = run_of_key(key)?;
+    (0..crate::variations::MAX_VARIATIONS).any(|variant| result_id(&run, node, variant) == generation).then_some((run, job))
+}
+
 /// Drops part of a result's settings so it can fit (#162): first its jobs' inputs, which can
 /// be large and are often wired from elsewhere, so the parameters, drawn seeds among them,
-/// survive; then the settings altogether; last, the seeds kept with a missing item's keys, whose
+/// survive; then the keys that find its charges; then the settings altogether; last, the seeds kept with a missing item's keys, whose
 /// keys alone still keep it from being bought again. False once there is nothing left to drop.
 fn shed(generation: &mut Generation) -> bool {
     if generation.settings.iter().any(|job| !job.inputs.is_empty()) {
         generation.settings.iter_mut().for_each(|job| job.inputs.clear());
+        true
+    } else if generation.job_keys.take().is_some_and(|keys| !keys.is_empty()) {
         true
     } else if !generation.settings.is_empty() {
         generation.settings.clear();
@@ -536,18 +580,7 @@ impl Run {
     /// The generation id of `node`'s result in this run: of its `variant`th variation (#81),
     /// the first having the id a step of one variation has.
     fn generation_id(&self, node: NodeId, variant: usize) -> GenerationId {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"nodecraft.run.generation");
-        hasher.update(&self.id);
-        hasher.update(node.as_bytes());
-        if variant > 0 {
-            hasher.update(&u64::try_from(variant).unwrap_or(u64::MAX).to_le_bytes());
-        }
-        let mut bytes = [0u8; 16];
-        if let Some(head) = hasher.finalize().as_bytes().get(..16) {
-            bytes.copy_from_slice(head);
-        }
-        GenerationId::from_bytes(bytes)
+        result_id(&self.id, node, variant)
     }
 
     /// The node a step's results and failures belong to: its technique node when it is inlined,
@@ -589,11 +622,21 @@ impl Run {
     /// charging for a new one. Call before [`Run::job_failed`]; a key that isn't one of NodeCraft's
     /// own (`nodecraft:…`, short visible ASCII) is ignored.
     pub fn job_may_be_billed(&mut self, job: JobId, key: &str) {
-        let valid = key.starts_with("nodecraft:") && key.len() <= nodecraft_graph::MAX_SENT_KEY && key.bytes().all(|b| b.is_ascii_graphic());
+        let valid = nodecraft_graph::is_sent_key(key);
         // A job already sent again under a kept key and failed again isn't kept a third time:
         // its failure repeats (an output that can't be read here), so the next run sends it fresh.
         if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done && state.key.is_none() && valid) {
             state.billed_key = Some(key.to_owned());
+        }
+    }
+
+    /// Nothing was ever sent for `job`, which ends without a result: stopped while it waited its
+    /// turn, say. Its result then doesn't count it among its model calls
+    /// ([`Generation::job_keys`]). A job under a key kept from an earlier run was sent by that one,
+    /// so it still counts. Call before [`Run::job_failed`] or [`Run::job_cancelled`].
+    pub fn job_not_sent(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| state.key.is_none()) {
+            state.unsent = true;
         }
     }
 
@@ -930,6 +973,7 @@ impl Run {
                     execution_ms: None,
                     cut_short: false,
                     billed_key: None,
+                    unsent: false,
                     key,
                     asked: asked.next().flatten(),
                     seeds: seeds.next().unwrap_or_default(),
@@ -1353,6 +1397,7 @@ impl Run {
         };
         let cells = items.as_ref().map_or(1, Vec::len);
         let billed = self.billed_keys(&job_ids, &job_items);
+        let job_keys = self.keys_behind(node, &job_ids, kept);
         let mut per_cell: Vec<Vec<Vec<Value>>> = vec![vec![Vec::new(); target.outputs.len()]; cells];
         let mut settings: Vec<Vec<JobSettings>> = vec![Vec::new(); cells];
         let mut source_versions = source_records::SourceRecords::new(cells);
@@ -1373,6 +1418,7 @@ impl Run {
                 billable_units,
                 execution_ms,
                 cut_short,
+                seeds,
                 ..
             }) = self.jobs.get(&job)
             {
@@ -1390,6 +1436,7 @@ impl Run {
                     billable_units: *billable_units,
                     execution_ms: *execution_ms,
                     cut_short: *cut_short,
+                    drawn: Some(seeds.keys().cloned().collect()),
                 });
             }
             let outputs = self.jobs.get_mut(&job).map(|j| release(&mut self.held_bytes, j)).unwrap_or_default();
@@ -1503,6 +1550,7 @@ impl Run {
             items: items.unwrap_or_default(),
             settings,
             source_versions,
+            job_keys,
             incomplete,
         };
         let generation = recordable(generation)?;
@@ -1514,6 +1562,34 @@ impl Run {
 }
 
 impl Run {
+    /// The keys of every model call behind `node`'s result ([`Generation::job_keys`]): its own
+    /// `jobs`, those of the steps inlined from it when it is a technique node, and those of the
+    /// partial result it completes (`kept`). Not those the host said were never sent; a job it
+    /// can't tell about yet, because another of its item failed just now, is among them.
+    fn keys_behind(&self, node: NodeId, jobs: &[JobId], kept: Option<&Generation>) -> Option<Vec<String>> {
+        let mut keys = match kept {
+            // An older partial result doesn't say, and a list without its calls would be taken for all of them.
+            Some(kept) => kept.job_keys.clone()?,
+            None => Vec::new(),
+        };
+        let mut seen: BTreeSet<String> = keys.iter().cloned().collect();
+        let inner: Vec<NodeId> = self.inner.iter().filter(|(_, owner)| **owner == node).map(|(id, _)| *id).collect();
+        let inside = inner.iter().filter_map(|id| self.steps.get(id)).flat_map(|state| &state.jobs);
+        for job in jobs.iter().chain(inside) {
+            if matches!(self.jobs.get(job), Some(JobState { work: JobSpec::Generate { .. }, unsent: false, .. })) {
+                let key = self.key(*job);
+                if seen.insert(key.clone()) {
+                    keys.push(key);
+                }
+            }
+        }
+        if keys.len() > nodecraft_graph::MAX_JOB_KEYS {
+            return None;
+        }
+        // A Technique whose cards called no model says so; a local card has nothing to say.
+        (!keys.is_empty() || !inner.is_empty()).then_some(keys)
+    }
+
     /// Per item, the keys its jobs may have been billed under (#517), by position among the
     /// item's jobs.
     fn billed_keys(&self, jobs: &[JobId], job_items: &[usize]) -> BTreeMap<usize, Vec<SentKey>> {

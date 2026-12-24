@@ -427,7 +427,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
-        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared)
+        Some(recipe) => record_prepared(session, (canvas, node), &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared)
             .map_err(|reason| if of_batch(entry) { format!("it finished after a restart, but {reason}") } else { reason }),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
@@ -473,10 +473,10 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
 /// `run.record`.
 pub(super) fn record_prepared(
     session: &mut Session,
-    canvas: CanvasId,
-    node: NodeId,
+    (canvas, node): (CanvasId, NodeId),
     routes: &[GenerateOutput],
     recipe: &ResumeRecipe,
+    sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
 ) -> Result<(), String> {
@@ -484,7 +484,7 @@ pub(super) fn record_prepared(
         let usage = &completed.usage;
         let outputs = u32::try_from(completed.outputs.len()).map_err(|_| "it has too many outputs")?;
         let item = HeldItem { recipe: recipe.clone(), outputs, billable_units: usage.billable_units, execution_ms: usage.execution_ms };
-        return super::land::record_items(session, canvas, node, routes, &[item], completed, prepared);
+        return super::land::record_items(session, (canvas, node), routes, &[item], sent, completed, prepared);
     }
     let card = crate::variation_cmds::card_id(recipe.generation);
     let on = session.document().canvases().get(&canvas);
@@ -494,7 +494,7 @@ pub(super) fn record_prepared(
         return Ok(());
     }
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
-    let generation = recipe.assemble(outputs, completed.usage.billable_units, completed.usage.execution_ms)?;
+    let generation = recipe.assemble(outputs, sent, completed.usage.billable_units, completed.usage.execution_ms)?;
     // A variation that isn't the last goes on its own card on a canvas that lays them out so (#808).
     let as_cards = session.document().canvases().get(&canvas).is_some_and(nodecraft_graph::Canvas::variation_cards);
     let entry = match as_cards && !recipe.later.is_empty() {

@@ -169,6 +169,7 @@ fn a_result_records_the_settings_its_job_was_submitted_with() {
             billable_units: None,
             execution_ms: None,
             cut_short: false,
+            drawn: Some(vec![]),
         }]
     );
     assert_eq!(params.get("count"), Some(&Value::Unsigned(Unsigned(2))));

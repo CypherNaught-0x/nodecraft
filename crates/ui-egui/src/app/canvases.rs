@@ -59,10 +59,10 @@ pub(super) struct Renaming {
 }
 
 /// A row: a canvas, or a sheet.
-struct Listed {
-    id: CanvasId,
-    title: String,
-    sheet: bool,
+pub(super) struct Listed {
+    pub(super) id: CanvasId,
+    pub(super) title: String,
+    pub(super) sheet: bool,
 }
 
 /// What a row or a button asked for, done once the panel is drawn.
@@ -75,12 +75,13 @@ enum Ask {
     /// The typed name, and whether Enter ended it: a refused one is then still being typed.
     Name(CanvasId, String, bool),
     Duplicate(CanvasId),
+    KeepPrivate(CanvasId, bool),
     Remove(CanvasId),
 }
 
 impl NodeCraftApp {
     /// Every canvas and sheet, by name as people count ("Canvas 2" before "Canvas 10").
-    fn listed_canvases(&self) -> Vec<Listed> {
+    pub(super) fn listed_canvases(&self) -> Vec<Listed> {
         let mut rows: Vec<Listed> = self
             .session
             .document()
@@ -111,7 +112,13 @@ impl NodeCraftApp {
             .get(&row.id)
             .map_or(0, |canvas| if row.sheet { nodecraft_engine::sheet_cmds::rows(canvas).len() } else { canvas.nodes().len() });
         let what = if row.sheet { "row" } else { "card" };
-        format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+        let size = format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+        if self.is_private(row.id) { format!("Private · {size}") } else { size }
+    }
+
+    /// Whether canvas `id` stays with this person when the project is shared live.
+    fn is_private(&self, id: CanvasId) -> bool {
+        self.session.document().canvases().get(&id).is_some_and(|canvas| canvas.is_private())
     }
 
     /// Why command `id` can't run with `params` now, if it can't.
@@ -228,6 +235,8 @@ impl NodeCraftApp {
         let current = row.id == self.canvas;
         // Said apart from another that is called the same.
         let say = if row.sheet { format!("{} (sheet)", row.title) } else { row.title.clone() };
+        // A lock in the picture's place, and the word below: seen without opening anything.
+        let icon = if self.is_private(row.id) { Icon::Lock } else { icon };
         let choice = controls::ChoiceRow {
             tile: controls::Tile::Kind(icon, if current { t.accent_text } else { t.text_muted }),
             name: &row.title,
@@ -275,7 +284,15 @@ impl NodeCraftApp {
         entry(ui, Icon::Text, "Rename", Some("F2"), rename, Ask::Rename(row.id));
         let copy = self.fresh_canvas().ok().and_then(|copy| self.canvas_why_not("canvas.duplicate", json!({"canvas": row.id, "copy": copy})));
         entry(ui, Icon::Copy, "Duplicate", None, copy, Ask::Duplicate(row.id));
+        let private = self.is_private(row.id);
+        let why_not = self.canvas_why_not("canvas.set_private", json!({"canvas": row.id, "private": !private}));
+        let keep = MenuRow { name: "Keep private", ticked: Some(private), why_not: why_not.as_deref(), ..Default::default() }.show(ui, t);
+        let keep = keep.on_hover_text(super::sharing::visible::KEEP_PRIVATE).clicked();
         entry(ui, Icon::Trash, "Remove", None, self.canvas_why_not("canvas.remove", json!({"canvas": row.id})), Ask::Remove(row.id));
+        if keep {
+            ask = Some(Ask::KeepPrivate(row.id, !private));
+            ui.close();
+        }
         ask
     }
 
@@ -334,6 +351,7 @@ impl NodeCraftApp {
             Ask::Duplicate(id) => {
                 self.duplicate_canvas(id);
             }
+            Ask::KeepPrivate(id, private) => self.keep_private(id, private),
             Ask::Remove(id) => {
                 self.remove_canvas(id);
             }
@@ -461,8 +479,17 @@ impl NodeCraftApp {
     }
 
     /// Runs `edit.undo` or `edit.redo` as the person asked for it in this window: a canvas it brings back
-    /// is opened again, if it was open when it went.
+    /// is opened again, if it was open when it went. A step that would show a private canvas to the
+    /// others in a live session is asked about first.
     pub(super) fn step_history(&mut self, command: &str) -> Result<(), Error> {
+        if self.asks_before_step(command == "edit.redo") {
+            return Ok(());
+        }
+        self.step_history_now(command)
+    }
+
+    /// The same, asked about or with nothing to ask.
+    pub(super) fn step_history_now(&mut self, command: &str) -> Result<(), Error> {
         self.session.dispatch(command, &json!({}))?;
         self.sheet.list.stepped = true;
         Ok(())
@@ -503,6 +530,10 @@ impl NodeCraftApp {
                 self.name_canvas(self.canvas);
                 true
             }
+            "canvas.set_private" => {
+                self.keep_private(self.canvas, true);
+                true
+            }
             _ => return None,
         })
     }
@@ -516,6 +547,7 @@ impl NodeCraftApp {
             "canvas.duplicate" => json!({"canvas": self.canvas, "copy": fresh()?}),
             "canvas.remove" => json!({"canvas": self.canvas}),
             "canvas.rename" => json!({"canvas": self.canvas, "title": "…"}),
+            "canvas.set_private" => json!({"canvas": self.canvas, "private": true}),
             _ => return None,
         })
     }

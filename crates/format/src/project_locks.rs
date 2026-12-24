@@ -36,6 +36,8 @@ pub const GRACE: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for a lock that the sweep may be holding for a moment.
 pub(crate) const SWEEP_WAIT: Duration = Duration::from_millis(60);
 const POLL: Duration = Duration::from_millis(5);
+/// How long a session goes on trying to open a lock file that is refused in passing.
+const PASSING: Duration = Duration::from_secs(1);
 
 /// The lock folder all of this user's NodeCraft windows share, whichever settings folder they
 /// use. The app passes it to [`crate::NativeStorage::with_locks`]; nothing else reaches it, so a
@@ -97,7 +99,7 @@ impl ProjectLocks {
     /// The lock file `name`, created when absent, opened but not locked.
     pub(crate) fn open(&self, name: &str) -> Result<File, Error> {
         private_folder(&self.root)?;
-        open_lock(&self.root.join(name), true)?.ok_or_else(|| io_error("cannot access private project lock file"))
+        open_lock(&self.root.join(name), true, PASSING)?.ok_or_else(|| io_error("cannot access private project lock file"))
     }
     /// Takes the lock `name`, waiting up to `patience` for another holder. `None` is contention.
     pub(crate) fn lock(&self, name: &str, patience: Duration) -> Result<Option<LockGuard>, Error> {
@@ -112,7 +114,7 @@ impl ProjectLocks {
             opened();
             if try_lock(&file)? && is_at(&file, &path)? {
                 // The name is ours: nobody retires another file under it meanwhile.
-                match open_lock(&self.retired.join(name), false)? {
+                match open_lock(&self.retired.join(name), false, PASSING)? {
                     None => return Ok(Some(LockGuard::new(file, None))),
                     Some(retired) if try_lock(&retired)? => return Ok(Some(LockGuard::new(file, Some(retired)))),
                     // An older copy holds it, or the sweep is deleting it.
@@ -154,8 +156,9 @@ fn check_folder(folder: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
-/// Opens the regular file at `path`; `None` when it is absent and not to be created.
-fn open_lock(path: &Path, create: bool) -> Result<Option<File>, Error> {
+/// Opens the regular file at `path`; `None` when it is absent and not to be created. One that is refused
+/// in passing is tried again for up to `patience`.
+fn open_lock(path: &Path, create: bool, patience: Duration) -> Result<Option<File>, Error> {
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_file() || metadata.file_type().is_symlink()) {
         return Err(io_error("private project lock file is unsafe"));
     }
@@ -166,19 +169,25 @@ fn open_lock(path: &Path, create: bool) -> Result<Option<File>, Error> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    // Windows refuses a file that is being deleted until its last handle closes: a moment.
-    let mut tries = if cfg!(windows) { 20 } else { 0 };
+    let started = Instant::now();
     loop {
         match options.open(path) {
             Ok(file) => return Ok(Some(file)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !create => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && tries > 0 => {
-                tries -= 1;
-                std::thread::sleep(POLL);
+            Err(error) if in_passing(&error) && started.elapsed() < patience => std::thread::sleep(POLL),
+            // The number says what a report couldn't otherwise; the path stays out of it.
+            Err(error) => {
+                let code = error.raw_os_error().map(|code| format!(" (os error {code})")).unwrap_or_default();
+                return Err(Error::new(ErrorKind::Conflict, format!("cannot access private project lock file{code}")));
             }
-            Err(_) => return Err(io_error("cannot access private project lock file")),
         }
     }
+}
+/// Whether the system refuses a lock file only for the moment. Windows does so while a file is being
+/// deleted, until its last handle closes, and while another program, such as a virus scanner, has it
+/// open for itself: access denied (5), a sharing violation (32) or a delete that is pending (303).
+fn in_passing(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 303))
 }
 fn try_lock(file: &File) -> Result<bool, Error> {
     match file.try_lock() {
@@ -192,8 +201,8 @@ fn is_at(file: &File, path: &Path) -> Result<bool, Error> {
     let held = file.try_clone().and_then(same_file::Handle::from_file).map_err(|_| io_error("cannot inspect private project lock file"))?;
     match same_file::Handle::from_path(path) {
         Ok(named) => Ok(named == held),
-        // Moved away, or (Windows) being deleted.
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => Ok(false),
+        // Moved away, or (Windows) being deleted or opened by another program: looked at again.
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) || in_passing(&error) => Ok(false),
         Err(_) => Err(io_error("cannot inspect private project lock file")),
     }
 }

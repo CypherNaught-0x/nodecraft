@@ -74,6 +74,7 @@ fn describes_the_settings_the_active_result_was_made_with() {
         billable_units: None,
         execution_ms: None,
         cut_short: false,
+        drawn: None,
     };
     let result = |n: u8, model: &str| nodecraft_graph::Generation {
         settings: vec![job(model)],

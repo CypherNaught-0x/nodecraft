@@ -600,6 +600,7 @@ fn launch_authority_rejects_copied_projects_and_equal_revision_inputs_before_ser
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             };
             n.active = Some(generation.id);
@@ -1518,6 +1519,7 @@ fn record_current(s: &mut Session, n: u8, generation: u8) {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     s.dispatch("run.record", &json!({"canvas": C, "results": [{"node": id(n), "generation": generation}]})).unwrap();

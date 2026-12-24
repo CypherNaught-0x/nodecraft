@@ -942,25 +942,46 @@ impl NodeCraftApp {
         let mut open = true;
         // A tall image is shown smaller rather than past the bottom of the window (#959).
         let room = crate::floating::body_room(ctx, egui::Id::new("image_viewer"), &t);
+        // A source card's picture was made by nothing here.
+        let result = self.result_in_use(id);
+        let mut details = false;
+        let footer = result.map(|_| {
+            |ui: &mut egui::Ui| {
+                let button = crate::controls::button("Details").show(ui, &t);
+                details = button.on_hover_text(crate::history::DETAILS_ABOUT).clicked();
+            }
+        });
+        // The picture keeps clear of the footer's line as it does of the title's.
+        let gap = if footer.is_some() { t.space_m } else { 0.0 };
+        let room = if footer.is_some() { room - crate::floating::footer_room(ctx, egui::Id::new("image_viewer"), &t) - gap } else { room };
         crate::floating::panel(ctx, "Image", egui::Id::new("image_viewer"), crate::floating::Home::CenterTop, &t)
             .open(&mut open)
             .default_width(t.viewer_width)
             .vscroll(false)
-            .show(ctx, |ui| {
-                let width = ui.available_width();
-                let height = match (&preview, asset.meta.width, asset.meta.height) {
-                    (_, Some(w), Some(h)) if w > 0 && h > 0 => width * h as f32 / w as f32,
-                    (crate::preview::Preview::Ready { size, .. }, ..) if size[0] > 0 => width * size[1] as f32 / size[0] as f32,
-                    _ => width,
-                };
-                let height = if height.is_finite() { height.clamp(1.0, width.max(1.0) * 4.0) } else { width };
-                // No taller than the room left; `show_image` fits the picture in, keeping its shape.
-                let height = if room >= 1.0 { height.min(room) } else { height };
-                let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                card::show_image(ui, area, &preview, None, &t);
-            });
+            .show_with(
+                ctx,
+                |ui| {
+                    let width = ui.available_width();
+                    let height = match (&preview, asset.meta.width, asset.meta.height) {
+                        (_, Some(w), Some(h)) if w > 0 && h > 0 => width * h as f32 / w as f32,
+                        (crate::preview::Preview::Ready { size, .. }, ..) if size[0] > 0 => width * size[1] as f32 / size[0] as f32,
+                        _ => width,
+                    };
+                    let height = if height.is_finite() { height.clamp(1.0, width.max(1.0) * 4.0) } else { width };
+                    // No taller than the room left; `show_image` fits the picture in, keeping its shape.
+                    let height = if room >= 1.0 { height.min(room) } else { height };
+                    let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+                    card::show_image(ui, area, &preview, None, &t);
+                    ui.add_space(gap);
+                },
+                footer,
+            );
         if !open {
             self.viewer = None;
+        }
+        if details {
+            self.open_details(result);
+            ctx.request_repaint();
         }
     }
 }

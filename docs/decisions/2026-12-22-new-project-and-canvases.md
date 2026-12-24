@@ -41,6 +41,8 @@ history, naming the same media, and one that was up to date stays so: its recipe
 the recipe holds the mentions' ids. Not copied are runs, queued jobs and held results, and the keys a partly
 failed result keeps for jobs that may have been charged. Two cards holding one key would ask a provider for
 one job twice; running such an item on the copy is therefore a new purchase, and stays free on the original.
+The keys a result's own charges are found by stay behind too: what the original cost isn't the copy's cost
+([result details](2026-12-22-show-and-reuse-settings.md)).
 Nor is the copy a source: Techniques name the canvas they were published from, which is the original
 ([publishing](2026-12-22-publishing-a-technique.md)), so publishing the copy starts a Technique of its own.
 
