@@ -462,11 +462,17 @@ pub const MODEL_REFUSED_LABEL: &str = "the model isn't offered to your account";
 pub const MODEL_REFUSED_HINT: &str = "Choose another model, or ask the provider for access to this one.";
 
 /// Whether a provider answered that it has no such model for this account: it doesn't exist there,
-/// was withdrawn, or has to be asked for. An answer about a job that is gone is something else.
+/// was withdrawn, or has to be asked for. An answer about a job that is gone is something else, and so is
+/// one whose adapter says that it may have been billed (it doesn't take it for a refusal), or about a job
+/// that the provider has. That a request without a proven refusal may have been charged, which the host
+/// adds, doesn't change what the provider said: whoever shows this says that as well.
 pub fn is_model_refused(reason: &str) -> bool {
     let (_, why) = Unfinished::read(reason);
     let Some(cause @ (Cause::NotFound | Cause::Auth)) = Cause::from_error_text(why) else { return false };
     let said = why.get(cause.label().len()..).unwrap_or_default().to_lowercase();
+    if ["billed", "may still finish it", "its result once more", "stopped asking"].iter().any(|words| said.contains(words)) {
+        return false;
+    }
     match cause {
         // "The model `x` does not exist or you do not have access to it", "model: x".
         Cause::NotFound => said.contains("model") && !["task", "prompt", "no longer has this", "resumable"].iter().any(|words| said.contains(words)),
@@ -888,6 +894,7 @@ mod tests {
             failed(Cause::NotFound, "the requested OpenAI image model or endpoint is unavailable"),
             failed(Cause::NotFound, "model: claude-9"),
             failed(Cause::Auth, "Seedream refused the request (HTTP 404, ModelNotOpen)"),
+            failed(Cause::NotFound, "model: claude-9; it may have been charged. Run this card again, unchanged, to get its result without paying twice"),
         ] {
             assert!(is_model_refused(&reason), "{reason}");
             let cause = cause_of(&reason).unwrap();
@@ -899,6 +906,11 @@ mod tests {
             failed(Cause::NotFound, "HTTP 404: no details"),
             failed(Cause::Auth, "check OpenAI image model access and the API key"),
             failed(Cause::Server, "the model is overloaded"),
+            // Not taken for a refusal by its adapter.
+            failed(Cause::NotFound, "Higgsfield doesn't know that request or model on this account: no details; it may have been billed"),
+            failed(Cause::NotFound, "no such model or endpoint; the request may have been billed"),
+            failed(Cause::NotFound, "no model here; the provider may still finish it. Run this card again, unchanged, to get the result without paying twice"),
+            failed(Cause::Auth, "Seedream refused the request (HTTP 404, ModelNotOpen); it may have been billed"),
             "the model does not exist".to_owned(),
             String::new(),
         ] {

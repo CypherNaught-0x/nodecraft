@@ -360,15 +360,19 @@ fn the_question_names_what_is_missing_and_only_where_a_provider_is_asked() {
 
 #[test]
 fn a_model_the_account_has_no_access_to_is_called_that() {
-    let refused = MockFailure::Submit(nodecraft_providers::ErrorKind::NotFound);
-    let mut h = scene(making(image(MockModel { fail: Some(refused), ..MockModel::new(MockOutput::Image) })));
-    press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.run_confirm.is_some());
-    accept(&mut h);
-    frames_until(&mut h, |app| app.notice.is_some());
-    let said = h.state().notice.clone().unwrap();
-    assert!(said.ends_with("didn't run: Mock image isn't offered to your mock account. Choose another model, or ask mock for access to it."), "{said}");
-    assert!(says(&h, "The model isn't offered to your account"), "and on its card");
+    let missing = nodecraft_providers::ErrorKind::NotFound;
+    // Only the second answer proves that the provider took no job.
+    for (refused, charge) in [(MockFailure::Submit(missing), " The request may still be billed."), (MockFailure::Refused(missing), "")] {
+        let mut h = scene(making(image(MockModel { fail: Some(refused), ..MockModel::new(MockOutput::Image) })));
+        press(&mut h, Role::Button, "Generate");
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        accept(&mut h);
+        frames_until(&mut h, |app| app.notice.is_some());
+        let said = h.state().notice.clone().unwrap();
+        let ends = format!("failed: Mock image isn't offered to your mock account.{charge} Choose another model, or ask mock for access to it.");
+        assert!(said.ends_with(&ends), "{said}");
+        assert!(says(&h, "The model isn't offered to your account"), "and on its card");
+    }
 }
 
 #[test]

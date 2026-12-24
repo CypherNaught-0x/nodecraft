@@ -14,4 +14,6 @@ A first run ended at "no provider is set up", with two panels to choose from and
   provider is asked for it. How many models a key opens is counted in the catalog, so it says nothing of an account's own limits;
   a model that a provider refuses to an account says that on its card once a run found out.
 - **The local ComfyUI is looked for on a press only.** **Use the server on this computer** fills in `http://127.0.0.1:8188` and
+  A reply that its adapter doesn't take for a refusal is never told that way, and where a charge can't be ruled out the notice says
+  so, as the card does.
   asks it for its nodes. No port is searched: the answer names the address, and what to look at if nothing or something else is there.

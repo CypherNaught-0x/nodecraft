@@ -255,7 +255,8 @@ impl NodeCraftApp {
 }
 
 /// What is said of a card whose provider has no such model for this account, instead of an error that
-/// reads as if a job had got lost. `None` for any other failure.
+/// reads as if a job had got lost. `None` for any other failure. It doesn't claim that nothing was
+/// charged, and says so where that isn't known.
 pub(super) fn not_offered(session: &nodecraft_engine::Session, card: &nodecraft_graph::Node, title: &str, reason: &str) -> Option<String> {
     if !nodecraft_engine::run_jobs::is_model_refused(reason) {
         return None;
@@ -264,5 +265,7 @@ pub(super) fn not_offered(session: &nodecraft_engine::Session, card: &nodecraft_
     let Some(Value::Text(id)) = card.params.get(nodecraft_nodes::generation::MODEL) else { return None };
     let model = catalog.catalog().get(id)?;
     let provider = provider_name(&model.provider);
-    Some(format!("“{title}” didn't run: {} isn't offered to your {provider} account. Choose another model, or ask {provider} for access to it.", model.label))
+    let charge = if nodecraft_engine::run_jobs::says_may_be_billed(reason) { " The request may still be billed." } else { "" };
+    let label = &model.label;
+    Some(format!("“{title}” failed: {label} isn't offered to your {provider} account.{charge} Choose another model, or ask {provider} for access to it."))
 }
