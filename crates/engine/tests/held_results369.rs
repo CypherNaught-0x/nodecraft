@@ -303,6 +303,39 @@ fn a_result_that_fits_its_card_is_recorded_and_nothing_is_held() {
     assert!(listed(&mut f).is_empty());
 }
 
+/// A result a person keeps by hand is shown, also where the card already shows one of exactly what it reads now
+/// (#1258): only what comes by itself leaves such a one in its place.
+#[test]
+fn a_held_result_that_is_kept_by_hand_is_shown_in_the_place_of_the_right_one() {
+    let mut f = fixture();
+    f.canned.answer(vec![text("the sea")]);
+    run(&mut f, WRITER);
+    let say = |f: &mut Fixture, words: &str| {
+        f.session.dispatch("node.param_set", &json!({"canvas": C, "id": WRITER, "name": "prompt", "value": Value::Text(words.into())})).unwrap();
+    };
+    say(&mut f, "Describe the hills");
+    f.canned.answer(vec![text("the hills")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    start(&mut f, WRITER);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.canned.requests() < 2 {
+        f.host.pump(&mut f.session);
+        assert!(Instant::now() < deadline, "the job was never sent");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    f.session.dispatch("node.remove", &json!({"canvas": C, "id": WRITER})).unwrap();
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    f.session.dispatch("edit.undo", &json!({})).unwrap();
+    say(&mut f, "Describe the sea");
+    let id = f.host.held_results()[0].id;
+    let notices = act(&mut f, "run.held_retry", id);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
+    let made = history(&f, WRITER);
+    let active = f.session.document().canvases().get(&C).unwrap().nodes().get(&WRITER).unwrap().active;
+    assert_eq!((made.len(), active), (2, made.last().map(|made| made.id)), "it is the one on the card");
+}
+
 /// A result that is held needs a person (#1233): that is news of its own, before the run's end is.
 #[test]
 fn a_held_result_is_a_decision_and_the_end_comes_after_it() {

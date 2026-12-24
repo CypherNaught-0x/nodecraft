@@ -83,7 +83,7 @@ A result that comes for the side that isn't on any more joins the card's history
 card shows was made from exactly what it reads now. Taking its place would only put the card out of date, and what is
 there already would be paid for again. The rule asks for nothing but that, so it also holds where somebody changed a text
 and changed it back while the run was going, and for a result that comes after a restart. In all other cases what
-comes is shown as ever.
+comes is shown as ever. So is a held result that somebody keeps by hand (**Keep result**).
 
 Results kept aside and jobs whose answer was lost go by what was asked for, so either side finds its own again.
 

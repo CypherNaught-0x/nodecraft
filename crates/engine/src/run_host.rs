@@ -2859,7 +2859,7 @@ fn act_on_held(
                 land::record_items(session, (canvas, node), &result.routes, &items, &result.sent, &result.completed, prepared).map(Some)
             }
             (HeldAction::Retry, Some(recipe)) => {
-                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared).map(Some)
+                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared, !held.quiet).map(Some)
             }
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
             (HeldAction::Place, _) => held::place_prepared(session, &result, prepared).map(|()| None),
