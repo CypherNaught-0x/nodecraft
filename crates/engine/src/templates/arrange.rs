@@ -42,9 +42,13 @@ fn estimated(session: &Session, canvas: &Canvas) -> Vec<Extent> {
 
 /// Without wires the order is in the rows the cards were saved in. They stay, further apart.
 fn rows(canvas: &Canvas, extents: &[Extent], gap: f64) -> Vec<(NodeId, Position)> {
-    let mut saved: Vec<f32> = canvas.nodes().values().map(|node| node.pos.y).collect();
-    saved.sort_by(f32::total_cmp);
-    saved.dedup();
+    let mut saved: Vec<f32> = Vec::new();
+    for y in canvas.nodes().values().map(|node| node.pos.y) {
+        let at = saved.partition_point(|above| *above < y);
+        if saved.get(at) != Some(&y) {
+            saved.insert(at, y);
+        }
+    }
     let row = |pos: &Position| saved.partition_point(|y| *y < pos.y);
     let cards: Vec<_> = extents.iter().filter_map(|size| Some((size, canvas.nodes().get(&size.id)?.pos))).collect();
     let mut tall = vec![0.0_f64; saved.len()];

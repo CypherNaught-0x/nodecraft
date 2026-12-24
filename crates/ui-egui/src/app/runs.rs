@@ -891,7 +891,7 @@ impl Runs {
         }
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
         // The cards that failed, and the first of them with what is said of it.
-        let mut failed: BTreeMap<(CanvasId, NodeId), notices::Work> = BTreeMap::new();
+        let mut failed = Vec::new();
         let mut first: Option<(String, (CanvasId, NodeId))> = None;
         let mut any = false;
         for notice in self.host.pump(session) {
@@ -937,7 +937,7 @@ impl Runs {
                         None => format!("A run failed: {reason}"),
                     };
                     if card.is_some() {
-                        failed.insert((canvas, node), notices::Work::of_run(&reason));
+                        failed.push(((canvas, node), notices::Work::of_run(&reason)));
                         first.get_or_insert_with(|| (text.clone(), (canvas, node)));
                     }
                     say(text);
@@ -965,7 +965,7 @@ impl Runs {
         tick.show = first.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
         // Where it tells of anything else, putting these right leaves that as it is.
         if failed.len() == told.len() {
-            tick.failed = failed.into_iter().collect();
+            tick.failed = failed;
         }
         self.running = self.host.running();
         self.waiting_cards = self.host.waiting_cards();
