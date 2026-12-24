@@ -301,7 +301,7 @@ impl NodeCraftApp {
                     kind = NoticeKind::Warning;
                     action = nodes.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
                     let why = quote.refusal().unwrap_or_default();
-                    format!("{what} {goes} on into {into}, but that can’t run yet: {}", crate::palette::sentence(why))
+                    format!("{what} {goes} on into {into}, but that can’t run yet: {}", super::card_states::sentence(why))
                 }
                 _ => format!("{what} {goes} on into {into}."),
             }

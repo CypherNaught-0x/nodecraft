@@ -515,13 +515,11 @@ fn a_layer_editor_behind_it_keeps_its_layers_and_the_notice_says_so() {
     assert_eq!(shown.len(), 2, "the other one is a layer of its own");
 }
 
-/// While another card in a Batch before it has no result, nobody can say which layer shows what.
-#[test]
-fn layers_that_cant_be_followed_are_named_in_the_notice() {
-    let (mut h, _) = window();
+/// Such a Layer Editor behind a Batch, in which another card has no result.
+fn poster_behind_a_batch(h: &mut Window) {
     let through = NodeId::from_bytes([0xa9; 16]);
-    let editor = poster(&mut h);
-    let (config, port) = (nodecraft_nodes::batch::config(Modality::Image), canvas(&h).nodes()[&SNOW].outputs[0].name.clone());
+    let editor = poster(h);
+    let (config, port) = (nodecraft_nodes::batch::config(Modality::Image), canvas(h).nodes()[&SNOW].outputs[0].name.clone());
     let node = h.state().session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(through, config, &Default::default()).unwrap();
     let empty = NodeId::from_bytes([0xaa; 16]);
     let session = &mut h.state_mut().session;
@@ -537,12 +535,20 @@ fn layers_that_cant_be_followed_are_named_in_the_notice() {
     let content = json!({"kind": "source", "origin": through, "nth": 0, "fit": true});
     let layers = json!([{"id": "snow", "name": "Snow", "x": 300, "y": 300, "width": 500, "height": 400, "content": content}]);
     session.dispatch("node.layers_set", &json!({"canvas": C, "id": editor, "layers": layers})).unwrap();
-    settle(&mut h);
+    settle(h);
+}
+
+/// Nobody can say then which layer shows what.
+#[test]
+fn layers_that_cant_be_followed_are_named_in_the_notice() {
+    let (mut h, _) = window();
+    poster_behind_a_batch(&mut h);
     let t = *h.state().theme.tokens();
     let results = values_of_all(canvas(&h), &[(SNOW, g(20)), (SNOW, g(21))]);
     assert!(h.state_mut().continue_with(&results, &t));
     settle(&mut h);
     let said = told(&h);
+    assert!(said.contains("run its upstream node first. “Poster” takes all 2 together"), "{said}");
     assert!(said.contains("A Batch before “Poster” has no result for one of its cards") && said.contains("Check it before you run it."), "{said}");
 }
 
@@ -752,6 +758,9 @@ fn pictures_of_chosen_results() {
     let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
     let open = |size| {
         let mut h = shell(app().0, size, ThemeKind::Dark);
+        let ctx = h.ctx.clone();
+        // The fox and the card behind it, whole.
+        h.state_mut().dispatch_navigation(&ctx, "canvas.pan_to", &json!({"x": -280.0, "y": 0.0})).unwrap();
         settle(&mut h);
         h
     };
@@ -798,6 +807,11 @@ fn pictures_of_chosen_results() {
     assert!(h.state_mut().continue_with(&results, &t));
     settle(&mut h);
     save_both(&mut h, &folder, "layers-kept");
+    let mut h = open(big);
+    poster_behind_a_batch(&mut h);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    save_both(&mut h, &folder, "layers-to-check");
     let ticked = |size, percent| {
         let mut h = open(size);
         h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
