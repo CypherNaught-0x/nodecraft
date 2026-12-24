@@ -830,7 +830,11 @@ fn steps_that_wait_are_in_sight_with_the_settings_open_in_a_low_window() {
         let removed = h.get_all_by_label_contains("Harbour at dawn").map(|line| line.rect()).filter(|rect| rect.max.y <= steps[0].min.y + 1.0).count();
         assert!(removed > 0, "{size:?}: the card that goes is named");
         let answer = h.get_by_label("Approve next").rect();
-        assert!(steps[1].max.y <= answer.min.y && steps[1].max.y > 0.0, "{size:?}: {steps:?}, answers from {answer:?}");
+        // In a low window the first of them has the answers right under it, and the other one follows.
+        let last = if size.y < 560.0 { steps[0] } else { steps[1] };
+        let (name, head) = (h.get_all_by_label("Remove card").map(|label| label.rect()).next().unwrap(), h.get_by_label("Assist").rect().max.y);
+        assert!(name.min.y >= head, "{size:?}: what the first one does, {name:?}, is under the head to {head}");
+        assert!(last.max.y <= answer.min.y && last.max.y > 0.0, "{size:?}: {steps:?}, answers from {answer:?}");
         h.get_by_label("Decline").click();
         h.run_steps(4);
         script.release.send(say("As you like.")).unwrap();
@@ -850,8 +854,8 @@ fn steps_that_wait_are_in_sight_with_the_settings_open_in_a_low_window() {
 #[test]
 fn the_step_that_is_approved_next_is_in_sight_however_many_wait() {
     use egui_kittest::{Harness, kittest::Queryable};
-    for settings in [false, true] {
-        let size = egui::vec2(1000.0, 700.0);
+    let sizes = [egui::vec2(1000.0, 700.0), egui::vec2(1000.0, 550.0), egui::vec2(900.0, 480.0), egui::vec2(640.0, 400.0)];
+    for (size, settings) in sizes.into_iter().flat_map(|size| [(size, false), (size, true)]) {
         let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
         let mut h = Harness::builder().with_size(size).build_ui_state(frame, shell(panel));
         h.run_steps(8);
@@ -890,7 +894,7 @@ fn the_step_that_is_approved_next_is_in_sight_however_many_wait() {
             let name = format!("Harbour {n}");
             let named = h.get_all_by_label_contains(&name).map(|line| line.rect());
             let seen = named.filter(|rect| rect.min.x > size.x / 2.0 && rect.min.y >= above && rect.max.y <= answer.min.y).count();
-            assert!(seen > 0, "settings {settings}: step {n} is out of sight");
+            assert!(seen > 0, "{size:?}, settings {settings}: step {n} is out of sight");
             h.get_by_label("Approve next").click();
             h.run_steps(6);
         }
@@ -898,8 +902,12 @@ fn the_step_that_is_approved_next_is_in_sight_however_many_wait() {
         h.run_steps(6);
         script.release.send(say("All tidy now.")).unwrap();
         wait(&mut h, Status::Idle);
+        if settings && size.y < 560.0 {
+            assert!(h.query_by_label("Endpoint").is_some(), "{size:?}: a low window goes back to the settings");
+            continue;
+        }
         let (end, field) = (h.get_by_label("All tidy now.").rect(), h.ctx.read_response(AgentPanel::input_id()).unwrap().rect);
-        assert!(end.min.y >= above && end.max.y <= field.min.y, "settings {settings}: {end:?}");
+        assert!(end.min.y >= above && end.max.y <= field.min.y, "{size:?}, settings {settings}: {end:?}");
     }
 }
 
