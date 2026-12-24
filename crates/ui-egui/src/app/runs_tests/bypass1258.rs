@@ -53,10 +53,15 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
 
 /// Writer → Dune (`N`) → Grade → Poster. `writer` is the writer's model.
 fn chain(writer: &str, x: f32) -> (Harness<'static, NodeCraftApp>, MockProvider) {
+    chain_with(writer, x, MockModel::new(MockOutput::Image))
+}
+
+/// [`chain`], with Dune's model.
+fn chain_with(writer: &str, x: f32, dune: MockModel) -> (Harness<'static, NodeCraftApp>, MockProvider) {
+    let other = |name: &str, output| (name.to_owned(), MockModel::new(output));
     let mock = MockProvider::new(
         "mock",
-        [("mock-image", MockOutput::Image), ("mock-touch", MockOutput::Image), ("mock-edit", MockOutput::Image), ("mock-text", MockOutput::Text)]
-            .map(|(name, output)| (name.to_owned(), MockModel::new(output))),
+        [("mock-image".to_owned(), dune), other("mock-touch", MockOutput::Image), other("mock-edit", MockOutput::Image), other("mock-text", MockOutput::Text)],
     );
     let h = scene_in(&format!("{MOCK_IMAGE}{MORE}"), "mock-square", making(mock.clone()), |project, kinds| {
         let text = |words: &str| Value::Text(words.into());
@@ -249,6 +254,39 @@ fn run_from_here_runs_the_card_and_what_follows_at_the_price_it_said() {
     h.get_by_role_and_label(Role::Button, "Run from here for 0.05 USD");
     press(&mut h, Role::Button, "Cancel");
     assert_eq!(mock.billed(), spent + 3);
+}
+
+/// Run from here finds cards nobody chose, one of which may be running already: made again beside that,
+/// it would be charged twice.
+#[test]
+fn run_from_here_waits_for_a_card_of_its_own_that_is_running() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let (mut h, mock) = chain_with("mock-writer", 20.0, slow);
+    settled(&mut h);
+    h.state_mut().request_generate(WRITER).unwrap();
+    go(&mut h, "Generate for 0.01 USD");
+    h.state_mut().request_generate(N).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.is_running(C, N) && runs.jobs().iter().any(|job| job.sent)));
+    let (sent, billed) = (asked(&mock), mock.billed());
+    assert_eq!(sent, ["mock-text", "mock-image"]);
+    // From the running card, and from the one before it, which isn't running itself.
+    for (from, price) in [(N, "0.11"), (WRITER, "0.12")] {
+        choose(&mut h, &[from]);
+        keys(&mut h, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Enter);
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        h.get_by_label_contains("1 card in this run is still running from an earlier run.");
+        let label = format!("Run from here for {price} USD");
+        assert!(h.get_by_role_and_label(Role::Button, &label).accesskit_node().is_disabled());
+        press(&mut h, Role::Button, &label);
+        h.run_steps(4);
+        assert!(h.state().run_confirm.is_some(), "it is still only asked");
+        press(&mut h, Role::Button, "Cancel");
+        h.run_steps(4);
+    }
+    assert_eq!((asked(&mock), mock.billed()), (sent, billed), "nothing more was sent or charged");
 }
 
 #[test]
