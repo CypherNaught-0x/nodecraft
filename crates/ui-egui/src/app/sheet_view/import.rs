@@ -40,6 +40,13 @@ pub(in crate::app) struct Import {
     pub(in crate::app) answer: Option<std::path::PathBuf>,
 }
 
+#[cfg(test)]
+impl Import {
+    pub(in crate::app) fn waits_for_nothing(&self) -> bool {
+        self.waits.is_none() && self.draft.is_none()
+    }
+}
+
 enum Wait {
     Choosing(Choosing),
     /// Since when, in egui's seconds.
@@ -413,17 +420,24 @@ impl NodeCraftApp {
     /// Runs `read`, `aside` on a worker, and shows what comes of it.
     fn read_table(&mut self, ctx: &egui::Context, name: String, aside: bool, read: impl FnOnce() -> Read + Send + 'static) {
         let done = Arc::new(Mutex::new(None));
-        let (waits, repaint) = (Arc::clone(&done), ctx.clone());
+        let waits = Arc::clone(&done);
         let work = move || {
             let read = read();
             *done.lock().unwrap_or_else(PoisonError::into_inner) = Some(read);
-            repaint.request_repaint();
         };
         let since = ctx.input(|input| input.time);
         self.sheet.import.waits = Some(Wait::Reading { name, since, read: waits });
         if !aside || cfg!(target_arch = "wasm32") {
             work();
-        } else if std::thread::Builder::new().name("table".into()).spawn(work).is_err() {
+            ctx.request_repaint();
+            return;
+        }
+        let repaint = ctx.clone();
+        let worker = std::thread::Builder::new().name("table".into()).spawn(move || {
+            work();
+            crate::wake::wake(&repaint);
+        });
+        if worker.is_err() {
             self.sheet.import.waits = None;
             self.notice = self.notices.error("The table can\u{2019}t be read now. Close other programs and try again.");
         }

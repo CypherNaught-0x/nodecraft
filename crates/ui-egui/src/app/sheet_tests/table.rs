@@ -339,6 +339,19 @@ fn a_column_that_was_left_out_stays_out() {
     assert_eq!((prompts(h.state(), S)[1].as_str(), param(&h, 1, "steps")), ("red snow fox", param(&h, 0, "steps")));
 }
 
+/// The form of App mode has the window: what is dropped then belongs to nothing behind it.
+#[test]
+fn a_table_dropped_on_an_open_form_changes_nothing() {
+    let mut h = super::super::app_mode_tests::opened();
+    let before = h.state().session.document().clone();
+    let (_folder, path) = file("a.csv", b"Prompt\na fox\n");
+    h.input_mut().dropped_files.push(Arc::new(Dropped(path)));
+    h.run_steps(6);
+    assert!(h.state().app_mode.is_some() && !h.state().drop_pending());
+    assert!(h.state().sheet.import.waits_for_nothing() && h.query_by_label("Rows from a table").is_none());
+    assert_eq!(h.state().session.document(), &before);
+}
+
 #[test]
 fn a_column_of_prompts_wins_over_the_template_of_the_last_row() {
     let mut h = table(&["first"]);
@@ -388,6 +401,8 @@ fn files_that_are_no_table_say_what_to_do() {
     let (folder, csv) = file("a.csv", b"Prompt\na fox\n");
     let other = folder.path().join("b.png");
     std::fs::write(&other, b"no picture").unwrap();
+    let movie = folder.path().join("IMG_0001.MOV");
+    std::fs::write(&movie, b"no video").unwrap();
     let book = folder.path().join("c.xlsx");
     std::fs::write(&book, b"PK\x03\x04").unwrap();
     let binary = folder.path().join("d.csv");
@@ -397,8 +412,9 @@ fn files_that_are_no_table_say_what_to_do() {
     let gone = folder.path().join("gone.csv");
     let inside = folder.path().join("folder.csv");
     std::fs::create_dir(&inside).unwrap();
-    let cases: [(&[&std::path::Path], &str); 6] = [
+    let cases: [(&[&std::path::Path], &str); 7] = [
         (&[&csv, &other], "without other files"),
+        (&[&movie, &csv], "without other files"),
         (&[&book], "save the sheet as CSV"),
         (&[&binary], "d.csv can\u{2019}t be used"),
         (&[&empty], "e.csv is empty"),
