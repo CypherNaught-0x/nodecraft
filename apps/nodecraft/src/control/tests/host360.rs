@@ -176,6 +176,33 @@ fn an_agent_opens_discussions_and_the_tag_filter_in_the_window() {
     assert_eq!(refused.kind, ErrorKind::Unsupported);
 }
 
+/// Over the control channel, and so for MCP clients: what is on the list changes the window, the rest
+/// is refused with the reason, and says nothing of what a person chose.
+#[test]
+fn an_agent_sets_only_the_settings_on_the_list() {
+    use nodecraft_engine::settings::schema::{AGENTS_MAY_SET, PERSON_ONLY, SETTINGS};
+    let (mut app, ctx, _) = three_cards();
+    let (document, revision) = (app.session.document().clone(), app.session.revision());
+    let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
+    let zoom = json!({"name": "canvas.scroll", "value": "zoom"});
+    assert!(matches!(live.impact("settings.set", &zoom).unwrap(), nodecraft_engine::impact::Impact::Host(_)));
+    let mut connection = connection();
+    let scroll =
+        |app: &mut NodeCraftApp, connection: &mut Connection| run(app, &ctx, connection, "settings.get", json!({"name": "canvas.scroll"})).unwrap().to_string();
+    assert!(scroll(&mut app, &mut connection).contains("\"pan\""), "judging the impact changes nothing");
+    run(&mut app, &ctx, &mut connection, "settings.set", zoom).unwrap();
+    draw(&mut app, &ctx);
+    assert!(scroll(&mut app, &mut connection).contains("\"zoom\""));
+    for (name, _) in PERSON_ONLY {
+        let error = run(&mut app, &ctx, &mut connection, "settings.set", json!({"name": name, "value": null})).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Forbidden | ErrorKind::NotFound), "{name}: {error:?}");
+    }
+    let unknown = run(&mut app, &ctx, &mut connection, "settings.set", json!({"name": "automation.mcp_server", "value": true})).unwrap_err();
+    assert!(unknown.kind == ErrorKind::NotFound && AGENTS_MAY_SET.iter().all(|name| unknown.message.contains(name)), "{unknown:?}");
+    assert_eq!(AGENTS_MAY_SET.len() + PERSON_ONLY.len(), SETTINGS.len());
+    assert_eq!((app.session.document(), app.session.revision()), (&document, revision), "settings are no part of the project");
+}
+
 #[test]
 fn no_live_only_command_reaches_the_engine_without_its_capability() {
     let (mut app, ctx, ids) = three_cards();

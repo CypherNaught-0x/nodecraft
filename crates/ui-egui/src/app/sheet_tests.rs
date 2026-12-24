@@ -297,6 +297,14 @@ fn on_sheet(prompts: &[&str]) -> Harness<'static, NodeCraftApp> {
 }
 
 #[test]
+fn the_settings_open_with_their_key_over_a_sheet_too() {
+    let mut h = on_sheet(&["A red square"]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    assert!(h.state().on_sheet() && h.state().dockable_open(super::shell::dock::Dockable::Settings));
+}
+
+#[test]
 fn escape_closes_keyboard_shortcuts_on_a_sheet_after_a_field() {
     let mut h = scene(&["A red square"]);
     h.state_mut().shortcuts_open = true;
@@ -358,7 +366,8 @@ fn every_top_bar_panel_opens_on_a_sheet() {
         {
             continue;
         }
-        let label = control.entry.label();
+        let name = control.name(&ctx);
+        let label = name.as_str();
         let shown = |h: &Harness<'static, NodeCraftApp>| crate::floating::shown(&h.ctx).len();
         let before = shown(&h);
         super::topbar_tests::reveal(&mut h, label);
@@ -368,7 +377,7 @@ fn every_top_bar_panel_opens_on_a_sheet() {
         super::topbar_tests::reveal(&mut h, label);
         h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
         h.run();
-        opened.push(label);
+        opened.push(control.entry.label());
     }
     assert!(opened.contains(&"Automation") && opened.contains(&"Budgets") && opened.contains(&"API keys"), "{opened:?}");
     // The File menu's own panels are among them.

@@ -290,3 +290,41 @@ fn renaming_or_deleting_the_element_drops_the_mention_and_stales_the_card() {
     assert_eq!(mentioned(&deleted, 5).first().unwrap().resolved, Resolved::Unknown);
     assert_ne!(crate::staleness::input_hash(canvas(&deleted), &kinds(), id(5)).unwrap(), before);
 }
+
+/// Records the inputs `n` has now with the result it holds.
+fn stamp(p: &mut Project, n: u8) {
+    let hash = crate::staleness::input_hash(canvas(p), &kinds(), id(n)).unwrap();
+    let mut node = canvas(p).nodes().get(&id(n)).unwrap().clone();
+    node.history.last_mut().unwrap().input_hash = Some(hash);
+    Change::SetNode { canvas: C, node }.apply(p).unwrap();
+}
+
+/// A plan leaves an unrun sheet card out, so what is out of date before that card says nothing
+/// about the Element: running the Element again would change nothing, and leave it as stale.
+#[test]
+fn an_unrun_sheet_card_passes_no_staleness_on() {
+    let sheet = kinds().get("test.gen").unwrap().descriptor().instantiate(id(6), &BTreeMap::new()).unwrap();
+    let hero = with_result(element(3, "Hero"), 3, Value::List(vec![image(1), image(2)]));
+    let mut p = project(
+        vec![generator(1, ""), generator(2, ""), hero, generator(5, "#hero"), sheet, generator(7, "a sheet")],
+        &[(1, "out", 3, element::IMAGES), (2, "out", 3, element::IMAGES), (7, "out", 6, "image"), (6, "out", 3, element::SHEET)],
+    );
+    for n in [3, 5, 7] {
+        stamp(&mut p, n);
+    }
+    let stale = |p: &Project| crate::staleness::stale(canvas(p), &kinds()).unwrap();
+    assert!(stale(&p).is_empty());
+    let prompt = |p: &mut Project, n: u8, text: &str| {
+        Change::SetParam { canvas: C, id: id(n), name: PROMPT.into(), value: Some(Value::Text(text.into())) }.apply(p).unwrap()
+    };
+    prompt(&mut p, 7, "another sheet");
+    assert_eq!(stale(&p), [id(7)].into_iter().collect());
+    // Once the sheet card has a result the Element reads it, and what is before it counts, for the
+    // Element and for the card that mentions it.
+    let ran = with_result(canvas(&p).nodes().get(&id(6)).unwrap().clone(), 6, Value::List(vec![image(6)]));
+    Change::SetNode { canvas: C, node: ran }.apply(&mut p).unwrap();
+    for n in [3, 5] {
+        stamp(&mut p, n);
+    }
+    assert_eq!(stale(&p), [3, 5, 6, 7].map(id).into_iter().collect());
+}

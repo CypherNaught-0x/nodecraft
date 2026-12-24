@@ -104,6 +104,23 @@ fn many(count: u8) -> App {
     show(NodeCraftApp::from_session(session, canvas).unwrap())
 }
 
+/// The window comes first: the key of Settings opens nothing behind it.
+#[test]
+fn the_key_of_settings_waits_while_results_are_being_saved() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let mut h = show(app(&png(), "image/png", true));
+    open_results(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(4);
+    assert!(!h.state().settings.open && dialog(&h, "Save workflow results"));
+    press_top(&mut h, "Cancel");
+    h.run_steps(4);
+    assert!(!dialog(&h, "Save workflow results"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(4);
+    assert!(h.state().settings.open);
+}
+
 #[test]
 fn workflow_results_are_saved_as_one_zip_where_the_dialog_says() {
     let _serial = EXPORT_TESTS.lock().unwrap();

@@ -423,6 +423,7 @@ fn click_at(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
 /// Where `find` puts a control once it stops moving: the cube's preview is made on a worker, and
 /// a card that grows when it lands moves its controls between finding one and clicking it.
 fn settled(h: &mut Harness<'static, NodeCraftApp>, find: impl Fn(&Harness<'static, NodeCraftApp>) -> Option<Rect>) -> Option<Pos2> {
+    crate::app::tests::cards_done(h);
     let mut last = None;
     let mut same = 0;
     for _ in 0..400 {

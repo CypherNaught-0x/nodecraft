@@ -27,6 +27,8 @@ fn elements(h: &Harness<'static, NodeCraftApp>) -> Vec<Node> {
 }
 
 fn right_click(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) {
+    crate::app::tests::pictures(h);
+    crate::app::tests::cards_done(h);
     // Bring a card placed under the bars into the open canvas below it.
     let below = h.state().topbar_rect().bottom() + h.state().theme.tokens().navigation_margin;
     let top = {

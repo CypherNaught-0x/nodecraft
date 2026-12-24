@@ -596,3 +596,37 @@ fn capture_the_unencrypted_token_choice() {
     h.run();
     h.render().unwrap().save(std::env::var("NODECRAFT_COMFY_TOKEN_SCREENSHOT").unwrap()).unwrap();
 }
+
+/// Another window changed one server, added one and removed one: this window forgets what it read
+/// from them, shows them as they are, and keeps the draft in the row of the server that stayed.
+#[test]
+fn servers_another_window_changed_are_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = app(dir.path(), Arc::default());
+    for (name, url) in [("studio", "http://gpu-box:8188"), ("spare", "http://spare:8188"), ("third", "http://third:8188")] {
+        h.state_mut().add_comfy_server(name, url, "").unwrap();
+        answered(&mut h);
+    }
+    h.state_mut().store.as_mut().unwrap().flush().unwrap();
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    assert_eq!(nodes(&h), Some(1));
+    h.state_mut().comfy_server.rows[1].jobs = "3".into();
+
+    let (mut other, _) = open(Location::Dir(dir.path().to_path_buf()));
+    other.update(|settings| {
+        let servers = &mut settings.providers.comfyui;
+        servers.retain(|server| server.name != "third");
+        servers[0].url = "http://new-box:8188".into();
+        servers.push(server_from("fourth", "http://fourth:8188", "").unwrap());
+    });
+    other.flush().unwrap();
+    h.state_mut().store.as_mut().unwrap().refresh();
+    h.run();
+    let session = &h.state().session;
+    let read = |name| comfy_server_cmds::report(session, name).is_some();
+    assert_eq!((read("studio"), read("spare"), read("third")), (false, true, false));
+    assert_eq!(nodes(&h), None, "they were the old server's");
+    let rows: Vec<_> = h.state().comfy_server.rows.iter().map(|row| (row.name.as_str(), row.url.as_str(), row.jobs.as_str())).collect();
+    assert_eq!(rows, [("studio", "http://new-box:8188", ""), ("spare", "http://spare:8188", "3"), ("fourth", "http://fourth:8188", "")]);
+}

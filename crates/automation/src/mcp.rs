@@ -73,6 +73,8 @@ pub const LIVE_ONLY: &[&str] = &[
     "view.ui_scale.set",
     "view.theme.set",
     "view.motion.set",
+    "settings.get",
+    "settings.set",
 ];
 const NEEDS_LIVE_APP: &str = "needs the running app's canvas: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`";
 const NEEDS_USAGE_LOG: &str = "needs the running app's usage log: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` has no usage log";
@@ -201,6 +203,10 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "view.ui_scale.set",
     "view.theme.set",
     "view.motion.set",
+    // The settings of the Settings panel. The command refuses what only a person sets: money, keys,
+    // access, programs and updates (`nodecraft_engine::settings::schema::PERSON_ONLY`).
+    "settings.get",
+    "settings.set",
     "history.select",
     "history.previous",
     "history.next",
@@ -475,6 +481,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     "view.comfyui",
     "view.providers",
     "view.automation",
+    "view.settings",
     "view.plugins",
     "view.agent",
     "keys.set",

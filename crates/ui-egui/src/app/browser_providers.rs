@@ -146,6 +146,17 @@ impl NodeCraftApp {
             }
         };
         self.run_confirm = None;
+        self.forget_option_lists();
+        if let Some(runs) = &mut self.runs
+            && let Err(error) = runs.settings_changed(&mut self.session, &settings)
+        {
+            self.notice = self.notices.error(error.message);
+        }
+    }
+
+    /// Drops the option lists read from the providers, and a read still under way: the providers are
+    /// reached another way now.
+    pub(super) fn forget_option_lists(&mut self) {
         nodecraft_engine::option_fetch::invalidate(&mut self.session);
         if let Some(fetcher) = &mut self.option_fetch
             && let Some((kind, notice)) = fetcher.invalidate(&mut self.session)
@@ -154,11 +165,6 @@ impl NodeCraftApp {
         }
         self.session.swap_resource::<nodecraft_types::OptionLists>(None);
         self.schemas.forget_listed();
-        if let Some(runs) = &mut self.runs
-            && let Err(error) = runs.settings_changed(&mut self.session, &settings)
-        {
-            self.notice = self.notices.error(error.message);
-        }
     }
 }
 
