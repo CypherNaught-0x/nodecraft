@@ -39,7 +39,8 @@ impl VideoService {
         })
     }
     /// The whole of `video` as a WebM like every other render: 8-bit BT.709, upright, square
-    /// pixels, its frames at the times they had and its first ordinary sound in stereo. HDR is tone-mapped.
+    /// pixels, its frames at the times they had and its first ordinary sound in stereo, up to where
+    /// the picture ends. HDR is tone-mapped.
     /// It shares the one render slot.
     pub fn convert(&self, video: &ForeignVideo, quality: Quality) -> Result<VideoJob<RenderedVideo>> {
         self.check_pin(&video.pin)?;
@@ -94,7 +95,7 @@ impl Context {
         args.push(self.pin_path(&foreign.pin)?.into_os_string());
         args.extend(process::args(&["-map", &format!("0:{}", video.stream)]));
         if let Some(audio) = video.audio {
-            args.extend(process::args(&["-map", &format!("0:{audio}")]));
+            args.extend(process::args(&["-map", &format!("0:{audio}"), "-af", &foreign::sound_filter(video)]));
         }
         args.extend(process::args(&["-sn", "-dn", "-vf", &filter]));
         args.extend(process::args(REPORT));

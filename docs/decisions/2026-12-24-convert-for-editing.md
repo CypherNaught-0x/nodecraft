@@ -14,6 +14,10 @@ FFmpeg decodes them all, so NodeCraft now offers to convert them.
   the whole run is free; otherwise the usual question comes first.
 - **Only cards that edit get the converted video.** A model or an export may want the original, and quality
   lost for it can't be won back.
+- **One conversion a video.** Asking again uses the card there is, whoever asks: a second one would only
+  cost the same minutes again.
+- **The sound ends with the picture.** Recorders leave the microphone on for a moment longer, and a
+  WebM is as long as its longest stream, so the converted video would be longer than the original.
 - **The offer and `video.convert` are desktop-only.** A browser can't run the conversion, so its module
   doesn't carry them. It still knows the card's kind: a project with one opens, and the card says it
   needs the desktop app.

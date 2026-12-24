@@ -1030,7 +1030,7 @@ impl Context {
         if count {
             args.extend(process::args(&["-count_frames"]));
         }
-        args.extend(process::args(&["-show_entries","stream=index,codec_name,codec_type,width,height,pix_fmt,field_order,color_space,color_primaries,color_transfer,color_range,sample_aspect_ratio,time_base,start_pts,start_time,duration_ts,duration,avg_frame_rate,nb_read_frames:stream_tags=rotate:stream_side_data=rotation,displaymatrix,dv_profile:format=start_time,duration","-of","json","-i"]));
+        args.extend(process::args(&["-show_entries","stream=index,codec_name,codec_type,width,height,pix_fmt,field_order,color_space,color_primaries,color_transfer,color_range,sample_aspect_ratio,time_base,start_pts,start_time,duration_ts,duration,avg_frame_rate,nb_read_frames:stream_tags=rotate,DURATION:stream_side_data=rotation,displaymatrix,dv_profile:format=start_time,duration","-of","json","-i"]));
         args.push(path.as_os_str().to_owned());
         let tool = self.config.tools.ffprobe.clone();
         self.run(&tool, &args, None, 262144, cancel, deadline)

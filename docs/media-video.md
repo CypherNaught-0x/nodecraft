@@ -225,7 +225,8 @@ such a video. One press (the command `video.convert`, one undo step) puts a Conv
 beside the video, gives the converted video to the cards that edit the original (through the same connections,
 so a Timeline keeps its clips), and runs it. It uses the person's own FFmpeg and costs nothing. A
 connection to a model or to Export to folder keeps the original. The original file is never changed;
-the wire from it, and the card's history, say what the converted video was made from.
+the wire from it, and the card's history, say what the converted video was made from. A video that
+already goes into such a card gets no second one: the command moves the connections to the card there is.
 
 The kind `video.convert` (`crates/nodes/src/video_convert.rs`, executor
 `crates/engine/src/action_exec/video_convert.rs`) has one setting, Quality, which starts at High because
@@ -238,7 +239,7 @@ everything else is made from its result. `VideoService::import_foreign` stages t
   decoder can read, and log or other unnamed curves are refused.
 - **Made:** a WebM (VP9 and Opus), 8-bit BT.709, upright with square pixels and even sides, at most 4096
   a side. Every frame keeps its time to the millisecond, so a variable rate stays one. The first
-  sound track FFmpeg can decode is kept, in stereo. Transparency is dropped. Converting the same
+  sound track FFmpeg can decode is kept, in stereo, up to where the picture ends. Transparency is dropped. Converting the same
   file again with the same FFmpeg makes the same bytes.
 - **Color:** ordinary video in other primaries (BT.2020, Display P3, BT.601) is converted, not relabelled.
   HDR (PQ and HLG) is tone-mapped with a table worked out in `crates/media/src/video/hdr.rs` and applied by

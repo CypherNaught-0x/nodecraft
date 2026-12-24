@@ -24,7 +24,10 @@ pub(super) struct Foreign {
     pub stream: u32,
     /// Upright, with square pixels, even, and within what a video may measure.
     pub size: (u32, u32),
+    /// How long the picture is; its file's length where it doesn't say, which may be longer.
     pub duration_us: u64,
+    /// When the picture ends, from the start of the file: sound after it has nothing to go with.
+    pub end_us: u64,
     pub fps: (u32, u32),
     pub colors: Colors,
     pub rgb: bool,
@@ -92,6 +95,13 @@ fn colors(s: &Value, rgb: bool) -> Result<Colors> {
         transfer: named("color_transfer", transfer, if rgb { "iec61966-2-1" } else { "bt709" })?,
     })
 }
+/// The microseconds in "01:02:03.5".
+fn clock(time: &str) -> Option<i128> {
+    let (hours, rest) = time.split_once(':')?;
+    let (minutes, seconds) = rest.split_once(':')?;
+    let minutes = i128::from(hours.parse::<u16>().ok()?) * 60 + i128::from(minutes.parse::<u8>().ok()?);
+    micros(seconds).ok().filter(|us| *us >= 0).map(|us| minutes * 60_000_000 + us)
+}
 /// The size to make a `width`×`height` picture whose pixels measure `sar`, turned on its side or not.
 fn upright(width: u64, height: u64, sar: (u64, u64), sideways: bool) -> Result<(u32, u32)> {
     let wide = width.checked_mul(sar.0).ok_or(VideoError::Limit)? / sar.1.max(1);
@@ -114,7 +124,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Foreign> {
     let streams = v.get("streams").and_then(Value::as_array).ok_or(VideoError::InvalidMetadata)?;
     let s = streams.iter().find(|s| text(s, "codec_type") == Some("video")).ok_or(VideoError::Unsupported)?;
     let codec = text(s, "codec_name").and_then(codec).ok_or(VideoError::Unsupported)?;
-    let format = text(s, "pix_fmt").filter(|f| f.len() <= 32).ok_or(VideoError::Unsupported)?;
+    let pixels = text(s, "pix_fmt").filter(|f| f.len() <= 32).ok_or(VideoError::Unsupported)?;
     let side: &[Value] = s.get("side_data_list").and_then(Value::as_array).map_or(&[], Vec::as_slice);
     // Dolby Vision's own colors, with nothing under them an ordinary decoder can show.
     if side.iter().any(|d| d.get("dv_profile").and_then(Value::as_u64) == Some(5)) {
@@ -126,15 +136,26 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Foreign> {
     }
     let sar = text(s, "sample_aspect_ratio").and_then(|r| ratio(r, ':', 65_535).ok()).unwrap_or((1, 1));
     let turn = side.iter().find_map(|d| d.get("rotation").and_then(Value::as_i64)).unwrap_or(0);
-    let format_duration = || v.get("format").and_then(|f| text(f, "duration"));
-    let duration = text(s, "duration").and_then(|d| micros(d).ok()).map_or_else(|| micros(format_duration().ok_or(VideoError::Unsupported)?), Ok)?;
+    let format = v.get("format").unwrap_or(&Value::Null);
+    // How long after the file's start the picture comes in. Its own length leaves that out, the file's doesn't.
+    let start = |of: &Value| text(of, "start_time").and_then(|t| micros(t).ok()).filter(|t| t.abs() <= MAX_SECONDS * 1_000_000);
+    let lead = start(s).zip(start(format)).map_or(0, |(picture, file)| (picture - file).max(0));
+    let duration = match text(s, "duration").and_then(|d| micros(d).ok()) {
+        Some(duration) => duration,
+        // A Matroska file says how long all of it is, and usually its picture in a tag, which some
+        // writers count from the start of the file as well.
+        None => {
+            let file = micros(text(format, "duration").ok_or(VideoError::Unsupported)?)?.saturating_sub(lead);
+            s.get("tags").and_then(|tags| clock(text(tags, "DURATION")?)).filter(|own| *own > 0).map_or(file, |own| own.min(file))
+        }
+    };
     if duration <= 0 || duration > MAX_SECONDS * 1_000_000 {
         return Err(VideoError::Limit);
     }
-    let rgb = format.starts_with("gbr") || format.starts_with("rgb") || format.starts_with("bgr") || format.starts_with("argb") || format.starts_with("abgr");
+    let rgb = ["gbr", "rgb", "bgr", "argb", "abgr"].iter().any(|order| pixels.starts_with(order));
     let colors = colors(s, rgb)?;
     let interlaced = matches!(text(s, "field_order"), Some("tt" | "bb" | "tb" | "bt"));
-    let depth = match bits(format) {
+    let depth = match bits(pixels) {
         8 => String::new(),
         bits => format!("{bits}-bit "),
     };
@@ -162,13 +183,20 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Foreign> {
         stream: index(s).ok_or(VideoError::InvalidMetadata)?,
         size: upright(width, height, sar, turn.rem_euclid(180) == 90)?,
         duration_us: u64::try_from(duration).map_err(|_| VideoError::InvalidMetadata)?,
+        end_us: u64::try_from(duration.saturating_add(lead)).map_err(|_| VideoError::InvalidMetadata)?,
         fps: (u32::try_from(fps.0.div_ceil(fps.1)).unwrap_or(120).clamp(1, 240), 1),
         colors,
         rgb,
-        full_range: rgb || format.starts_with("yuvj") || text(s, "color_range") == Some("pc"),
+        full_range: rgb || pixels.starts_with("yuvj") || text(s, "color_range") == Some("pc"),
         interlaced,
         audio: streams.iter().filter(|s| text(s, "codec_type") == Some("audio")).find(|s| text(s, "codec_name").is_some_and(sound)).and_then(index),
     })
+}
+
+/// The filter that ends the sound of `video` with its picture. A recorder may keep the microphone on
+/// for seconds longer, which would make the converted video that much longer than the original.
+pub(super) fn sound_filter(video: &Foreign) -> String {
+    format!("atrim=end={}.{:06}", video.end_us / 1_000_000, video.end_us % 1_000_000)
 }
 
 /// The filters that make `video` an ordinary BT.709 picture of its size. `table` is the file with
@@ -253,6 +281,27 @@ mod tests {
         // Odd numbers that don't matter to a conversion are put right instead.
         let odd = video(json!({"sample_aspect_ratio": "0:1", "avg_frame_rate": "0/0", "duration": "x", "side_data_list": [{"rotation": i64::MIN}]})).unwrap();
         assert_eq!((odd.size, odd.fps, odd.duration_us), ((3840, 2160), (30, 1), 2_600_000));
+    }
+
+    /// A Matroska file only says how long all of it is, from its start; a QuickTime one has the
+    /// picture's own length.
+    #[test]
+    fn a_picture_that_starts_late_is_as_long_as_it_is_and_the_sound_ends_with_it() {
+        let times = |change| video(change).map(|v| (v.duration_us, v.end_us, sound_filter(&v)));
+        assert_eq!(times(json!({"start_time": "1.5"})).unwrap(), (2_500_000, 4_000_000, "atrim=end=4.000000".to_owned()));
+        assert_eq!(times(json!({"start_time": "1.5", "duration": null})).unwrap(), (1_100_000, 2_600_000, "atrim=end=2.600000".to_owned()));
+        assert_eq!(times(json!({})).unwrap().1, 2_500_000);
+        // Its tag says so when something else in the file is longer, and nothing else it says is taken.
+        let tagged = |tag: &str| times(json!({"start_time": "0.5", "duration": null, "tags": {"DURATION": tag}})).unwrap();
+        assert_eq!((tagged("00:00:01.250000000").0, tagged("00:00:01.250000000").1), (1_250_000, 1_750_000));
+        for tag in ["00:01:00.0", "99999:00:00", "00:00:-1", "00:00:00", "1.5", "a:b:c", "é:é:é"] {
+            assert_eq!(tagged(tag).0, 2_100_000, "{tag}");
+        }
+        // A start that can't be is no start, and one after the end leaves no picture.
+        for start in ["-3", "x", "99999999999", ""] {
+            assert_eq!(times(json!({"start_time": start})).unwrap().1, 2_500_000, "{start}");
+        }
+        assert_eq!(times(json!({"start_time": "3", "duration": null})), Err(VideoError::Limit));
     }
 
     #[test]

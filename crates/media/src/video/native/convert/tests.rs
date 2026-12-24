@@ -4,15 +4,14 @@ use crate::video::FrameRequest;
 
 /// A second of `picture` with a tone, encoded as `args` say, in a file ending in `suffix`.
 fn clip(picture: &str, args: &[&str], suffix: &str) -> Arc<[u8]> {
+    made(&[&["-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", "sine=duration=1", "-shortest"], args].concat(), suffix)
+}
+/// What FFmpeg makes with `args`, in a file ending in `suffix`.
+fn made(args: &[&str], suffix: &str) -> Arc<[u8]> {
     let id = SERVICE_ID.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("nodecraft-foreign-{}-{id}{suffix}", std::process::id()));
     let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
-    let output = std::process::Command::new(tool)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", "sine=duration=1", "-shortest"])
-        .args(args)
-        .arg(&path)
-        .output()
-        .unwrap();
+    let output = std::process::Command::new(tool).args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]).args(args).arg(&path).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let bytes = fs::read(&path).unwrap();
     fs::remove_file(path).unwrap();
@@ -151,6 +150,48 @@ fn turned_interlaced_odd_and_oblong_videos_come_out_upright_and_whole() {
     let odd = [&["-vf", "scale=321:181,setsar=1", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p", "-an"], BT709].concat();
     let (name, video, _) = converted(&service, &clip(half, &odd, ".mp4"));
     assert_eq!((name.as_str(), video.asset().metadata().width, video.asset().metadata().height), ("321×181 H.264", 320, 180));
+}
+
+/// The sound and the picture of a file seldom end together, and in some they don't start together.
+#[test]
+#[ignore = "requires explicitly configured user-installed tools; no download"]
+fn a_video_is_whole_whatever_its_sound_does() {
+    let service = service();
+    let (picture, long, short) = ("testsrc2=size=320x180:rate=30:duration=3", "sine=duration=6", "sine=duration=1");
+    let hevc = [x265("log-level=error", "hvc1").as_slice(), BT709, &["-pix_fmt", "yuv420p"]].concat();
+    let inputs = |sound| ["-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", sound];
+    let late = |sound| [&["-itsoffset", "2"], &inputs(sound)[..]].concat();
+    // Two sounds, of which the longer isn't kept.
+    let two = [&inputs(short)[..], &["-f", "lavfi", "-i", long, "-map", "0", "-map", "1", "-map", "2"]].concat();
+    for (what, args, suffix, seconds) in [
+        ("sound outlasts the picture", inputs(long).to_vec(), ".mov", 3),
+        ("sound outlasts the picture, in a file that says so in a tag", inputs(long).to_vec(), ".mkv", 3),
+        ("the picture outlasts the sound", inputs(short).to_vec(), ".mov", 3),
+        ("the picture starts late", late(long), ".mkv", 4),
+        ("the picture starts late and ends last", late(short), ".mkv", 3),
+        ("the picture starts late in a file that says how long it is", late(long), ".mov", 3),
+        ("a sound that isn't kept is the longest", two, ".mkv", 3),
+    ] {
+        let (_, video, _) = converted(&service, &made(&[&args, hevc.as_slice()].concat(), suffix));
+        assert_eq!(video.frames(), 90, "{what}");
+        let length = video.asset().metadata().duration_us;
+        assert!(length.abs_diff(seconds * 1_000_000) < 100_000, "{what}: {length}");
+    }
+}
+
+#[test]
+#[ignore = "requires explicitly configured user-installed tools; no download"]
+fn a_file_cut_off_in_the_middle_is_not_a_whole_video() {
+    let service = service();
+    let args = [&["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=6"], x265("log-level=error:keyint=30", "hvc1").as_slice(), BT709].concat();
+    for (more, suffix) in [(&["-pix_fmt", "yuv420p", "-movflags", "+faststart"][..], ".mov"), (&["-pix_fmt", "yuv420p"], ".mkv")] {
+        let whole = made(&[&args, more].concat(), suffix);
+        let part: Arc<[u8]> = whole[..whole.len() / 2].into();
+        let Ok(mut job) = service.import_foreign(part) else { panic!("not taken") };
+        let foreign = wait(&mut job).unwrap();
+        let mut job = service.convert(&foreign, Quality::Draft).unwrap();
+        assert_eq!(wait(&mut job).err(), Some(VideoError::Process), "{suffix}");
+    }
 }
 
 #[test]
