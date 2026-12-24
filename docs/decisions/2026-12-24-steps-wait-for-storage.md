@@ -53,5 +53,15 @@ A step also reads what a paid card before it in the same run made. A run used to
 the project as it was at the start, so an action after a generation in one run said its input image
 wasn't in the project (`LocalActions::see_inputs`).
 
+**A save keeps what a run may still need.** A project's media is let go of by what the document and
+its history refer to. Inside a Technique nothing refers to a step's result until the last step is
+done, so a save in between took away a picture that was paid for, and a later step said it wasn't in
+the project. While a run is waiting or going, a save, a save as and the housekeeping that lets go of
+media now keep all the session holds, and the run host lets go of the rest after the last run
+(`session/run_media.rs`). All of it, and not a list of what each run reads: a list would have to
+follow every step, batch item, held part and later round, and one it missed costs money, while keeping
+too much for the length of a run costs disk space. The project's file doesn't grow: an archive only
+holds what the document refers to.
+
 Not changed: a paid card's uploads. They go through `MediaSource`, which has its own rule for what
 may be sent and answers Busy before anything is submitted.

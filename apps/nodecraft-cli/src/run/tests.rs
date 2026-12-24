@@ -155,6 +155,46 @@ fn a_picture_step_reads_what_the_run_generated() {
     assert_eq!(steps, [json!({"node": N, "status": "recorded"}), json!({"node": editor, "status": "recorded"})]);
 }
 
+/// What the paid step of a Technique made is on no card while the step after it still has to read it,
+/// and whoever saves meanwhile (an agent on the same session) must not take it away.
+#[test]
+fn a_save_between_two_steps_of_a_technique_loses_nothing() {
+    let [between, editor, placed] = [93, 94, 96].map(|n| NodeId::from_bytes([n; 16]));
+    let version = CanvasId::from_bytes([97; 16]);
+    let (mut session, mut runner) = scene_on(Arc::new(Painter), None);
+    let dir = tempfile::tempdir().unwrap();
+    session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    for id in [between, editor] {
+        session.dispatch("node.create", &json!({"canvas": C, "id": id, "kind": nodecraft_nodes::layers::ID, "pos": {"x": 400.0, "y": 0.0}})).unwrap();
+    }
+    // The last step reads the painted picture too, once the one between is done with it.
+    let wires = [(N, "out", between, 0), (between, "image", editor, 0), (N, "out", editor, 1)];
+    for (n, (from, port, to, order)) in (100u8..).zip(wires) {
+        let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": port}, "to": {"node": to, "port": nodecraft_nodes::layers::INPUT}, "order": order});
+        session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    let publish = json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([98; 16]), "technique": nodecraft_types::TechniqueId::from_bytes([99; 16]),
+        "name": "Square", "inputs": [], "outputs": [{"node": editor, "name": "Square"}]});
+    session.dispatch("technique.publish", &publish).unwrap();
+    session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 800.0, "y": 0.0}})).unwrap();
+    session.dispatch("file.save_as", &json!({"location": dir.path().join("square.ncraft")})).unwrap();
+    let mut maker = |_: &str| -> Result<Arc<dyn Provider>, Readiness> { Ok(Arc::new(Painter)) };
+    crate::quote::prepare(&mut session, C, &[placed], &mut maker).unwrap();
+    runner.install(&mut session);
+
+    let quote = crate::quote::quote(&mut session, C, &[placed]).unwrap();
+    let accept = accept(&quote, Consent { spend: true }).unwrap();
+    session.dispatch("run.start", &json!({"canvas": C, "mode": "with_upstream", "nodes": [placed], "accept": accept})).unwrap();
+    let (mut told, started) = (Vec::new(), Instant::now());
+    while told.is_empty() || runner.host.is_busy() {
+        told.extend(runner.host.pump(&mut session));
+        session.dispatch("file.save", &json!({})).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(60), "{told:?}");
+        std::thread::sleep(PUMP_EVERY);
+    }
+    assert!(told.iter().any(|notice| matches!(notice, RunNotice::Recorded { node, .. } if *node == placed)), "{told:?}");
+}
+
 /// A result that lacks a file is kept, and the report says so beside it.
 #[test]
 fn a_recorded_step_says_what_is_missing_from_it() {

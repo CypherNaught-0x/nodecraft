@@ -73,6 +73,8 @@ enum Kept {
     Unsaved,
     /// There as well, the project saved to its file before the run.
     Saved,
+    /// In memory, with a file to save to.
+    SavedInMemory,
 }
 
 /// [`chain_kept`] in an unsaved project.
@@ -99,7 +101,7 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
 [[model.modes]]
 id = "image-to-image"
 output = "image"
-inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}, {{ role = "image", modality = "image", min = 1, max = 1 }}]
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}, {{ role = "image", modality = "image", min = 1, max = 2 }}]
 [[model]]
 id = "fixture.sculptor"
 provider = "mock"
@@ -139,7 +141,9 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
-    if kept != Kept::Memory {
+    if kept == Kept::SavedInMemory {
+        session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    } else if kept != Kept::Memory {
         session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
     }
     let png = nodecraft_media::encode_png(4, 4, &[250, 200, 90, 255].repeat(16), &Default::default()).unwrap();
@@ -156,7 +160,7 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
         let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": port}, "to": {"node": to, "port": into}, "order": order});
         session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
     }
-    if kept == Kept::Saved {
+    if matches!(kept, Kept::Saved | Kept::SavedInMemory) {
         session.dispatch("file.save_as", &json!({"location": dir.path().join("sea.ncraft")})).unwrap();
     }
     let painter = Arc::new(Painter::default());
@@ -173,7 +177,10 @@ impl Chain {
         self.session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
     }
     fn wire(&mut self, n: u8, from: (NodeId, &str), to: (NodeId, &str)) {
-        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": 0});
+        self.wire_nth(n, from, to, 0);
+    }
+    fn wire_nth(&mut self, n: u8, from: (NodeId, &str), to: (NodeId, &str), order: u32) {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": order});
         self.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
     }
     fn route(&mut self, nodes: &[NodeId]) {
@@ -183,6 +190,25 @@ impl Chain {
             routing.select(*node, "mock", binding.target()).unwrap();
         }
         self.session.set_provider_routing(routing).unwrap();
+    }
+    fn remove(&mut self, nodes: &[NodeId]) {
+        for node in nodes {
+            self.session.dispatch("node.remove", &json!({"canvas": C, "id": node})).unwrap();
+        }
+    }
+    /// Makes a Technique of the canvas, which gives what `output` makes, and places it as [`PLACED`].
+    fn publish(&mut self, output: NodeId) {
+        let version = CanvasId::from_bytes([62; 16]);
+        let publish = json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([7; 16]), "technique": TechniqueId::from_bytes([8; 16]),
+            "name": "Sun", "inputs": [{"node": SEA, "name": "Subject"}], "outputs": [{"node": output, "name": "Sun"}]});
+        self.session.dispatch("technique.publish", &publish).unwrap();
+        self.session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": PLACED, "pos": {"x": 400.0, "y": 0.0}})).unwrap();
+        self.wire(60, (SEA, "out"), (PLACED, "subject"));
+        let document = self.session.document();
+        let expanded = nodecraft_exec::technique::expand(document.canvases(), &document.canvases()[&C], self.session.kinds()).unwrap();
+        let inner: Vec<_> = expanded.inner.keys().copied().collect();
+        drop(expanded);
+        self.route(&inner);
     }
     /// Runs `nodes`, which are to buy `jobs`, for that many prices at most.
     fn start(&mut self, mode: &str, nodes: &[NodeId], jobs: u64) {
@@ -342,19 +368,8 @@ fn a_limit_reached_while_a_step_waits_ends_only_what_costs() {
 #[test]
 fn a_technique_whose_picture_step_gave_up_uses_what_was_paid_for() {
     let mut f = chain(PRICED);
-    let version = CanvasId::from_bytes([62; 16]);
-    f.session.dispatch("node.remove", &json!({"canvas": C, "id": ASIDE})).unwrap();
-    let publish = json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([7; 16]), "technique": TechniqueId::from_bytes([8; 16]), "name": "Sun",
-        "inputs": [{"node": SEA, "name": "Subject"}], "outputs": [{"node": SECOND, "name": "Sun"}]});
-    f.session.dispatch("technique.publish", &publish).unwrap();
-    f.session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": PLACED, "pos": {"x": 400.0, "y": 0.0}})).unwrap();
-    let edge = json!({"id": EdgeId::from_bytes([60; 16]), "from": {"node": SEA, "port": "out"}, "to": {"node": PLACED, "port": "subject"}, "order": 0});
-    f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
-    let document = f.session.document();
-    let expanded = nodecraft_exec::technique::expand(document.canvases(), &document.canvases()[&C], f.session.kinds()).unwrap();
-    let inner: Vec<_> = expanded.inner.keys().copied().collect();
-    drop(expanded);
-    f.route(&inner);
+    f.remove(&[ASIDE]);
+    f.publish(SECOND);
 
     let hold = f.hold();
     f.start("selected", &[PLACED], 2);
@@ -368,4 +383,91 @@ fn a_technique_whose_picture_step_gave_up_uses_what_was_paid_for() {
     f.start("selected", &[PLACED], 2);
     f.done();
     assert_eq!((f.bought(), f.results([PLACED]), f.host.held_results().len()), (2, [1], 0), "{:?}", f.notices);
+}
+
+/// Writes on a thread of its own, as the desktop app does.
+struct Writer;
+
+impl crate::save_runner::SaveRunner for Writer {
+    fn spawn(&self, job: crate::save_runner::SaveJob) -> Result<(), crate::save_runner::SaveJob> {
+        std::thread::spawn(move || job.run());
+        Ok(())
+    }
+}
+
+/// What an inner step made is on no card until the last one is done. A save let go of it, so a later
+/// inner step that reads it as well didn't find what was paid for.
+#[test]
+fn a_save_while_a_technique_runs_keeps_what_its_later_steps_read() {
+    const LAST: NodeId = NodeId::from_bytes([9; 16]);
+    for kept in [Kept::SavedInMemory, Kept::Saved] {
+        // The last step reads what [`FIRST`] made, and what a step between made of it. Each of the two
+        // works here or is paid.
+        for (paid_between, paid_last) in [(false, false), (false, true), (true, false), (true, true)] {
+            // The desktop app writes on another thread and takes no result in meanwhile; the CLI and
+            // the browser write between two pumps.
+            for (again, background) in [("file.save", false), ("file.save_as", false), ("file.save", true)] {
+                if kept == Kept::Saved && again == "file.save_as" && paid_last {
+                    continue; // The disk is slow, and where a save goes makes no difference to who reads.
+                }
+                let what = format!("{kept:?} {paid_between} {paid_last} {again} {background}");
+                let mut f = chain_kept(PRICED, kept);
+                f.session.set_save_runner(Arc::new(Writer));
+                let between = if paid_between {
+                    f.remove(&[LOCAL]);
+                    f.wire(50, (FIRST, "out"), (SECOND, "image"));
+                    (SECOND, "out")
+                } else {
+                    f.remove(&[SECOND]);
+                    (LOCAL, "image")
+                };
+                let last = if paid_last {
+                    (ASIDE, "image")
+                } else {
+                    f.remove(&[ASIDE]);
+                    f.add(LAST, layers::ID, []);
+                    (LAST, layers::INPUT)
+                };
+                f.wire_nth(51, (FIRST, "out"), last, 0);
+                f.wire_nth(52, between, last, 1);
+                f.publish(last.0);
+                let jobs = 1 + u64::from(paid_between) + u64::from(paid_last);
+                let to = |f: &Chain, name: &str| json!({"location": f._dir.path().join(name)});
+                f.session.dispatch("file.save_as", &to(&f, "first.ncraft")).unwrap();
+                let referred = |f: &Chain| f.session.assets().validate_project_presence(f.session.document()).unwrap();
+                let before = referred(&f);
+
+                f.start("selected", &[PLACED], jobs);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let (mut kept_for_run, mut saves) = (std::collections::BTreeSet::new(), 0);
+                while f.host.is_busy() || saves == 0 {
+                    // A finished save is taken in before the results are, as in the app.
+                    if let Some(saved) = f.session.poll_file() {
+                        saved.unwrap();
+                    }
+                    f.notices.extend(f.host.pump(&mut f.session));
+                    if f.host.is_busy() && !f.session.file_status().saving {
+                        saves += 1;
+                        // Whoever saves meanwhile, to the same file or to another each time.
+                        let mut params = if again == "file.save" { json!({}) } else { to(&f, &format!("copy-{}.ncraft", saves % 3)) };
+                        params["background"] = json!(background);
+                        f.session.dispatch(again, &params).unwrap();
+                        kept_for_run.extend(f.session.assets().hashes().copied().filter(|hash| !referred(&f).contains(hash)));
+                    }
+                    assert!(Instant::now() < deadline, "{what}: {:?}", f.notices);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!((f.bought() as u64, f.results([PLACED])), (jobs, [1]), "{what}: {:?}", f.notices);
+                assert!(f.host.held_results().is_empty(), "{what}");
+
+                // Nothing is left of it but what the project refers to, in the session and in its file.
+                assert!(!kept_for_run.is_empty(), "{what}: a save came between two steps");
+                f.session.dispatch("file.save_as", &to(&f, "last.ncraft")).unwrap();
+                let after = referred(&f);
+                assert!(after.len() > before.len(), "{what}");
+                f.session.dispatch("file.open", &to(&f, "last.ncraft")).unwrap();
+                assert_eq!(f.session.assets().hashes().copied().collect::<std::collections::BTreeSet<_>>(), after, "{what}");
+            }
+        }
+    }
 }

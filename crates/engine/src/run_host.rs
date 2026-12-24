@@ -1601,6 +1601,7 @@ impl RunHost {
         });
         let (jobs, runs) = (self.jobs(), runs.collect());
         lock(&self.job_board).publish(jobs, parked, runs);
+        session.let_go_of_run_media();
         notices
     }
 
