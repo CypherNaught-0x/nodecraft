@@ -224,7 +224,7 @@ fn only_the_cards_that_run_are_asked_about() {
     f.session.dispatch("run.start", &start).unwrap();
     pump_until(&mut f, |host| !host.is_busy());
 
-    assert_eq!(asked(&mut f, &run()), ["usage-quoted", "usage-failing"], "both are named as cards to run");
+    assert_eq!(asked(&mut f, &run()), ["usage-failing", "usage-quoted"], "both are named as cards to run");
     let mut between = run();
     between["if_outdated"] = json!([QUOTED]);
     assert_eq!(asked(&mut f, &between), ["usage-failing"], "the other's result is still right");
@@ -232,12 +232,14 @@ fn only_the_cards_that_run_are_asked_about() {
     assert_eq!(asked(&mut f, &run()), ["usage-failing"], "it reuses its result");
 }
 
-/// The models `run.estimate` asks for a price of `request`, which are those the run's quote lists.
+/// The models `run.estimate` asks for a price of `request`, which are those the run's quote lists. By name:
+/// the questions go out side by side, so either may arrive first.
 fn asked(f: &mut Fixture, request: &serde_json::Value) -> Vec<String> {
     let (before, quote) = (f.mock.quoted().len(), f.session.dispatch("run.quote", request).unwrap());
     f.session.dispatch("run.estimate", request).unwrap();
     pump_until(f, |host| !host.is_estimating());
-    let models: Vec<String> = f.mock.quoted().split_off(before).into_iter().map(|job| job.model).collect();
+    let mut models: Vec<String> = f.mock.quoted().split_off(before).into_iter().map(|job| job.model).collect();
+    models.sort_unstable();
     assert_eq!(models.len(), quote["steps"].as_array().unwrap().len(), "{quote}");
     models
 }
