@@ -1145,7 +1145,9 @@ is learned in one holds in the others:
 - Escape in an open menu closes the menu, and nothing else.
 
 Each lane of the timeline starts with its name, or with its sign alone where there is little room. A clip has the colour of its wire at `tile_tint`, its
-name along the top and its picture under it; a fade is a shaded corner, and a line at the bottom says how far a clip crosses into the next. The ruler is
+name along the top and its picture under it; a fade is a shaded corner below the name, and a line at the bottom says how far a clip crosses into the next. In a
+lane too low for two lines the shade of a fade has no edge, which would go through the name. Where the lanes would leave the picture above them less than 72 points, it
+is a tab of its own, **Preview**, and the lanes have all the height. The ruler is
 a slider named **Playhead**: press or drag it, or move it by one frame of the output with the arrow keys.
 
 In a mask, **Brush** and **Eraser** are in the row (`Does::Be`: the one in use has a button's ground), beside **Undo stroke** and **Clear**, so that they are

@@ -239,7 +239,7 @@ fn a_narrow_window_has_the_columns_as_tabs() {
     let shows: [&[(&str, &str)]; 4] = [
         &[("Layers", "Show Badge"), ("Settings", "Add font file…"), ("Edit", "Layer stage")],
         &[("Slides", "2 · Closing"), ("Layers", "Show Dune at dusk"), ("Settings", "Add font file…"), ("Edit", "Layer stage")],
-        &[("Clips", "Play Narration"), ("Settings", "Render quality"), ("Timeline", "Playhead")],
+        &[("Preview", "Picture at the playhead"), ("Clips", "Play Narration"), ("Settings", "Render quality"), ("Timeline", "Playhead")],
         &[("Settings", "Hardness"), ("Paint", "Mask painting area")],
     ];
     for ((kind, _), shows) in KINDS.into_iter().zip(shows) {

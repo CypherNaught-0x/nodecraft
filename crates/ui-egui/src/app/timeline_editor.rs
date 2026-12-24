@@ -533,19 +533,37 @@ impl NodeCraftApp {
                     standing(ui, &t, Icon::Warning, t.danger, "A clip extends beyond its current source. Adjust its trim before rendering.");
                 });
             }
-            let panes = editor_frame::panes(ui, &t, ["Clips"], "Timeline", editor.draft.is_some().then_some(1));
-            let [list] = panes.lists;
+            let typing = editor.draft.is_some();
+            // Where the lanes leave the picture no room, it has a place of its own.
+            let (seen, list, stage, settings) = if leaves_a_picture(ui.available_size(), tracks.len(), &t) {
+                let panes = editor_frame::panes(ui, &t, ["Clips"], "Timeline", typing.then_some(1));
+                let [list] = panes.lists;
+                (None, list, panes.stage, panes.settings)
+            } else {
+                let panes = editor_frame::panes(ui, &t, ["Preview", "Clips"], "Timeline", typing.then_some(2));
+                let [seen, list] = panes.lists;
+                (Some(seen), list, panes.stage, panes.settings)
+            };
             editor_frame::column(ui, &t, "clips", list, |ui| {
                 clips_panel(ui, &mut editor, &shown, &tracks, &titles, &shown_captions, &t, &mut commands);
             });
-            editor_frame::settings(ui, &t, "timeline_properties", panes.settings, |ui| {
+            editor_frame::settings(ui, &t, "timeline_properties", settings, |ui| {
                 properties(ui, &mut editor, &shown, &node, &tracks, &titles, &shown_captions, &held, &t, &mut commands);
             });
-            if let Some(place) = panes.stage {
+            if let Some(Some(place)) = seen {
+                picture(ui, &mut editor, &shown, &placed, &posters, &node, place, &t);
+                let whole = ui.interact(place, ui.id().with("timeline_preview"), Sense::hover());
+                whole.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Picture at the playhead"));
+                captions::preview(&ui.painter_at(place), &mut editor, frame_size(&node), &shown_captions, &held);
+            }
+            if let Some(place) = stage {
                 let id = ui.id().with("stage");
                 let mut ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(place));
-                track(&mut ui, &mut editor, &shown, &placed, &tracks, total, &posters, &titles, &node, &t, &mut commands);
-                captions::preview(ui.painter(), &mut editor, frame_size(&node), &shown_captions, &held);
+                let above = seen.is_none();
+                track(&mut ui, &mut editor, &shown, &placed, &tracks, total, &posters, &titles, &node, above, &t, &mut commands);
+                if above {
+                    captions::preview(ui.painter(), &mut editor, frame_size(&node), &shown_captions, &held);
+                }
             } else {
                 // A window that got narrow under a gesture ends it, as Escape does.
                 editor.drag = None;
@@ -1088,46 +1106,40 @@ fn tick_us(scale: f32, min: f32) -> u64 {
     STEPS.into_iter().find(|step| seconds(*step) as f32 * scale >= min).unwrap_or(600_000_000)
 }
 
-/// The ruler with its playhead, and a lane per track with its playing clips laid along it: drag
-/// a clip to reorder it on the main track, to move it in time elsewhere or onto another lane
-/// that takes its media, its edges to trim it, and the ruler to move the playhead.
+/// How high each of `count` lanes is in a stage `high`, and how much they take of it with the ruler: at most
+/// two thirds, each no more than the main track's.
+fn shelf(high: f32, count: usize, t: &Tokens) -> (f32, f32) {
+    let count = count.max(1) as f32;
+    let row = t.timeline_track_height.min(((high * 2.0 / 3.0 - t.timeline_ruler_height) / count).max(t.timeline_trim_grip * 4.0));
+    (row, t.timeline_ruler_height + row * count + t.space_s)
+}
+
+/// The least height in which a picture above the lanes shows anything.
+const PICTURE: f32 = 72.0;
+
+/// Whether the picture can be made out above `count` lanes, in what is left of the window.
+fn leaves_a_picture(room: Vec2, count: usize, t: &Tokens) -> bool {
+    room.y - shelf(room.y, count, t).1 >= PICTURE
+}
+
+/// The output's frame in `place`, with what the playhead is over and an outline round the selected picture.
 #[allow(clippy::too_many_arguments)]
-fn track(
+fn picture(
     ui: &mut egui::Ui,
     editor: &mut TimelineEditor,
     shown: &[Shown],
     placed: &[Placed],
-    tracks: &[TrackKind],
-    total: u64,
     posters: &HashMap<String, (egui::TextureId, [u32; 2])>,
-    titles: &HashMap<String, String>,
     node: &nodecraft_graph::Node,
+    place: Rect,
     t: &Tokens,
-    commands: &mut Commands,
 ) {
-    let fps = fps(node);
-    let area = ui.available_rect_before_wrap();
-    // Lanes share at most two thirds of the height, each no taller than the main track's.
-    let count = tracks.len().max(1) as f32;
-    let row = (t.timeline_track_height).min(((area.height() * 2.0 / 3.0 - t.timeline_ruler_height) / count).max(t.timeline_trim_grip * 4.0));
-    let height = t.timeline_ruler_height + row * count + t.space_s;
-    // Every lane starts with what it is called, or with its sign where there is no room for words.
-    let heads = if area.width() >= NAMES * 3.5 { NAMES } else { t.icon_size + t.space_s * 2.0 };
-    let [left, right] = [area.min.x + heads, (area.max.x - t.space_m).max(area.min.x + heads + 1.0)];
-    let shelf = Rect::from_min_max(Pos2::new(area.min.x, (area.max.y - height).max(area.min.y)), area.max);
-    let above = area.with_max_y(shelf.min.y);
-    let preview = above.shrink(t.space_m.min(above.size().min_elem().max(0.0) / 8.0));
-    let ruler = Rect::from_min_max(Pos2::new(left, shelf.min.y), Pos2::new(right, shelf.min.y + t.timeline_ruler_height));
-    let lane_of = |track: u8| Rect::from_min_size(Pos2::new(left, ruler.max.y + row * f32::from(track)), Vec2::new(right - left, row));
-    let lane = Rect::from_min_max(ruler.left_bottom(), Pos2::new(right, ruler.max.y + row * count));
-    let painter = ui.painter_at(area);
-    painter.rect_filled(area, 0.0, t.canvas_bg);
-    painter.rect_filled(shelf, 0.0, t.panel_fill);
-    painter.hline(shelf.x_range(), shelf.min.y, egui::Stroke::new(t.stroke_hairline, t.hairline));
+    let painter = ui.painter_at(place);
+    painter.rect_filled(place, 0.0, t.canvas_bg);
+    let preview = place.shrink(t.space_m.min(place.size().min_elem().max(0.0) / 8.0));
     editor.preview = preview;
     let size = frame_size(node);
     let frame = fitted(preview, size);
-
     // What the playhead is over on the main track: the clip's thumbnail, as a still.
     let head_us = editor.playhead_us.max(1);
     let under = placed.iter().rev().find(|p| p.track == 0 && inside(p, head_us)).or_else(|| placed.first()).map(|p| p.index);
@@ -1160,9 +1172,49 @@ fn track(
     if let Some(s) = editor.selected.as_ref().and_then(|id| shown.iter().find(|s| &s.clip.id == id)).filter(|s| s.clip.input.visual()) {
         let aspect = posters.get(&s.clip.id).map_or(size[0] / size[1].max(1.0), |(_, px)| px[0] as f32 / px[1].max(1) as f32);
         if let Some(corners) = outline(preview, size, aspect, s.clip.placement()) {
-            painter.with_clip_rect(above).add(egui::Shape::closed_line(corners.to_vec(), egui::Stroke::new(t.stroke_medium, t.accent)));
+            editor_frame::traced(&painter, corners.to_vec(), true, t.stroke_medium, t);
         }
     }
+}
+
+/// The ruler with its playhead, and a lane per track with its playing clips laid along it: drag
+/// a clip to reorder it on the main track, to move it in time elsewhere or onto another lane
+/// that takes its media, its edges to trim it, and the ruler to move the playhead.
+#[allow(clippy::too_many_arguments)]
+fn track(
+    ui: &mut egui::Ui,
+    editor: &mut TimelineEditor,
+    shown: &[Shown],
+    placed: &[Placed],
+    tracks: &[TrackKind],
+    total: u64,
+    posters: &HashMap<String, (egui::TextureId, [u32; 2])>,
+    titles: &HashMap<String, String>,
+    node: &nodecraft_graph::Node,
+    above: bool,
+    t: &Tokens,
+    commands: &mut Commands,
+) {
+    let fps = fps(node);
+    let area = ui.available_rect_before_wrap();
+    let count = tracks.len().max(1) as f32;
+    // Without the picture above them the lanes have all the height.
+    let (row, height) = shelf(if above { area.height() } else { (area.height() - t.space_s) * 1.5 }, tracks.len(), t);
+    // Every lane starts with what it is called, or with its sign where there is no room for words.
+    let heads = if area.width() >= NAMES * 3.5 { NAMES } else { t.icon_size + t.space_s * 2.0 };
+    let [left, right] = [area.min.x + heads, (area.max.x - t.space_m).max(area.min.x + heads + 1.0)];
+    let shelf = Rect::from_min_max(Pos2::new(area.min.x, (area.max.y - height).max(area.min.y)), area.max);
+    let ruler = Rect::from_min_max(Pos2::new(left, shelf.min.y), Pos2::new(right, shelf.min.y + t.timeline_ruler_height));
+    let lane_of = |track: u8| Rect::from_min_size(Pos2::new(left, ruler.max.y + row * f32::from(track)), Vec2::new(right - left, row));
+    let lane = Rect::from_min_max(ruler.left_bottom(), Pos2::new(right, ruler.max.y + row * count));
+    let painter = ui.painter_at(area);
+    if above {
+        picture(ui, editor, shown, placed, posters, node, area.with_max_y(shelf.min.y), t);
+    } else {
+        painter.rect_filled(area, 0.0, t.canvas_bg);
+    }
+    painter.rect_filled(shelf, 0.0, t.panel_fill);
+    painter.hline(shelf.x_range(), shelf.min.y, egui::Stroke::new(t.stroke_hairline, t.hairline));
 
     let span = total.max(UNKNOWN_US);
     // Held while a drag lasts, so a trim that changes the total doesn't rescale under the pointer.
@@ -1276,28 +1328,35 @@ fn track(
         painter.rect_filled(block, radius, colour.gamma_multiply(if r_hovered { t.tile_tint * 1.5 } else { t.tile_tint }));
         // Its name along the top, and its picture under it where the lane is high enough for both.
         let words_high = Role::Hint.line_height() + t.space_xs;
+        let two_rows = block.height() >= words_high * 2.0;
         let mut words_from = block.min.x + t.space_s;
         if let Some((texture, size)) = posters.get(&s.clip.id) {
             let aspect = size[0] as f32 / size[1].max(1) as f32;
-            let under = block.height() >= words_high * 2.0;
-            let place = block.with_min_y(block.min.y + if under { words_high } else { 0.0 }).shrink(t.stroke_strong);
+            let place = block.with_min_y(block.min.y + if two_rows { words_high } else { 0.0 }).shrink(t.stroke_strong);
             let thumb = Rect::from_min_size(place.min, Vec2::new((place.height() * aspect).min(place.width()).max(0.0), place.height()));
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new((thumb.width() / (place.height() * aspect).max(1.0)).min(1.0), 1.0));
             painter.image(*texture, thumb, uv, Color32::WHITE);
-            if !under {
+            if !two_rows {
                 words_from = thumb.max.x + t.space_xs;
             }
         }
-        // Fades as shaded corners.
+        // Fades as shaded corners, below the name.
         let end = p.start_us.saturating_add(p.length_us);
         let faded = [(p.start_us, p.start_us.saturating_add(s.clip.fade_in_us)), (end, end.saturating_sub(s.clip.fade_out_us))];
         for (from, to) in faded.into_iter().filter(|(from, to)| from != to) {
-            let [bottom, top] = [Pos2::new(x(from), block.max.y), Pos2::new(x(to), block.min.y)];
+            let from_y = if two_rows { block.min.y + words_high } else { block.min.y };
+            let [bottom, top] = [Pos2::new(x(from), block.max.y), Pos2::new(x(to), from_y)];
             painter.add(egui::Shape::convex_polygon(vec![bottom, Pos2::new(bottom.x, top.y), top], t.canvas_bg.gamma_multiply(t.dim), egui::Stroke::NONE));
-            painter.line_segment([bottom, top], egui::Stroke::new(t.stroke_hairline, t.text_muted));
+            // Where the name has no row of its own, a line would go through it.
+            if two_rows {
+                painter.line_segment([bottom, top], egui::Stroke::new(t.stroke_hairline, t.text_muted));
+            }
         }
         if p.overlap_us > 0 {
-            crossings.push(Rect::from_min_max(Pos2::new(x(end.saturating_sub(p.overlap_us)), block.max.y - t.space_xs), block.max));
+            crossings.push(Rect::from_min_max(
+                Pos2::new(x(end.saturating_sub(p.overlap_us)), block.max.y - if two_rows { t.space_xs } else { t.stroke_strong }),
+                block.max,
+            ));
         }
         painter.rect_stroke(block, radius, stroke, egui::StrokeKind::Inside);
         if selected && block.width() > grip * 6.0 {
@@ -1317,7 +1376,7 @@ fn track(
         let room = block.max.x - t.space_xs - words_from;
         if room > t.space_m {
             let words = controls::cut(ui, &text, Role::Hint.weight(500.0), room);
-            let top = if block.height() < words_high * 2.0 { block.center().y - words.size().y / 2.0 } else { block.min.y + t.stroke_strong };
+            let top = if two_rows { block.min.y + t.stroke_strong } else { block.center().y - words.size().y / 2.0 };
             painter.with_clip_rect(block).galley(Pos2::new(words_from, top), words, t.text);
         }
     }

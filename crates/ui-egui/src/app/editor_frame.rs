@@ -392,7 +392,8 @@ pub(super) fn panes<const N: usize>(ui: &mut egui::Ui, t: &Tokens, names: [&str;
     let beside = all.width() >= SETTINGS * 2.0;
     let column = if beside { all.with_min_x((all.right() - t.layers_panel_width).max(all.center().x)) } else { all };
     let picture = names.len().saturating_add(1);
-    let id = ui.id().with("pane");
+    // Another set of tabs has its own choice.
+    let id = ui.id().with(("pane", N));
     let last = if beside { picture.saturating_sub(1) } else { picture };
     let mut chosen = ui.data(|data| data.get_temp::<usize>(id)).unwrap_or(last).min(last);
     let mut tabs: Vec<(usize, &str)> = names.into_iter().chain(["Settings"]).enumerate().collect();
