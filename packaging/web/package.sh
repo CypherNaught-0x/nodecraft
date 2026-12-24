@@ -17,7 +17,7 @@
 #
 # Every file must fit the per-file cap of common static hosts (MAX_FILE_BYTES, 25 MiB:
 # Cloudflare Pages; GitHub Pages and Netlify allow more). The script fails if one does not, and
-# warns from 90% of the cap. The .wasm also has a budget well below it (WASM_BUDGET_BYTES), so that
+# warns from 90% of the cap. The .wasm also has a budget below it (WASM_BUDGET_BYTES), so that
 # growth is noticed while there is time to look into it: over it the script warns, and with
 # --check-budget it fails (the nightly workflow). packaging/web/package-test.sh checks all three.
 
@@ -32,9 +32,12 @@ CARGO_TARGET_DIR="$(absolute "$CARGO_TARGET_DIR")"
 DIST="$(absolute "$DIST")"
 export CARGO_TARGET_DIR DIST
 MAX_FILE_BYTES="${MAX_FILE_BYTES:-26214400}"
-# What the .wasm may grow to before somebody looks at why. It was 23.0 MB on 23 December 2026. Raising
-# it is fine when the growth is worth it: change it in a commit that says what the room went to.
-WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-24000000}"
+# What the .wasm may grow to before somebody looks at why. Raising it is fine when the growth is worth
+# it: change it in a commit that says what the room went to. It has to stay below the cap above, which
+# no file may pass. From 24 to 25 million, with 23,686,164 bytes before and 24,042,069 after:
+#   media formats 58,555; App mode results 18,353; spreadsheet rows 110,394; spending limits 82,072;
+#   chosen variations 40,698; small rough edges 1,205; bypassed cards and Run from here 44,628
+WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-25000000}"
 
 SKIP_BUILD=0
 CHECK_BUDGET=0

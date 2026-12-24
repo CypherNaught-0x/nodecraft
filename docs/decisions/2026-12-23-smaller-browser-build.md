@@ -44,9 +44,10 @@ app, everything is still in the one file, and the desktop app is built as before
   | the zip we ship | 10,499,361 | 10,250,856 |
 
 - **The module has a budget**: `WASM_BUDGET_BYTES` in `packaging/web/package.sh`, 23,000,000 bytes at
-  first and 24,000,000 since [the first features on top](#the-budget-is-24000000-bytes). Over it packaging
-  warns and the nightly workflow fails. The warning at 90 % of the cap stays, but it had been passed
-  without anybody looking. Raise the budget in a commit that says what the room went to.
+  first, 24,000,000 after [the first features on top](#the-budget-is-24000000-bytes) and
+  [25,000,000 now](#the-budget-is-25000000-bytes). Over it packaging warns and the nightly workflow
+  fails. The warning at 90 % of the cap stays, but it had been passed without anybody looking. Raise the
+  budget in a commit that says what the room went to.
 - **`rig-core`'s model list stays.** The first record says we never read it; rig does, when it is told
   nothing about a model. Compressed with the rest it costs a fraction of its 1.1 MB.
 - **Tried, and not worth it:**
@@ -83,3 +84,28 @@ before, and no new crate came in. What was cheap to cut is cut (above). A change
 210 kB, about 100 on average, so the new budget has room for about ten more and stays 2.2 MB below the cap.
 The warning at 90 % of the cap (23,592,960 bytes) comes about halfway there. It stops nothing; it is
 the time to look for the next saving.
+
+### The budget is 25,000,000 bytes
+
+The module had 23,686,164 bytes, 313,836 below the second budget, when seven more changes came. Each was
+built and measured on top of the ones before:
+
+| With | Module, bytes | More |
+|---|---|---|
+| everything before them | 23,686,164 | |
+| more media formats (#1252) | 23,744,719 | 58,555 |
+| results in App mode (#1253) | 23,763,072 | 18,353 |
+| rows from a spreadsheet (#1255) | 23,873,466 | 110,394 |
+| spending limits (#1257) | 23,955,538 | 82,072 |
+| going on with chosen variations (#1259) | 23,996,236 | 40,698 |
+| small rough edges (#1254) | 23,997,441 | 1,205 |
+| bypassed cards and Run from here (#1258) | 24,042,069 | 44,628 |
+
+That is 355,905 bytes for features people asked for, and no crate came in that wasn't there. The last of
+them was cut from 100 kB first ([how](2026-12-24-bypassed-cards-and-run-from-here.md#size-in-the-browser)).
+A rebuild of the same commit can differ by a few bytes.
+
+The new budget leaves 957,931 bytes. At about 50 kB a change, the average here, that is some eighteen more.
+It stays 1,214,400 below the 26,214,400 bytes a host takes per file. The warning at 90 % of that cap was
+already showing before these changes, so the time to look for the next saving is now. The room left above this
+budget is too small for many more raises: before the next one, try what is named above under "What is next".
