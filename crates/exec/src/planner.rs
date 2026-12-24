@@ -493,6 +493,14 @@ pub fn outdated_inputs(canvas: &Canvas, kinds: &Registry, run: &BTreeSet<NodeId>
     Ok(found)
 }
 
+/// The cards a [`RunMode::FromHere`] run from `requested` on takes in, whatever stands in its way.
+pub fn taken_in_from(canvas: &Canvas, kinds: &Registry, requested: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> Result<BTreeSet<NodeId>, Error> {
+    let (collects, inner) = (BTreeMap::new(), BTreeMap::new());
+    let graph = Graph::new(canvas, kinds, &nodecraft_types::EMPTY_TARGET_SELECTION, &collects, &inner, &nodecraft_types::NoOptions)?;
+    let needs = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| graph.needs_run(node, stale));
+    Ok(graph.links().run_from(requested, &BTreeSet::new(), needs).0)
+}
+
 /// The `requested` nodes that would each plan [`Planned::Ready`] on their own with
 /// [`RunMode::WithUpstream`] (as [`plan`] plans), every step of that plan passing `accept`.
 ///

@@ -55,6 +55,12 @@ impl<'a> Block<'a> {
     }
 }
 
+/// Whether `reason` is only that a card has no provider to go to, which a question that says what is
+/// missing, and where to set it up, says better.
+pub(super) fn is_no_provider(reason: &str) -> bool {
+    reason.contains(" [endpoint_missing]: ") || reason.ends_with(nodecraft_nodes::generation::NO_ROUTE)
+}
+
 impl NodeCraftApp {
     /// What is in the way of a run, each with the name of its card.
     pub(in crate::app) fn block_lines(&self, reasons: &[String]) -> Vec<String> {

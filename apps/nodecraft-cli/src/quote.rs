@@ -418,12 +418,13 @@ mod tests {
         let (providers, quote) = asked(&mut session, Cards::FromHere(&[NEXT]));
         assert_eq!((providers, quote["steps_total"].clone()), (vec![second.clone()], json!(1)), "{quote}");
         let (providers, quote) = asked(&mut session, Cards::FromHere(&[NODE]));
-        assert_eq!((providers.into_iter().collect::<BTreeSet<_>>(), quote["steps_total"].clone()), ([first, second].into(), json!(2)), "{quote}");
+        assert_eq!((providers.into_iter().collect::<BTreeSet<_>>(), quote["steps_total"].clone()), ([first, second.clone()].into(), json!(2)), "{quote}");
 
         let mut session = chain(&a, &b, false);
-        let (_, quote) = asked(&mut session, Cards::FromHere(&[NEXT]));
+        let (providers, quote) = asked(&mut session, Cards::FromHere(&[NEXT]));
         let text = quote_text(&session, CANVAS, &quote);
         assert!(text.contains("which has none: run that first") && text.contains("Blocked:"), "{text}");
+        assert!(providers == [second.clone()] && !text.contains("endpoint"), "what is set up is no reason beside it: {providers:?} {text}");
     }
 
     #[test]

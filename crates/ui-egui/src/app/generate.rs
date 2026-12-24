@@ -410,6 +410,9 @@ impl CostRow {
 pub(super) const ALIKE: &str =
     "A card asks for several variations with a fixed seed: a model that follows its seed returns the same result each time, and each is charged.";
 
+/// Before what stands in the way of a run besides a provider it lacks.
+const ALSO: &str = "This is in the way as well:";
+
 /// What a run does with paid results that wait in the queue. `reuse`: a technique's, which it uses where
 /// it asks for exactly the same.
 fn paid_waits(held: usize, reuse: bool) -> String {
@@ -484,7 +487,9 @@ impl Quote {
         let reads = reads::Read::all(value);
         // First, so that a long list of others never drops it. What a card can't read is said by name.
         let blocked = strings("blocked").filter(|reason| !reads.iter().any(|read| read.is_said_by(reason)));
-        let reasons = room.into_iter().chain(blocked).chain(strings("blocks")).take(MAX_LINES).collect();
+        // A provider that isn't there is told in another way, and mustn't push out what is only told here.
+        let (unrouted, blocked): (Vec<_>, Vec<_>) = blocked.partition(|reason| reads::is_no_provider(reason));
+        let reasons = room.into_iter().chain(blocked).chain(unrouted).chain(strings("blocks")).take(MAX_LINES).collect();
         let steps = value.get("steps")?.as_array()?;
         let listed = value.get("steps_total").and_then(Json::as_u64).is_none_or(|total| u64::try_from(steps.len()).is_ok_and(|n| n == total));
         let mut unpriced_jobs = 0u64;
@@ -691,7 +696,7 @@ impl NodeCraftApp {
         let (left, mut makes) = if kind == RunKind::FromHere { Default::default() } else { self.part_made(&nodes, &between, kind) };
         let (command, request) = kind.quote_request(self.canvas, &nodes, &left, &between);
         let value = self.session.dispatch(command, &request)?;
-        let quote = Quote::read(&value)
+        let mut quote = Quote::read(&value)
             .map(|quote| quote.leaving(&later))
             .ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
         if kind.finds_cards() && quote.nothing() {
@@ -709,7 +714,10 @@ impl NodeCraftApp {
             runs.dedup();
             (_, makes) = self.part_made(&runs, &[], kind);
         }
-        let lacks = lacks.or_else(|| self.run_lacks(&nodes, &quote));
+        let lacks = lacks.or_else(|| self.run_lacks(&nodes, kind, &quote));
+        if lacks.is_some() {
+            quote.reasons.retain(|reason| !reads::is_no_provider(reason));
+        }
         let request = kind.estimate_request(self.canvas, &nodes, &left, &between);
         // Jobs priced only while they run may have a price their provider can give now (#663),
         // which may also be what a budget needs to allow them; a host that can't ask refuses the
@@ -921,8 +929,12 @@ impl NodeCraftApp {
         let mut change_caps = false;
         let mut make_room = false;
         let costs = if stale { Vec::new() } else { self.cost_rows(&confirm.quote, &confirm.nodes) };
-        let reads = if stale { Vec::new() } else { self.read_lines(&confirm.quote.reads) };
-        let blocks = if stale { Vec::new() } else { self.block_lines(&confirm.quote.reasons) };
+        // What it says of the canvas is of the one that was quoted.
+        let (reads, blocks) = if stale || confirm.revision != self.session.revision() {
+            Default::default()
+        } else {
+            (self.read_lines(&confirm.quote.reads), self.block_lines(&confirm.quote.reasons))
+        };
         // Which cards it runs (#965, #1261); one card's own run is that card, named with its price.
         let several = || confirm.quote.steps.iter().any(|card| Some(card) != confirm.quote.steps.first());
         let runs = (!stale && (confirm.kind.finds_cards() || several())).then(|| self.steps_line(&confirm.quote)).flatten();
@@ -947,15 +959,14 @@ impl NodeCraftApp {
             let quote = &confirm.quote;
             if stale {
                 ui.label("The canvas changed after this price was quoted. Nothing was started.");
-            } else if setup {
-                // Said above, with the way there.
-            } else if !quote.allowed {
-                ui.label("This run can't start:");
-                for line in &reads {
-                    ui.label(line);
+            } else if setup || !quote.allowed {
+                // What it lacks is said above, with the way there; this is the rest.
+                let rest: Vec<&String> = reads.iter().chain(&blocks).filter(|_| !quote.allowed).collect();
+                if !rest.is_empty() {
+                    ui.label(if setup { ALSO } else { "This run can't start:" });
                 }
-                for reason in &blocks {
-                    ui.label(reason);
+                for line in rest {
+                    ui.label(line);
                 }
                 if confirm.estimating.is_some() {
                     ui.label(
@@ -1163,7 +1174,8 @@ impl NodeCraftApp {
             ([card], _) if quote.listed => (named(&card.node), card.work(&names)),
             ([], [card]) => (named(card), String::new()),
             (_, _) if !quote.listed => (format!("{} steps", quote.steps_total), String::new()),
-            (cards, _) => (format!("{} cards", cards.len().max(asked.len())), String::new()),
+            // Of those asked for, some may have nothing to run: bypassed cards, or sources to run from.
+            (cards, _) => (format!("{} cards", if cards.is_empty() { asked.len() } else { cards.len() }), String::new()),
         };
         vec![CostRow { name, model, price: quote.price() }]
     }

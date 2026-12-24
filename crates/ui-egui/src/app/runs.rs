@@ -769,8 +769,8 @@ impl Runs {
         let mut reached: BTreeSet<NodeId> = match kind {
             RunKind::Generate | RunKind::Continue | RunKind::Further | RunKind::Again => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
-            // One that can't be priced asks for none; its quote then says why.
-            RunKind::FromHere => nodecraft_engine::run_cmds::from_here_steps(session, canvas, ids, settings).unwrap_or_else(|_| ids.iter().copied().collect()),
+            // One that can't be planned asks for none; its quote then says why.
+            RunKind::FromHere => nodecraft_engine::run_cmds::from_here_steps(session, canvas, ids, settings).unwrap_or_default(),
         };
         // A technique node runs the nodes inlined for it.
         reached.extend(inner.iter().filter(|(_, owner)| reached.contains(owner)).map(|(id, _)| *id).collect::<Vec<_>>());

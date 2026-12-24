@@ -46,7 +46,8 @@ pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &Provide
 }
 
 /// The nodes a run from `nodes` on (#1258) would run on `canvas`, for setting up their providers: the
-/// steps of its price. Empty for a run that is blocked, which its quote then explains.
+/// steps of its price. A blocked run has none, so for that one they are what it would take in: only with
+/// their providers there does its quote say what else is in the way, and nothing that isn't.
 pub fn from_here_steps(
     session: &crate::Session,
     canvas: nodecraft_types::CanvasId,
@@ -55,14 +56,14 @@ pub fn from_here_steps(
 ) -> Result<BTreeSet<NodeId>, Error> {
     let quote = quote_ahead(session, &json!({"canvas": canvas, "mode": super::FROM_HERE_MODE, "nodes": nodes}), settings)?;
     let steps = quote.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let mut runs: BTreeSet<NodeId> = steps.iter().filter_map(|step| serde_json::from_value(step.get("node")?.clone()).ok()).collect();
-    // Of a longer run than is listed, whatever follows.
     let total = quote.get("steps_total").and_then(Value::as_u64);
-    if total.is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|listed| listed < total)) {
-        runs.extend(nodes);
-        runs.extend(nodecraft_exec::planner::Links::of(run_canvas(session.document(), canvas)?, session.kinds())?.after(&runs));
+    let blocked = quote.get("blocked").is_some_and(|blocked| !blocked.is_null());
+    if blocked || total.is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|listed| listed < total)) {
+        let canvas = run_canvas(session.document(), canvas)?;
+        let stale = nodecraft_exec::staleness::stale(canvas, session.kinds())?;
+        return nodecraft_exec::planner::taken_in_from(canvas, session.kinds(), &nodes.iter().copied().collect(), &stale);
     }
-    Ok(runs)
+    Ok(steps.iter().filter_map(|step| serde_json::from_value(step.get("node")?.clone()).ok()).collect())
 }
 
 /// Routes for every node run for one that `runs`, unless each has one. A provider that can't be set

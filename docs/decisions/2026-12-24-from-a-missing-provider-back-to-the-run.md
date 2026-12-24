@@ -8,6 +8,11 @@ A first run ended at "no provider is set up", with two panels to choose from and
   A notice said it before where one was. Several missing providers are one question: its button is for the first, a line names the
   others, and each panel that is done opens the next. The engine's words stay as they are for the CLI, MCP and agents. What no key
   and no server puts right, such as a locked keychain, is still an error notice.
+- **What else is in the way** is in the same question, by the names of the cards: a missing result, an empty prompt. That the
+  card has no provider to go to isn't said a second time there. Run from here asks for the providers of the cards it would
+  take in, also while something else stops it.
+- **The run that waits stays the run it was:** Run from here, or one that goes on with its cards between. It is worked out anew on the canvas as
+  it is then, so a card that was bypassed meanwhile is out of it and its provider isn't asked for any more.
 - **Saving a key starts nothing.** The run is asked for again, with a new quote and the same question as any other, also with
   [Start without asking](2026-12-24-start-without-asking.md) on. Only a key saved in this window's panel does that, not one another window or the
   command line saved. AWS access keys count for a run that waits for Bedrock's key; the second one is asked for next.
