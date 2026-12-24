@@ -742,6 +742,11 @@ impl Runs {
     }
 
     #[cfg(test)]
+    pub(super) fn waits_for(&self, adapter: &str) -> bool {
+        self.waiting.as_ref().is_some_and(|waiting| waiting.pending.contains(adapter))
+    }
+
+    #[cfg(test)]
     pub(super) fn has_cached_adapters(&self) -> bool {
         self.setup.adapters().next().is_some()
     }

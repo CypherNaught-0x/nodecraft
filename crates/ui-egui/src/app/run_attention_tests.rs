@@ -343,6 +343,43 @@ fn a_price_that_waits_for_an_answer_calls() {
     }
 }
 
+/// The canvas needs a second provider by the time the first is ready: the run waits on, which is
+/// nothing to look at. That the second can't be set up ends it, which is.
+#[test]
+fn a_run_that_waits_for_another_provider_calls_only_when_it_cannot_start() {
+    let (first, mock) = std::sync::mpsc::channel::<()>();
+    let (second, other) = std::sync::mpsc::channel::<()>();
+    let (mock, other) = (Mutex::new(mock), Mutex::new(other));
+    let inner = making(image(MockModel::new(MockOutput::Image)));
+    let mut h = scene(Box::new(move |adapter, settings| {
+        let _ = if adapter == "mock" { &mock } else { &other }.lock().unwrap().recv();
+        inner(adapter, settings)
+    }));
+    h.state_mut().request_whole(crate::app::generate::RunKind::Workflow).unwrap();
+    let mut away = Away::from(&h);
+    away.turn(&mut h);
+    let writer = NodeId::from_bytes([97; 16]);
+    let session = &mut h.state_mut().session;
+    let card = json!({"canvas": C, "id": writer, "kind": nodecraft_nodes::generation::TEXT_KIND, "pos": {"x": 0.0, "y": 0.0}});
+    session.dispatch("node.create", &card).unwrap();
+    let preview = session.dispatch("node.model_preview", &json!({"canvas": C, "nodes": [writer], "model": "other-writer"})).unwrap();
+    let revision = session.revision();
+    let set = json!({"canvas": C, "nodes": [writer], "model": "other-writer", "expected_revision": revision, "preview_binding": preview["binding"]});
+    session.dispatch("node.set_model", &set).unwrap();
+    let waits_for = |app: &NodeCraftApp, adapter: &str| app.runs.as_ref().is_some_and(|runs| runs.waits_for(adapter));
+    assert!(waits_for(h.state(), "mock"));
+    first.send(()).unwrap();
+    away.until(&mut h, |_, app| waits_for(app, "other"));
+    assert!(!waits_for(h.state(), "mock"));
+    away.turn(&mut h);
+    assert_eq!(away.asked, [], "it still waits");
+    second.send(()).unwrap();
+    away.until(&mut h, |_, app| app.runs.as_ref().is_some_and(|runs| !runs.is_waiting()));
+    away.turn(&mut h);
+    assert!(h.state().run_confirm.is_none());
+    assert_eq!(away.asked, [CALL], "notice: {:?}", h.state().notice);
+}
+
 #[test]
 fn a_run_the_agent_asks_for_calls_until_it_is_answered() {
     let mut h = plain();

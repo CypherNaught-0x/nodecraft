@@ -571,8 +571,11 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
+        // The canvas may need another provider by now: then the run waits on, for that one.
         #[cfg(not(target_arch = "wasm32"))]
-        self.attention_frame(ctx, &tick.news, waited && self.run_confirm.is_none());
+        let unquoted = waited && self.run_confirm.is_none() && !self.runs.as_ref().is_some_and(super::runs::Runs::is_waiting);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.attention_frame(ctx, &tick.news, unquoted);
     }
 
     /// The open price confirmation. Returns whether it owns this frame's input.
