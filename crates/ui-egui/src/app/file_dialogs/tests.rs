@@ -1803,6 +1803,73 @@ fn a_new_project_takes_a_saved_ones_place_from_every_way_in() {
     }
 }
 
+/// The settings are the window's, not the project's: with another project in it the panel stays open and
+/// says the same, what was changed a moment before is used and saved, and nothing is asked about it.
+#[test]
+fn another_project_leaves_the_settings_and_their_panel_as_they_are() {
+    use nodecraft_engine::settings::{Location, open as open_settings};
+    for key in [egui::Key::N, egui::Key::O] {
+        let dir = Scratch::new("settings");
+        let file = saved(&dir, "other.ncraft", 46);
+        let mut app = dir.app("journal");
+        app.store = Some(open_settings(Location::Dir(dir.file("config"))).0);
+        let calls = stub(&mut app, if key == egui::Key::O { vec![Some(file.clone())] } else { vec![] });
+        if key == egui::Key::O {
+            app.session.dispatch("file.save_as", &json!({"location": dir.file("first.ncraft").to_str().unwrap()})).unwrap();
+        }
+        let mut h = harness(app);
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        settle(&mut h);
+        let app = h.state_mut();
+        let before = app.session.document().clone();
+        app.session.dispatch("settings.set", &json!({"name": "canvas.zoom_speed", "value": 2.0})).unwrap();
+        app.session.dispatch("settings.set", &json!({"name": "appearance.theme", "value": "light"})).unwrap();
+        assert!(app.session.document() == &before && !app.session.can_undo(), "a setting is no change to the project");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        settle(&mut h);
+        let app = h.state();
+        assert_ne!(app.session.document(), &before, "{key:?}: {:?}", app.notice);
+        assert!(app.settings.open && app.files.pending.is_none(), "{key:?}");
+        assert_eq!((app.canvas_prefs.zoom_speed(), app.theme), (2.0, crate::theme::ThemeKind::Light), "{key:?}");
+        for name in ["Reset theme", "Reset zoom speed"] {
+            h.get_by_label(name);
+        }
+        // The panel goes on working, with the new project's session.
+        h.get_by_label("Raise zoom speed").click();
+        settle(&mut h);
+        assert_eq!(h.state().canvas_prefs.zoom_speed(), 2.25);
+        h.state_mut().store.as_mut().unwrap().flush().unwrap();
+        let kept = open_settings(Location::Dir(dir.file("config"))).0;
+        let kept = kept.get();
+        assert_eq!((kept.canvas.zoom_speed(), kept.appearance.theme), (2.25, nodecraft_engine::settings::Theme::Light), "{key:?}");
+        let recent = if calls.get() == 1 { vec![file.clone(), dir.file("first.ncraft")] } else { vec![] };
+        let recent: Vec<_> = recent.iter().map(|path| path.to_str().unwrap()).collect();
+        assert_eq!(kept.projects.recent, recent, "{key:?}");
+    }
+}
+
+/// While something is asked its answer comes first: the key of Settings opens nothing below it.
+#[test]
+fn the_key_of_settings_waits_while_a_question_is_open() {
+    let dir = Scratch::new("settings-question");
+    let mut app = dir.app("journal");
+    add(&mut app, 47);
+    stub(&mut app, vec![]);
+    let mut h = harness(app);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    settle(&mut h);
+    assert!(!h.state().settings.open && h.state().files.pending.is_some());
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    settle(&mut h);
+    assert!(h.state().settings.open && h.state().files.pending.is_none());
+}
+
 #[test]
 fn unsaved_changes_are_asked_about_before_a_new_project() {
     for choice in ["Cancel", "Escape", "Discard", "Save"] {

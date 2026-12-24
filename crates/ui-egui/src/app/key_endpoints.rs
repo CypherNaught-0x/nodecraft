@@ -41,7 +41,8 @@ impl NodeCraftApp {
         let written = store
             .flush()
             .map_err(|error| Error::new(ErrorKind::Internal, format!("the address is in use but couldn't be written to the settings file: {error}")));
-        let settings = store.get().providers.clone();
+        self.use_merged();
+        let settings = self.provider_settings();
         nodecraft_engine::option_fetch::invalidate(&mut self.session);
         let changed = match &mut self.runs {
             Some(runs) => runs.settings_changed(&mut self.session, &settings),

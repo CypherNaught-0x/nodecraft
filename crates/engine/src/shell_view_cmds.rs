@@ -69,6 +69,7 @@ views! {
     Comfy "view.comfyui" "ComfyUI" None, "the ComfyUI servers panel";
     Providers "view.providers" "Providers" None, "this site's provider server addresses";
     Automation "view.automation" "Automation" None, "the built-in MCP server's panel";
+    Settings "view.settings" "Settings" Some("Command+,"), "the settings of this installation";
     Plugins "view.plugins" "Plugins" None, "the plugin packages panel";
     Agent "view.agent" "Agent" None, "the agent beside the canvas";
 }

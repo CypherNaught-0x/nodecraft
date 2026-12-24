@@ -88,6 +88,7 @@ fn harness(app: NodeCraftApp) -> App {
         .with_size(Vec2::new(1200.0, 1000.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
+    crate::app::tests::cards_done(&mut h);
     h.key_press(egui::Key::Num1);
     h.run();
     h

@@ -68,8 +68,7 @@ pub enum AudioIntent {
 }
 
 /// Shown when no tools are set.
-pub const UNCONFIGURED: &str =
-    "Install FFmpeg (ffmpeg and ffprobe), or set their absolute paths under [media] in settings or NODECRAFT_FFMPEG / NODECRAFT_FFPROBE";
+pub const UNCONFIGURED: &str = "Install FFmpeg (ffmpeg and ffprobe), or choose both programs in Settings under Media tools";
 
 /// Slices in a card's waveform: a few per pixel of the widest card.
 pub const BUCKETS: usize = 512;
@@ -274,7 +273,7 @@ mod native {
         match error {
             VideoError::Unsupported | VideoError::InvalidMetadata => "This sound's format isn't supported",
             VideoError::Limit => "This sound is too large to play here",
-            VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check [media] in settings",
+            VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
             VideoError::Timeout => "This sound took too long to load",
             _ => "Can't play this sound",
         }
@@ -326,7 +325,7 @@ mod native {
                         None
                     }
                     Err(VideoError::Unavailable | VideoError::Unsupported | VideoError::Process) => {
-                        Some("The ffmpeg or ffprobe in [media] settings can't play sounds")
+                        Some("This ffmpeg or ffprobe can't play sounds; check them in Settings under Media tools")
                     }
                     Err(error) => Some(message(error)),
                 };

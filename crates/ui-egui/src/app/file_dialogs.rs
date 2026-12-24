@@ -400,6 +400,7 @@ impl NodeCraftApp {
             if store.is_read_only() || store.flush().is_err() {
                 self.notice = self.notices.warning("The project operation succeeded, but recent projects could not be saved in settings.");
             }
+            self.use_merged();
         }
     }
     /// Opens `path` on the save runner (#367), so a large project doesn't hold the window; the
@@ -984,7 +985,8 @@ impl NodeCraftApp {
     /// and pointer while open. Its entries run the same flows the shortcuts and the palette do;
     /// an entry that can't run now stays listed, disabled, and says why on hover.
     pub(super) fn file_menu(&mut self, ui: &egui::Ui, t: &Tokens) -> bool {
-        use super::shell::{entries::Group, project_menu::menu_item as item};
+        use super::shell::entries::Group;
+        use super::shell::project_menu::{menu_item as item, storage_item, storage_matters};
         use crate::icons::Icon;
         if self.recovery.is_some() || self.files.pending.is_some() {
             self.files.menu_was_open = false;
@@ -1038,38 +1040,35 @@ impl NodeCraftApp {
                         action = Some(*id);
                     }
                 }
-                // Up to 16 projects and Clear: the list scrolls in a short window.
-                let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
+                // Up to 16 projects and Clear: the menu scrolls in a short window.
                 ui.submenu(Icon::Clock, "Open recent", t.file_menu_width, |ui| {
-                    egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
-                        if paths.is_empty() {
-                            ui.menu_note("No recent projects");
-                        }
-                        for path in &paths {
-                            let name = Path::new(path)
-                                .file_name()
-                                .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
-                                .unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = t.space_xs;
-                                // A long name gives way to its Remove button.
-                                let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
-                                let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
-                                if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
-                                    recent = Some(PathBuf::from(path));
-                                }
-                                let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
-                                if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
-                                    remove = Some(path.clone());
-                                }
-                            });
-                        }
-                        ui.separator();
-                        clear = ui
-                            .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
-                            .on_hover_text("Forget every project in this list; the files stay where they are")
-                            .clicked();
-                    });
+                    if paths.is_empty() {
+                        ui.menu_note("No recent projects");
+                    }
+                    for path in &paths {
+                        let name = Path::new(path)
+                            .file_name()
+                            .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+                            .unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = t.space_xs;
+                            // A long name gives way to its Remove button.
+                            let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
+                            let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
+                            if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
+                                recent = Some(PathBuf::from(path));
+                            }
+                            let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
+                            if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
+                                remove = Some(path.clone());
+                            }
+                        });
+                    }
+                    ui.separator();
+                    clear = ui
+                        .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
+                        .on_hover_text("Forget every project in this list; the files stay where they are")
+                        .clicked();
                 });
                 ui.separator();
                 for (id, label, key, icon) in rest {
@@ -1078,6 +1077,7 @@ impl NodeCraftApp {
                     }
                 }
                 let mut entry = self.entry_rows(ui, &controls, Group::File, t);
+                let mut storage = false;
                 // What is needed rarely has a menu of its own, so that all of this fits a window 720 high.
                 ui.submenu(Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
                     let refused = copies.as_ref().err().map(|error| error.message.as_str());
@@ -1086,6 +1086,7 @@ impl NodeCraftApp {
                     import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
                         .on_hover_text("Add a folder's files as one Folder card")
                         .clicked();
+                    storage = !storage_matters(&controls) && storage_item(ui, &controls, t).clicked();
                     ui.separator();
                     entry = entry.or(self.entry_rows(ui, &controls, Group::Copies, t));
                 });
@@ -1093,6 +1094,7 @@ impl NodeCraftApp {
                     log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
                 });
                 shared.entry = shared.entry.or(entry);
+                shared.storage |= storage;
             });
             if !open {
                 self.files.menu_open = false;
@@ -1143,6 +1145,7 @@ impl NodeCraftApp {
                 if store.is_read_only() || store.flush().is_err() {
                     self.notice = self.notices.warning("Recent projects could not be saved in settings.");
                 }
+                self.use_merged();
             }
         }
         owns

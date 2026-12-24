@@ -465,6 +465,7 @@ mod run_pictures;
 mod runs;
 mod search;
 mod server_token;
+pub mod settings_panel;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
@@ -542,6 +543,8 @@ pub struct NodeCraftApp {
     ui_scale: ui_scale::UiScale,
     /// The size last applied to the window; `None` until the first frame applies one.
     ui_scale_applied: Option<nodecraft_engine::settings::InterfaceSize>,
+    /// The Settings panel, and the settings shared with the session's `settings.*` commands.
+    settings: settings_panel::SettingsPanel,
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<nodecraft_engine::settings::SettingsStore>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -813,6 +816,8 @@ impl NodeCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         app.apply_interface_size(Self::browser_interface_size());
+        #[cfg(target_arch = "wasm32")]
+        app.apply_browser_settings();
         // No settings file remembers the accounts in the browser: list the ones with a stored key.
         #[cfg(target_arch = "wasm32")]
         for account in &accounts {
@@ -1024,6 +1029,7 @@ impl NodeCraftApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.apply_settings(ctx, &settings);
         app.store = Some(store);
+        app.settle_desk();
         Ok(app)
     }
 
@@ -1039,6 +1045,10 @@ impl NodeCraftApp {
         self.set_media_tools(settings.media.tools());
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.settings.media = settings.media.clone();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
             self.files.projects = nodecraft_engine::settings::ProjectSettings { recent: settings.projects.recent() };
         }
         if let Some(sharing) = self.sharing.as_mut() {
@@ -1046,6 +1056,7 @@ impl NodeCraftApp {
         }
         theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
+        self.settle_desk();
     }
 
     /// Configure playback and rendering together from trusted host settings or startup discovery.
@@ -1174,7 +1185,9 @@ impl NodeCraftApp {
             if store.is_read_only() {
                 return Err("the settings file can't be written, so this holds until NodeCraft closes".into());
             }
-            return store.flush().map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
+            let saved = store.flush();
+            self.use_merged();
+            return saved.map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
         }
         let _ = agent;
         Err("there is no settings file here, so this holds until NodeCraft closes".into())
@@ -1334,6 +1347,8 @@ impl NodeCraftApp {
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
         let look = appearance::Look::default();
         nodecraft_engine::appearance_cmds::install(&mut session, look.clone())?;
+        let desk = nodecraft_engine::settings_cmds::Desk::new(look.clone(), ui_scale.clone());
+        nodecraft_engine::settings_cmds::install(&mut session, desk.clone())?;
         let navigation_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&navigation_mailbox);
         session.register_host_service(nodecraft_engine::navigation_cmds::SERVICE, move |request| {
@@ -1403,6 +1418,7 @@ impl NodeCraftApp {
             look_applied: Some(Default::default()),
             ui_scale,
             ui_scale_applied: None,
+            settings: settings_panel::SettingsPanel::new(desk),
             #[cfg(not(target_arch = "wasm32"))]
             store: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1559,6 +1575,7 @@ impl NodeCraftApp {
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
     pub fn replace_session(&mut self, session: Session, canvas: CanvasId) -> Result<(), Error> {
+        self.use_desk();
         let mut next = Self::from_session(session, canvas)?;
         next.apply_look(self.look.theme(), self.look.motion());
         next.theme = self.theme;
@@ -1566,6 +1583,7 @@ impl NodeCraftApp {
         next.canvas_prefs = self.canvas_prefs.clone();
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.settings.carry(&mut self.settings);
         next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
@@ -1579,6 +1597,7 @@ impl NodeCraftApp {
             // slot and original Session stamp until completion, plus bounded recents.
             next.files = std::mem::take(&mut self.files);
         }
+        next.settle_desk();
         *self = next;
         Ok(())
     }
@@ -1602,6 +1621,7 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
+        self.settings_frame(ui.ctx());
         self.look_frame(ui);
         self.keep_canvas();
         self.keep_publishing();
@@ -1799,12 +1819,14 @@ impl NodeCraftApp {
         let mut minimap_press = None;
         // New, save and open (#406) work from a text field too (no field uses them); not while the palette
         // or "Turn into" is open. Without a file yet, saving needs a location: say how to give one.
-        if !model_blocks
-            && self.palette.is_none()
-            && self.turn_into.is_none()
-            && let Some(id) = Self::take_file_key(ui)
-        {
-            self.notice = self.file_shortcut(ui.ctx(), id);
+        if !model_blocks && self.palette.is_none() && self.turn_into.is_none() {
+            if let Some(id) = Self::take_file_key(ui) {
+                self.notice = self.file_shortcut(ui.ctx(), id);
+            }
+            // Behind a question or a window over the canvas the settings would open unseen.
+            if !file_owns_input {
+                self.settings_key(ui);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.files.owns_input() {
@@ -3011,6 +3033,7 @@ impl NodeCraftApp {
         self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.versions_panel(ctx, t);
+        self.settings_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);
@@ -3670,6 +3693,10 @@ impl NodeCraftApp {
             if spec.id == "export.results_zip_plan" {
                 continue;
             }
+            // The panel shows them.
+            if spec.id == nodecraft_engine::settings_cmds::GET {
+                continue;
+            }
             // Named like its row in the project menu, which opens the same window.
             if spec.id == "export.results_zip" {
                 entries.push(palette::Entry { label: shell::project_menu::RESULTS.trim_end_matches('…').to_owned(), ..palette::Entry::command(spec, None) });
@@ -3858,6 +3885,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
             "K" => key = Some(egui::Key::K),
+            "," => key = Some(egui::Key::Comma),
             "N" => key = Some(egui::Key::N),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
@@ -3935,6 +3963,8 @@ impl eframe::App for NodeCraftApp {
             }
         }
         self.sync_mcp_setting();
+        // What a command changed is saved also while the window is hidden and draws no frame.
+        self.use_desk();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &mut self.store {
             let tick = store.tick(std::time::Instant::now());
@@ -3947,6 +3977,10 @@ impl eframe::App for NodeCraftApp {
             if let Some(deadline) = tick.next_deadline {
                 ctx.request_repaint_after(deadline.saturating_duration_since(std::time::Instant::now()));
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.use_merged() {
+            ctx.request_repaint();
         }
         self.tick_browser_providers();
         self.tick_runs(ctx);

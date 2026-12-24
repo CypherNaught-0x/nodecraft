@@ -213,6 +213,8 @@ fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -
                     log::warn!("{problem}");
                 }
             }
+            // Settings › Media tools looks again when the person asks, or chooses a program.
+            app.set_media_tool_finder(std::sync::Arc::new(video_tools::find));
             match &join {
                 Some(Some(link)) => {
                     if let Err(error) = app.join_live(&cc.egui_ctx, link) {

@@ -1686,6 +1686,18 @@ pub(super) fn pictures(h: &mut Harness<'static, NodeCraftApp>) {
     }
 }
 
+/// Shows a frame and waits until every card that works by itself has. One that is done later changes the
+/// project, and may change its height, in the middle of what a test does.
+pub(super) fn cards_done(h: &mut Harness<'static, NodeCraftApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    h.step();
+    while !h.state().live.settled() {
+        assert!(std::time::Instant::now() < deadline, "a card is still at work");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+}
+
 /// Let half a second pass, so the next clicks start a new click sequence (egui counts clicks
 /// within 0.3 s as one double- or triple-click).
 fn idle(h: &mut Harness<'static, NodeCraftApp>) {

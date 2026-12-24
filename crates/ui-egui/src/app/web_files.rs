@@ -408,6 +408,7 @@ impl NodeCraftApp {
     /// then clears it (`project_menu::clear_menu_input`), so no key or click reaches the canvas.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn web_file_menu(&mut self, ui: &egui::Ui, t: &crate::theme::Tokens) -> bool {
+        use super::shell::project_menu::{storage_item, storage_matters};
         use crate::stock::StockUi as _;
         if self.web_files.blocking() || self.model_choice.is_some() || self.model_frame_owned {
             self.web_files.menu_was_open = false;
@@ -437,12 +438,15 @@ impl NodeCraftApp {
                     chosen = Some(id);
                 }
             }
+            let mut storage = false;
             let versions = self.entry_rows(ui, &controls, super::shell::entries::Group::File, t);
             ui.submenu(crate::icons::Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
                 results = super::shell::project_menu::results_item(ui, t).clicked();
+                storage = !storage_matters(&controls) && storage_item(ui, &controls, t).clicked();
             });
             shared = self.shared_rows(ui, &controls, t, |_| ());
             shared.entry = shared.entry.or(versions);
+            shared.storage |= storage;
         });
         self.web_files.menu_open = open && chosen.is_none() && !results && !shared.any();
         let owns = was_open || self.web_files.menu_open || chosen.is_some() || results || shared.any();

@@ -69,9 +69,12 @@ fn tools_that_arent_there_say_so_without_panicking() {
     h.state_mut().apply_settings(&ctx, &settings);
     add_sound(&mut h, &wav_header());
     let said = wait_until(&mut h, 400, |h| {
-        ["The ffmpeg or ffprobe in [media] settings can't play sounds", "Can't run ffmpeg or ffprobe; check [media] in settings"]
-            .into_iter()
-            .any(|label| h.query_by_label(label).is_some())
+        [
+            "This ffmpeg or ffprobe can't play sounds; check them in Settings under Media tools",
+            "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
+        ]
+        .into_iter()
+        .any(|label| h.query_by_label(label).is_some())
     });
     assert!(said, "the card says the tools can't run");
     for _ in 0..3 {

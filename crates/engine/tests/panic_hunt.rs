@@ -598,6 +598,12 @@ fn template(id: &str) -> (Session, Value) {
     if matches!(id, "view.theme.set" | "view.motion.set") {
         nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
     }
+    if id.starts_with("settings.") {
+        // As a window has it: with every setting there is.
+        let desk = nodecraft_engine::settings_cmds::Desk::new(Default::default(), Default::default());
+        desk.offer(|_| true);
+        nodecraft_engine::settings_cmds::install(&mut session, desk).unwrap();
+    }
     if id.starts_with("app.update_checks_") {
         let on = id == "app.update_checks_off";
         nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
@@ -769,7 +775,7 @@ fn template(id: &str) -> (Session, Value) {
         // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
         "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
         | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.api_keys" | "view.comfyui" | "view.providers" | "view.automation"
-        | "view.plugins" | "view.agent" => json!({}),
+        | "view.settings" | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -780,6 +786,8 @@ fn template(id: &str) -> (Session, Value) {
         // And the frontend's theme and motion.
         "view.theme.set" => json!({"theme": "light"}),
         "view.motion.set" => json!({"motion": "less"}),
+        "settings.get" => json!({"name": "canvas.zoom_speed"}),
+        "settings.set" => json!({"name": "canvas.zoom_speed", "value": 2}),
         "edge.rewire" => {
             let moved = nodecraft_graph::Edge { id: nodecraft_types::EdgeId::from_bytes([9; 16]), ..edge() };
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
@@ -1183,6 +1191,7 @@ fn typed_template_panic_hunt() {
                             | "view.budgets"
                             | "view.spending"
                             | "view.versions"
+                            | "view.settings"
                             | "view.api_keys"
                             | "view.comfyui"
                             | "view.providers"

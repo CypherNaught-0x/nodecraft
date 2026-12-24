@@ -435,6 +435,7 @@ impl NodeCraftApp {
         {
             self.notice = self.file_shortcut(ui.ctx(), id);
         }
+        self.settings_key(ui);
         if canvas::text_input_focused(ui.ctx()) {
             return;
         }

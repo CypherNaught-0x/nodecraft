@@ -75,6 +75,9 @@ pub type SharedMcpHost = Rc<RefCell<dyn McpServerHost>>;
 pub struct AutomationPanel {
     pub open: bool,
     host: Option<SharedMcpHost>,
+    /// Whether the server was on when that was last kept in settings.
+    #[cfg(not(target_arch = "wasm32"))]
+    kept: Option<bool>,
     /// The last thing that went wrong here (a refused command).
     status: Option<String>,
 }
@@ -147,7 +150,9 @@ impl NodeCraftApp {
             && let Ok(host) = host.try_borrow()
         {
             let on = host.enabled();
-            if store.get().automation.mcp_server != on {
+            // Only when this window's server was turned on or off: another window may have changed the
+            // setting since, and the two would write over each other for ever.
+            if self.automation.kept.replace(on) != Some(on) {
                 store.update(|settings| settings.automation.mcp_server = on);
             }
         }

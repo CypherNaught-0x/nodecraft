@@ -208,7 +208,7 @@ fn tab_focus_follows_the_wide_visual_order_and_skips_disabled_entries() {
 fn keyboard_focus_follows_the_menus_visible_order() {
     let mut h = harness(1600.0, crate::theme::ThemeKind::Dark);
     reveal(&mut h, "Budgets");
-    let labels: Vec<_> = ["Budgets", "Spending", "API keys", "ComfyUI", "Plugins", "Tag filter", "Appearance", HELP]
+    let labels: Vec<_> = ["Budgets", "Spending", "API keys", "ComfyUI", "Plugins", "Settings (Ctrl+,)", "Tag filter", "Appearance", HELP]
         .into_iter()
         .filter(|label| !h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled())
         .collect();

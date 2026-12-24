@@ -532,27 +532,41 @@ pub fn stepper_width(t: &Tokens) -> f32 {
 /// How many: a number between a minus and a plus, named by `names` ("Fewer variations", "More
 /// variations"). Returns the step asked for: -1, 0 or 1. A button is off at its end of `range`.
 pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclusive<u32>, names: [&str; 2]) -> i32 {
-    let [fewer, more] = names;
-    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+    steps(ui, t, &format!("{value}×"), |_| COUNT, [value > *range.start(), value < *range.end()], names)
+}
+
+/// [`stepper`] for any number, `shown` with its unit. `can` says which of the two buttons there is a
+/// step for.
+pub fn number_stepper(ui: &mut Ui, t: &Tokens, shown: &str, can: [bool; 2], names: [&str; 2]) -> i32 {
+    steps(ui, t, shown, |words| words.max(t.min_target), can, names)
+}
+
+/// Both steppers. `keep` says how much room the number gets, from how wide its words are.
+fn steps(ui: &mut Ui, t: &Tokens, shown: &str, keep: impl FnOnce(f32) -> f32, can: [bool; 2], names: [&str; 2]) -> i32 {
+    let ([fewer, more], [down, up]) = (names, can);
     let mut step = 0i32;
-    ui.horizontal(|ui| {
+    // The minus is at the left whichever way the row around it runs.
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let words = line(ui, shown, Role::Name.weight(500.0));
+    let number = keep(words.size().x);
+    let (side, _) = Size::Card.icon(t);
+    ui.allocate_ui_with_layout(vec2(number + side * 2.0, side.max(t.min_target)), layout, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         let end = |ui: &mut Ui, icon, name, can: bool| {
             let response = switched(ui, (!can).then_some(""), |ui| glyph(ui, t, icon, name, Size::Card, false, !can));
             response.on_hover_text(name).clicked()
         };
-        if end(ui, Icon::Minus, fewer, value > *range.start()) {
+        if end(ui, Icon::Minus, fewer, down) {
             step = step.saturating_sub(1);
         }
-        let words = line(ui, &format!("{value}×"), Role::Name.weight(500.0));
         // Two digits lean into the blank round the signs.
-        let (rect, number) = ui.allocate_exact_size(vec2(COUNT, t.min_target), Sense::hover());
-        number.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{value}×")));
+        let (rect, label) = ui.allocate_exact_size(vec2(number, t.min_target), Sense::hover());
+        label.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, shown));
         ui.painter().galley(rect.center() - words.size() / 2.0, words, t.text);
-        if end(ui, Icon::Plus, more, value < *range.end()) {
+        if end(ui, Icon::Plus, more, up) {
             step = step.saturating_add(1);
         }
     });
-    ui.spacing_mut().item_spacing.x = gap;
     step
 }
 
