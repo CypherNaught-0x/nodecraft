@@ -489,6 +489,8 @@ impl NodeCraftApp {
                     Err(error) => self.notice = self.notices.error(crate::palette::sentence(&error.message)),
                 }
             }
+            // App mode's form looks at results of its own card, and Continue makes cards on the canvas under it.
+            Act::Tick { .. } if self.over_form(app_mode::Over::Viewer) => {}
             Act::Tick { second } => {
                 let (node, spot) = match v.second {
                     Some(spot) if second => (spot.node, Some(spot)),
@@ -584,7 +586,8 @@ impl NodeCraftApp {
         let made = matches!(sides.as_slice(), [side] if side.spot.result.is_some());
         let uses = made && edits && sides.first().is_some_and(|side| !side.in_use);
         let choosing = self.chosen.shown();
-        let ticked = edits && !choosing.picks.is_empty();
+        let chooses = edits && !self.over_form(app_mode::Over::Viewer);
+        let ticked = chooses && !choosing.picks.is_empty();
         let footer = made.then_some(|ui: &mut egui::Ui| {
             // One main button on the panel: going on with the ticked ones, once there are any.
             let look = if ticked { Look::Secondary } else { Look::Primary };
@@ -599,7 +602,7 @@ impl NodeCraftApp {
         let footed = if made { crate::floating::footer_room(ctx, id, t) } else { 0.0 };
         let room = (crate::floating::body_room(ctx, id, t) - footed).max(0.0);
         let (session, choosing) = (&self.session, &*choosing);
-        let mut window = Window { t, session, prefs: &self.canvas_prefs, v, sides, edits, choosing, partner, roomy, room, acts: Vec::new() };
+        let mut window = Window { t, session, prefs: &self.canvas_prefs, v, sides, edits, chooses, choosing, partner, roomy, room, acts: Vec::new() };
         let hint = if window.sides.len() == 1 { title.unwrap_or_default() } else { String::new() };
         let panel = crate::floating::panel(ctx, "Image", id, crate::floating::Home::CenterTop, t).hint(hint).open(&mut open);
         panel.default_width(t.viewer_width).vscroll(!roomy).show_with(ctx, |ui| window.show(ui), footer);
@@ -667,6 +670,8 @@ struct Window<'a> {
     sides: Vec<Side>,
     /// The person may change the project.
     edits: bool,
+    /// Results can be ticked here, to go on with on the canvas.
+    chooses: bool,
     /// What is ticked to go on with.
     choosing: &'a Choosing,
     /// Why there is nothing to compare with.
@@ -1129,7 +1134,7 @@ impl Window<'_> {
         let two = self.sides.len() == 2;
         // One picture is nothing to choose from.
         let several = two || self.sides.iter().any(|side| side.beside.contains(&true));
-        if !self.edits || !(several || !self.choosing.picks.is_empty()) || self.sides.iter().all(|side| side.value.is_none()) {
+        if !self.chooses || !(several || !self.choosing.picks.is_empty()) || self.sides.iter().all(|side| side.value.is_none()) {
             return;
         }
         let (sides, choosing, acts) = (&self.sides, self.choosing, &mut self.acts);

@@ -1946,7 +1946,8 @@ the place of the results' card in what comes next. One undo step, and nothing ru
   the others come last. The notice says so, and also when fewer were chosen than the edit used. Behind a Batch with a
   card that has no result yet, nobody can say which clip shows what: the edit stays as it is, and the notice says to check it.
 - **The run question** says how many jobs a card runs beside its model, when it is more than one.
-- Who may not edit sees **Choose** switched off with the reason, and no boxes in the viewer.
+- Who may not edit sees **Choose** switched off with the reason, and no boxes in the viewer. Neither has the viewer over
+  [App mode](#app-mode)'s form: going on makes cards on the canvas, which is out of sight there. Ticks made on the canvas stay.
 
 The rules are in the [decision](decisions/2026-12-24-continue-with-chosen-results.md).
 

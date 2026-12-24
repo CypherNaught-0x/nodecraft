@@ -423,6 +423,45 @@ fn older_results_are_looked_at_and_only_one_button_changes_which_is_in_use() {
     assert!(says(&h, "Result 3 of 3, in use") && says(&h, "Image 35×20"), "{:?}", names(&h));
 }
 
+/// Continuing makes cards on the canvas, which the form lies over: results are ticked there (#1248).
+#[test]
+fn the_viewer_over_the_form_chooses_nothing_and_the_canvas_keeps_its_ticks() {
+    let mut h = opened();
+    again(&mut h, 2);
+    let ticked = GenerationId::from_bytes([2; 16]);
+    h.state_mut().tick_result(PLACED, ticked);
+    press(&mut h, "2 of 2, picture, Flipped");
+    press(&mut h, "View larger");
+    let choices = |h: &App| {
+        let is = |said: &String| ["Choose this one", "Choose A", "Choose B", "Continue with"].iter().any(|words| said.starts_with(words));
+        names(h).into_iter().filter(is).collect::<Vec<_>>()
+    };
+    assert!(h.state().viewer.is_some());
+    assert_eq!(choices(&h), Vec::<String>::new());
+    let picks = |h: &App| h.state().chosen.shown().picks.clone();
+    let before = picks(&h);
+    assert_eq!(before.len(), 1);
+    // Nor by its key, for the one shown and for one compared with it.
+    h.key_press(egui::Key::T);
+    settle(&mut h);
+    h.key_press(egui::Key::C);
+    settle(&mut h);
+    assert!(names(&h).iter().any(|said| said.starts_with("A: ")), "two are compared");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::T);
+    settle(&mut h);
+    assert_eq!((picks(&h), choices(&h)), (before.clone(), Vec::new()));
+    // The same viewer on the canvas has the boxes, with what was ticked there.
+    while h.state().app_mode.is_some() {
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+    }
+    h.state_mut().view_picture(PLACED, None, None);
+    settle(&mut h);
+    let shown = choices(&h);
+    assert!(shown.iter().any(|said| said.starts_with("Choose this one")) && shown.iter().any(|said| said == "Continue with 1"), "{shown:?}");
+    assert_eq!(picks(&h), before);
+}
+
 #[test]
 fn a_piece_goes_to_the_canvas_by_itself() {
     let mut h = opened();

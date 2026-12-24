@@ -33,6 +33,10 @@ this the editors list a Batch's items as a run receives them, not one empty plac
 such a Batch has no result, its places can't be told. The edit is left untouched then, `edits`
 says `unfollowed`, and the notice says to check it; guessing could put a trim on the wrong take.
 
+**The viewer over App mode's form doesn't choose.** The form is for people who don't see the canvas, and Continue makes
+and selects cards there. So the viewer has no boxes and no Continue over it, and `T` does nothing. **Send to canvas** is the
+form's way there. Ticks made on the canvas are still there after the form closes.
+
 **One value needs no Batch.** Its source card is wired in directly.
 
 **All or nothing.** A Batch holds one kind of thing, so pictures and texts together are refused, as are a result
