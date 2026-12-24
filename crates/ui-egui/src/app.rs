@@ -3143,13 +3143,12 @@ impl NodeCraftApp {
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
+        let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
         // One that can't be seen isn't what the person means to close, and may hold what they typed.
+        // `covered` asks egui too, so never from inside `memory`: that holds egui's lock, and a worker
+        // asking for a frame in between would leave both waiting for ever.
         let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
-        let front = ctx.memory(|m| {
-            let order: Vec<egui::LayerId> = m.layer_ids().collect();
-            open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
-        });
-        let (tool, _) = front?;
+        let (tool, _) = open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
     }
 
