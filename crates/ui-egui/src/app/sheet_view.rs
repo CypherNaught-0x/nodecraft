@@ -43,6 +43,8 @@ pub(super) struct SheetView {
     pub(super) settings: bool,
     /// The sheet's new name while it is being renamed.
     pub(super) renaming: Option<String>,
+    /// A table whose rows are to be added.
+    pub(super) import: import::Import,
 }
 
 impl SheetView {
@@ -301,6 +303,8 @@ enum Action {
     /// Opens the template panel, or closes it.
     Template,
     Expand(Json),
+    /// Asks for a file with a table, to add its rows.
+    Table,
     Select(Vec<NodeId>),
     /// Selects the row, or unselects it.
     Toggle(NodeId),
@@ -355,6 +359,7 @@ impl NodeCraftApp {
         self.sheet.mode = ViewMode::Table;
         self.sheet.settings = false;
         self.sheet.renaming = None;
+        self.sheet.import = Default::default();
         self.palette = None;
         self.turn_into = None;
         self.menu_at = None;
@@ -436,6 +441,7 @@ impl NodeCraftApp {
         if canvas::text_input_focused(ui.ctx()) {
             return;
         }
+        self.paste_rows(ui.ctx());
         let command = ui.input_mut(|input| {
             self.session.registry().specs().filter(|spec| matches!(spec.id, "edit.undo" | "edit.redo")).find_map(|spec| {
                 spec.shortcut.into_iter().chain(spec.alternate_shortcuts.iter().copied()).any(|shortcut| consume_shortcut(input, shortcut)).then_some(spec.id)
@@ -511,7 +517,7 @@ impl NodeCraftApp {
         }
         if rows.rows.is_empty() {
             if self.sheet.template.is_none() {
-                self.sheet_empty(ui, t, actions);
+                egui::ScrollArea::vertical().show(ui, |ui| self.sheet_empty(ui, t, actions));
             }
         } else if self.sheet.mode == ViewMode::Grid {
             self.sheet_grid(ui, t, rows, shown, actions);
@@ -682,6 +688,10 @@ impl NodeCraftApp {
             Action::Run(rows) => self.request_runs(rows, super::generate::RunKind::Generate),
             Action::Template => self.toggle_template(),
             Action::Expand(params) => self.dispatch_sheet("sheet.expand", params).map(|()| self.sheet.template = None),
+            Action::Table => {
+                self.choose_table();
+                Ok(())
+            }
             Action::Select(rows) => {
                 self.selection.clear();
                 for row in rows {
@@ -790,6 +800,7 @@ impl NodeCraftApp {
 
 mod grid;
 mod header;
+pub(in crate::app) mod import;
 mod table;
 mod template;
 mod tools;

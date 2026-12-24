@@ -892,10 +892,10 @@ mod pick {
     struct Repaint(egui::Context);
     impl Wake for Repaint {
         fn wake(self: Arc<Self>) {
-            self.0.request_repaint();
+            crate::wake::wake(&self.0);
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.request_repaint();
+            crate::wake::wake(&self.0);
         }
     }
 

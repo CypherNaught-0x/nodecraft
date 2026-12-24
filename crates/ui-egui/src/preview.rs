@@ -333,7 +333,7 @@ mod worker {
                             break;
                         }
                         if wake {
-                            ctx.request_repaint();
+                            crate::wake::wake(&ctx);
                         }
                     }
                 })

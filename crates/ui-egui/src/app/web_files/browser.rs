@@ -131,6 +131,17 @@ pub(crate) async fn pick_package(max: u64) -> Result<Option<(String, Vec<u8>)>, 
     read(file, max, "plugin package").await.map(Some)
 }
 
+/// Asks for a table (#1251) and reads it; `None` when the person cancels.
+pub(in crate::app) async fn pick_table(max: u64) -> Result<Option<(String, Vec<u8>)>, String> {
+    let Some(file) = input_file(".csv,.tsv,.tab,.txt,text/csv,text/tab-separated-values").await? else { return Ok(None) };
+    read_table(file, max).await
+}
+
+/// Reads a table that was dropped or chosen.
+pub(in crate::app) async fn read_table(file: web_sys::File, max: u64) -> Result<Option<(String, Vec<u8>)>, String> {
+    read(file, max, "table").await.map(Some)
+}
+
 impl Browser {
     fn keep(&self, handle: JsValue) -> u64 {
         let id = self.next.get().wrapping_add(1);

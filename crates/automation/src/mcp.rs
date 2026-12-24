@@ -131,6 +131,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "sheet.list",
     "sheet.rows",
     "sheet.rows_add",
+    "sheet.rows_import",
     "sheet.rows_duplicate",
     "sheet.rows_remove",
     "sheet.row_move",

@@ -10,7 +10,6 @@
 mod batch;
 mod comfy;
 mod control;
-mod csv;
 mod estimates;
 mod inputs;
 mod inspect;

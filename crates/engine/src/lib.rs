@@ -119,6 +119,7 @@ pub mod spending;
 pub mod starter;
 pub mod storage_window_cmds;
 pub mod style_cmds;
+pub mod table;
 
 pub mod field_cmds;
 pub mod folder_cmds;

@@ -78,13 +78,14 @@ pub(super) struct FirstStart {
     pub(super) answer: Vec<Picked>,
 }
 
-struct Repaint(egui::Context);
+/// Draws the shell again when something it waits for is there.
+pub(super) struct Repaint(pub(super) egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -281,8 +282,14 @@ impl NodeCraftApp {
                     }
                     return;
                 }
+                #[cfg(target_arch = "wasm32")]
+                let named = &files.iter().map(|file| (file.name(), Some(file.clone()))).collect::<Vec<_>>();
+                #[cfg(not(target_arch = "wasm32"))]
+                let named = &files;
                 match self.files_refused() {
                     Some(why) => self.notice = self.notices.warning(why),
+                    // On a sheet a table is rows.
+                    None if self.take_table(ctx, named) => {}
                     None => self.add_files(ctx, files, viewport, t),
                 }
             }

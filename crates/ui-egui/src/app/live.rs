@@ -217,6 +217,12 @@ impl Live {
         self.running.is_some()
     }
 
+    /// Whether `canvas` was looked at as it is in `revision`, and nothing is being recomputed for it (tests).
+    #[cfg(test)]
+    pub(super) fn done(&self, canvas: CanvasId, revision: u64) -> bool {
+        self.checked == Some((canvas, revision)) && self.running.is_none()
+    }
+
     /// Whether the app believes this canvas has nothing to recompute right now (#556, tests).
     #[cfg(test)]
     pub(super) fn settled(&self) -> bool {
@@ -418,7 +424,7 @@ impl NodeCraftApp {
                     Err(Error::new(nodecraft_types::ErrorKind::Internal, "live recompute worker failed"))
                 });
                 let _ = send.send(result);
-                repaint.request_repaint();
+                crate::wake::wake(&repaint);
             });
             match started {
                 Ok(worker) => {

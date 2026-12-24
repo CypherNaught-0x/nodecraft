@@ -293,14 +293,7 @@ fn expand(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     changes.extend(reflow(p.canvas, canvas, &slots_with(&order, base.insert, &made)));
     // Built like a real expansion, so `fits` in a dry run means the expansion works.
-    let taken = changes.iter().any(|change| match change {
-        Change::AddNode { node, .. } => canvas.nodes().contains_key(&node.id),
-        Change::Connect { edge, .. } => canvas.edges().contains_key(&edge.id),
-        _ => false,
-    });
-    if taken {
-        return Err(Error::new(ErrorKind::Conflict, "that seed was used before; use a fresh one"));
-    }
+    seed_used(canvas, &changes)?;
     let changes = Changeset::new(changes);
     // What applying checks without the document: the operation count and replay size, and
     // that this session may edit it at all.

@@ -75,6 +75,9 @@ by test name. Add a new file to `tests/it.rs`; `cargo xtask layers` and xtask's 
 
 UI behaviour is tested headless with `egui_kittest` (see `crates/ui-egui/src/app.rs`): the tests
 drive pointer and key events through the real canvas and check the resulting view and card state.
+Work on a thread is done whenever it is done, so a test shows frames until its result is there
+(`pictures` and `cards_done` in `app/tests.rs`) before it looks or presses, and new workers ask for
+their frame with `crate::wake::wake`, which doesn't disturb a `Harness::run`.
 
 Native file-drop tests live under `app::drop` in `ui-egui`. They use isolated instances of the
 same fixed-worker machinery with bounded backend gates, fake monotonic clocks and real temporary

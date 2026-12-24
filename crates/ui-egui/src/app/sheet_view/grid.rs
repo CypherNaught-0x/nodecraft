@@ -136,21 +136,29 @@ impl NodeCraftApp {
             t,
             Icon::Table,
             "No rows yet. Add one, then type its prompt.",
-            "A template makes many at once, one for each combination of its values.",
+            "Or paste cells copied in a spreadsheet, or drop a CSV file here.",
             None,
         );
         let add = controls::button("Add row").look(Look::Primary).icon(Icon::Plus);
         let template = controls::button("From template").look(Look::Quiet).icon(Icon::Technique);
-        let wide = add.width(ui, t) + t.space_s + template.width(ui, t);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = t.space_s;
-            ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
-            if add.show(ui, t).on_hover_text("Then type its prompt").clicked() {
-                actions.push(Action::Add);
+        let table = controls::button(header::TABLE).look(Look::Quiet).icon(Icon::Table);
+        let about = "Write a prompt with {{variables}} and make one row per combination of their values";
+        let ways = [(add, "Then type its prompt", Action::Add), (template, about, Action::Template), (table, header::TABLE_ABOUT, Action::Table)];
+        let room = ui.available_width();
+        let widths = ways.each_ref().map(|(button, ..)| button.width(ui, t));
+        // Side by side, or under each other where there is no room for that.
+        let row = widths.iter().sum::<f32>() + t.space_s * 2.0;
+        let layout = if row <= room { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::top_down(egui::Align::Center) };
+        let size = if row <= room { Vec2::new(room, t.control_height) } else { Vec2::new(room, (t.control_height + t.space_xs) * 3.0) };
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(t.space_s, t.space_xs);
+            if row <= room {
+                ui.add_space((room - row) / 2.0);
             }
-            let about = "Write a prompt with {{variables}} and make one row per combination of their values";
-            if template.show(ui, t).on_hover_text(about).clicked() {
-                actions.push(Action::Template);
+            for (button, about, action) in ways {
+                if button.show(ui, t).on_hover_text(about).clicked() {
+                    actions.push(action);
+                }
             }
         });
     }
