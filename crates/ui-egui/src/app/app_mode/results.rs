@@ -251,7 +251,7 @@ impl Media<'_> {
         let edge = side * ctx.pixels_per_point();
         let assets = self.assets;
         match Kind::of(value) {
-            Kind::Picture | Kind::Pdf => Some(self.previews.request_asset(ctx, asset.hash, edge, || assets.preview_read(asset))),
+            Kind::Picture | Kind::Pdf => Some(self.previews.request_asset(ctx, asset, edge, || assets.preview_read(asset))),
             Kind::Video => {
                 let (texture, size) = self.videos.still(ctx, asset, edge, || assets.preview_read(asset)).1?;
                 Some(Preview::Ready { texture, size, source_size: size, mean: egui::Color32::TRANSPARENT, developed: 1.0 })
@@ -312,7 +312,7 @@ impl NodeCraftApp {
         let edge = room.max_elem() * ctx.pixels_per_point();
         let assets = self.session.assets();
         let loaded = match (Kind::of(piece.value), piece.asset()) {
-            (Kind::Picture | Kind::Pdf, Some(asset)) => Loaded::Picture(self.previews.request_page(ctx, asset.hash, 0, edge, || assets.preview_read(asset))),
+            (Kind::Picture | Kind::Pdf, Some(asset)) => Loaded::Picture(self.previews.request_page(ctx, asset, 0, edge, || assets.preview_read(asset))),
             (Kind::Video, Some(asset)) => {
                 let view = self.videos.view(ctx, PLAYER, asset, edge, || assets.preview_read(asset));
                 let (playing, at) = if let VideoView::Frame { playing, position_us, .. } = &view { (*playing, *position_us) } else { (false, 0) };

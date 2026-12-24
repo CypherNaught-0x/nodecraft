@@ -614,6 +614,9 @@ fn capitalised(word: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// The settings added after people had Timeline results, at the values that change nothing.
+const AS_BEFORE: &[(&str, &str)] = &[(crate::video_edit::FORMAT, crate::video_edit::WEBM)];
+
 pub struct TimelineKind {
     descriptor: NodeDescriptor,
 }
@@ -652,6 +655,7 @@ pub fn kind() -> TimelineKind {
                         default: Some(Value::Text("standard".into())),
                         visible_if: None,
                     },
+                    crate::video_edit::format(),
                     ParamSpec {
                         name: "background".into(),
                         label: "Background".into(),
@@ -682,6 +686,11 @@ impl NodeKind for TimelineKind {
         descriptor.inputs.truncate(node.inputs.len());
         Ok(Cow::Owned(descriptor))
     }
+    fn validate_instance(&self, node: &Node, ready: bool) -> Result<crate::ResolvedParams, Error> {
+        let mut resolved = crate::descriptor::validated(self, node, ready)?;
+        crate::action::keep_identity(&mut resolved, AS_BEFORE);
+        Ok(resolved)
+    }
     fn migrate(&self, node: &Node) -> Result<Option<NodeMigration>, Error> {
         if node.inputs == self.descriptor.inputs || !self.descriptor.inputs.starts_with(&node.inputs) {
             return Ok(None);
@@ -694,7 +703,7 @@ impl NodeKind for TimelineKind {
         inputs.iter().all(|t| matches!(t.modality, Modality::Video | Modality::Audio | Modality::Image)).then(|| ModeId::new("action").ok()).flatten()
     }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
-        let mut params = self.validate_instance(ctx.node, true)?.into_visible_values();
+        let mut params = crate::action::job_params(self.validate_instance(ctx.node, true)?, AS_BEFORE);
         params.insert(SPEC_PARAM.into(), Value::Text(stored(ctx.node)?.into()));
         // The fonts its captions name, held as a Layer Editor holds its own.
         if let Some(fonts) = crate::layers::fonts_param(ctx.node) {

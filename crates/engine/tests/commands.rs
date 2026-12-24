@@ -562,6 +562,9 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "style.use",
         "style.card",
         "folder.fill",
+        "image.use_profile",
+        "image.reduce",
+        "video.convert",
     ]
     .into_iter()
     .collect();

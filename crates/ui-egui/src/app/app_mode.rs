@@ -215,6 +215,9 @@ impl NodeCraftApp {
             states: &self.card_states,
             stale: self.stale_badges.as_ref(),
             masks: self.mask_badges.as_ref(),
+            session: &self.session,
+            live: &self.live,
+            videos: &self.videos,
         };
         let said = facts.of(app.canvas, app.node, &t);
         let made = self.runs.as_ref().map(|runs| runs.made(app.canvas, app.node)).unwrap_or_default().to_vec();
@@ -251,8 +254,7 @@ impl NodeCraftApp {
         app.typing = crate::canvas::text_input_focused(&ctx) || egui::Popup::is_any_open(&ctx);
         app.form = Some((revision, form));
         for ask in asks {
-            // The queue is on the canvas.
-            close |= matches!(ask, Ask::State(Act::Details | Act::Queue | Act::Mask));
+            close |= matches!(ask, Ask::State(act) if act.on_canvas());
             if !self.app_ask(&ctx, &mut app, ask, &t) {
                 break;
             }

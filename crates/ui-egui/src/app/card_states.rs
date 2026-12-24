@@ -89,6 +89,10 @@ pub(super) struct Facts<'a> {
     pub states: &'a CardStates,
     pub stale: Option<&'a stale_badges::StaleBadges>,
     pub masks: Option<&'a mask_badges::MaskBadges>,
+    pub session: &'a Session,
+    pub live: &'a live::Live,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub videos: &'a crate::video::Videos,
 }
 
 impl Facts<'_> {
@@ -100,15 +104,31 @@ impl Facts<'_> {
             return posed.clone();
         }
         let mut status = Status::default();
-        let mut running = false;
+        let (mut running, mut held_back) = (false, false);
         if let Some(runs) = self.runs {
             let card = runs.card(canvas, node);
             running = runs.is_running(canvas, node);
+            held_back = card.held;
             if card.held {
                 held(runs, canvas, node, &mut status);
             }
             if card.live || runs.failure(canvas, node).is_some() || runs.stopped(canvas, node).is_some() {
                 ran(runs, canvas, node, t, &mut status);
+            }
+        }
+        // A failure NodeCraft can put right says how, whether a run or a live recompute met it.
+        if !running && !held_back {
+            #[cfg(not(target_arch = "wasm32"))]
+            if status.message.is_none() {
+                status.message = media_convert::foreign_video(self.session, self.videos, canvas, node);
+            }
+            let reason = self.runs.and_then(|runs| runs.failure(canvas, node)).or_else(|| self.live.failure(canvas, node));
+            let fix = reason.and_then(|reason| media_fixes::message(self.session, canvas, node, reason));
+            #[cfg(not(target_arch = "wasm32"))]
+            let fix = fix.or_else(|| media_convert::message(self.session, self.videos, canvas, node, reason?));
+            if let Some(fix) = fix {
+                let more = status.message.take().and_then(|message| message.more);
+                status.message = Some(Message { more, ..fix });
             }
         }
         if let Some((_, words)) = self.states.done.get(&node)
@@ -254,7 +274,7 @@ pub(super) fn bill<'a, I: Iterator<Item = &'a JobView>>(jobs: impl Fn() -> I, ch
 }
 
 /// `text` with a capital at its start and a full stop at its end.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let text = text.trim();
     let mut chars = text.chars();
     let Some(first) = chars.next() else { return String::new() };
@@ -404,6 +424,15 @@ impl NodeCraftApp {
             }
             Act::Queue => {
                 self.queue_open = true;
+                Ok(())
+            }
+            Act::Reduce => {
+                self.media_fix(media_fixes::Fix::Reduce(node));
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Act::Convert => {
+                self.convert_video(node);
                 Ok(())
             }
             Act::Keep(id) => {

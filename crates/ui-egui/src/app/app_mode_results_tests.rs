@@ -504,6 +504,18 @@ fn a_run_says_what_it_does_and_how_it_ended_where_its_result_will_be() {
     assert!(h.state().queue_open && h.state().app_mode.is_none(), "the queue is on the canvas");
 }
 
+/// The card that makes a photo smaller, or converts a video, is added to the canvas.
+#[test]
+fn putting_the_input_right_goes_to_the_canvas() {
+    for act in [Act::Reduce, Act::Convert] {
+        let mut h = opened();
+        let message = Message { title: "Too large".into(), about: String::new(), main: Some(("Put it right", "", act, None)), more: None };
+        pose(&mut h, Status { marks: vec![mark(Kind::Failed, "Failed")], message: Some(message), ..Status::default() });
+        press(&mut h, "Put it right");
+        assert!(h.state().app_mode.is_none(), "{act:?}");
+    }
+}
+
 /// What was stopped, waits for a price or is out of date is said where the result is, with what to do.
 #[test]
 fn a_stopped_a_waiting_and_an_outdated_result_say_the_way_on() {

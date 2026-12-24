@@ -62,6 +62,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("mesh.photo", "A picture of a 3D model from one camera"),
     ("mesh.turntable", "A video of a 3D model turning round"),
     ("mesh.views", "One image of 4, 8 or 16 views round a model"),
+    ("video.convert", "Makes a video that can't be edited one that can"),
     ("video.trim", "Keeps a stretch of a video"),
     ("video.speed", "Plays a video faster or slower"),
     ("video.stitch", "Joins videos one after another"),

@@ -247,6 +247,28 @@ fn template(id: &str) -> (Session, Value) {
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(5),"kind":"source.image","pos":{"x":0,"y":0}})).unwrap();
         document = seed.document().clone();
     }
+    if id == "image.reduce" {
+        // A photo of 48 megapixels wired into a blur, by what its reference says.
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.image"), (7, "image.blur")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let meta = nodecraft_types::MediaMeta { width: Some(8064), height: Some(6048), ..Default::default() };
+        let photo = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([0x74; 32]), mime: "image/jpeg".parse().unwrap(), meta };
+        seed.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(5),"name":"asset","value":nodecraft_types::Value::Media(photo)})).unwrap();
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"image"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
+    if id == "video.convert" {
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.video"), (7, "video.trim")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"video"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
     if id.starts_with("shader.") {
         let mut seed = Session::new(document.clone()).unwrap();
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(0x5a),"kind":"image.shader","pos":{"x":0,"y":0}})).unwrap();
@@ -408,6 +430,18 @@ fn template(id: &str) -> (Session, Value) {
             nodecraft_graph::Position::default(),
             0.0,
             &[nodecraft_engine::import::Incoming { name: "public.pdf", bytes: &bytes }],
+            &[node_id(5)],
+        )
+        .unwrap();
+    }
+    if id == "image.use_profile" {
+        let bytes = nodecraft_media::display_p3_png(4, 4, [200, 100, 50]).unwrap();
+        nodecraft_engine::import::import_files(
+            &mut session,
+            canvas(),
+            nodecraft_graph::Position::default(),
+            0.0,
+            &[nodecraft_engine::import::Incoming { name: "p3.png", bytes: &bytes }],
             &[node_id(5)],
         )
         .unwrap();
@@ -991,6 +1025,13 @@ fn template(id: &str) -> (Session, Value) {
         "image.tools" => json!({"canvas":canvas(),"from":{"node":node_id(5),"port":"out"}}),
         "image.tool" => json!({"canvas":canvas(),"tool":"grade","from":{"node":node_id(5),"port":"out"},"id":node_id(7),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16])],"pos":{"x":1,"y":2}}),
+        "image.reduce" => {
+            json!({"canvas":canvas(),"id":node_id(7),"resize":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "video.convert" => {
+            json!({"canvas":canvas(),"id":node_id(5),"convert":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "image.use_profile" => json!({"canvas":canvas(),"id":node_id(5),"apply":false}),
         "mask.refit" => json!({"canvas":canvas(),"id":node_id(1),"fit":true}),
         "mask.status" => json!({"canvas":canvas()}),
         "layers.list" => json!({"canvas":canvas(),"id":node_id(9)}),
@@ -1173,6 +1214,9 @@ fn typed_template_panic_hunt() {
             let needs_font = matches!(id, "layers.font_add" | "layers.font_remove" | "timeline.font_add" | "timeline.font_remove");
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
+            }
+            if id.starts_with("image.") && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the edit: {result:?}");
             }
             if id == "usage.summary" && params == valid {
                 assert!(result.is_ok(), "the valid {id} template reaches the adding up: {result:?}");

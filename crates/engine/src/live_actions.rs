@@ -354,13 +354,14 @@ impl Settled {
 }
 
 /// Whether nodes of `kind` work on the video service (rendering or decoding a video), which never runs live.
-fn renders_video(kind: &str) -> bool {
+pub(crate) fn renders_video(kind: &str) -> bool {
     kind == nodecraft_nodes::timeline::ID
         || kind == nodecraft_nodes::mesh::TURNTABLE
         || nodecraft_nodes::video_edit::IDS.contains(&kind)
         || nodecraft_nodes::video_frames::IDS.contains(&kind)
         || nodecraft_nodes::video_look::IDS.contains(&kind)
         || nodecraft_nodes::video_split::IDS.contains(&kind)
+        || kind == nodecraft_nodes::video_convert::ID
 }
 
 /// Whether nodes of `kind` refresh live: actions, and technique nodes made only of local work.

@@ -117,8 +117,8 @@ fn duplicate_repeats_the_reference_and_the_others_need_the_tools() {
 #[test]
 #[ignore = "runs a real ffmpeg"]
 fn each_look_changes_the_picture_as_it_says() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut assets = AssetStore::default();
     let mut clip = |color: &str| {

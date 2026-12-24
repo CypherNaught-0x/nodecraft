@@ -67,6 +67,11 @@ fn scene_with(catalog: &str, model: &str, make: Make, canvases: &[(CanvasId, &st
     h
 }
 
+/// An app with an empty canvas that can run its cards.
+pub(super) fn empty_app() -> NodeCraftApp {
+    app_with(MOCK_IMAGE, "mock-square", making(), &[], &[])
+}
+
 /// The app [`scene_with`] shows, opened on the plain canvas.
 pub(super) fn app_with(catalog: &str, model: &str, make: Make, canvases: &[(CanvasId, &str)], sheet: &[String]) -> NodeCraftApp {
     let catalog = nodecraft_catalog::Catalog::from_toml(catalog).unwrap();

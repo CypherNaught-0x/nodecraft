@@ -188,7 +188,14 @@ fn plan<'a>(file: &Incoming<'a>, text_left: usize) -> Result<Plan<'a>, String> {
             match probe_image(file.bytes, &Limits::default()) {
                 // Everything the header proves travels with the asset (#393), and is checked again
                 // whenever the reference is written.
-                Ok(probed) => meta = nodecraft_format::image_header_meta(&probed),
+                Ok(probed) => {
+                    meta = nodecraft_format::image_header_meta(&probed);
+                    // Its colours are converted from its profile wherever it is used from now on; one
+                    // that can't be is recorded as looked at, so that no card offers to use it.
+                    let embeds = meta.color_space == Some(nodecraft_types::ColorSpace::IccProfile);
+                    let unusable = embeds.then_some(nodecraft_types::ColorProfile::Unsupported);
+                    meta.color_profile = nodecraft_format::image_color_profile(file.bytes).or(unusable);
+                }
                 Err(_) if decodes_later(&sniffed) => {}
                 Err(_) => return Err("the image can't be read".into()),
             }

@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 type Writer = Box<dyn FnOnce(&mut dyn Write) -> Result<()> + Send>;
+/// Takes what the tool writes as it writes it.
+pub(super) type Sink = Box<dyn FnOnce(&mut dyn Read) -> Result<()> + Send>;
 pub(super) struct Input {
     pub write: Writer,
     pub stop: Arc<AtomicBool>,
@@ -192,6 +194,9 @@ pub(super) struct Watchdog<'a> {
     /// Told how far the tool gets, and what it said if it fails.
     pub status: &'a Arc<JobStatus>,
     pub progress: Option<Progress>,
+    /// Given the tool's output, which is then not kept. It has to end soon after a cancel, the
+    /// service closing or the deadline, as the tool's end is waited for with it.
+    pub sink: Option<Sink>,
 }
 pub(super) fn run(
     program: &Path,
@@ -202,7 +207,7 @@ pub(super) fn run(
     watchdog: Watchdog<'_>,
     tick: &mut dyn FnMut(),
 ) -> Result<Reply> {
-    let Watchdog { cancel, closed, deadline, counters, status: job, progress } = watchdog;
+    let Watchdog { cancel, closed, deadline, counters, status: job, progress, sink } = watchdog;
     job.explain(None);
     if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
         return Err(VideoError::Cancelled);
@@ -245,9 +250,13 @@ pub(super) fn run(
         let follower = Arc::clone(job);
         let out = thread::Builder::new()
             .name("video-output".into())
-            .spawn(move || match progress {
-                Some(progress) => follow(stdout, progress, &follower),
-                None => drain(stdout, cap, Some(output_refused), counters),
+            .spawn(move || match (sink, progress) {
+                (Some(sink), _) => {
+                    let mut stdout = stdout;
+                    sink(&mut stdout).map(|()| (Vec::new(), false))
+                }
+                (None, Some(progress)) => follow(stdout, progress, &follower),
+                (None, None) => drain(stdout, cap, Some(output_refused), counters),
             })
             .map_err(|_| VideoError::Unavailable)?;
         let err = match thread::Builder::new().name("video-errors".into()).spawn(move || drain_end(stderr, MESSAGES)) {
@@ -398,6 +407,7 @@ mod tests {
                 counters: None,
                 status: &Arc::default(),
                 progress: None,
+                sink: None,
             },
             &mut || {},
         );
@@ -521,6 +531,7 @@ mod tests {
                     counters: None,
                     status: &status,
                     progress: Some(Progress { unit: Unit::Frames, total: 10, stall: Duration::from_millis(300) }),
+                    sink: None,
                 },
                 &mut || {},
             );
@@ -552,7 +563,7 @@ mod tests {
             &std::env::temp_dir(),
             None,
             0,
-            Watchdog { cancel: &flag, closed: &flag, deadline: Instant::now(), counters: None, status: &Arc::default(), progress: None },
+            Watchdog { cancel: &flag, closed: &flag, deadline: Instant::now(), counters: None, status: &Arc::default(), progress: None, sink: None },
             &mut || {},
         );
         assert!(matches!(result, Err(VideoError::Cancelled)));

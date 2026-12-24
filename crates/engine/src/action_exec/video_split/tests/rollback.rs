@@ -145,10 +145,8 @@ fn rollback806_real_split_and_extract_keep_their_published_results() {
     use crate::action_exec::timeline::native::{detach_test_service, service};
     use std::sync::Arc;
     use std::time::Duration;
-    let tools = (
-        std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-        std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
-    );
+    let tools =
+        (nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
     let open = service(&tools, &|| false).unwrap();
     let outcome = std::panic::catch_unwind(super::split_parts_add_up_and_extract_writes_the_sound);
     detach_test_service(&open);

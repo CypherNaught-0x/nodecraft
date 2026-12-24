@@ -502,7 +502,7 @@ impl NodeCraftApp {
             let (spot, picture, call, in_use) = (entry.spot, entry.picture.clone(), entry.call, entry.in_use);
             let assets = self.session.assets();
             let small = match &picture {
-                Ok(asset) => self.previews.request_asset(ctx, asset.hash, t.viewer_width * ctx.pixels_per_point(), || assets.preview_read(asset)),
+                Ok(asset) => self.previews.request_asset(ctx, asset, t.viewer_width * ctx.pixels_per_point(), || assets.preview_read(asset)),
                 Err(_) => Preview::Unavailable(""),
             };
             let size = match (&small, picture.as_ref().map(|asset| (asset.meta.width, asset.meta.height))) {
@@ -513,7 +513,7 @@ impl NodeCraftApp {
             let size = size.filter(|size| !size.contains(&0));
             // What a model made has no size recorded, and there may be no small copy that tells it.
             let size = match &picture {
-                Ok(asset) => v.loupe.size(ctx, asset.hash, size, |_| assets.preview_read(asset)),
+                Ok(asset) => v.loupe.size(ctx, asset.into(), size, |_| assets.preview_read(asset)),
                 Err(_) => Ok(None),
             };
             let (size, unknown) = (size.ok().flatten(), size.err());
@@ -924,8 +924,8 @@ impl Window<'_> {
         let t = self.t;
         let (ctx, frame, assets) = (ui.ctx(), stage.frame, self.session.assets());
         let zoom = self.v.view.zoom(stage);
-        let of = |hash| {
-            let asset = self.sides.iter().filter_map(|side| side.picture.as_ref().ok()).find(|asset| asset.hash == hash);
+        let of = |picture: crate::preview::Picture| {
+            let asset = self.sides.iter().filter_map(|side| side.picture.as_ref().ok()).find(|asset| crate::preview::Picture::from(*asset) == picture);
             asset.map_or(Err(nodecraft_format::PreviewReadError::Missing), |asset| assets.preview_read(asset))
         };
         let clipped = |place: Rect| ui.painter().with_clip_rect(place.intersect(ui.clip_rect()));
@@ -946,7 +946,7 @@ impl Window<'_> {
             let rect = self.v.view.rect(stage);
             let gain = if self.v.bright { BRIGHTER } else { 1 };
             let drawn = self.sides.iter().all(Side::drawn);
-            let look = crate::loupe::Look { first: a.hash, second: Some((b.hash, gain)), frame, drawn };
+            let look = crate::loupe::Look { first: a.into(), second: Some((b.into(), gain)), frame, drawn };
             let shown = self.v.loupe.show(ctx, look, sight(stage.place, rect), zoom, of);
             stage::paint(&clipped(stage.place), rect, frame, &shown, None);
             match shown.whole {
@@ -976,7 +976,7 @@ impl Window<'_> {
                 words(ui, clip, side.unknown.unwrap_or(LOADING), instead, t);
                 continue;
             }
-            let look = crate::loupe::Look { first: asset.hash, second: None, frame, drawn: side.drawn() };
+            let look = crate::loupe::Look { first: asset.into(), second: None, frame, drawn: side.drawn() };
             let shown = self.v.loupe.show(ctx, look, sight(place, rect), zoom, of);
             let small = side.small(frame);
             stage::paint(&clipped(clip), rect, frame, &shown, small);
@@ -1089,7 +1089,7 @@ impl Window<'_> {
         let mut say = Vec::new();
         let [Side { picture: Ok(a), size: first, .. }, Side { picture: Ok(b), size: second, .. }] = self.sides.as_slice() else { return };
         let sizes = [*first, *second];
-        let same = a.hash == b.hash;
+        let same = crate::preview::Picture::from(a) == b.into();
         // Shown smaller as a whole, where a faint difference averages out.
         let scaled = sizes.iter().flatten().flatten().any(|side| *side > crate::loupe::WHOLE_EDGE);
         if same {
