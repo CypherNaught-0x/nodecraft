@@ -107,3 +107,35 @@ fn escape_closes_a_tool_that_is_in_sight_whatever_is_docked() {
     escape(&mut h);
     assert!(!h.state().shortcuts_open);
 }
+
+/// Which tool Escape would close is worked out in every frame one is open. Asking egui something from
+/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between.
+#[test]
+fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    for tool in TOOLS {
+        let mut h = with(tool, WIDE);
+        let ctx = h.ctx.clone();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Also when a frame below panics, or the workers would never end.
+            let _done = Done(&done);
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        ctx.request_repaint();
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            h.run_steps(60);
+        });
+        assert!(open(h.state(), tool), "{tool:?}");
+    }
+}
