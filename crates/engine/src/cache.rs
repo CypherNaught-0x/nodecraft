@@ -155,6 +155,7 @@ pub fn lookup(
                     // What the other result was billed is not this copy's: nothing was (#437).
                     settings: other.settings.iter().cloned().map(|s| JobSettings { billable_units: None, execution_ms: None, ..s }).collect(),
                     source_versions,
+                    job_keys: None,
                     incomplete: None,
                 };
                 if nodecraft_exec::run::record_changes(canvas_id, node, generation.clone()).is_ok() {

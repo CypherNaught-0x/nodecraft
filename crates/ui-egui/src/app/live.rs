@@ -205,6 +205,13 @@ impl Live {
     #[cfg(not(test))]
     fn noticed(&self) {}
 
+    /// Whether a round is being taken right now (tests). One that recorded nothing leaves the app
+    /// not knowing that the canvas is settled, though nothing more is done.
+    #[cfg(test)]
+    pub(super) fn working(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// Whether the app believes this canvas has nothing to recompute right now (#556, tests).
     #[cfg(test)]
     pub(super) fn settled(&self) -> bool {

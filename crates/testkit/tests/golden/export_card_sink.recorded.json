@@ -67,6 +67,9 @@
             {
               "id": "47f83ab3-d1da-b99a-deec-603c5fe1986a",
               "input_hash": "d2214cb2987f90fb01826b4b8ea16ebf1d498a33f04700d1b34018cebdc8ec48",
+              "job_keys": [
+                "nodecraft:60606060606060606060606060606060:1"
+              ],
               "outputs": [
                 {
                   "type": "media",
@@ -79,6 +82,7 @@
               ],
               "settings": [
                 {
+                  "drawn": [],
                   "inputs": [
                     {
                       "role": "prompt",

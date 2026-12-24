@@ -83,6 +83,7 @@ fn answer(s: &mut Session, id: NodeId, text: &str) {
         settings: Vec::new(),
         incomplete: None,
         source_versions: Vec::new(),
+        job_keys: None,
     };
     card.active = Some(generation.id);
     card.history = vec![generation];

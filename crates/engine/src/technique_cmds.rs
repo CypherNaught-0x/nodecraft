@@ -560,7 +560,8 @@ fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, 
         node.field = None;
         // Only the result in use comes along, as the version's example. One a batch fanned out
         // names that batch's items on the source canvas, so it stays behind.
-        node.history = original.history.iter().filter(|generation| Some(generation.id) == original.active && generation.items.is_empty()).cloned().collect();
+        let example = original.history.iter().find(|generation| Some(generation.id) == original.active && generation.items.is_empty());
+        node.history = example.cloned().map(nodecraft_graph::Generation::without_charges).into_iter().collect();
         node.active = None;
         if let Some(generation) = node.history.first_mut() {
             generation.id = GenerationId::from_bytes(derive(seed, "generation", n));

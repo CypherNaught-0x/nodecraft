@@ -207,6 +207,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         }
@@ -284,6 +285,7 @@ mod tests {
                     items: Vec::new(),
                     settings: Vec::new(),
                     source_versions: Vec::new(),
+                    job_keys: None,
                     incomplete: None,
                 },
             },

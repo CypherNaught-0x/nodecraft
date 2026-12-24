@@ -130,6 +130,7 @@ fn every_control_of_every_panel_is_inside_it() {
                 Dockable::Storage => h.state_mut().project_storage.open(),
                 Dockable::Spending => h.state_mut().spending.toggle(),
                 Dockable::Versions => h.state_mut().versions.toggle(),
+                Dockable::Details => h.state_mut().open_details(None),
                 Dockable::Settings => h.state_mut().settings.open = true,
                 Dockable::Shortcuts => h.state_mut().shortcuts_open = true,
                 // Their hosts aren't in this one.

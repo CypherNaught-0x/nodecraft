@@ -47,6 +47,7 @@ fn render_source_versions_round_trip_without_pinning_the_old_media() {
     let mut node = Node::new(NodeId::from_bytes([3; 16]), "video.timeline");
     let mut generation = Generation::new(GenerationId::from_bytes([4; 16]), vec![Value::Text("render fixture".into())]);
     generation.source_versions.push(nodecraft_graph::SourceVersion { role: "clip".into(), hash: Blake3::from_bytes([8; 32]), item: None });
+    generation.job_keys = Some(vec!["nodecraft:07:1".into()]);
     node.active = Some(generation.id);
     node.history.push(generation);
     Change::AddNode { canvas, node }.apply(&mut s.project).unwrap();
@@ -75,6 +76,7 @@ fn assets_deduplicate_validate_hashes_and_cover_nested_generation_history() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     Change::AddNode { canvas, node }.apply(&mut s.project).unwrap();
@@ -301,6 +303,7 @@ fn public_journal_payload_preflight_includes_generation_depth_counts_and_record_
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         },
     }]);
@@ -336,6 +339,7 @@ fn text_that_starts_like_a_style_still_opens_as_text_and_styles_open_as_styles()
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         Change::AddNode { canvas, node }.apply(&mut s.project).unwrap();

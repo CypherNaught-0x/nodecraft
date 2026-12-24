@@ -65,6 +65,7 @@ fn effective_default_budget_failure_preserves_document_history_revision_and_even
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         });

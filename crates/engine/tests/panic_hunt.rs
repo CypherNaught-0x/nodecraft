@@ -331,6 +331,44 @@ fn template(id: &str) -> (Session, Value) {
             let generation = nodecraft_graph::Generation::new(gen_id(n), vec![nodecraft_types::Value::Text(format!("take {n}"))]);
             nodecraft_graph::Change::AddGeneration { canvas: canvas(), id: node_id(1), index: usize::from(n - 0x21), generation }.apply(&mut document).unwrap();
         }
+        if matches!(id, "history.settings" | "history.restore_settings") {
+            // A model card with a recorded result, so a hunt reaches the reading, the fitting and
+            // the new card's wiring rather than stopping at a result without settings.
+            let asset = nodecraft_types::AssetRef {
+                hash: nodecraft_types::Blake3::from_bytes([0x74; 32]),
+                mime: "image/png".parse().unwrap(),
+                meta: Default::default(),
+            };
+            let (kinds, _) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+            let kind = kinds.get(nodecraft_nodes::generation::KIND).unwrap();
+            let values =
+                [("model".into(), nodecraft_types::Value::Text("comfyui.flux-dev".into())), ("prompt".into(), nodecraft_types::Value::Text("a cat".into()))]
+                    .into();
+            let mut card = kind.instantiate_instance(node_id(0x23), Default::default(), &values).unwrap();
+            let mut result = nodecraft_graph::Generation::new(gen_id(0x23), vec![nodecraft_types::Value::Media(asset.clone())]);
+            result.settings.push(nodecraft_graph::JobSettings {
+                provider: "fal".into(),
+                instance: None,
+                model: "gone".into(),
+                catalog: Some(nodecraft_graph::CatalogEntry { model: "comfyui.flux-dev".into(), version: "old".into() }),
+                params: [("seed".into(), nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(7))), ("odd".into(), nodecraft_types::Value::Bool(true))]
+                    .into(),
+                inputs: vec![
+                    nodecraft_graph::JobInput { role: "prompt".into(), value: nodecraft_types::Value::Text("a red fox".into()) },
+                    nodecraft_graph::JobInput { role: "image".into(), value: nodecraft_types::Value::Media(asset) },
+                ],
+                item: None,
+                billable_units: None,
+                execution_ms: Some(u64::MAX),
+                cut_short: true,
+                drawn: Some(vec!["seed".into()]),
+            });
+            // Keys come from the file too: no run, a number past any job, and nothing after the prefix.
+            result.job_keys = Some(["nodecraft:", "nodecraft:zz:1", "nodecraft:07070707070707070707070707070707:99999999999"].map(str::to_owned).into());
+            card.active = Some(result.id);
+            card.history.push(result);
+            nodecraft_graph::Change::AddNode { canvas: canvas(), node: card }.apply(&mut document).unwrap();
+        }
         let active = if id == "history.next" { 0x21 } else { 0x22 };
         nodecraft_graph::Change::SetActiveGeneration { canvas: canvas(), id: node_id(1), generation: Some(gen_id(active)) }.apply(&mut document).unwrap();
     }
@@ -774,8 +812,8 @@ fn template(id: &str) -> (Session, Value) {
         }
         // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
         "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
-        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.api_keys" | "view.comfyui" | "view.providers" | "view.automation"
-        | "view.settings" | "view.plugins" | "view.agent" => json!({}),
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.details" | "view.api_keys" | "view.comfyui" | "view.providers"
+        | "view.automation" | "view.settings" | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -876,6 +914,10 @@ fn template(id: &str) -> (Session, Value) {
             json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"node":node_id(7),"pos":{"x":1,"y":2}})
         }
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "history.settings" => json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0}),
+        "history.restore_settings" => {
+            json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0,"what":"both","node":node_id(0x24),"pos":{"x":1,"y":2}})
+        }
         // A text result never writes, so the hunt leaves no files behind.
         "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png","recipe":true}),
         "export.status" => json!({}),
@@ -1192,6 +1234,7 @@ fn typed_template_panic_hunt() {
                             | "view.budgets"
                             | "view.spending"
                             | "view.versions"
+                            | "view.details"
                             | "view.settings"
                             | "view.api_keys"
                             | "view.comfyui"

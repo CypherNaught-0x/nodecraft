@@ -141,6 +141,7 @@ fn all_edit_types_and_annotation_stubs_are_reversible() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     replacement.active = Some(generation.id);
@@ -455,6 +456,7 @@ fn arbitrary_change() -> impl Strategy<Value = Change> {
                     items: Vec::new(),
                     settings: Vec::new(),
                     source_versions: Vec::new(),
+                    job_keys: None,
                     incomplete: None,
                 },
             },
@@ -541,6 +543,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
     }
@@ -558,6 +561,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         },
     };
@@ -587,6 +591,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         },
@@ -601,6 +606,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         },
@@ -681,6 +687,7 @@ fn aggregate_parameters_and_history_are_bounded_together() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     assert!(Change::SetNode { canvas: canvas(), node: item }.apply(&mut project).is_err());
