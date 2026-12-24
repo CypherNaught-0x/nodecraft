@@ -163,6 +163,39 @@ fn a_window_that_is_not_drawn_hears_of_the_end_and_calls_once() {
     assert_eq!(drawn_until(&mut h, true, |_| true), []);
 }
 
+/// A save's disk work, run when the test says so.
+#[derive(Default)]
+struct Disk(Mutex<Vec<nodecraft_engine::save_runner::SaveJob>>);
+impl nodecraft_engine::save_runner::SaveRunner for Disk {
+    fn spawn(&self, job: nodecraft_engine::save_runner::SaveJob) -> Result<(), nodecraft_engine::save_runner::SaveJob> {
+        self.0.lock().unwrap().push(job);
+        Ok(())
+    }
+}
+
+/// Results wait for a save that still writes. Its end, too, is seen without drawing.
+#[test]
+fn a_save_that_ends_out_of_sight_does_not_keep_the_runs_end_from_being_heard() {
+    let (mut h, provider) = running();
+    let disk = Arc::new(Disk::default());
+    let session = &mut h.state_mut().session;
+    session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    session.set_save_runner(disk.clone());
+    assert_eq!(session.dispatch("file.save_as", &json!({"location": "/projects/away.ncraft", "background": true})).unwrap()["saving"], true);
+    let mut away = Away::from(&h);
+    let _clock = Later::by(LONG_MS);
+    provider.go.store(true, Ordering::SeqCst);
+    away.until(&mut h, |turns, _| turns == 10);
+    assert!(h.state().session.file_status().saving);
+    assert_eq!((away.asked.as_slice(), node(h.state()).history.len()), (&[][..], 0), "nothing is recorded while the save writes");
+
+    std::mem::take(&mut *disk.0.lock().unwrap()).into_iter().for_each(nodecraft_engine::save_runner::SaveJob::run);
+    away.until(&mut h, |_, app| idle(app));
+    assert_eq!(node(h.state()).history.len(), 1, "recorded out of sight");
+    assert_eq!(away.asked, [CALL]);
+    assert_eq!(h.state_mut().session.poll_file().unwrap().unwrap()["saved"], true, "how the save went is still to be told");
+}
+
 #[test]
 fn a_window_in_sight_calls_only_while_it_is_not_in_front() {
     for (front, expected) in [(false, &[CALL][..]), (true, &[])] {

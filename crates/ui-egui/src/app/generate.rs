@@ -537,6 +537,11 @@ impl NodeCraftApp {
         if let Some(settings) = settings {
             runs.resume_waiting(&self.session, &settings);
         }
+        // Results wait for a save that still writes (#367), and only a drawn frame looks whether it
+        // is done ([`Self::poll_save`], which still tells how it went). A window that isn't drawn
+        // would never take them in.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session.settle_finished();
         let tick = runs.tick(&mut self.session, self.canvas);
         if runs.is_busy() || runs.is_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
