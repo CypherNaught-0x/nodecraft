@@ -493,9 +493,8 @@ impl AgentPanel {
         }
         let can_ask = status == Status::Idle && !self.input.trim().is_empty();
         ui.horizontal(|ui| {
-            ui.menu("@", |ui| {
-                ui.set_max_height(t.comments_height);
-                egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.menu(controls::button("@"), |ui| {
+                egui::ScrollArea::vertical().max_height(t.comments_height).show(ui, |ui| {
                     let nodes = canvas.map(|c| c.nodes().values().take(MAX_MENTIONS).collect::<Vec<_>>()).unwrap_or_default();
                     if nodes.is_empty() {
                         ui.menu_note("No nodes on this canvas");
@@ -509,7 +508,6 @@ impl AgentPanel {
                     }
                 });
             })
-            .response
             .on_hover_text("Mention a node");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The one strong button is what is asked for now.

@@ -1,2 +1,2 @@
 # egui's own buttons and selectable labels still in each file. Only ever lower a number.
-3 crates/ui-egui/src/stock.rs
+# There are none left: `stock.rs` wraps egui's fields, checkboxes, choices and menus, none of which is a button.

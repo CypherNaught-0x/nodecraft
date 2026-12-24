@@ -84,13 +84,13 @@ Geist lacks. Every size and weight comes from one of six roles in
 A weight is a variation of the font (`Role::Name.weight(600.0)` for the few names that stand out),
 never a font family of its own: egui panics on a family nobody bound, and a test refuses one. Digits
 are equally wide, so a price or a time doesn't jump as it counts. Text a stock egui widget lays out
-itself (`ui.button("…")`) has the size and the plain weight. The fonts and why:
+itself (`ui.label("…")`) has the size and the plain weight. The fonts and why:
 [decision](decisions/2026-12-22-geist-for-the-interface.md).
 
 **Waiting is not disabled.** A menu, a question, a drag or typing elsewhere can stop the canvas and its
 bars from taking input for a moment. They keep their full strength then: `stock::inert` and
-`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own is dimmed:
-add it with `ui.add_when`, since `ui.add_enabled` dims nothing on a surface that already waits.
+`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own looks off:
+the shell's controls have colours for that (`enabled(why_not)`), where `ui.add_enabled` dims nothing on a surface that already waits.
 
 **Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
 panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
@@ -244,7 +244,8 @@ with **Try again** where that can help and **Copy details** for the cause.
 **egui's own buttons only get fewer.** `controls/bare_widgets.txt` holds how many bare buttons,
 selectable labels and radio buttons each file of the shell still has, and a test fails when a file has
 more, or has fewer than the list says ([decision](decisions/2026-12-22-rows-and-the-bare-widget-count.md)).
-Whoever replaces some writes the smaller number down in the same change.
+The list is empty now: the shell draws every button, row and choice itself, and `stock.rs` only gives egui's
+text fields, numbers, checkboxes, choices and menus the shell's look.
 
 Buttons that lie on a 3D model stand on a strip of `panel_fill` (`mesh_view.rs`): how the model is drawn at the bottom left, what makes a card
 of the view at the bottom right. The list a parameter's fetched options open and the list of cards after `@` are menus:

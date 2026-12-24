@@ -766,6 +766,8 @@ fn pictures_of_the_agent() {
             save(&mut h, "agent-waiting");
             h.get_all_by_label("Details").next().unwrap().click();
             save(&mut h, "agent-details");
+            h.get_by_label("@").click();
+            save(&mut h, "agent-mention");
         }
     }
 }
