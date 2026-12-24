@@ -944,7 +944,7 @@ Bars float over the canvas, 12 points from the window's edge and from each other
 
 | Piece | Where | Holds |
 |---|---|---|
-| Project bar | top left, 44 high | the app's mark, the project's name, whether it is saved, how full its storage is once that matters; it opens the project menu |
+| Project bar | top left, 44 high | the app's mark, the project's name, whether it is saved, **Read-only** in `stale` when its file can't be written (the tooltip and the menu say why and what to do), how full its storage is once that matters; it opens the project menu |
 | Tag chip | beside it, while a tag filter is active | how many cards match, and the way to clear the filter |
 | Selection bar | beside that, or below where there is no room, while several cards are selected | Format selection |
 | Rail | left, 48 wide, buttons 36 | `+` (the only lit one), Search, Techniques, Elements, Canvases, Comments, and below a line the Agent where the host has one |
@@ -962,9 +962,9 @@ else keeps a position. A new piece goes in there and into `Frame::pieces`; the t
 200 %. `shell::bar` draws the surface.
 
 **Small windows** (`shell::Room`): under 720 wide or 480 high, margins are 8, bars 36 high, the rail 40
-wide with buttons of 32, and the chip shows only its number; "Saved" goes, "Not saved" stays. Under
+wide with buttons of 32, and the chip shows only its number; "Saved" goes, "Not saved" and "Read-only" stay. Under
 480 wide or 320 high (640 × 400 at 200 %) the project bar is its mark and arrow, with a dot for
-unsaved work and an amber one for storage, the rail is only its `+`, at the bottom left, and the rest of the rail is in the
+unsaved work and an amber one for a read-only file and for storage, the rail is only its `+`, at the bottom left, and the rest of the rail is in the
 project menu. The run bar says less where it has less room (`run_bar::Fold`): the people go
 first, then words become icons with a number, then Run changed its icon and price, then what has nothing to
 tell moves into the project menu. Where even that is too wide, the tag chip becomes its sign alone (the panel

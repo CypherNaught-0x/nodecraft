@@ -1,6 +1,6 @@
 //! File commands are platform requests. Session performs I/O; handlers never open dialogs.
 use crate::commands::{CommandSpec, Context, Effect, params};
-use nodecraft_format::StorageLocation;
+use nodecraft_format::{ReadOnlyReason, StorageLocation};
 use nodecraft_types::{Error, ErrorKind};
 use serde::Deserialize;
 use serde_json::Value;
@@ -15,6 +15,8 @@ pub struct FileStatus {
     pub recovery_required: bool,
     /// The source destination cannot be overwritten; local edits and Save As remain available.
     pub read_only: bool,
+    /// Why; `None` unless `read_only`.
+    pub read_only_reason: Option<ReadOnlyReason>,
     /// A background save is still writing (#461); `dirty` stays set until it has published.
     pub saving: bool,
     /// The background save or open still running, if any (#367). Its phase moves while the
@@ -109,6 +111,32 @@ struct Save {
     overwrite: bool,
 }
 
+/// Why the project is read-only, for a program: `code` and what the system answered name it, `message`
+/// says it and what to do. Names no path.
+fn reason_json(reason: ReadOnlyReason) -> Value {
+    let mut told = serde_json::json!({"code": reason.code(), "message": reason.message()});
+    if let Some(refusal) = reason.refusal() {
+        told["cause"] = refusal.cause.code().into();
+        if let Some(number) = refusal.os_error {
+            told["os_error"] = number.into();
+        }
+    }
+    if matches!(reason, ReadOnlyReason::Lock(_)) {
+        told["every_project"] = reason.everywhere().into();
+    }
+    told
+}
+impl FileStatus {
+    /// Adds to a finished open or save whether the project can be written, and why not.
+    pub(crate) fn tell_access(&self, mut result: Value) -> Value {
+        result["read_only"] = self.read_only.into();
+        if let Some(reason) = self.read_only_reason {
+            result["read_only_reason"] = reason_json(reason);
+        }
+        result
+    }
+}
+
 pub(crate) fn available(c: &Context<'_>) -> Result<(), Error> {
     if c.file.available {
         Ok(())
@@ -160,7 +188,7 @@ fn save(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let p = if value.is_null() { Save::default() } else { params::<Save>(value)? };
     available(c)?;
     if c.file.read_only {
-        return Err(Error::new(ErrorKind::Conflict, "source is read-only; use Save As to a writable destination"));
+        return Err(nodecraft_format::read_only::source(c.file.read_only_reason.unwrap_or(ReadOnlyReason::Unsaid)));
     }
     if c.file.location.is_none() {
         return Err(Error::new(ErrorKind::Conflict, "untitled project needs file.save_as with an explicit location"));
@@ -195,6 +223,7 @@ fn status(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         "dirty": f.dirty,
         "titled": f.location.is_some(),
         "read_only": f.read_only,
+        "read_only_reason": f.read_only_reason.map(reason_json),
         "recovery_required": f.recovery_required,
         "operation": operation,
         "last": last,
@@ -232,7 +261,7 @@ pub fn specs() -> Vec<CommandSpec> {
             input_schema: open_schema,
             label: "Open project",
             shortcut: Some("Command+O"),
-            params_doc: "{location: string, discard_dirty?: bool, background?: bool}; UTF8 filesystem path on native, storage key on web. Returns {opened: true, read_only: bool}. A legacy starter project receives a fresh identity in one undoable change, returns identity_migrated: {from, to}, and stays dirty until saved; its recovery checkpoint already has the new identity. Never opens a dialog. With background, a host that reads off its UI thread returns {opened: false, opening: true} at once; until it finishes, reads still run and edits are refused as busy.",
+            params_doc: "{location: string, discard_dirty?: bool, background?: bool}; UTF8 filesystem path on native, storage key on web. Returns {opened: true, read_only: bool, read_only_reason?: {code, message, cause?, os_error?, every_project?}}. read_only means the file can't be saved over; the reason, there only then, has code lock_refused (its lock file can't be used), folder_refused, folder_marked, file_marked, open_elsewhere, unresolved or unknown, a message with what to do about it, and for a refusal by the system its cause (in_use, denied, read_only_disk, full, unsupported, not_private, misplaced, missing or other) and error number; every_project says that file.save_as would be refused as well. A project that another window has open isn't opened: that fails as busy. A legacy starter project receives a fresh identity in one undoable change, returns identity_migrated: {from, to}, and stays dirty until saved; its recovery checkpoint already has the new identity. Never opens a dialog. With background, a host that reads off its UI thread returns {opened: false, opening: true} at once; until it finishes, reads still run and edits are refused as busy.",
             enabled: enabled_open,
             run: open,
         },
@@ -252,7 +281,7 @@ pub fn specs() -> Vec<CommandSpec> {
             input_schema: cancel_schema,
             label: "Project file status",
             shortcut: None,
-            params_doc: "{}; read-only. Returns {available, dirty, titled, read_only, recovery_required: bool, operation: null or {kind: save|open|recover, phase, cancel_requested}, last: null or {kind, ok: bool, error?: {kind, message}}}: the save, open or recovery still running, and how the last one in this session ended. Names no path. A client whose save or open replied saving or opening at once reads here when it has finished and why it failed.",
+            params_doc: "{}; read-only. Returns {available, dirty, titled, read_only, recovery_required: bool, read_only_reason: null or file.open's, operation: null or {kind: save|open|recover, phase, cancel_requested}, last: null or {kind, ok: bool, error?: {kind, message}}}: the save, open or recovery still running, and how the last one in this session ended. Names no path. A client whose save or open replied saving or opening at once reads here when it has finished and why it failed.",
             enabled: enabled_status,
             run: status,
         },
@@ -262,7 +291,7 @@ pub fn specs() -> Vec<CommandSpec> {
             input_schema: save_schema,
             label: "Save project",
             shortcut: Some("Command+S"),
-            params_doc: "{background?: bool, overwrite?: bool}; save to the current location. Returns {saved: true, recovery_ready: bool, read_only: bool}. When something else changed the project's file since it was opened or last saved, writes nothing and fails with a conflict that says so; overwrite: true replaces the file anyway. With background, a host that writes off its UI thread returns {saved: false, saving: true} at once and finishes the save before any later edit.",
+            params_doc: "{background?: bool, overwrite?: bool}; save to the current location. Returns {saved: true, recovery_ready: bool, read_only: bool, read_only_reason?}. When something else changed the project's file since it was opened or last saved, writes nothing and fails with a conflict that says so; overwrite: true replaces the file anyway. With background, a host that writes off its UI thread returns {saved: false, saving: true} at once and finishes the save before any later edit.",
             enabled: enabled_save,
             run: save,
         },
@@ -272,7 +301,7 @@ pub fn specs() -> Vec<CommandSpec> {
             input_schema: save_as_schema,
             label: "Save project as",
             shortcut: Some("Command+Shift+S"),
-            params_doc: "{location: string, background?: bool, overwrite?: bool}; UTF8 filesystem path on native, storage key on web. Preserves the project's identity, so Save As copies share its project spending total and saved-job association. Returns {saved: true, recovery_ready: bool, read_only: bool}; background as for file.save, and overwrite as there when location is the project's own file. Another file at location is replaced without asking.",
+            params_doc: "{location: string, background?: bool, overwrite?: bool}; UTF8 filesystem path on native, storage key on web. Preserves the project's identity, so Save As copies share its project spending total and saved-job association. Returns {saved: true, recovery_ready: bool, read_only: bool, read_only_reason?}; background as for file.save, and overwrite as there when location is the project's own file. Another file at location is replaced without asking.",
             enabled: enabled_save_as,
             run: save_as,
         },

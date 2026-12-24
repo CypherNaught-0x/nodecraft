@@ -587,7 +587,7 @@ fn the_queue_cancels_every_job_and_says_what_may_still_be_billed() {
     accept(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
     open_queue(&mut h);
-    h.get_by_label("3 are already running and may still be billed");
+    h.get_by_label("3 are already running and may still be billed.");
     shoot(&mut h, "queue-cancel-all.png");
     click(&mut h, "Cancel all 3 jobs");
     frames_until(&mut h, idle);
@@ -613,7 +613,7 @@ fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
     h.state_mut().runs.as_mut().unwrap().cancel(first).unwrap();
     open_queue(&mut h);
     h.get_by_label("Cancel all 2 jobs");
-    h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed");
+    h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed.");
     shoot(&mut h, "queue-one-stopping.png");
 
     // The others not sent yet: what is said is about them, and the one stopping is still named.
@@ -630,6 +630,15 @@ fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
         view.state = nodecraft_engine::run_jobs::JobState::Done;
     }
     assert_eq!(super::queue_panel::may_be_billed(&jobs), ("None of these has been sent yet".to_owned(), false));
+    // Every form of the note under "Cancel all" is whole sentences.
+    for (behind, unsent) in [
+        ((0, false), ""),
+        ((0, true), " Their next steps won't be sent."),
+        ((1, true), " 1 waiting card won't be sent."),
+        ((3, true), " 3 waiting cards won't be sent."),
+    ] {
+        assert_eq!(super::queue_panel::cancel_note(&jobs, behind), (format!("None of these has been sent yet.{unsent}"), false));
+    }
     // Nothing left to ask: "none" would read as if nothing could be billed.
     jobs.retain(|view| view.key == first);
     jobs.iter_mut().for_each(|view| view.state = nodecraft_engine::run_jobs::JobState::Queued);
@@ -752,7 +761,7 @@ fn cancel_all_is_offered_while_a_paid_card_waits_behind_one_job() {
     let mut h = chain_running(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
     open_queue(&mut h);
     shoot(&mut h, "queue-one-live-one-waiting.png");
-    h.get_by_label("1 is already running and may still be billed. 1 waiting card won't be sent");
+    h.get_by_label("1 is already running and may still be billed. 1 waiting card won't be sent.");
     click(&mut h, "Cancel all");
     frames_until(&mut h, |app| {
         provider.asked.load(Ordering::SeqCst) == 1 && app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.cancel_refused))
@@ -941,7 +950,7 @@ fn the_queue_fits_the_smallest_window() {
     }
     super::panel_check::check_open_panels(&h, "the queue at 640x400");
     let window = Rect::from_min_size(Pos2::ZERO, screen);
-    let billed = h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed").rect();
+    let billed = h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed.").rect();
     let cancel = h.get_by_label("Cancel all 2 jobs").rect();
     let close = h.get_by_label("Close window").rect();
     for (what, rect) in [("the billing line", billed), ("Cancel all", cancel), ("the close button", close)] {

@@ -1,7 +1,7 @@
 //! Removing what NodeCraft leaves in its app-data folders, on a thread of its own: lock files
 //! nobody uses, without collecting the folder's names and in small steps (a folder may hold
 //! hundreds of thousands of them), and temporary files of writes that were cut off.
-use super::{GRACE, check_folder, is_at, open_lock, private_folder, retired_folder, try_lock};
+use super::{GRACE, Native, Passing, check_folder, is_at, open_lock, private_folder, retired_folder, try_lock};
 use nodecraft_types::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -220,8 +220,8 @@ impl Sweep<'_> {
     /// Moves an unused lock file aside, holding its lock from before the check to after the move. One
     /// that is refused in passing is left for the next sweep: nothing here waits for a single file.
     fn retire_one(&self, path: &Path, name: &std::ffi::OsStr) -> Result<Outcome, Error> {
-        let Some(file) = open_lock(path, false, Duration::ZERO)? else { return Ok(Outcome::Left) };
-        if !try_lock(&file)? {
+        let Some(file) = open_lock(&Native, path, false, &mut Passing::none())? else { return Ok(Outcome::Left) };
+        if !try_lock(&Native, &file, path)? {
             return Ok(Outcome::Held);
         }
         let target = self.retired.join(name);
@@ -235,14 +235,14 @@ impl Sweep<'_> {
         Ok(Outcome::Done)
     }
     fn redate(path: &Path) -> Result<Outcome, Error> {
-        if let Some(file) = open_lock(path, false, Duration::ZERO)? {
+        if let Some(file) = open_lock(&Native, path, false, &mut Passing::none())? {
             file.set_modified(SystemTime::now()).map_err(|_| super::io_error("cannot date a lock file"))?;
         }
         Ok(Outcome::Left)
     }
     fn remove_one(&self, path: &Path, _name: &std::ffi::OsStr) -> Result<Outcome, Error> {
-        let Some(file) = open_lock(path, false, Duration::ZERO)? else { return Ok(Outcome::Left) };
-        if !try_lock(&file)? {
+        let Some(file) = open_lock(&Native, path, false, &mut Passing::none())? else { return Ok(Outcome::Left) };
+        if !try_lock(&Native, &file, path)? {
             return Ok(Outcome::Held);
         }
         if !is_at(&file, path)? {

@@ -369,7 +369,7 @@ fn readonly_directory_opens_explicitly_readonly_and_save_as_preserves_the_source
     let location = StorageLocation::Path(file.clone());
     let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
     let loaded = storage.prepare_open(&location).unwrap();
-    assert_eq!(loaded.access, nodecraft_format::ProjectAccess::ReadOnly);
+    assert_eq!(loaded.access, nodecraft_format::ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::FolderMarked));
     assert_eq!(loaded.bytes, b"public example");
     storage.commit_open();
     assert!(storage.save(&location, b"must not overwrite").is_err());

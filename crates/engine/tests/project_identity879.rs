@@ -21,7 +21,8 @@ struct Store(Arc<Mutex<State>>);
 impl ProjectStorage for Store {
     fn prepare_open(&mut self, location: &StorageLocation) -> Result<LoadedProject, Error> {
         let bytes = self.load(location)?;
-        let access = if self.0.lock().unwrap().read_only { ProjectAccess::ReadOnly } else { ProjectAccess::ReadWrite };
+        let access =
+            if self.0.lock().unwrap().read_only { ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::Unsaid) } else { ProjectAccess::ReadWrite };
         Ok(LoadedProject { bytes, access })
     }
     fn load(&mut self, location: &StorageLocation) -> Result<Vec<u8>, Error> {

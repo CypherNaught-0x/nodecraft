@@ -552,7 +552,8 @@ active destination while staging a candidate. Decode/checkpoint failures call `c
 successful publication calls infallible `commit_open`. Native Session uses `ArchivePlan`,
 `CheckpointPlan` and `FramePlan` overrides end to end. Legacy `prepare_open`/byte methods retain
 their frozen small v1 behavior; defaults refuse native large/lazy plans before materialization or
-legacy writes. Locking/read-only adapters must forward the complete typed protocol. `file.open` returns `{opened:true,read_only:bool}`.
+legacy writes. Locking/read-only adapters must forward the complete typed protocol. `file.open` returns `{opened:true,read_only:bool}`, and
+`read_only_reason` when it is ([below](#why-a-project-is-read-only)).
 `FileStatus.read_only` means the source cannot be overwritten: file.save is disabled/refused,
 while local edits/recovery and Save As to a different writable destination remain supported.
 Native canonical aliases cannot bypass that source restriction. A published Save As adopts its
@@ -571,6 +572,20 @@ An unresolved/dangling leaf symlink is rejected before admission and reserved-pa
 callers must choose the actual writable target. Only an ordinary absent leaf may fall back to
 canonical parent plus filename. Missing parents, cycles and metadata/permission errors refuse
 publication rather than guessing which directory an atomic writer would follow.
+
+#### Why a project is read-only
+
+`ProjectAccess::ReadOnly` carries a `ReadOnlyReason` (`nodecraft-format`, `read_only.rs`): a lock file
+that can't be used, a folder that takes no new file, a file or folder marked read-only, a saved file
+another window holds, or one that can't be found again. A refusal has the system's error number and a
+`Cause`, which holds only what the answer tells apart: Windows says "access denied" of a permission
+and of a file being deleted alike, and so does NodeCraft. `FileStatus.read_only_reason` keeps it for
+the window; `file.open`, `file.save` and `file.status` return it as `{code, message, cause?, os_error?,
+every_project?}`, and the log gets it without the path. `every_project` says that the refusal would
+meet **Save as** too, which needs a lock as well; **Save a copy** needs none. A project open in another
+window isn't opened read-only but refused as `Busy`. A lock that can't be taken never becomes one
+that isn't needed ([decision](decisions/2026-12-24-why-a-project-is-read-only.md)).
+
 This assumes cooperating processes and stable filesystem names; external deletion/renaming,
 noncooperating writers, hard-link aliases and different OS users are outside the lock protocol.
 All format-native calls to the upstream PID-named writability probe share a process mutex;
@@ -658,8 +673,11 @@ files that writes cut off by a crash left in the settings folder over a day ago;
 own are removed when the journal is next opened. A storage session holds only its active and
 pending candidate guards, releasing the old guard after a successful Open/Save As and the candidate
 on failure. Historical destinations do not impose a64-location limit. Actual contention is Busy.
-A readable source in a read-only directory or with unavailable private lock infrastructure opens
-explicitly read-only; writable saves always require a real destination guard and write capability.
+A refusal that may pass (Windows, while a file is being deleted or another program holds it) is tried
+again for up to a second, once for all lock files of an open or a save; the lock of a file that a save
+has just made is taken after that, with a second of its own. A readable source in a
+read-only directory or with unavailable private lock infrastructure opens explicitly read-only, with
+the reason; writable saves always require a real destination guard and write capability.
 The protocol coordinates cooperating processes for the same OS user and canonical path spelling.
 Hard-link identity and writers under other OS users/other lock protocols are not coordinated; it
 does not imply universal filesystem exclusion. Recovery-path protection remains separately enforced.

@@ -249,6 +249,7 @@ impl NodeCraftApp {
         {
             self.stale_snapshot = Some(snapshot);
         }
+        self.tell_read_only();
         // A change of the latest-message slot made without the typed helpers still shows (#1110).
         self.notices.sync(&self.notice);
         self.keep_current_offers();

@@ -480,6 +480,7 @@ fn what_matters_about_the_project_shows_at_every_size() {
         name: "Dune film".into(),
         state,
         unsaved: state == Some("Not saved"),
+        read_only: state == Some("Read-only"),
         storage: storage.map(str::to_owned),
     };
     let h = harness(WINDOWS[0], ThemeKind::Dark);
@@ -489,6 +490,8 @@ fn what_matters_about_the_project_shows_at_every_size() {
         for room in [Room::Wide, Room::Small, Room::Tiny] {
             let all = [words(None, None), words(Some("Saved"), None), words(Some("Not saved"), None), words(Some("Not saved"), Some("83% full"))];
             widths.push(all.map(|words| words.want(ui, room, t).full));
+            let read_only = words(Some("Read-only"), None).want(ui, room, t).full;
+            assert!(read_only > words(Some("Saved"), None).want(ui, room, t).full, "{room:?}: in words, or as a dot");
         }
     });
     let [wide, small, tiny] = widths[..] else { panic!("three sizes") };

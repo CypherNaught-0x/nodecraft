@@ -20,6 +20,8 @@ pub(in crate::app) struct Words {
     pub state: Option<&'static str>,
     /// There are changes no file has.
     pub unsaved: bool,
+    /// Its file can't be written; the state says so.
+    pub read_only: bool,
     /// How full its storage is, once that matters.
     pub storage: Option<String>,
 }
@@ -61,7 +63,7 @@ impl Words {
         if room != Room::Tiny {
             return Vec::new();
         }
-        [self.unsaved.then_some(t.text_muted), self.storage.is_some().then_some(t.stale)].into_iter().flatten().collect()
+        [self.unsaved.then_some(t.text_muted), self.read_only.then_some(t.stale), self.storage.is_some().then_some(t.stale)].into_iter().flatten().collect()
     }
 
     pub(super) fn want(&self, ui: &egui::Ui, room: Room, t: &Tokens) -> Want {
@@ -111,12 +113,13 @@ impl NodeCraftApp {
             Some(FileOperationKind::Save) => Some("Saving…"),
             Some(FileOperationKind::Open) => Some("Opening…"),
             Some(FileOperationKind::Recover) => Some("Recovering…"),
+            None if status.read_only => Some(if unsaved { "Read-only, not saved" } else { "Read-only" }),
             None if unsaved => Some("Not saved"),
             None if status.location.is_some() => Some(SAVED),
             None => None,
         };
         let storage = self.storage_nearly_full().map(|percent| if room == Room::Wide { format!("{percent}% full") } else { format!("{percent}%") });
-        Words { name: title(status.location.as_ref()), state, unsaved, storage }
+        Words { name: title(status.location.as_ref()), state, unsaved, read_only: status.read_only, storage }
     }
 
     pub(super) fn project_bar(&mut self, ui: &mut egui::Ui, words: &Words, controls: &[Control], frame: &Frame, drawn: &mut Drawn, action: &mut Option<Entry>) {
@@ -143,7 +146,10 @@ impl NodeCraftApp {
             if response.clicked() {
                 *action = Some(Entry::File);
             }
-            let tip = format!("{said}\n{}", control.hint);
+            let tip = match self.read_only_words() {
+                Some(why) => format!("{said}\n{why}\n{}", control.hint),
+                None => format!("{said}\n{}", control.hint),
+            };
             response.on_hover_text(&tip).on_disabled_hover_text(tip);
         });
         drawn.layers.push((layer, frame.project));
@@ -247,7 +253,7 @@ fn paint(ui: &egui::Ui, response: &egui::Response, rect: Rect, words: &Words, ro
     }
     // From the right, so that the name gives way.
     let mut right = arrow.left() - m.gap;
-    for (said, color) in [(words.storage.as_deref(), t.stale), (words.said(room), quiet)] {
+    for (said, color) in [(words.storage.as_deref(), t.stale), (words.said(room), if words.read_only && !off { t.stale } else { quiet })] {
         let Some(said) = said else { continue };
         let galley = controls::cut(ui, said, Role::Hint.weight(400.0), (right - left).max(0.0));
         right -= galley.size().x.ceil();
