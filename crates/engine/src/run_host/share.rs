@@ -31,6 +31,11 @@ impl RunHost {
         self.shared = Some(shared);
     }
 
+    /// The others' common record, if there is one.
+    pub(super) fn shared(&self) -> Option<&Arc<dyn SharedSpending>> {
+        on_disk(self.shared.as_ref())
+    }
+
     /// [`Self::share_spending`] for the app's window that keeps the run journal at `journal`, in the
     /// settings folder `settings`. `lost` says the journal wasn't there or couldn't be read. Where that
     /// can't be, this host counts as a program beside the app, and the error says why.
@@ -57,7 +62,7 @@ impl RunHost {
 
     /// Hears what the others spent and which caps are saved, before prices are checked.
     pub(super) fn hear(&self) {
-        let Some(shared) = &self.shared else { return };
+        let Some(shared) = self.shared() else { return };
         self.hear_caps();
         match shared.hold(Wait::Short).and_then(|record| record.others()) {
             Ok(outside) => lock(&self.shown).outside = outside,
@@ -67,7 +72,7 @@ impl RunHost {
 
     /// Takes over the caps saved elsewhere. Whether that changed any.
     fn hear_caps(&self) -> bool {
-        let Some(shared) = &self.shared else { return false };
+        let Some(shared) = self.shared() else { return false };
         let now = lock(&self.budget.budgets).clone();
         // What can't be read refuses the job that would spend, and keeps the caps shown.
         let Some(caps) = shared.caps(&now).ok().filter(|caps| *caps != now) else { return false };
@@ -78,7 +83,7 @@ impl RunHost {
     /// Tells and hears if there is reason to, without waiting for another program. Returns whether
     /// the prices shown may have changed.
     pub(super) fn share(&mut self, changed: bool) -> bool {
-        if self.shared.is_none() {
+        if self.shared().is_none() {
             return false;
         }
         let now = self.runtime.now_ms();
@@ -107,7 +112,7 @@ impl RunHost {
     }
 
     fn exchange(&self, wait: Wait) -> bool {
-        let Some(shared) = &self.shared else { return false };
+        let Some(shared) = self.shared() else { return false };
         let record = match shared.hold(wait) {
             Ok(record) => record,
             Err(error) => {
@@ -154,11 +159,11 @@ impl RunHost {
     /// Takes the logs of programs that ended into this one's: saved first, then told, and only then
     /// let go of there. Stopped in between, the same charges are found again and count once.
     fn take_in(&self, record: &dyn HeldRecord) -> bool {
-        let Some(shared) = &self.shared else { return false };
+        let Some(shared) = self.shared() else { return false };
         let mut taken = false;
         for (id, log) in record.left() {
             let kept = |journal: &Shared| {
-                if journal.store.is_none() || journal.closing {
+                if journal.store().is_none() || journal.closing {
                     return Err(Error::new(ErrorKind::Unsupported, "there is no run journal to keep it in"));
                 }
                 Ok(())

@@ -644,7 +644,7 @@ pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Ve
         write_later(held, For::Entry(id), result);
         return id;
     }
-    let bytes = lock(held).store.is_some().then(|| result.encode()).flatten();
+    let bytes = lock(held).store().is_some().then(|| result.encode()).flatten();
     let (id, reserved) = {
         let mut held = lock(held);
         let reserved = bytes.as_ref().and_then(|bytes| held.reserve(u64::try_from(bytes.len()).ok()?, Room::All));
@@ -723,7 +723,7 @@ impl Held {
     }
 
     fn remove_record(&mut self, saved: Saved) {
-        if let Some(store) = &self.store {
+        if let Some(store) = self.store() {
             let _ = store.remove(saved.record);
             self.release(saved);
             self.freed = true;
@@ -783,10 +783,14 @@ impl Held {
         }
     }
 
+    fn store(&self) -> Option<&Arc<dyn HeldStore>> {
+        crate::run_journal::on_disk(self.store.as_ref())
+    }
+
     /// Reserves a record number and `size` bytes of the store for a new record, if it fits: in
     /// the store, and in its share of it.
     fn reserve(&mut self, size: u64, room: Room) -> Option<(Arc<dyn HeldStore>, Saved)> {
-        let store = self.store.clone()?;
+        let store = Arc::clone(self.store()?);
         let capacity = store.capacity().min(MAX_HELD_STORE_BYTES);
         let share = match room {
             Room::All => capacity,

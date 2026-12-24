@@ -49,7 +49,7 @@ use crate::resolve_cmds::{self, RESOLUTION_SERVICE};
 use crate::run_cmds::{AuthorizedRun, BudgetState, PreparedRun, UsageSnapshot};
 use crate::run_job_cmds::Accepted;
 use crate::run_jobs::{JobKey, JobState, JobView, MAX_RECENT, Reports, RunJobs};
-use crate::run_journal::{JOURNAL_VERSION, Journal, JournalStore, MAX_PARKED_LAUNCHES, Submitted};
+use crate::run_journal::{JOURNAL_VERSION, Journal, JournalStore, MAX_PARKED_LAUNCHES, Submitted, on_disk};
 use nodecraft_exec::cost::{Budgets, Charge, Spent, UsageLog};
 use nodecraft_exec::driver::{CancelToken, Handle, JobRunner, Runtime, TaskFuture, aside, driver};
 use nodecraft_exec::run::{CardsLeft, Progress, RunOptions, SourceRunner, StepResult, take_outputs};
@@ -194,7 +194,7 @@ fn keep_decision(
     let mut live = lock(log);
     let mut next = live.clone();
     apply(&mut next, at_ms)?;
-    if let Some(store) = &shared.store {
+    if let Some(store) = shared.store() {
         let submitted = shared.saved().into_iter().filter(|entry| !decides(entry)).collect();
         let journal = Journal { version: JOURNAL_VERSION, usage: next, submitted };
         store
@@ -498,6 +498,10 @@ struct Following {
 }
 
 impl Shared {
+    fn store(&self) -> Option<&dyn JournalStore> {
+        on_disk(self.store.as_deref())
+    }
+
     /// Refuses a decision for `(provider, instance, key)` while anything might still settle it.
     fn unfollowed(&self, provider: &str, instance: Option<nodecraft_types::ProviderInstanceId>, key: &str) -> Result<(), Error> {
         if self.following.busy {
@@ -824,7 +828,7 @@ impl RunHost {
         let journaled = {
             let mut shared = lock(&self.journal);
             shared.closing = true;
-            shared.store.is_some()
+            shared.store().is_some()
         };
         if journaled {
             for run in &mut self.runs {
@@ -854,7 +858,7 @@ impl RunHost {
     /// failure. Returns a notice the first time a save fails.
     fn save(&mut self, force: bool) -> Option<RunNotice> {
         let mut shared = lock(&self.journal);
-        let store = shared.store.as_ref()?;
+        let store = shared.store()?;
         let now = self.runtime.now_ms();
         if !force
             && let Some((at, _)) = self.save_failed
@@ -926,7 +930,7 @@ impl RunHost {
             if !priced {
                 return Ok(());
             }
-            let Some(store) = &shared.store else { return Ok(()) };
+            let Some(store) = shared.store() else { return Ok(()) };
             let journal = Journal { version: JOURNAL_VERSION, usage: lock(&log).clone(), submitted: shared.saved() };
             store.save(&journal).map_err(|error| format!("it wasn't sent, because its charge couldn't be saved: {}", error.message))
         })
@@ -950,7 +954,7 @@ impl RunHost {
             };
             let entry = Submitted { key: sent.base.to_owned(), generation: sent.generation, staged: Some(staged.clone()), ..template };
             shared.staging.insert((seq, job), entry);
-            let Some(store) = &shared.store else { return Ok(()) };
+            let Some(store) = shared.store() else { return Ok(()) };
             let journal = Journal { version: JOURNAL_VERSION, usage: lock(&log).clone(), submitted: shared.saved() };
             if let Err(error) = store.save(&journal) {
                 shared.staging.remove(&(seq, job));
@@ -1492,7 +1496,7 @@ impl RunHost {
             self.finished.retain(|key, _| results.needs_handle(*key));
         }
         journal_changed |= self.finished.len() != handles;
-        if timed && let Some(store) = &lock(&self.journal).store {
+        if timed && let Some(store) = lock(&self.journal).store() {
             store.save_times(&self.times);
         }
         {
@@ -1638,7 +1642,7 @@ impl RunHost {
             }),
         )
         .with_budget(self.budget.clone())
-        .with_shared_spending(self.shared.clone())
+        .with_shared_spending(self.shared().cloned())
         .with_write_ahead(self.write_ahead());
         let seq = self.next_run;
         self.next_run = self.next_run.saturating_add(1);

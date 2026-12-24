@@ -31,3 +31,6 @@
 - **What isn't covered.** Other computers, other settings folders, other programs on the same provider
   account, and the browser, which counts only its own page. No cap is per day or month, so a changed
   clock changes nothing.
+- **None of it in the browser build.** A browser has no folder for a run journal, held results or this
+  record, so the host reads all three through `run_journal::on_disk`, which is empty there. That keeps
+  the code behind them, about 38 kB, out of the module.

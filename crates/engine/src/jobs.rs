@@ -473,7 +473,7 @@ fn reserve_shared(
     at_ms: u64,
 ) -> Result<Option<Reserved>, String> {
     let nothing = Outside::default();
-    let Some(shared) = shared.filter(|_| !resumed) else { return reserve(budget, attempt, price, resumed, at_ms, &nothing) };
+    let Some(shared) = crate::run_journal::on_disk(shared).filter(|_| !resumed) else { return reserve(budget, attempt, price, resumed, at_ms, &nothing) };
     // The caps as they are saved now. Read outside the budgets' lock: a disk may be slow.
     let now = budget.budgets.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // Free work and a job already written down take nothing more.

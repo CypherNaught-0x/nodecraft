@@ -162,6 +162,13 @@ impl Journal {
     }
 }
 
+/// `kept`: a place on disk to keep a host's journal, held results or shared spending in. In the
+/// browser there is none and nothing ever sets one, which the compiler can't see: read through this,
+/// the code that only fills such a place stays out of the browser build.
+pub(crate) fn on_disk<T>(kept: Option<T>) -> Option<T> {
+    if cfg!(target_arch = "wasm32") { None } else { kept }
+}
+
 /// Where a host keeps its journal.
 pub trait JournalStore: Send {
     /// The saved journal, or `None` when there is none yet.
