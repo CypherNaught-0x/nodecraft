@@ -300,7 +300,9 @@ impl NodeCraftApp {
             let words = painter.layout(hint, egui::FontId::proportional(t.heading_size), t.text, (viewport.width() - t.space_l * 2.0).max(1.0));
             painter.galley(viewport.center() - words.size() / 2.0, words, t.text);
         }
-        if ui.input(|i| i.raw.dropped_files.is_empty()) {
+        // Out of egui first: its input stays locked in there, and what is done with them takes other locks.
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
             return;
         }
         if let Some(why) = self.files_refused() {
@@ -316,7 +318,7 @@ impl NodeCraftApp {
             let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let position = Position { x: world.x, y: world.y };
-            let files = ui.input(|i| i.raw.dropped_files.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect());
+            let files = dropped.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect();
             self.start_web_drop(ui.ctx(), files, position, step(t));
             ui.ctx().request_repaint();
         }
@@ -329,14 +331,14 @@ impl NodeCraftApp {
             // A dropped folder becomes a Folder card, or refills the one it is dropped on.
             let at: Pos2 = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
-            let paths: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect());
+            let paths: Vec<std::path::PathBuf> = dropped.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect();
             let position = crate::card::position(world - egui::Vec2::new(t.card_width, t.card_min_height) * 0.5, t);
             if self.drop_folders(&paths, world, position) {
                 ui.ctx().request_repaint();
                 return;
             }
             let ticket = match &self.drop_acquisition.service {
-                Ok(service) => ui.input(|i| service.start(&i.raw.dropped_files)),
+                Ok(service) => service.start(&dropped),
                 Err(e) => Err(*e),
             };
             if !self.await_files(ticket, world, t) {
