@@ -225,7 +225,7 @@ impl NodeCraftApp {
         let preview = target.image.as_ref().map(|asset| {
             let assets = self.session.assets();
             let edge = (ctx.content_rect().size().max_elem() * ctx.pixels_per_point()).min(2048.0);
-            self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(asset))
+            self.previews.request_asset(&ctx, asset, edge, || assets.preview_read(asset))
         });
         // Each by its id, with what it is called.
         let models: Vec<(String, String)> = self

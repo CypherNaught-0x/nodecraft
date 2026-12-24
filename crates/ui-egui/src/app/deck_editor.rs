@@ -234,7 +234,7 @@ impl NodeCraftApp {
                     let image = drawn.images.get(*input as usize);
                     let texture = image.and_then(|asset| {
                         let assets = self.session.assets();
-                        match self.previews.request_asset(ctx, asset.hash, edge, || assets.preview_read(asset)) {
+                        match self.previews.request_asset(ctx, asset, edge, || assets.preview_read(asset)) {
                             crate::preview::Preview::Ready { texture, source_size, .. } => Some((texture, source_size)),
                             _ => None,
                         }

@@ -108,6 +108,11 @@ pub enum Act {
     Queue,
     /// Record the held result with this number.
     Keep(u64),
+    /// Put a Resize card before the card, for a photo too large for it.
+    Reduce,
+    /// Convert the video the card holds, or can't work on.
+    #[cfg(not(target_arch = "wasm32"))]
+    Convert,
 }
 
 /// A state as the title row says it.

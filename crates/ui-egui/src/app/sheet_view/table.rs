@@ -313,7 +313,7 @@ impl NodeCraftApp {
             Preview::Image(asset) => {
                 let edge = place.width() * ui.ctx().pixels_per_point();
                 let assets = self.session.assets();
-                match self.previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset)) {
+                match self.previews.request_asset(ui.ctx(), asset, edge, || assets.preview_read(asset)) {
                     crate::preview::Preview::Ready { texture, size, .. } => Tile::Picture(texture, size).paint(ui, place, false, t),
                     crate::preview::Preview::Pending => drop(blank(ui)),
                     crate::preview::Preview::Unavailable(_) => Tile::Kind(Icon::Image, t.text_muted).paint(ui, place, false, t),

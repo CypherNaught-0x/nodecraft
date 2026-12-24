@@ -93,7 +93,10 @@ image or buffer. An absent field means unknown, never a default (8-bit, opaque, 
 fills an image's size, `has_alpha`, `bits_per_channel` and `color_space` from its header
 (`nodecraft_format::image_header_meta`), and `format` refuses a reference whose claims its bytes
 contradict, on save and on open
-([decision](decisions/2026-10-21-image-header-metadata.md)). `Money` stores non-negative millionths of a named currency, with
+([decision](decisions/2026-10-21-image-header-metadata.md)). `color_profile` is different: it says
+the image's colors are converted from the RGB profile its file embeds whenever it is decoded, so it
+is part of what the reference stands for and of the hash of what is made from it
+([decision](decisions/2026-12-24-embedded-color-profiles.md)). `Money` stores non-negative millionths of a named currency, with
 checked arithmetic and explicit errors for overflow, underflow and mixed currencies. Micros
 serialize as decimal strings so browser JSON clients preserve every bit. Currency validation
 checks the three-uppercase-letter syntax, not membership in a currency registry.

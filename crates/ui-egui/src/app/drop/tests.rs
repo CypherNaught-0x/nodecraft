@@ -142,8 +142,8 @@ fn dropped_files_become_nodes_at_the_pointer_as_one_undo_step() {
 #[ignore = "runs explicitly configured ffmpeg and ffprobe"]
 fn imported_video_lengths_reach_timeline_before_any_render() {
     use nodecraft_types::{EdgeId, NodeId, Value};
-    let ffmpeg = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let scratch = Scratch::new("video-lengths572");
     let (mut h, _worker) = drop_harness();
     let canvas = h.state().canvas;

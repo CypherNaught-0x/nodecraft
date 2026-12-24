@@ -173,10 +173,10 @@ mod pick {
     struct Repaint(egui::Context);
     impl Wake for Repaint {
         fn wake(self: Arc<Self>) {
-            self.0.request_repaint();
+            crate::wake::wake(&self.0);
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.request_repaint();
+            crate::wake::wake(&self.0);
         }
     }
 
@@ -229,7 +229,7 @@ mod pick {
                             let spawned = std::thread::Builder::new().name("nodecraft-font-file".into()).spawn(move || {
                                 // The editor may have closed; then nobody is waiting.
                                 let _ = send.send(read(&path));
-                                ctx.request_repaint();
+                                crate::wake::wake(&ctx);
                             });
                             match spawned {
                                 Ok(_) => Polled::Waiting(Self { phase: Phase::Reading(receive), ..self }),

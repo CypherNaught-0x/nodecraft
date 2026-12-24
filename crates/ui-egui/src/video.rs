@@ -58,6 +58,10 @@ pub enum VideoIntent {
 /// Shown when no tools are set.
 pub const UNCONFIGURED: &str = "Install FFmpeg (ffmpeg and ffprobe), or choose both programs in Settings under Media tools";
 
+/// Shown for a video the tools can read, but that isn't one of the kinds that are played and edited.
+#[cfg(not(target_arch = "wasm32"))]
+const FOREIGN: &str = "This video can't be played as it is";
+
 /// `m:ss` (or `h:mm:ss`) for a time in microseconds.
 pub fn clock(us: u64) -> String {
     let seconds = us / 1_000_000;
@@ -148,6 +152,8 @@ mod native {
         },
         Ready(VideoAsset),
         Failed(&'static str),
+        /// One the tools can decode, but that has to be converted: what it is.
+        Foreign(Arc<str>),
     }
 
     impl Drop for Source {
@@ -288,6 +294,7 @@ mod native {
     fn message(error: VideoError) -> &'static str {
         match error {
             VideoError::Unsupported | VideoError::InvalidMetadata => "This video's format isn't supported",
+            VideoError::NeedsConversion => super::FOREIGN,
             VideoError::Limit => "This video is too large to play here",
             VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
             VideoError::Timeout => "This video took too long to load",
@@ -333,6 +340,14 @@ mod native {
             let tools = tools.map(|(a, b)| (a.to_path_buf(), b.to_path_buf()));
             if tools != self.tools {
                 *self = Self { tools, ..Self::default() };
+            }
+        }
+
+        /// What video `hash` is, when it has been looked at and has to be converted to play or edit it.
+        pub(crate) fn foreign(&self, hash: &Blake3) -> Option<&str> {
+            match &self.sources.get(hash)?.state {
+                Source::Foreign(name) => Some(name),
+                _ => None,
             }
         }
 
@@ -450,15 +465,20 @@ mod native {
                             if error == VideoError::Limit {
                                 refused = Some(*hash);
                             }
-                            Some(match Retry::after(*retry, error, now) {
-                                Some(retry) => Source::Read { bytes: Arc::clone(bytes), retry: Some(retry) },
-                                None => Source::Failed(message(error)),
+                            let name = job.detail().filter(|_| error == VideoError::NeedsConversion);
+                            Some(match (name, Retry::after(*retry, error, now)) {
+                                (Some(name), _) => Source::Foreign(name.into()),
+                                (None, Some(retry)) => Source::Read { bytes: Arc::clone(bytes), retry: Some(retry) },
+                                (None, None) => Source::Failed(message(error)),
                             })
                         }
                     },
-                    Source::Ready(_) | Source::Failed(_) => None,
+                    Source::Ready(_) | Source::Failed(_) | Source::Foreign(_) => None,
                 };
                 if let Some(next) = next {
+                    if matches!(next, Source::Foreign(_)) {
+                        entry.bytes = 0;
+                    }
                     entry.state = next;
                 }
             }
@@ -479,7 +499,9 @@ mod native {
             let oldest = self
                 .sources
                 .iter()
-                .filter(|(hash, entry)| Some(**hash) != keep && stale(entry.used, clock) && matches!(entry.state, Source::Ready(_) | Source::Failed(_)))
+                .filter(|(hash, entry)| {
+                    Some(**hash) != keep && stale(entry.used, clock) && matches!(entry.state, Source::Ready(_) | Source::Failed(_) | Source::Foreign(_))
+                })
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(hash, _)| *hash);
             oldest.is_some_and(|hash| self.sources.remove(&hash).is_some())
@@ -764,6 +786,7 @@ mod native {
             match &entry.state {
                 Source::Ready(asset) => Ok(asset.clone()),
                 Source::Failed(why) => Err(VideoView::Unavailable(why)),
+                Source::Foreign(_) => Err(VideoView::Unavailable(super::FOREIGN)),
                 _ => Err(VideoView::Pending),
             }
         }
@@ -837,6 +860,12 @@ mod native {
             self.players.retain(|id, _| keep(*id));
         }
 
+        /// Takes video `hash` as looked at and found to be `name`, without tools to look at it.
+        #[cfg(test)]
+        pub(crate) fn test_foreign(&mut self, hash: Blake3, name: &str) {
+            self.sources.insert(hash, SourceEntry { state: Source::Foreign(name.into()), bytes: 0, used: self.clock });
+        }
+
         #[cfg(test)]
         pub(crate) fn test_counts(&self) -> (usize, usize, usize) {
             (self.sources.len(), self.posters.len(), self.players.len())
@@ -857,7 +886,7 @@ mod native {
                 Err(_) => Err("This video can't be read"),
             };
             let _ = send.send(result);
-            ctx.request_repaint();
+            crate::wake::wake(&ctx);
         });
         match spawned {
             Ok(_) => Source::Reading { done, cancel },

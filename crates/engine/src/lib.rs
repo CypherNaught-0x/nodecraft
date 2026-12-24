@@ -30,6 +30,8 @@ mod command_schemas;
 pub mod command_summary;
 pub mod commands;
 pub mod comment_cmds;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod convert_cmds;
 pub mod copy_cmds;
 pub mod create_cmds;
 pub mod custom_endpoints;
@@ -76,6 +78,7 @@ pub mod live_cmds;
 pub mod local_export;
 pub mod mask_cmds;
 pub mod mcp_server_cmds;
+pub mod media_cmds;
 pub mod mesh_cmds;
 pub mod mesh_view_cmds;
 pub mod migrate_cmds;

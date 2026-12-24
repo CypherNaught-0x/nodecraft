@@ -419,6 +419,9 @@ mod library_view;
 mod live;
 mod mask_badges;
 mod mask_editor;
+#[cfg(not(target_arch = "wasm32"))]
+mod media_convert;
+mod media_fixes;
 mod mentions;
 #[cfg(test)]
 mod menus959_tests;
@@ -491,6 +494,7 @@ mod tags;
 mod technique_menu;
 mod template_fetch;
 mod timeline_editor;
+mod timeline_output;
 #[cfg(test)]
 mod topbar_tests;
 mod ui_scale;
@@ -2228,7 +2232,7 @@ impl NodeCraftApp {
                     let assets = preview.map_or(self.session.assets(), |(_, staged)| staged);
                     let previews = &mut self.previews;
                     let mut request = |asset: &&nodecraft_types::AssetRef| {
-                        let picture = previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset));
+                        let picture = previews.request_asset(ui.ctx(), *asset, edge, || assets.preview_read(asset));
                         if preview.is_some() { picture } else { self.arrivals.picture(ui.ctx(), node.id, asset.hash, picture) }
                     };
                     let rows = rows.iter().map(|row| row.iter().map(&mut request).collect()).collect();
@@ -2297,7 +2301,7 @@ impl NodeCraftApp {
                             .map(|asset| {
                                 let kind = card::connected::MediaKind::of(asset);
                                 let edge = card::connected::request_edge(asset, side);
-                                let preview = kind.previews().then(|| previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset)));
+                                let preview = kind.previews().then(|| previews.request_asset(ui.ctx(), asset, edge, || assets.preview_read(asset)));
                                 card::connected::Thumb { kind, preview }
                             })
                             .collect();
@@ -2316,7 +2320,7 @@ impl NodeCraftApp {
                     let (store, previews) = (self.session.assets(), &mut self.previews);
                     let shown = assets.iter().take(card::PICTURES).map(|asset| {
                         let edge = card::connected::request_edge(asset, side);
-                        let preview = previews.request_asset(ui.ctx(), asset.hash, edge, || store.preview_read(asset));
+                        let preview = previews.request_asset(ui.ctx(), asset, edge, || store.preview_read(asset));
                         card::connected::Thumb { kind: card::connected::MediaKind::of(asset), preview: Some(preview) }
                     });
                     wired.push(card::Wired { port: port.name.clone(), pictures: shown.collect(), count: assets.len() });
@@ -2345,6 +2349,9 @@ impl NodeCraftApp {
                     states: &self.card_states,
                     stale: self.stale_badges.as_ref(),
                     masks: self.mask_badges.as_ref(),
+                    session: &self.session,
+                    live: &self.live,
+                    videos: &self.videos,
                 };
                 let status = facts.of(self.canvas, node.id, t);
                 let mut sketch = self.runs.as_ref().and_then(|runs| runs.picture(self.canvas, node.id)).map(|picture| {
@@ -4281,6 +4288,8 @@ mod card_surface_tests;
 #[cfg(test)]
 mod floating957_tests;
 #[cfg(test)]
+mod media_fixes_tests;
+#[cfg(test)]
 mod ports_tests;
 #[cfg(test)]
 mod router949_tests;
@@ -4288,3 +4297,6 @@ mod router949_tests;
 mod templates952_tests;
 #[cfg(test)]
 mod tool_escape_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod video_convert_tests;

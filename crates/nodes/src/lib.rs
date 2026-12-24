@@ -32,6 +32,7 @@ pub mod technique;
 pub mod text;
 pub mod timeline;
 pub mod video;
+pub mod video_convert;
 pub mod video_edit;
 pub mod video_frames;
 pub mod video_look;

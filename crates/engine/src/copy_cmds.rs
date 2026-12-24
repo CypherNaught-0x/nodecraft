@@ -93,7 +93,7 @@ pub(crate) fn read(assets: &AssetStore, what: Copied) -> Result<Clip, Error> {
     std::io::Read::read_to_end(&mut std::io::Read::take(verified.reader(metrics), length), &mut bytes)
         .map_err(|_| Error::new(ErrorKind::Internal, "the image couldn't be read from the project"))?;
     let limits = nodecraft_media::Limits { max_input_bytes: MAX_IMAGE_BYTES as u64, max_width: MAX_SIDE, max_height: MAX_SIDE, max_alloc: MAX_DECODE_BYTES };
-    let (_, image) = nodecraft_media::decode_image(&bytes, &limits).map_err(|error| match error {
+    let (_, image) = nodecraft_format::decode_image(&asset.meta, &bytes, &limits).map_err(|error| match error {
         nodecraft_media::MediaError::TooLarge { .. } | nodecraft_media::MediaError::LimitExceeded(_) => too_big(),
         error => Error::new(ErrorKind::InvalidInput, format!("the image can't be read: {error}")),
     })?;

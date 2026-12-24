@@ -817,3 +817,40 @@ fn a_wide_gaussian_reserves_its_scratch_and_stops_when_asked() {
     assert!(matches!(request.execute(ImageInputs::single(&src), &mut exec, l()), Err(ImageError::Cancelled)));
     assert!(checks.load(std::sync::atomic::Ordering::Relaxed) < 50, "it stops at the next row");
 }
+
+#[test]
+fn a_photo_of_48_megapixels_is_resized_cropped_and_graded_within_its_memory() {
+    let large = ImageLimits::large();
+    let all: Vec<ImageRequest> = [
+        r#"{"action":"image.resize","options":{"size":{"kind":"scale","factor":0.5},"resampling":"area"}}"#,
+        r#"{"action":"image.crop","options":{"kind":"normalized","x":0.1,"y":0.1,"width":0.5,"height":0.5}}"#,
+        r#"{"action":"image.grade","options":{"warmth":0.1,"contrast":1.1,"saturation":1.2,"brightness":0.1}}"#,
+        r#"{"action":"image.filter","options":{"preset":{"kind":"sepia"},"intensity":0.5}}"#,
+        r#"{"action":"image.flip","axis":"horizontal"}"#,
+        r##"{"action":"image.aspect","options":{"ratio":{"kind":"square"},"mode":{"kind":"crop"},"anchor":{"x":0.5,"y":0.5}}}"##,
+    ]
+    .into_iter()
+    .map(|json| ImageRequest::from_json_bytes(json.as_bytes()).unwrap())
+    .collect();
+    for request in &all {
+        for (w, h) in [(8064, 6048), (8192, 6144), (6000, 4000)] {
+            let bytes = u64::from(w) * u64::from(h) * 4;
+            let plan = super::geometry::layout(request, w, h, None).unwrap();
+            assert_eq!(super::validate::admit(request, &plan, bytes, large), Ok(()), "{request:?} on {w}x{h}");
+            // The result, the photo and nothing else of that size.
+            let (_, scratch) = super::validate::cost(request, &plan, plan.bytes).unwrap();
+            assert!(bytes + plan.bytes + scratch <= 400 * 1024 * 1024);
+        }
+        assert_eq!(large.for_request(request), Ok(()));
+        assert!(request.takes_large());
+    }
+    // One that needs room of its own keeps to the ordinary ceilings, whatever is asked.
+    for request in [req(Blur::Gaussian { sigma: 4. }), ImageRequest::Duplicate { count: 2 }] {
+        assert!(!request.takes_large());
+        let source = flat(8, 8, [1, 2, 3, 255]);
+        assert!(matches!(request.execute(ImageInputs::single(&source), &mut CpuExecutor::serial(), large), Err(ImageError::InvalidLimits)));
+    }
+    assert!(matches!(ImageLimits { pixels: large.pixels + 1, ..large }.validate(), Err(ImageError::InvalidLimits)));
+    assert!(matches!(ImageLimits { pixels: l().pixels + 1, ..l() }.validate(), Err(ImageError::InvalidLimits)), "not the greater of each");
+    assert!(ImageLimits::is_large(4097, 4096) && !ImageLimits::is_large(4096, 4096) && ImageLimits::is_large(u32::MAX, u32::MAX));
+}

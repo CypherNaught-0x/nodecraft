@@ -15,10 +15,7 @@ use nodecraft_providers::{
 };
 use nodecraft_types::{AssetRef, CanvasId, Modality, ProjectId, ProviderTarget, TargetSelection, Value};
 use serde_json::json;
-use std::{
-    collections::{BTreeSet, VecDeque},
-    path::PathBuf,
-};
+use std::collections::{BTreeSet, VecDeque};
 
 fn image() -> Vec<u8> {
     nodecraft_media::encode_png(64, 64, &[150; 64 * 64 * 4], &Default::default()).unwrap()
@@ -102,8 +99,8 @@ fn run(entry: &templates::Entry, real_native: bool) -> Snapshot {
                 } else {
                     let tools = if real_native {
                         Some((
-                            PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-                            PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
+                            nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(),
+                            nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap(),
                         ))
                     } else {
                         None
@@ -224,9 +221,10 @@ fn templates952_inventory_covers_every_reachable_builtin_node_kind_and_all_named
         }
         assert!(snapshot.project.canvases().values().flat_map(|c| c.nodes().values()).any(|node| node.kind == "structure.note"));
     }
-    // The Export to folder card (#746) is newer than the pinned offline template set; its starter
-    // belongs in nodecraft-templates and lands with the next pin bump.
-    for d in kinds.descriptors().filter(|d| d.id != nodecraft_nodes::export::ID) {
+    // The Export to folder card (#746) and Convert for editing are newer than the pinned offline
+    // template set; their starters belong in nodecraft-templates and land with the next pin bump.
+    let newer = [nodecraft_nodes::export::ID, nodecraft_nodes::video_convert::ID];
+    for d in kinds.descriptors().filter(|d| !newer.contains(&d.id.as_str())) {
         assert!(covered.contains(&d.id), "reachable node kind {} needs its own small template", d.id);
     }
     for required in [
@@ -403,8 +401,8 @@ fn marker_frames(snapshot: &Snapshot, asset: AssetRef, count: u64) -> Vec<f64> {
     let node = kind.instantiate_instance(nodecraft_types::NodeId::from_bytes([95; 16]), Default::default(), &params).unwrap();
     let params = kind.validate_instance(&node, true).unwrap().into_visible_values();
     let actions = LocalActions::new(snapshot.assets.clone()).with_video_tools(Some((
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
+        nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(),
+        nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap(),
     )));
     let Value::List(frames) = actions.execute("video.frames", &params, &[Value::Media(asset)]).unwrap() else { panic!("decoded frames") };
     let staged = actions.staged();

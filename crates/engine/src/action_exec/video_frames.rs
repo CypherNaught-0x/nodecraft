@@ -1,7 +1,7 @@
 //! The frame-based video actions' executor (#108): extract frames, contact sheet, long exposure,
-//! reverse and pan and zoom. Pictures are decoded one frame at a time on the video service and
-//! staged as PNG; videos are drawn here a frame at a time and pushed through the service's frame
-//! renderer, so memory holds one frame, never the whole video. Every run is bounded in frames,
+//! reverse and pan and zoom. Pictures are decoded on the video service, neighbouring ones in one
+//! run, and staged as PNG; videos are drawn here a frame at a time and pushed through the service's
+//! frame renderer, so memory holds a bounded stretch of frames, never the whole video. Every run is bounded in frames,
 //! pixels and seconds, and checks for a cancel between frames. Natively only: browsers have no
 //! video service.
 use super::{LocalActions, number, whole, word};
@@ -56,7 +56,7 @@ enum Job {
     Frames { pick: Pick, size: u32 },
     Sheet { columns: u32, rows: u32, cell: u32, gap: u32, background: [u8; 4] },
     Exposure { blend: Blend, start: u64, end: u64, frames: u64, size: u32 },
-    Reverse { boomerang: bool },
+    Reverse { boomerang: bool, sound: bool },
     Pan { length_us: u64, fps: u32, size: u32, motion: Motion },
 }
 
@@ -147,6 +147,12 @@ fn job(action: &str, params: &ParamValues, inputs: usize) -> Result<Job, String>
                 "reverse" => false,
                 "boomerang" => true,
                 _ => return Err("the video plays backwards or forwards then backwards".into()),
+            },
+            // A job planned before there was a choice is silent, as they all were.
+            sound: match word(params, "sound").unwrap_or("mute") {
+                "keep" => true,
+                "mute" => false,
+                _ => return Err("the sound is kept or silenced".into()),
             },
         },
         KEN_BURNS => {
@@ -248,16 +254,15 @@ fn on_frame(time_us: u64, fps: (u32, u32), length_us: u64) -> u64 {
     frame_start(index.min(frame_count(length_us, fps).saturating_sub(1)), fps, length_us)
 }
 
-/// The source frames, in the order Reverse shows them, for a video of `count` frames: last to
-/// first or, for a boomerang, first to last and back without showing either end twice.
+/// The frames of a video of `count` that Reverse shows from last to first: all of them or, after a
+/// boomerang showed them forwards, all but the two ends, which aren't shown twice.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-fn reversed(count: u64, boomerang: bool) -> Vec<u64> {
-    let back = (0..count).rev();
-    if boomerang && count > 1 { (0..count).chain(back.skip(1).take(usize::try_from(count - 2).unwrap_or(0))).collect() } else { back.collect() }
+fn turned(count: u64, boomerang: bool) -> std::ops::Range<u64> {
+    if boomerang { 1..count.saturating_sub(1).max(1) } else { 0..count }
 }
 
-/// The most frames Reverse decodes at `size`: every frame is a seek and a decode, so the work is
-/// bounded by frames × pixels as well as by the frame count.
+/// The most frames Reverse decodes at `size`: the work is bounded by frames × pixels as well as by
+/// the frame count.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn reversible((w, h): (u32, u32)) -> u64 {
     use nodecraft_nodes::video_frames::{MAX_REVERSED, MAX_REVERSED_PIXELS};
@@ -463,24 +468,32 @@ impl LocalActions {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod native {
     use super::super::timeline::native::{POLL, begin, closed, explain, follow, message, service, wait};
-    use super::super::video::{frame_for, quality};
+    use super::super::video::{format, frame_for, quality};
+    use super::super::video_batch::{self, each};
     use super::super::video_progress::Meter;
     use super::reversible;
     use super::{
-        Exposure, Job, LocalActions, Pick, Sheet, fit, frame_count, frame_start, job, on_frame, pan_frame, picks, reversed, scaled, scene_picks, spread, view,
+        Exposure, Job, LocalActions, Pick, Sheet, fit, frame_count, frame_start, job, on_frame, pan_frame, picks, scaled, scene_picks, spread, turned, view,
         within_side,
     };
     use nodecraft_actions::image::{ImageLimits, Raster};
     use nodecraft_exec::run::Watch;
     use nodecraft_media::video::{
-        FramePacket, FrameRequest, FrameSender, RenderSpec, RenderedVideo, VideoAsset, VideoError, VideoFrame, VideoJob, VideoService,
+        Backwards, FramePacket, FrameRequest, FrameSender, MAX_REVERSED_SOUND_US, RenderSpec, RenderedVideo, VideoAsset, VideoError, VideoFrame, VideoJob,
+        VideoService,
     };
     use nodecraft_nodes::video_frames::{MAX_FRAME_SIDE, MAX_REVERSED};
     use nodecraft_types::{ParamValues, Value};
     use std::sync::Arc;
 
     /// The frame at `time_us`, fitted within `width`×`height`.
-    fn grab(service: &VideoService, video: &VideoAsset, time_us: u64, (width, height): (u32, u32), cancelled: &dyn Fn() -> bool) -> Result<VideoFrame, String> {
+    pub(in crate::action_exec) fn grab(
+        service: &VideoService,
+        video: &VideoAsset,
+        time_us: u64,
+        (width, height): (u32, u32),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<VideoFrame, String> {
         let request = FrameRequest::new(time_us, width, height).map_err(message)?;
         let job = loop {
             match service.frame(video, request) {
@@ -546,6 +559,17 @@ pub(super) mod native {
         }
     }
 
+    /// The finished video, once every frame is in.
+    fn rendered(sender: FrameSender, render: VideoJob<RenderedVideo>, meter: &mut Meter<'_>) -> Result<RenderedVideo, String> {
+        sender.finish().map_err(|_| "not every frame reached the renderer".to_owned())?;
+        follow(render, meter).map_err(message)
+    }
+
+    /// How long `count` frames at `fps` show, in microseconds.
+    fn lasting(count: u32, fps: (u32, u32)) -> u64 {
+        u64::try_from(u128::from(count) * u128::from(fps.1) * 1_000_000 / u128::from(fps.0.max(1))).unwrap_or(u64::MAX)
+    }
+
     impl LocalActions {
         pub(in crate::action_exec) fn video_frames(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
             let cancelled = watch.cancelled;
@@ -569,25 +593,26 @@ pub(super) mod native {
                         Pick::Scenes(threshold) => scene_picks(&super::super::video_split::scenes(&service, &video, threshold, cancelled)?)?,
                         _ => picks(pick, length)?,
                     };
+                    let times: Vec<u64> = times.into_iter().map(at).collect();
                     let mut images = Vec::new();
-                    for time in times {
-                        let frame = grab(&service, &video, at(time), (size, size), cancelled)?;
+                    each(&service, &video, &times, (size, size), cancelled, |_, frame| {
                         images.push(self.keep_frame(&frame)?);
-                    }
+                        Ok(())
+                    })?;
                     Ok(Value::List(images))
                 }
                 Job::Sheet { columns, rows, cell, gap, background } => {
-                    let times = spread(u64::from(columns) * u64::from(rows), 0, length);
+                    let times: Vec<u64> = spread(u64::from(columns) * u64::from(rows), 0, length).into_iter().map(at).collect();
                     let mut sheet: Option<Sheet> = None;
-                    for (n, time) in (0..).zip(times) {
-                        let frame = grab(&service, &video, at(time), (cell, cell), cancelled)?;
+                    each(&service, &video, &times, (cell, cell), cancelled, |n, frame| {
                         let sheet = match &mut sheet {
                             Some(sheet) => sheet,
                             // The first frame sets every cell's shape.
                             empty => empty.insert(Sheet::new(columns, rows, (frame.width, frame.height), gap, background)?),
                         };
-                        sheet.put(n, frame.pixels(), (frame.width, frame.height));
-                    }
+                        sheet.put(u32::try_from(n).unwrap_or(u32::MAX), frame.pixels(), (frame.width, frame.height));
+                        Ok(())
+                    })?;
                     let sheet = sheet.ok_or("the video has no frames")?;
                     self.keep_raster(sheet.width, sheet.height, sheet.pixels)
                 }
@@ -598,18 +623,19 @@ pub(super) mod native {
                         return Err(format!("the stretch ({} to {}) isn't inside the video ({})", s(start), s(end), s(length)));
                     }
                     let mut exposure: Option<Exposure> = None;
-                    for time in spread(frames, start, end) {
-                        let frame = grab(&service, &video, at(time), (size, size), cancelled)?;
+                    let times: Vec<u64> = spread(frames, start, end).into_iter().map(at).collect();
+                    each(&service, &video, &times, (size, size), cancelled, |_, frame| {
                         let exposure = match &mut exposure {
                             Some(exposure) => exposure,
                             None => exposure.insert(Exposure::new(blend, frame.width, frame.height)?),
                         };
                         exposure.add(&fit(frame.pixels(), (frame.width, frame.height), (exposure.width, exposure.height)));
-                    }
+                        Ok(())
+                    })?;
                     let exposure = exposure.ok_or("the video has no frames")?;
                     self.keep_raster(exposure.width, exposure.height, exposure.pixels())
                 }
-                Job::Reverse { boomerang } => {
+                Job::Reverse { boomerang, sound } => {
                     let size = within_side(shape, u32::try_from(MAX_FRAME_SIDE).unwrap_or(2048));
                     let count = frame_count(length, fps);
                     if count > MAX_REVERSED {
@@ -619,17 +645,59 @@ pub(super) mod native {
                     if count > most {
                         return Err(format!("the video has {count} frames; at {}×{} Reverse plays at most {most}, so trim it first", size.0, size.1));
                     }
-                    let order = reversed(count, boomerang);
-                    let out = u32::try_from(order.len()).map_err(|_| "the video is too long")?;
-                    let spec = RenderSpec::new(size.0, size.1, fps, out, [0; 3]).map_err(message)?.with_quality(quality(params)?);
+                    let sound = sound && m.has_audio();
+                    if sound && length > MAX_REVERSED_SOUND_US {
+                        return Err(format!(
+                            "the video is longer than {} minutes, too long to play its sound backwards; trim it first, or set Sound to Silence",
+                            MAX_REVERSED_SOUND_US / 60_000_000
+                        ));
+                    }
+                    let back = turned(count, boomerang);
+                    let out = u32::try_from(back.end.saturating_sub(back.start).saturating_add(if boomerang { count } else { 0 }))
+                        .map_err(|_| "the video is too long")?;
+                    let spec = RenderSpec::new(size.0, size.1, fps, out, [0; 3]).map_err(message)?.with_quality(quality(params)?).with_format(format(params)?);
+                    let stretches = video_batch::stretches(count, &video_batch::keys(&service, &video, fps, cancelled), video_batch::held(size));
                     let mut meter = Meter::new(watch);
                     let (mut sender, mut render) = renderer(&service, spec, &mut meter)?;
-                    for (index, source) in order.into_iter().enumerate() {
-                        let frame = grab(&service, &video, frame_start(source, fps, length), size, cancelled)?;
-                        let index = u32::try_from(index).map_err(|_| "the video is too long")?;
-                        push(&mut sender, &mut render, index, fit(frame.pixels(), (frame.width, frame.height), size), &mut meter)?;
+                    let starts = |frames: &std::ops::Range<u64>| -> Vec<u64> { frames.clone().map(|n| frame_start(n, fps, length)).collect() };
+                    let mut index = 0;
+                    let mut show = |frame: &VideoFrame| {
+                        let drawn = fit(frame.pixels(), (frame.width, frame.height), size);
+                        push(&mut sender, &mut render, index, drawn, &mut meter)?;
+                        index = index.saturating_add(1);
+                        Ok(())
+                    };
+                    if boomerang {
+                        for frames in &stretches {
+                            each(&service, &video, &starts(frames), size, cancelled, |_, frame| show(&frame))?;
+                        }
                     }
-                    self.finish(&service, sender, render, size, fps, out, meter)
+                    // Read a stretch forwards, as videos decode, and show it from its end.
+                    for frames in stretches.iter().rev() {
+                        let frames = frames.start.max(back.start)..frames.end.min(back.end);
+                        let mut held = Vec::new();
+                        each(&service, &video, &starts(&frames), size, cancelled, |_, frame| {
+                            held.push(frame);
+                            Ok(())
+                        })?;
+                        while let Some(frame) = held.pop() {
+                            show(&frame)?;
+                        }
+                    }
+                    let mut rendered = rendered(sender, render, &mut meter)?;
+                    if sound {
+                        let count = u32::try_from(count).map_err(|_| "the video is too long")?;
+                        let order = Backwards::new(count, fps, boomerang).map_err(message)?;
+                        let job = service.with_sound(&rendered, &video, order).map_err(|error| message(closed(error)))?;
+                        rendered = follow(job, &mut Meter::new(watch)).map_err(|error| match error {
+                            VideoError::Unsupported => {
+                                "this ffmpeg can't play the video's sound backwards (it needs the areverse filter and an Opus encoder); set Sound to Silence"
+                                    .to_owned()
+                            }
+                            other => message(other),
+                        })?;
+                    }
+                    self.keep(&service, &rendered, size, lasting(out, fps), sound, cancelled)
                 }
                 Job::Pan { .. } => Err("pan and zoom takes a picture".into()),
             }
@@ -651,7 +719,7 @@ pub(super) mod native {
             let source = (picture.width(), picture.height());
             let out = scaled(source, size);
             let count = u32::try_from(frame_count(length_us, (fps, 1))).map_err(|_| "the video is too long")?;
-            let spec = RenderSpec::new(out.0, out.1, (fps, 1), count, [0; 3]).map_err(message)?.with_quality(quality(params)?);
+            let spec = RenderSpec::new(out.0, out.1, (fps, 1), count, [0; 3]).map_err(message)?.with_quality(quality(params)?).with_format(format(params)?);
             let mut meter = Meter::new(watch);
             let (mut sender, mut render) = renderer(service, spec, &mut meter)?;
             let last = f64::from(count.saturating_sub(1).max(1));
@@ -674,10 +742,8 @@ pub(super) mod native {
             count: u32,
             mut meter: Meter<'_>,
         ) -> Result<Value, String> {
-            sender.finish().map_err(|_| "not every frame reached the renderer".to_owned())?;
-            let rendered = follow(render, &mut meter).map_err(message)?;
-            let duration_us = u64::try_from(u128::from(count) * u128::from(fps.1) * 1_000_000 / u128::from(fps.0.max(1))).unwrap_or(u64::MAX);
-            self.keep(service, &rendered, size, duration_us, false, meter.watch().cancelled)
+            let rendered = rendered(sender, render, &mut meter)?;
+            self.keep(service, &rendered, size, lasting(count, fps), false, meter.watch().cancelled)
         }
 
         fn keep_raster(&self, width: u32, height: u32, pixels: Vec<u8>) -> Result<Value, String> {

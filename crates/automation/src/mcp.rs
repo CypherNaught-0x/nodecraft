@@ -305,6 +305,10 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // quoted) through run.start.
     "image.tools",
     "image.tool",
+    // So do a smaller photo and a converted video; using a profile is one undoable edit.
+    "image.use_profile",
+    "image.reduce",
+    "video.convert",
     // Keeping or fitting strokes is one undoable edit; the status is read-only.
     "mask.refit",
     "mask.status",

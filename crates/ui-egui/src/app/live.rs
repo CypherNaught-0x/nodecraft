@@ -205,6 +205,11 @@ impl Live {
     #[cfg(not(test))]
     fn noticed(&self) {}
 
+    /// Why `node` couldn't be recomputed, the last time that was tried.
+    pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {
+        self.errors.get(&(canvas, node)).map(|(_, reason)| reason.as_str())
+    }
+
     /// Whether a round is being taken right now (tests). One that recorded nothing leaves the app
     /// not knowing that the canvas is settled, though nothing more is done.
     #[cfg(test)]
@@ -413,7 +418,7 @@ impl NodeCraftApp {
                     Err(Error::new(nodecraft_types::ErrorKind::Internal, "live recompute worker failed"))
                 });
                 let _ = send.send(result);
-                repaint.request_repaint();
+                crate::wake::wake(&repaint);
             });
             match started {
                 Ok(worker) => {
