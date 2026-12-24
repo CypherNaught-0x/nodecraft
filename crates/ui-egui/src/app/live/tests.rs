@@ -880,6 +880,12 @@ fn a_card_that_met_busy_storage_is_tried_again() {
     app.live_failures(&failed);
     assert!(app.notice.is_none(), "said once");
     assert!(!app.live.failed.contains_key(&REPLACE));
+    // Nor is a card remembered that only got nothing from it, or said instead of it.
+    let after = NodeId::from_bytes([88; 16]);
+    let skipped = format!("{}: “Replace” didn't produce a result", nodecraft_exec::run::SKIPPED);
+    let [busy] = failed;
+    app.live_failures(&[busy, (after, skipped, Some(nodecraft_types::Blake3::from_bytes([4; 32])))]);
+    assert!(app.notice.is_none() && !app.live.failed.contains_key(&after));
     let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     settle(&mut h, |app| output(app).is_some());
     assert_eq!(h.state().live.failure(canvas, REPLACE), None);

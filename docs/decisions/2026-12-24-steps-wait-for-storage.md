@@ -31,6 +31,9 @@ or Timeline left the font out and drew its text with Lato: a wrong result that l
   wrong place for the limit, as it would count the waiting steps. Videos and 3D captures have their
   own threads and turns, as before. A live round takes no turn: it is one more at most, also as
   before, and a drag preview mustn't wait behind a batch.
+- **A live round waits one second, over all its cards.** It shows nothing before its last card is
+  done, so it takes the cards that need no file first, and those that met busy storage don't each
+  wait. The app tries them again a second later, with no edit, until the storage is free.
 
 The browser has one thread. Nothing can hold the storage while a step reads there, so nothing waits.
 

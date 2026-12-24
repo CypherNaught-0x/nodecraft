@@ -28,7 +28,8 @@ pub fn is_storage_busy(reason: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub(super) struct Patience {
-    /// The longest one step waits, over everything it reads.
+    /// The longest one step waits, over everything it reads; in a live round, the longest all of
+    /// its steps wait together.
     pub most: Duration,
     /// How long it waits before its card says so: other steps hold the storage for an instant.
     pub silent: Duration,
@@ -39,6 +40,13 @@ impl Default for Patience {
     fn default() -> Self {
         Self { most: Duration::from_secs(30), silent: Duration::from_millis(500) }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Patience {
+    /// A live round takes its steps one after another and shows nothing before the last, so it
+    /// soon goes on without those that wait. The app tries them again.
+    pub const LIVE: Self = Self { most: Duration::from_secs(1), silent: Duration::from_millis(500) };
 }
 
 /// How many steps work on pictures, PDFs and models at once in the whole app. Each may take about
@@ -165,7 +173,9 @@ impl LocalActions {
     #[cfg(not(target_arch = "wasm32"))]
     fn wait_for_storage(&self, step: &Step<'_>) -> Result<(), Unread> {
         use nodecraft_exec::run::Report;
-        let waited = step.waited.get();
+        // The steps of a live round wait together.
+        let shared = self.work.as_ref().map(|work| work.waited.lock().unwrap_or_else(PoisonError::into_inner));
+        let waited = shared.as_deref().copied().unwrap_or(step.waited.get());
         let left = self.patience.most.saturating_sub(waited);
         if left.is_zero() {
             return Err(Unread::Step(STORAGE_BUSY.into()));
@@ -175,7 +185,11 @@ impl LocalActions {
         }
         let started = Instant::now();
         std::thread::sleep(EVERY.min(left));
-        step.waited.set(waited.saturating_add(started.elapsed()));
+        let waited = waited.saturating_add(started.elapsed());
+        match shared {
+            Some(mut shared) => *shared = waited,
+            None => step.waited.set(waited),
+        }
         Ok(())
     }
 

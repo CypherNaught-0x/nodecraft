@@ -244,6 +244,24 @@ fn a_step_that_waits_for_storage_has_not_taken_its_turn() {
     }
 }
 
+/// The steps of a live round run one after another: once one has waited in vain, the rest don't.
+#[test]
+fn the_steps_of_a_live_round_share_one_wait() {
+    let mut disk = Disk::new();
+    let steps = steps(&mut disk);
+    let actions = LocalActions::new(disk.assets.clone()).with_live_control(Default::default(), control::LIVE_WORK_UNITS);
+    assert!(actions.patience.most <= Duration::from_secs(2), "nothing in the round shows until it ends");
+    let actions = LocalActions { patience: Patience { most: Duration::from_millis(40), ..SILENT }, ..actions };
+    let _hold = Hold::new(&disk.assets);
+    let waited = Cell::new(0);
+    let report = |_| waited.set(waited.get() + 1);
+    for (id, params, inputs) in &steps {
+        let error = actions.execute_watched(id, params, inputs, Watch { cancelled: &|| false, report: &report }).unwrap_err();
+        assert!(is_storage_busy(&error), "{id}: {error}");
+        assert_eq!(waited.get(), 1, "{id}: only the first waits");
+    }
+}
+
 #[test]
 fn everything_a_step_reads_shares_one_wait() {
     let mut disk = Disk::new();
