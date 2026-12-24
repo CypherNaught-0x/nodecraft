@@ -235,7 +235,8 @@ first" until then. If a conversion fails or is stopped, the waiting card doesn't
 which runs the same Convert for editing card once more and never picks another video. When everything is converted it offers **Run again**. When nobody
 can say which of several videos needs converting, because none has been looked at yet, it offers nothing: open
 the card of the video. When the Batch or router also goes to a card that takes the original, the original stays
-in it; the video is converted all the same, and the card says to connect the converted one to it yourself.
+in it; the video is converted all the same, and once it is, the card says to connect the converted one to it yourself. Until then
+it says that the video is being converted or, if that failed or was stopped, offers **Convert for editing** again.
 The second run waits only while the app is open: after a restart, run the card yourself.
 
 The kind `video.convert` (`crates/nodes/src/video_convert.rs`, executor
