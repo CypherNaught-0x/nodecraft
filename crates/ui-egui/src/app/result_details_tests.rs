@@ -1,7 +1,8 @@
 //! Result details, driven with real pointer events through every way in. Nothing here runs a model.
 use super::*;
 use crate::app::appearance::look_tests::{Shell, shell};
-use crate::app::tests::click_shown;
+use crate::app::shell::dock::Dockable;
+use crate::app::tests::pictures;
 use crate::app::topbar_tests::open_entry;
 use egui::accesskit::Role as Access;
 use egui_kittest::{
@@ -176,16 +177,21 @@ fn with_technique() -> NodeCraftApp {
 
 type Window = Harness<'static, NodeCraftApp>;
 
-/// Frames until no picture is being read, and then until nothing moves.
+/// Frames until every picture is read, every card that works by itself has, and nothing moves. What
+/// comes to rest may bring another picture into view, which is waited for too.
 fn settle(h: &mut Window) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     h.run_steps(8);
-    while h.state().previews.test_pending_and_failed().0 > 0 {
-        assert!(std::time::Instant::now() < deadline, "the pictures never came");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        h.step();
+    loop {
+        pictures(h);
+        let rests = h.run_ok().is_some();
+        let app = h.state();
+        if rests && app.previews.test_pending_and_failed().0 == 0 && !app.live.working() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert!(std::time::Instant::now() < deadline, "the window never came to rest");
     }
-    h.run();
 }
 fn window() -> Window {
     let mut h = Harness::builder()
@@ -197,7 +203,11 @@ fn window() -> Window {
     h
 }
 fn press(h: &mut Window, name: &str) {
-    click_shown(h, Access::Button, name);
+    // Where it is once the list stands still and nothing comes in between press and release.
+    h.get_by_role_and_label(Access::Button, name).scroll_to_me();
+    h.run_steps(24);
+    settle(h);
+    h.get_by_role_and_label(Access::Button, name).click();
     settle(h);
 }
 fn select(h: &mut Window, card: NodeId) {
@@ -256,6 +266,7 @@ fn details_show_what_a_result_was_made_with() {
     let mut copied = None;
     h.get_by_role_and_label(Access::Button, "Copy prompt").scroll_to_me();
     h.run_steps(24);
+    settle(&mut h);
     h.get_by_role_and_label(Access::Button, "Copy prompt").click();
     for _ in 0..6 {
         h.step();
@@ -409,6 +420,7 @@ fn details_open_from_everywhere_a_result_is() {
     h.event(egui::Event::Text("HOUR 2".into()));
     settle(&mut h);
     assert!(says(&h, "A lake, hour 2") && h.query_by_label("Details of Fox on the lake · 3/3").is_none(), "only the result whose prompt has it");
+    assert!(says(&h, "Qwen-Image 3 edit (fal)") && !says(&h, "alibaba/"), "its model goes by its name");
     press(&mut h, "Details of Fox on the lake · 2/3");
     assert_eq!(at(&h).0, BATCH);
 }
@@ -434,6 +446,82 @@ fn it_follows_the_card_only_from_the_result_in_use() {
     h.state_mut().session.dispatch("history.clear", &json!({"canvas": C, "id": FOX})).unwrap();
     settle(&mut h);
     assert!(says(&h, "No result to show"));
+}
+
+/// Details, Settings and Canvases stand in the one dock: each takes the place of the one before, and
+/// the keyboard goes back to where it was when the last of them closes.
+#[test]
+fn it_shares_the_dock_with_settings_and_canvases() {
+    let mut h = window();
+    select(&mut h, FOX);
+    let holds = |h: &Window, panel: Dockable| {
+        assert_eq!(h.state().shell.dock.holder(), Some(panel));
+        let open = |of: Dockable| h.state().dockable_open(of);
+        let all = [Dockable::Details, Dockable::Settings, Dockable::Sheets];
+        assert_eq!(all.map(open), all.map(|of| of == panel), "only {panel:?}");
+    };
+    for (command, panel) in [
+        ("view.details", Dockable::Details),
+        ("view.settings", Dockable::Settings),
+        ("view.details", Dockable::Details),
+        ("view.sheets", Dockable::Sheets),
+        ("view.details", Dockable::Details),
+    ] {
+        h.state_mut().session.dispatch(command, &json!({})).unwrap();
+        settle(&mut h);
+        holds(&h, panel);
+    }
+    assert_eq!(at(&h).0, newest(), "it still shows the selected card's result");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    settle(&mut h);
+    holds(&h, Dockable::Settings);
+    press(&mut h, "Close window");
+    assert_eq!(h.state().shell.dock.holder(), None, "closing it doesn't bring the one before back");
+}
+
+/// Its result can go with its canvas, or with the project: it then shows what the selected card has, or
+/// that there is nothing. A copied canvas's result is made the same way, and was never charged.
+#[test]
+fn it_lets_go_of_a_result_whose_canvas_or_project_is_gone() {
+    const COPY: CanvasId = CanvasId::from_bytes([0xc7; 16]);
+    let mut h = window();
+    h.state_mut().session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    open(&mut h, FOX);
+    assert!(says(&h, "0.075 USD"));
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": "lake"})).unwrap();
+    h.state_mut().session.dispatch("canvas.duplicate", &json!({"canvas": C, "copy": COPY})).unwrap();
+    h.state_mut().open_canvas(COPY);
+    settle(&mut h);
+    assert!(says(&h, "No result to show"));
+    let twin = h.state().session.document().canvases()[&COPY].nodes().values().find(|node| node.title == "Fox on the lake").unwrap().id;
+    select(&mut h, twin);
+    assert_eq!(h.state().details.at.map(|at| (at.canvas, at.id)), Some((COPY, twin)));
+    assert!(says(&h, "A red fox crossing a frozen lake") && says(&h, "Not known: no charge here can be tied to this result."));
+    assert!(!says(&h, "0.075 USD") && !says(&h, "12.4 s"), "the charge and the time are the original's");
+
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": COPY})).unwrap();
+    settle(&mut h);
+    assert_eq!(h.state().canvas, C);
+    assert!(says(&h, "No result to show"));
+    for _ in 0..2 {
+        // The canvas back, and then the copy taken back.
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+        settle(&mut h);
+        assert!(h.state().details.open && says(&h, "No result to show"));
+    }
+    select(&mut h, FOX);
+    assert!(says(&h, "0.075 USD"));
+
+    assert!(h.state_mut().start_new_project(true), "{:?}", h.state().notice);
+    settle(&mut h);
+    assert!(h.state().details.open && h.state().details.shown.is_none() && says(&h, "No result to show"));
+    // The project opened again has the same ids, and nothing from before is left on them.
+    h.state_mut().session.dispatch("file.open", &json!({"location": "lake", "discard_dirty": true})).unwrap();
+    h.state_mut().after_file_open();
+    settle(&mut h);
+    open(&mut h, FOX);
+    assert_eq!(at(&h).0, newest());
+    assert!(says(&h, "A red fox crossing a frozen lake"));
 }
 
 #[test]
