@@ -106,6 +106,7 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
     ("agent.budget_usd_cents", "the agent's own settings"),
     ("agent.open", "the agent's own button"),
     ("share.relay", "the Share panel"),
+    ("share.name", "the Share panel"),
     ("budgets.per_call_usd_cents", "the Budgets panel"),
     ("budgets.session_usd_cents", "the Budgets panel"),
     ("budgets.project_usd_cents", "the Budgets panel"),

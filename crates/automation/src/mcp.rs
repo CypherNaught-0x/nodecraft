@@ -531,6 +531,8 @@ pub const HUMAN_ONLY: &[&str] = &[
     "share.start",
     "share.resume",
     "share.join",
+    // What the person is called to the others is theirs to say.
+    "share.set_name",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).
     "comment.compose",

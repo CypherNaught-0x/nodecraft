@@ -50,7 +50,7 @@ every_key! {
     updates: UpdateSettings { check, channel, dismissed }
     media: MediaSettings { ffmpeg, ffprobe }
     agent: AgentSettings { endpoint, model, base_url, mode, budget_usd_cents, open }
-    share: ShareSettings { relay }
+    share: ShareSettings { relay, name }
     budgets: BudgetSettings { per_call_usd_cents, session_usd_cents, project_usd_cents, total_usd_cents }
     automation: AutomationSettings { mcp_server, mcp_port }
     export: ExportSettings { include_recipe }

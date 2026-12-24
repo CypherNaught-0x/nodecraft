@@ -927,6 +927,7 @@ fn template(id: &str) -> (Session, Value) {
         "canvas.set_private" => json!({"canvas":canvas(),"private":true}),
         "share.start" => json!({"relay":"ws://127.0.0.1:9"}),
         "share.join" => json!({"link":format!("ws://127.0.0.1:9/#room={}", "0".repeat(64))}),
+        "share.set_name" => json!({"name":"Ana"}),
         "share.stop" | "share.status" | "share.resume" => json!({}),
         "node.shader_set" => json!({"canvas":canvas(),"id":node_id(1),"source":"fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color; }"}),
         "shader.write" => json!({"canvas":canvas(),"node":node_id(0x5a),"id":node_id(0x5b),"request":"Blur the image a little"}),
