@@ -75,9 +75,9 @@ pub(super) fn price(view: &JobView) -> String {
         }
     }
     match (&view.state, estimate) {
-        (JobState::Cancelled | JobState::Failed { .. }, _) if !is_open(view) && !view.may_have_been_charged() => "Not charged".into(),
         // Its provider asks nothing for it, as a ComfyUI on this computer doesn't.
         _ if !view.priced => "Free".into(),
+        (JobState::Cancelled | JobState::Failed { .. }, _) if !is_open(view) && !view.may_have_been_charged() => "Not charged".into(),
         (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
@@ -226,6 +226,7 @@ mod tests {
         assert_eq!(says(&job(JobState::Cancelled, Some(moved))), ("With its newer job".into(), None));
         let free = with(job(JobState::Done, None), |job| (job.priced, job.estimate) = (false, Some(usd(0))));
         assert_eq!(says(&free), ("Free".into(), None));
+        assert_eq!(says(&with(free, |job| job.state = failed())), ("Free".into(), None), "however it ended");
         // It uses what an earlier run paid for: it cost nothing, but isn't something for nothing.
         let before = with(job(JobState::Done, None), |job| (job.priced, job.sent, job.paid_before) = (false, false, true));
         assert_eq!((says(&before), status(&before)), (("Paid before".into(), None), "Done with a held result".into()));
