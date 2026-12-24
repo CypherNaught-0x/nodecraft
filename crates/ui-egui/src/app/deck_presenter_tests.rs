@@ -207,6 +207,8 @@ fn a_small_window_keeps_the_place_and_every_button_apart() {
         assert_eq!(index(&h), 1);
         let row = ["2 / 2 · Text", "Previous", "Next", "Done"].map(|name| h.get_by_label(name).rect());
         assert!(row.windows(2).all(|pair| pair[0].right() < pair[1].left()), "{size:?}: {row:?}");
-        assert!(row.iter().all(|rect| egui::Rect::from_min_size(Pos2::ZERO, size.into()).contains_rect(*rect)), "{size:?}: {row:?}");
+        // As far from the edge as from the slide above.
+        let inside = egui::Rect::from_min_size(Pos2::ZERO, size.into()).shrink(crate::theme::DARK.control_gap * 2.0 - 0.5);
+        assert!(row.iter().all(|rect| inside.contains_rect(*rect)), "{size:?}: {row:?}");
     }
 }

@@ -249,7 +249,8 @@ impl NodeCraftApp {
         let footer = t.control_height + if font_notice.is_some() { Role::Hint.line_height() + t.space_s } else { 0.0 };
         let frame = listing.frame;
         let (fw, fh) = (f64::from(frame.width), f64::from(frame.height));
-        let room = (content.size() - Vec2::new(gap * 2.0, gap * 2.0 + footer)).max(Vec2::splat(1.0));
+        // Between the slide and the buttons as well as round them.
+        let room = (content.size() - Vec2::new(gap * 2.0, gap * 3.0 + footer)).max(Vec2::splat(1.0));
         let scale = (f64::from(room.x) / fw).min(f64::from(room.y) / fh);
         let size = Vec2::new((fw * scale) as f32, (fh * scale) as f32);
         let slide_rect = Rect::from_center_size(Pos2::new(content.center().x, content.min.y + gap + room.y / 2.0), size);
