@@ -1,7 +1,7 @@
 //! What feeds what on a canvas as a plan reads it: past routers and bypassed cards, the cards a prompt
 //! mentions included, and techniques by what their inlined nodes read. It answers which nodes follow
 //! others, which lie between those of a run ([`Links::between`]) and which have to wait for a later one,
-//! for a run of the whole canvas, one from chosen cards on ([`Links::from_here`]) and for a window that
+//! for a run of the whole canvas, one from chosen cards on ([`Links::run_from`]) and for a window that
 //! goes on after a run that failed ([`Links::going_on`]).
 //!
 //! A router or a bypassed card reads and makes nothing, so nothing comes before it and it lies between no
@@ -122,7 +122,7 @@ impl Links {
     /// so it puts nothing after it out of date either. What comes before never joins, and what follows a
     /// batch the run feeds waits, as in [`Self::run_of`]. Nothing with work is left out between two nodes
     /// of the run: that follows one of them too.
-    pub(super) fn from_here(
+    pub(super) fn run_from(
         &self,
         requested: &BTreeSet<NodeId>,
         settled: &BTreeSet<NodeId>,

@@ -401,7 +401,7 @@ pub fn plan_waiting(
                 RunMode::Selected => requested.clone(),
                 RunMode::FromHere => {
                     let needs = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| graph.needs_run(node, stale));
-                    let (run, after) = graph.links().from_here(requested, settled, needs);
+                    let (run, after) = graph.links().run_from(requested, settled, needs);
                     waiting = after;
                     run
                 }
