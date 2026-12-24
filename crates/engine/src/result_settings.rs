@@ -74,6 +74,12 @@ fn model<'a>(c: &'a Context<'_>, node: &'a Node, job: &JobSettings) -> Option<(&
     crate::recipe::catalog_model(&node.kind, job, c.resources.get::<GenerationCatalog>()?)
 }
 
+/// What the model of a recorded call is called, as `history.settings` says it: its name in the catalog,
+/// or what was recorded of one the catalog no longer has.
+pub(crate) fn model_name(c: &Context<'_>, node: &Node, job: &JobSettings) -> String {
+    read::name_of(c, job, model(c, node, job))
+}
+
 /// Whether the settings are a ComfyUI workflow card's.
 fn is_workflow(job: &JobSettings) -> bool {
     job.inputs.iter().any(|input| input.role == nodecraft_nodes::comfy_workflow::WORKFLOW_ROLE)

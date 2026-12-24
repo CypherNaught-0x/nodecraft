@@ -239,19 +239,31 @@ fn unrecorded(c: &Context<'_>, canvas: CanvasId, node: &Node, generation: &Gener
     }
 }
 
+/// What the model of a call is called: as in the catalog, where `found` says that it is there.
+pub(super) fn name_of(c: &Context<'_>, job: &JobSettings, found: Option<(&'static str, &GenerationModel)>) -> String {
+    if is_workflow(job) {
+        return "ComfyUI workflow".into();
+    }
+    let Some((_, model)) = found else {
+        // The recorded name is the provider's, and a custom one can hold an account's number.
+        let name = job.catalog.as_ref().map_or(job.model.as_str(), |entry| entry.model.as_str());
+        return crate::recipe::shown(&crate::recipe::scrubbed(name).0);
+    };
+    let run = c.resources.get::<GenerationCatalog>().map(GenerationCatalog::run_catalog);
+    run.as_ref().and_then(|run| run.catalog().get(&model.id)).map_or_else(|| model.id.clone(), |entry| entry.label.clone())
+}
+
 pub(super) fn described(c: &Context<'_>, node: &Node, job: &JobSettings, found: Option<(&'static str, &GenerationModel)>) -> Model {
+    let name = name_of(c, job, found);
     if is_workflow(job) {
         let same = matches!(
             (job.inputs.iter().find(|input| input.role == comfy_workflow::WORKFLOW_ROLE).map(|input| &input.value), node.config.get(comfy_workflow::WORKFLOW)),
             (Some(then), Some(now)) if then == now
         );
         let state = if same { ModelState::Here } else { ModelState::Changed };
-        return Model { id: None, name: "ComfyUI workflow".into(), state };
+        return Model { id: None, name, state };
     }
     let Some((kind, model)) = found else {
-        // The recorded name is the provider's, and a custom one can hold an account's number.
-        let name = job.catalog.as_ref().map_or(job.model.as_str(), |entry| entry.model.as_str());
-        let name = crate::recipe::shown(&crate::recipe::scrubbed(name).0);
         return Model { id: job.catalog.as_ref().map(|entry| crate::recipe::shown(&entry.model)), name, state: ModelState::Gone };
     };
     let catalog = c.resources.get::<GenerationCatalog>();
@@ -265,7 +277,7 @@ pub(super) fn described(c: &Context<'_>, node: &Node, job: &JobSettings, found: 
     } else {
         ModelState::Here
     };
-    Model { id: Some(model.id.clone()), name: entry.map_or_else(|| model.id.clone(), |entry| entry.label.clone()), state }
+    Model { id: Some(model.id.clone()), name, state }
 }
 
 fn settings(node: &Node, job: &JobSettings, model: Option<&GenerationModel>, room: &mut Room) -> Vec<Setting> {

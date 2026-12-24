@@ -608,6 +608,8 @@ fn past_results_are_found_by_their_prompt() {
     let long = format!("{} a lighthouse in fog at dawn", "wide view of the coast, ".repeat(20));
     let results = vec![result(OLD, vec![made(&long, false)]), result(LATE, vec![])];
     let mut s = session("fixture.painter", &[], results, &catalog(50));
+    let name = read(&mut s, OLD, 0).model.unwrap().name;
+    assert_ne!(name, "mock-image");
     let mut find = |query: &str| s.dispatch("library.history", &json!({"canvas": C, "query": query})).unwrap();
     let found = find("Lighthouse in FOG");
     assert_eq!(found["total"], 1);
@@ -616,6 +618,9 @@ fn past_results_are_found_by_their_prompt() {
     assert!(quote.starts_with('\u{2026}') && quote.contains("a lighthouse in fog"), "the quote shows the match: {quote}");
     assert_eq!((&entry["recorded"], &entry["model"]), (&json!(true), &json!("mock-image")));
     assert_eq!(find("submarine")["total"], 0);
+    // The model goes by the name the catalog has for it, and is found by that and by its id.
+    assert_eq!(entry["model_name"], json!(name));
+    assert_eq!((&find(&name.to_uppercase())["total"], &find("mock-image")["total"]), (&json!(1), &json!(1)));
     // By the card's name both are listed, and the one without settings claims no model.
     let both = find("fox");
     assert_eq!(
@@ -623,6 +628,11 @@ fn past_results_are_found_by_their_prompt() {
         (&json!(2), &json!(false), &Json::Null, &Json::Null)
     );
     assert!(both["generations"][1]["prompt"].as_str().unwrap().starts_with("wide view"));
+    // One the catalog no longer has goes by what was recorded.
+    let gone = JobSettings { model: "gone-image".into(), ..made("x", false) };
+    let mut s = session("fixture.painter", &[], vec![result(OLD, vec![JobSettings { catalog: None, ..gone }])], &catalog(50));
+    let found = s.dispatch("library.history", &json!({"canvas": C, "query": "gone-image"})).unwrap();
+    assert_eq!(found["generations"][0]["model_name"], "gone-image");
 }
 
 #[test]

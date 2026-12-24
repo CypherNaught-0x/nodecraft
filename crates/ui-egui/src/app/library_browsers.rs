@@ -146,7 +146,8 @@ struct HistoryEntry {
     count: usize,
     active: bool,
     partial: bool,
-    model: Option<String>,
+    /// What its model is called.
+    model_name: Option<String>,
     /// The start of its prompt, or the part that was searched for.
     prompt: Option<String>,
     media: Option<Shown>,
@@ -983,7 +984,7 @@ fn history_words(
         result: Some((entry.node, entry.generation)),
     };
     tick(ui, t, picked, format!("result:{}:{}", entry.node, entry.generation), title, pick, ticks);
-    let mut said: Vec<&str> = entry.model.as_deref().into_iter().collect();
+    let mut said: Vec<&str> = entry.model_name.as_deref().into_iter().collect();
     if entry.active {
         said.push("in use");
     }

@@ -69,4 +69,5 @@ reading that JSON back took room in the browser module. The whole feature adds a
 
 **The history search reads prompts.** `library.history` matches the cleaned text, so a search can't
 confirm what was taken out. It no longer fills in the card's model now for a result that recorded
-none: `recorded` is false and `model` is null.
+none: `recorded` is false and `model` is null. `model` stays the provider's id; `model_name` is what the
+catalog calls the model, as Details says it, and the search finds a result by either.

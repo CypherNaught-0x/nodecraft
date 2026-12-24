@@ -416,6 +416,8 @@ fn history_request(c: &Context<'_>, value: &Json) -> Result<(HistoryParams, usiz
 fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let (p, offset, limit, query) = history_request(c, value)?;
     let canvases = canvases(c.document, p.canvas)?;
+    // A project has many results of few models: each is looked up in the catalog once.
+    let mut names: HashMap<(&str, &str, Option<&str>, &str), String> = HashMap::new();
     let mut listed = Vec::new();
     for canvas in &canvases {
         for node in canvas.nodes().values().filter(|n| p.node.is_none_or(|id| id == n.id)) {
@@ -425,13 +427,18 @@ fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
                 // The card's model now says nothing about a result that recorded none.
                 let model = settings.map(|s| s.model.as_str());
                 let entry = settings.and_then(|s| s.catalog.as_ref()).map(|entry| entry.model.as_str());
+                let name = settings.map(|s| {
+                    let key = (node.kind.as_str(), s.provider.as_str(), entry, s.model.as_str());
+                    names.entry(key).or_insert_with(|| crate::result_settings::model_name(c, node, s)).clone()
+                });
                 let mut prompt = None;
-                if !matches(query.as_deref(), &[label(node), canvas.title(), model.unwrap_or_default(), entry.unwrap_or_default()]) {
+                let said = name.as_deref().unwrap_or_default();
+                if !matches(query.as_deref(), &[label(node), canvas.title(), model.unwrap_or_default(), entry.unwrap_or_default(), said]) {
                     let Some(query) = query.as_deref() else { continue };
                     let Some(found) = crate::result_settings::text_with(generation, query) else { continue };
                     prompt = Some(quote_at(&found, query));
                 }
-                listed.push((*canvas, node, index, count, generation, model, settings.map(|s| s.provider.as_str()), prompt));
+                listed.push((*canvas, node, index, count, generation, model, name, settings.map(|s| s.provider.as_str()), prompt));
             }
         }
     }
@@ -439,7 +446,7 @@ fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         .iter()
         .skip(offset)
         .take(limit)
-        .map(|(canvas, node, index, count, generation, model, provider, prompt)| {
+        .map(|(canvas, node, index, count, generation, model, name, provider, prompt)| {
             let (media, text, place) = preview(node, generation);
             let prompt = prompt.clone().or_else(|| crate::result_settings::prompt_of(generation).map(|prompt| quote(&prompt)));
             json!({
@@ -454,6 +461,7 @@ fn history(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
                 "active": node.active == Some(generation.id),
                 "partial": generation.incomplete.is_some(),
                 "model": model,
+                "model_name": name,
                 "provider": provider,
                 "recorded": !generation.settings.is_empty(),
                 "prompt": prompt,
@@ -604,7 +612,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: history_schema,
-            params_doc: "{canvas?, node?: NodeId (needs canvas), query?, offset?: 0, limit?: 1-200 (50)} -> {generations: [{canvas, canvas_title, node, label, kind, generation, index, count, active, partial, model, provider, recorded, prompt, outputs, media, text, place}], total, offset, limit}; the open project's past results, card by card and newest first within a card, on every canvas, one canvas or one card. `index` counts from 1 (oldest) to `count`; `media` is the first media value and `text` quotes the first text; `place` is the {port, item} history.extract takes to place that value (null for a result made for other outputs). `query` matches card titles, canvas titles, models and the prompts and other texts recorded with the results; `prompt` quotes the prompt, around the match when that is what matched, without what looks like a key, address or file path. `recorded` is false, and `model` null, for a result whose settings weren't recorded. Read-only. See all of a result's settings with history.settings; restore one with history.select; place it as a source card with history.extract.",
+            params_doc: "{canvas?, node?: NodeId (needs canvas), query?, offset?: 0, limit?: 1-200 (50)} -> {generations: [{canvas, canvas_title, node, label, kind, generation, index, count, active, partial, model, model_name, provider, recorded, prompt, outputs, media, text, place}], total, offset, limit}; the open project's past results, card by card and newest first within a card, on every canvas, one canvas or one card. `index` counts from 1 (oldest) to `count`; `media` is the first media value and `text` quotes the first text; `place` is the {port, item} history.extract takes to place that value (null for a result made for other outputs). `query` matches card titles, canvas titles, models and the prompts and other texts recorded with the results; `prompt` quotes the prompt, around the match when that is what matched, without what looks like a key, address or file path. `model` is the provider's id, and `model_name` what the catalog calls it (the recorded id for one it no longer has); `query` matches either. `recorded` is false, and both are null, for a result whose settings weren't recorded. Read-only. See all of a result's settings with history.settings; restore one with history.select; place it as a source card with history.extract.",
             enabled: enabled_history,
             run: history,
         },

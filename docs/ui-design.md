@@ -1171,8 +1171,8 @@ draws more than a page.
   search field filter it. **Insert** adds a source card holding the asset in the middle of the
   view, selected, as one `node.add` undo step.
 - **History** (`library.history`) lists the open canvas's past results, card by card and newest
-  first, with the first image's thumbnail or a quote of the text, the model, and whether the card
-  uses it now. The search field finds card titles, models and the prompts recorded with the results; a row
+  first, with the first image's thumbnail or a quote of the text, the model by its name in the catalog, and
+  whether the card uses it now. The search field finds card titles, models (by name or id) and the prompts recorded with the results; a row
   quotes its prompt, around the words that were found. A text result quotes its own text, and its prompt
   only while something is searched. **Use this result** restores it (`history.select`); **Place** puts its
   value on the canvas as a source card in the middle of the view (`history.extract`); **Details** opens
