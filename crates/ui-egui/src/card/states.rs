@@ -102,6 +102,8 @@ pub enum Act {
     Mask,
     /// Quote the run again.
     Again,
+    /// Quote what a run left out that stopped at its limit.
+    Further,
     /// Open the queue at the failed job.
     Details,
     /// Open the queue.

@@ -450,14 +450,30 @@ pub const CONTEXT_LIMIT_LABEL: &str = "too long for the model";
 /// What to do about a context-window refusal, in one sentence.
 pub const CONTEXT_LIMIT_HINT: &str = "Shorten the prompt, connect fewer or smaller inputs, or pick a model with a larger context.";
 
+/// What a job is called that its run didn't send, having reached the most it may cost.
+pub const LIMIT_LABEL: &str = "the run reached its limit";
+/// What to do about it, in one sentence.
+pub const LIMIT_HINT: &str = "Continue with a higher limit to run what is missing; what is finished isn't run or charged again.";
+
 /// [`cause_label`] for a failure whose text is known: a context-window refusal is named as one
-/// rather than as just another unsupported input.
+/// rather than as just another unsupported input, and the run's own limit isn't called a budget.
 pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
+    if is_limit_stop(reason) {
+        return LIMIT_LABEL;
+    }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_LABEL } else { cause_label(cause) }
+}
+
+/// Whether a job failed because its run reached the most it may cost.
+pub fn is_limit_stop(reason: &str) -> bool {
+    crate::jobs::is_budget_refusal(reason) && crate::run_ceiling::is_limit_stop(reason)
 }
 
 /// [`fix_hint`] for a failure whose text is known, with the context-window refusal's own advice.
 pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
+    if is_limit_stop(reason) {
+        return LIMIT_HINT;
+    }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_HINT } else { fix_hint(cause) }
 }
 

@@ -690,7 +690,7 @@ impl Runs {
     ) -> Result<Route, Error> {
         let (adapters, inner) = adapters_of(session, canvas, settings);
         let mut reached: BTreeSet<NodeId> = match kind {
-            RunKind::Generate | RunKind::Continue => ids.iter().copied().collect(),
+            RunKind::Generate | RunKind::Continue | RunKind::Further => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
         };
         // A technique node runs the nodes inlined for it.
@@ -868,7 +868,10 @@ impl Runs {
                     let text = match card {
                         Some(card) => {
                             let title = crate::card::title(card, session.kinds().get(&card.kind).ok().map(|kind| kind.descriptor()));
-                            format!("“{title}” failed: {reason}")
+                            match reason.strip_prefix(nodecraft_engine::jobs::REFUSAL_PREFIX).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
+                                Some(limit) => format!("“{title}” isn't finished: {limit}"),
+                                None => format!("“{title}” failed: {reason}"),
+                            }
                         }
                         None => format!("A run failed: {reason}"),
                     };

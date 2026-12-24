@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
-use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label};
+use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
@@ -30,6 +30,8 @@ enum Action {
     Retry(NodeId),
     /// A failed card and the cards that were waiting for it.
     Continue(Vec<NodeId>),
+    /// What a run that stopped at its limit left out.
+    Further(Vec<NodeId>),
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
     Held(&'static str, u64),
@@ -159,6 +161,7 @@ impl NodeCraftApp {
                 Ok(())
             }
             Some(Action::Continue(nodes)) => self.request_runs(nodes, super::generate::RunKind::Continue),
+            Some(Action::Further(nodes)) => self.request_runs(nodes, super::generate::RunKind::Further),
             Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Generate),
             Some(Action::Clear) => {
                 if let Some(runs) = &mut self.runs {
@@ -407,6 +410,16 @@ impl NodeCraftApp {
                 !cards.iter().copied().any(paid)
             })
         });
+        // Every such job of the card says the same, and one run makes them all.
+        if matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason)) {
+            controls::entry_buttons(ui, t, |ui| {
+                let more = controls::button(super::generate::CONTINUE_HIGHER).size(Size::Card).enabled((!can).then_some(WAIT)).show(ui, t);
+                if more.on_hover_text("Quote only what is missing, and choose how much more it may cost").clicked() {
+                    *action = Some(Action::Further(waiting.unwrap_or_else(|| vec![view.node])));
+                }
+            });
+            return;
+        }
         controls::entry_buttons(ui, t, |ui| {
             let retry = controls::button("Retry").size(Size::Card).enabled((!can).then_some(WAIT)).show(ui, t);
             if retry.on_hover_text("Quote this card again and run it").clicked() {

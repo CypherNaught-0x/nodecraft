@@ -66,6 +66,9 @@ pub struct Sent<'a> {
 /// Start of every error for a job the budgets refused; such jobs are never retried.
 pub const REFUSAL_PREFIX: &str = "budget: ";
 
+/// How often a job looks whether the one that goes ahead of it said what it cost.
+const AHEAD_POLL_MS: u64 = 25;
+
 /// Whether a failed job's error is a budget refusal.
 pub fn is_budget_refusal(error: &str) -> bool {
     error.starts_with(REFUSAL_PREFIX)
@@ -496,7 +499,7 @@ fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: boo
         }
         // An authorized run admits only as many unknown-price jobs as were accepted.
         if let Some(ceiling) = &price.ceiling {
-            ceiling.admit_unpriced(provider, key, resumed).map_err(|e| format!("{REFUSAL_PREFIX}{e}"))?;
+            ceiling.admit_unpriced(provider, key, &price.model, resumed).map_err(|e| format!("{REFUSAL_PREFIX}{e}"))?;
         }
         return Ok(None);
     };
@@ -572,12 +575,15 @@ fn account_in_run(price: &JobPrice, provider: &nodecraft_types::ProviderTarget, 
         None => false,
     };
     if price.estimate.is_none()
-        && let Err(e) = ceiling.admit_unpriced(provider, key, resumed)
+        && let Err(e) = ceiling.admit_unpriced(provider, key, &price.model, resumed)
     {
         if debited && !resumed {
             ceiling.credit(provider, key);
         }
         return Err(refusal(e));
+    }
+    if exposure.is_some() {
+        ceiling.debited_as_known(provider, key);
     }
     Ok(())
 }
@@ -1129,6 +1135,26 @@ impl JobRunner for ProviderRunner {
                             };
                         }
                         guard.metadata = Some(held.permit);
+                    }
+                }
+                // Until this job ended, others of its model may wait to learn what one costs.
+                let mut _ahead = None;
+                if handle.is_none()
+                    && staged.is_none()
+                    && let Some(price) = queued.charged_price().filter(|price| price.estimate.is_none())
+                    && let Some(ceiling) = &price.ceiling
+                {
+                    loop {
+                        match ceiling.turn(&price.model) {
+                            crate::run_ceiling::Turn::Go(ahead) => {
+                                _ahead = ahead;
+                                break;
+                            }
+                            crate::run_ceiling::Turn::Wait => clock.sleep(AHEAD_POLL_MS).await,
+                        }
+                        if signal.is_cancelled() || lock().jobs.get(&job_id).is_none_or(|job| job.withdrawn) {
+                            return Outcome::Cancelled;
+                        }
                     }
                 }
                 if guard.metadata.is_none()

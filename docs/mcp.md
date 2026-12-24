@@ -341,6 +341,12 @@ that `mode`. A node with work between two nodes of the run runs too; nodes after
 feeds are listed in `waiting` for the next run. They start nothing; start the quoted run with `run.start {canvas, mode, accept}`.
 In the app they are **Run changed** (⌘/Ctrl+Enter) and **Run workflow**.
 
+**A run of unknown price:** `run.quote` says in `usual` what the latest jobs of each model without a
+price cost here. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost
+altogether: what such jobs turn out to cost counts, and none is sent once it is reached or likely to
+be passed. It never raises a budget. A job left out fails with "the run stopped at its limit"; quote
+the same cards again and accept to run only what is missing.
+
 **Provider prices:** Standalone `nodecraft-cli mcp` supports `command_run` with
 `id: "run.estimate"` and the same parameters as `run.quote`. It sends the job's inputs to the
 providers (including image uploads), submits no generation and charges nothing. After adapter/keychain setup, the price wait lasts

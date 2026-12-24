@@ -2195,6 +2195,7 @@ mod known_media795;
 mod pictures;
 mod put_back;
 mod queue_costs;
+mod stop_at;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,

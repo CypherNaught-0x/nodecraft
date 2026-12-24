@@ -7,11 +7,16 @@ use crate::controls::{self, Look};
 use crate::feedback::{Tone, remark};
 use serde_json::Value as Json;
 
+mod stop_at;
+use stop_at::StopAt;
+
 const MAX_LINES: usize = 8;
 const MAX_LINE_CHARS: usize = 240;
 
 /// The queue's button that runs a failed card and what was waiting for it.
 pub(super) const CONTINUE: &str = "Retry and continue";
+/// The button of a card whose run stopped at the most it was allowed to cost.
+pub(super) const CONTINUE_HIGHER: &str = "Continue with a higher limit";
 
 /// What a run from a card does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +26,8 @@ pub(super) enum RunKind {
     /// Retry and continue: a card that failed and the cards that were waiting for it, exactly
     /// these.
     Continue,
+    /// Continue with a higher limit: what a run that stopped at its limit left out.
+    Further,
     /// Refresh a stale result (#211): the card with whatever upstream is stale or has no result.
     Refresh,
     /// Run changed (#965, Command+Enter): every card on the canvas whose result is stale,
@@ -34,7 +41,7 @@ pub(super) enum RunKind {
 impl RunKind {
     pub(super) fn mode(self) -> &'static str {
         match self {
-            Self::Generate | Self::Continue => "selected",
+            Self::Generate | Self::Continue | Self::Further => "selected",
             Self::Refresh => "with_upstream",
             Self::Changed => nodecraft_engine::run_cmds::CHANGED_MODE,
             Self::Workflow => nodecraft_engine::run_cmds::WORKFLOW_MODE,
@@ -44,6 +51,7 @@ impl RunKind {
         match self {
             Self::Generate => "Generate",
             Self::Continue => CONTINUE,
+            Self::Further => "Continue",
             Self::Refresh => "Refresh",
             Self::Changed => "Run changed",
             Self::Workflow => "Run workflow",
@@ -62,7 +70,7 @@ impl RunKind {
         match self {
             Self::Changed => ("run.changed", json!({"canvas": canvas})),
             Self::Workflow => ("run.workflow", json!({"canvas": canvas})),
-            Self::Generate | Self::Continue | Self::Refresh => ("run.quote", json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes})),
+            Self::Generate | Self::Continue | Self::Further | Self::Refresh => ("run.quote", json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes})),
         }
     }
 
@@ -97,6 +105,8 @@ pub(super) struct RunConfirm {
     drafts: bool,
     /// Explicit consent to the unknown part of an incomplete price.
     partial: bool,
+    /// The most it may cost altogether, for an incomplete price.
+    stop_at: StopAt,
     error: Option<String>,
     /// The `run.estimate` request asking its providers to price its by-usage jobs (#663), until
     /// they answer.
@@ -132,6 +142,7 @@ impl RunConfirm {
 
     pub(super) fn set_quote(&mut self, value: &Json) {
         self.quote = Quote::read(value).expect("test quote must be readable");
+        self.stop_at = StopAt::read(value);
     }
 }
 
@@ -480,6 +491,7 @@ impl NodeCraftApp {
             quote,
             drafts,
             partial: false,
+            stop_at: StopAt::read(&value),
             error: None,
             estimating,
             estimate_note: None,
@@ -512,11 +524,12 @@ impl NodeCraftApp {
             return;
         }
         let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes);
-        match self.session.dispatch(command, &request).ok().as_ref().and_then(Quote::read) {
-            Some(quote) => {
+        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?, StopAt::read(&value)))) {
+            Some((quote, stop_at)) => {
                 confirm.quote = quote;
                 // Consent was to the price shown before.
                 confirm.partial = false;
+                confirm.stop_at = stop_at;
             }
             None => confirm.estimate_note = Some("The run couldn't be priced again; quote it again to see the providers' prices.".into()),
         }
@@ -674,7 +687,15 @@ impl NodeCraftApp {
                     if quote.unpriced_jobs > 0 {
                         ui.label(format!("{} job(s) are priced only while they run.", quote.unpriced_jobs));
                     }
-                    ui.label("Part of the price is unknown or estimated. The run stops at the amount shown above.");
+                    ui.label("Part of the price is unknown or estimated.");
+                    confirm.stop_at.show(ui, &t);
+                    if !confirm.stop_at.is_given() && confirm.stop_at.problem().is_none() {
+                        ui.label(if quote.unpriced_jobs > 0 {
+                            "Without an amount, the jobs above run whatever they turn out to cost."
+                        } else {
+                            "Without an amount, the run stops at the price shown above."
+                        });
+                    }
                     controls::checkbox(ui, &t, "Accept the unknown part of the price", &mut confirm.partial);
                 }
                 if confirm.estimating.is_some() {
@@ -729,7 +750,7 @@ impl NodeCraftApp {
                     } else if !quote.listed {
                         Some("This run has more steps than can be reviewed here")
                     } else {
-                        (!quote.acceptable(confirm.partial)).then_some("Accept the unknown part of the price first")
+                        confirm.stop_at.problem().or_else(|| (!quote.acceptable(confirm.partial)).then_some("Accept the unknown part of the price first"))
                     };
                     start = controls::button(label).look(Look::Primary).enabled(why_not).show(ui, &t).clicked();
                 }
@@ -769,6 +790,9 @@ impl NodeCraftApp {
             }
             if quote.unpriced_jobs > 0 {
                 accept["unpriced_jobs"] = json!(quote.unpriced_jobs);
+            }
+            if let Ok(Some(amounts)) = confirm.stop_at.accept() {
+                accept["stop_at"] = amounts;
             }
             match self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, accept)) {
                 Ok(_) => {

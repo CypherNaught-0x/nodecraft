@@ -4,7 +4,7 @@ use super::queue_panel::{CardStatus, card_status};
 use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status};
-use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_skipped, says_may_be_billed};
+use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, says_may_be_billed};
 
 /// How long a card says that it is done, in seconds.
 const DONE_FOR: f64 = 3.0;
@@ -220,7 +220,13 @@ pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) ->
     if let Some(bill) = bill {
         about = format!("{} {bill}", sentence(&about));
     }
-    let (words, act) = if is_skipped(reason) { ("Run again", Act::Refresh) } else { ("Try again", Act::Again) };
+    let (words, act) = if is_skipped(reason) {
+        ("Run again", Act::Refresh)
+    } else if is_limit_stop(reason) {
+        (generate::CONTINUE_HIGHER, Act::Further)
+    } else {
+        ("Try again", Act::Again)
+    };
     Message { title, about, main: Some((words, "The price is shown first", act, None)), more: details }
 }
 
@@ -394,6 +400,7 @@ impl NodeCraftApp {
             Act::Stop => self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": node})).map(|_| ()),
             Act::Refresh => self.request_run(node, generate::RunKind::Refresh),
             Act::Again => self.request_run(node, generate::RunKind::Generate),
+            Act::Further => self.request_run(node, generate::RunKind::Further),
             Act::Mask => {
                 self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
                 Ok(())

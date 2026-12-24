@@ -26,12 +26,19 @@
 //!   credits no longer reduce it, and new work in that currency is refused for the rest of the
 //!   run.
 //!
+//! - **Stop at.** A run can also be given the most it may cost altogether, unknown prices included
+//!   ([`RunCeiling::stopping_at`]).
+//!
 //! The ceiling lives only in the authorized run built from the prepared run's own acceptance;
 //! nothing outside this crate can create or widen one, and it isn't saved: a reloaded session
 //! needs a new quote and acceptance.
 use nodecraft_types::{Currency, Money, ProviderTarget};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
+
+mod stop;
+pub(crate) use stop::Turn;
+pub use stop::is_limit_stop;
 
 /// Most priced debits, and separately most unknown-price admissions, one run records by provider
 /// and key (a run has at most 100,000 jobs). Settled debits stay recorded, so this bounds the
@@ -54,6 +61,8 @@ struct Ledger {
     unpriced: BTreeSet<Reservation>,
     /// Adopted unknown-price work past [`MAX_CEILING_RESERVATIONS`], counted but not keyed.
     unpriced_overflow: u64,
+    /// The most the run may cost altogether, when it was given one.
+    stop: Option<stop::Stop>,
 }
 
 impl Ledger {
@@ -118,11 +127,14 @@ impl RunCeiling {
         let after = reserved.checked_add(estimate.micros);
         let full = ledger.debits.len() >= MAX_CEILING_RESERVATIONS;
         if !adopted {
+            if let (Some(stop), Some(after)) = (&ledger.stop, after) {
+                stop.check_priced(currency, after)?;
+            }
             if ledger.saturated.contains(&currency) || after.is_none_or(|after| after > limit) {
                 return Err(if limit == 0 {
                     format!("the run's accepted amounts include nothing in {currency}, so this job can't be charged")
                 } else {
-                    format!("the run would reserve more than the {currency} amount that was accepted; quote and accept again to continue")
+                    format!("the run would reserve more than the {currency} amount that was accepted; {}", stop::ACCEPT_AGAIN)
                 });
             }
             if full {
@@ -155,7 +167,7 @@ impl RunCeiling {
     /// Admits one unknown-price job, using one of the accepted count unless the run already
     /// admitted this provider and key (a retry of the same submission). Adopted work is counted
     /// even past the count. Never given back.
-    pub(crate) fn admit_unpriced(&self, provider: &ProviderTarget, key: &str, adopted: bool) -> Result<(), String> {
+    pub(crate) fn admit_unpriced(&self, provider: &ProviderTarget, key: &str, model: &str, adopted: bool) -> Result<(), String> {
         let mut ledger = self.ledger();
         let id = (provider.clone(), key.to_owned());
         if ledger.unpriced.contains(&id) {
@@ -168,12 +180,18 @@ impl RunCeiling {
                 return Err(if limit == 0 {
                     "the run's acceptance allows no jobs of unknown price".into()
                 } else {
-                    format!("the run's accepted {limit} jobs of unknown price are used up; quote and accept again to continue")
+                    format!("the run's accepted {limit} jobs of unknown price are used up; {}", stop::ACCEPT_AGAIN)
                 });
             }
             if full {
                 return Err("the run has admitted too many jobs to track; quote and start a new run".into());
             }
+            if let Some(stop) = &ledger.stop {
+                stop.check_unpriced(model, &ledger.reserved)?;
+            }
+        }
+        if let Some(stop) = &mut ledger.stop {
+            stop.admit(id.clone(), model);
         }
         if full {
             ledger.unpriced_overflow = ledger.unpriced_overflow.saturating_add(1);

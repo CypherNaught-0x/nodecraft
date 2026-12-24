@@ -147,6 +147,10 @@ struct Accept {
     /// price; absent means none, never unlimited.
     #[serde(default)]
     unpriced_jobs: Option<u64>,
+    /// The most the run may cost altogether, per currency code, in micro-units: what jobs of
+    /// unknown price turn out to cost counts too, and no more is sent once it is reached.
+    #[serde(default)]
+    stop_at: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Deserialize)]
@@ -530,6 +534,12 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         "resumable": resumable,
         "quoted": quoted,
         "up_to": up_to,
+        "usual": usual::json(
+            &priced.steps,
+            &usual::of(resources, &priced.steps),
+            |id| expanded.owner(id),
+            |id| catalog.get(id).and_then(|model| model.pricing.currency()),
+        ),
         "reused": reused,
         "waiting": waiting,
         "waiting_total": waiting_total,
@@ -576,7 +586,6 @@ fn start_metadata(value: &Value) -> Result<usize, Error> {
     let nodes = value.get("nodes").and_then(Value::as_array).map_or(0, Vec::len);
     let accept = value.get("accept");
     let token = accept.and_then(|a| a.get("token")).and_then(Value::as_str).map_or(0, str::len);
-    let amounts = accept.and_then(|a| a.get("amounts")).and_then(Value::as_object);
     let mut n = add(
         std::mem::size_of::<PreparedRun>()
             .checked_sub(std::mem::size_of::<nodecraft_exec::admission::AdmittedRunPlan>() + std::mem::size_of::<nodecraft_exec::cost::Quote>())
@@ -584,7 +593,7 @@ fn start_metadata(value: &Value) -> Result<usize, Error> {
             + std::mem::size_of::<Box<PreparedRun>>(),
         add(mul(nodes, std::mem::size_of::<NodeId>())?, token)?,
     )?;
-    if let Some(amounts) = amounts {
+    for amounts in ["amounts", "stop_at"].into_iter().filter_map(|field| accept?.get(field)?.as_object()) {
         n = add(n, entries::<String, u64>(amounts.len())?)?;
         for k in amounts.keys() {
             n = add(n, k.len())?;
@@ -674,8 +683,10 @@ impl PreparedRun {
 /// The accepted amounts by currency: the run's ceiling (#366). A code that isn't a currency is
 /// refused rather than ignored, so the caller never believes it accepted an amount it didn't.
 fn accepted_limits(accept: &Accept) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
-    accept
-        .amounts
+    limits(&accept.amounts)
+}
+fn limits(amounts: &BTreeMap<String, u64>) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
+    amounts
         .iter()
         .map(|(code, micros)| {
             nodecraft_types::Currency::try_from(code.clone())
@@ -711,6 +722,12 @@ fn accept_quote(c: &Context<'_>, quote: &nodecraft_exec::cost::Quote, accept: &A
             return Err(invalid("the run costs more than was accepted"));
         }
     }
+    if let Some(stop_at) = &accept.stop_at {
+        let stop_at = limits(stop_at)?;
+        if stop_at.is_empty() || quote.totals.iter().any(|(currency, total)| stop_at.get(currency).is_none_or(|limit| *limit < total.micros)) {
+            return Err(invalid("the run would stop before it did what its known price is for; stop at that amount or a higher one"));
+        }
+    }
     Ok(())
 }
 pub(crate) fn authorize(
@@ -731,6 +748,10 @@ pub(crate) fn authorize(
     crate::generation_catalog::validate_plan(c.resources, c.kinds, admitted.canvas(), admitted.planned_nodes().filter(|id| admitted.is_inlined(*id)))?;
     accept_quote(c, &prepared.quote, &prepared.accept)?;
     let ceiling = crate::run_ceiling::RunCeiling::new(accepted_limits(&prepared.accept)?, prepared.accept.unpriced_jobs.unwrap_or(0));
+    let ceiling = match &prepared.accept.stop_at {
+        Some(stop_at) => ceiling.stopping_at(limits(stop_at)?, usual::of(c.resources, &prepared.quote.steps)),
+        None => ceiling,
+    };
     let (run, progress) = nodecraft_exec::run::Run::start_admitted(prepared.admitted, c.kinds, options)?;
     // Measured usage is charged at a model's token rates only when the step runs that one model:
     // a combined price has no single set of rates to apply.
@@ -1013,7 +1034,8 @@ fn start_schema() -> Value {
                 "token": {"type": "string"},
                 "amounts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
                 "partial": {"type": "boolean"},
-                "unpriced_jobs": {"type": "integer", "minimum": 0}}}),
+                "unpriced_jobs": {"type": "integer", "minimum": 0},
+                "stop_at": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}}}),
         );
     }
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
@@ -1058,7 +1080,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: start_schema,
-            params_doc: "{canvas, mode, nodes?, field?, accept: {token, amounts: {CUR: micros}, partial?: bool, unpriced_jobs?: count}}; starts the run only if it is still exactly what run.quote priced (`token`), the budgets allow it, the accepted amounts cover every currency's total, `partial` is set when part of the price isn't known, and `unpriced_jobs` covers the quote's jobs of unknown price. While it runs, the amounts are a ceiling on what it may reserve per currency and `unpriced_jobs` on how many unknown-price jobs it may admit, including deferred fan-out and retries under new keys. The cached results the quote listed in `reused` are applied first, as one undo step, and the result adds `reused`; when every planned node reuses, nothing runs and the result is {reused}.",
+            params_doc: "{canvas, mode, nodes?, field?, accept: {token, amounts: {CUR: micros}, partial?: bool, unpriced_jobs?: count, stop_at?: {CUR: micros}}}; starts the run only if it is still exactly what run.quote priced (`token`), the budgets allow it, the accepted amounts cover every currency's total, `partial` is set when part of the price isn't known, and `unpriced_jobs` covers the quote's jobs of unknown price. While it runs, the amounts are a ceiling on what it may reserve per currency and `unpriced_jobs` on how many unknown-price jobs it may admit, including deferred fan-out and retries under new keys. `stop_at` is the most the run may cost altogether: what jobs of unknown price turn out to cost counts too, and no job is sent once it is reached or likely to be passed (the first job of a model never charged before goes alone, to learn what one costs; a job that costs more than any before it can still end above the amount). It must cover the totals, and never raises a budget. A job refused there fails with a reason that says so; quote again to run what is missing. The cached results the quote listed in `reused` are applied first, as one undo step, and the result adds `reused`; when every planned node reuses, nothing runs and the result is {reused}.",
             enabled: enabled_start,
             run: run_start,
         },
@@ -1092,6 +1114,7 @@ mod media_size;
 mod request_size;
 mod reuse;
 mod storage;
+mod usual;
 mod whole;
 pub(crate) use ahead::assumed;
 pub use ahead::quote_ahead;

@@ -191,6 +191,8 @@ struct Keeper {
     ignores_keys: Arc<std::sync::atomic::AtomicBool>,
     /// Takes one job at a time: the others wait for their turn.
     one_at_a_time: Arc<std::sync::atomic::AtomicBool>,
+    /// What it says an answered job cost, in micro-dollars.
+    says_cost: Arc<Mutex<Option<u64>>>,
 }
 
 impl Keeper {
@@ -220,6 +222,7 @@ impl Keeper {
             seeds: Arc::new(Mutex::new(self.seeds.lock().unwrap().clone())),
             ignores_keys: Arc::clone(&self.ignores_keys),
             one_at_a_time: Arc::clone(&self.one_at_a_time),
+            says_cost: Arc::clone(&self.says_cost),
         }
     }
     fn sent(&self) -> Vec<String> {
@@ -308,7 +311,9 @@ impl Provider for Keeper {
             None => match self.mode(&prompt) {
                 Mode::Answer => {
                     self.hold(&key, &prompt, false);
-                    Ok(Submission::Finished(Completed::new(vec![image()])))
+                    let mut done = Completed::new(vec![image()]);
+                    done.usage.cost = self.says_cost.lock().unwrap().map(|micros| nodecraft_types::Money::new(nodecraft_types::Currency::USD, micros));
+                    Ok(Submission::Finished(done))
                 }
                 Mode::LoseReply | Mode::LoseThenRefuse => {
                     self.hold(&key, &prompt, false);
@@ -1398,3 +1403,6 @@ fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
 
 #[path = "batch_keys517/exact_quotes.rs"]
 mod exact_quotes;
+
+#[path = "batch_keys517/stop_at.rs"]
+mod stop_at;
