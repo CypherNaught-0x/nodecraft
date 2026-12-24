@@ -1536,7 +1536,7 @@ and no crossing controls inside their `Dialog` node.
 | Queue | run bar (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
 | Automation | project menu (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
-| Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
+| Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check; every field and button in reach down to 320 × 200; still with full and with less motion) |
 | Keyboard shortcuts | project menu, palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
 | Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
@@ -1657,6 +1657,13 @@ choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `
 (`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). What a key does stands left, its
 `key_cap`s right, with "or" between two that do the same. ⌘/Ctrl+K opens the palette from
 the keyboard. Tab stays focus navigation and never opens it.
+
+## Custom shader
+
+The shader editor is a panel beside its card, not a full-window editor: applying a shader shows on the card, and a model that writes one is a card to run.
+Its parts are the code in a field that scrolls by itself, and right below it whether it compiles; the parameters, a table that becomes two rows for
+each in a narrow window; the library; and **Ask a model**. The footer stays in sight: **Apply** (`Primary`) and **Revert**, and at the left
+**Not applied yet** while the draft differs from the card. The code and the compiler's message are in Geist Mono, so that the message points at the right letter.
 
 ## Custom shader drafts
 

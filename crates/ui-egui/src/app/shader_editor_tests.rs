@@ -584,3 +584,67 @@ fn an_unchanged_editor_still_takes_the_answer_it_asked_for_after_being_closed() 
         assert!(h.query_by_label("Use the answer").is_none());
     }
 }
+
+/// Nothing in the editor moves by itself, also with a message, a table and an answer to wait for.
+#[test]
+fn an_untouched_shader_editor_asks_for_no_frame() {
+    let (mut h, _) = opened();
+    type_into(&mut h, "WGSL source", "oops");
+    h.ctx.memory_mut(|memory| memory.stop_text_input());
+    for motion in ["full", "less"] {
+        h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+        h.hover_at(Pos2::new(1.0, 1.0));
+        super::appearance::tests::assert_still(&mut h, motion);
+    }
+}
+
+/// In windows down to the smallest there is, every field and button has a name and can be reached, and a
+/// parameter keeps all its fields.
+#[test]
+fn the_shader_editor_keeps_its_fields_in_a_small_window() {
+    for size in [Vec2::new(1440.0, 900.0), Vec2::new(640.0, 400.0), Vec2::new(320.0, 200.0)] {
+        let (mut h, _runs) = open(scene());
+        let fields = card_shader(&h).params.len();
+        assert!(fields > 0);
+        h.set_size(size);
+        h.run_steps(12);
+        assert_eq!(crate::a11y_check::unnamed_controls(&h), Vec::<String>::new(), "{size:?}");
+        let window = h.ctx.content_rect();
+        for name in ["Name", "Label", "Min", "Max", "Default", "Remove"] {
+            let shown: Vec<egui::Rect> = h.query_all_by_label(name).map(|node| node.rect()).collect();
+            assert_eq!(shown.len(), fields, "{name} in {size:?}");
+            assert!(shown.iter().all(|rect| rect.left() >= window.left() && rect.right() <= window.right()), "{name} in {size:?}: {shown:?}");
+        }
+        for name in ["Apply", "Revert", "Write with a model", "Add parameter"] {
+            h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+            h.run_steps(12);
+            let rect = h.get_by_role_and_label(Role::Button, name).rect();
+            assert!(window.contains_rect(rect), "{name} in {size:?}: {rect:?}");
+        }
+    }
+}
+
+/// Pictures of the editor: `NODECRAFT_SHOTS=/abs/folder … nextest run --run-ignored only -E 'test(pictures_of_the_shader_editor)'`.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_shader_editor() {
+    use super::appearance::look_tests::{save_both, shell};
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let folder = std::path::Path::new(&folder);
+    for (at, size) in [("1440", Vec2::new(1440.0, 900.0)), ("640", Vec2::new(640.0, 400.0)), ("320", Vec2::new(320.0, 200.0))] {
+        let library = nodecraft_engine::library::MemoryLibrary::default();
+        let app = scene_with(Some(&library)).0.into_state();
+        let mut h = shell(app, size, crate::theme::ThemeKind::Dark);
+        h.run_steps(4);
+        h.state_mut().open_shader_editor(SHADER);
+        h.run_steps(20);
+        save_both(&mut h, folder, &format!("shader-{at}"));
+        let editor = h.state_mut().shader_editor.as_mut().unwrap();
+        editor.draft.source.push_str("oops");
+        editor.recheck();
+        editor.request = "Warm it up towards the horizon".into();
+        editor.offered = Some(SHADER);
+        h.run_steps(4);
+        save_both(&mut h, folder, &format!("shader-{at}-wrong"));
+    }
+}

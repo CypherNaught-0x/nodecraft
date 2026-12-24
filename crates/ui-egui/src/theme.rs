@@ -519,7 +519,7 @@ pub const DARK: Tokens = Tokens {
     shader_editor_width: 560.0,
     shader_editor_height: 240.0,
     shader_name_width: 90.0,
-    shader_message_height: 72.0,
+    shader_message_height: 96.0,
     comment_marker_size: 30.0,
     comment_marker_tail: 6.0,
     comment_marker_ring: 3.0,
