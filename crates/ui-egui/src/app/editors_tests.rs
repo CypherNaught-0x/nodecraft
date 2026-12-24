@@ -18,9 +18,10 @@ enum Kind {
     Layers,
     Deck,
     Timeline,
+    Mask,
 }
 
-const KINDS: [(Kind, &str); 3] = [(Kind::Layers, "layers"), (Kind::Deck, "slides"), (Kind::Timeline, "timeline")];
+const KINDS: [(Kind, &str); 4] = [(Kind::Layers, "layers"), (Kind::Deck, "slides"), (Kind::Timeline, "timeline"), (Kind::Mask, "mask")];
 
 /// A dusk made of numbers.
 fn dusk() -> Vec<u8> {
@@ -122,6 +123,17 @@ fn scene(kind: Kind) -> NodeCraftApp {
                 run(&mut app, "timeline.caption_add", json!({"caption": id, "text": text, "start_us": start, "end_us": start + 2_500_000}));
             }
         }
+        Kind::Mask => {
+            let (expand, edges) = (NodeId::from_bytes([76; 16]), [EdgeId::from_bytes([86; 16]), EdgeId::from_bytes([87; 16])]);
+            let params = json!({"canvas": canvas, "from": {"node": PICTURE, "port": "out"}, "expand": expand, "mask": EDITOR, "edges": edges, "pos": {"x": 200, "y": -110}});
+            app.session.dispatch("mask.create", &params).unwrap();
+            run(&mut app, "node.title", json!({"title": "Sun mask"}));
+            let points: Vec<[f64; 2]> = (0..=12).map(|n| f64::from(n) / 12.0).map(|at| [0.3 + 0.2 * at, 0.55 + 0.08 * (at * 6.0).sin()]).collect();
+            run(&mut app, "node.mask_set", json!({"strokes": [{"size": 0.12, "hardness": 0.7, "erase": false, "points": points}]}));
+            app.session
+                .dispatch("mask.margins_set", &json!({"canvas": canvas, "id": expand, "margins": {"left": 0, "top": 0, "right": 96, "bottom": 0}}))
+                .unwrap();
+        }
     }
     app
 }
@@ -135,6 +147,7 @@ fn opened(kind: Kind, size: Vec2, theme: crate::theme::ThemeKind) -> Shell {
         Kind::Layers => app.open_layer_editor(EDITOR),
         Kind::Deck => app.open_deck_editor(EDITOR),
         Kind::Timeline => app.open_timeline_editor(EDITOR),
+        Kind::Mask => app.mask_editor = Some(mask_editor::MaskEditor::new(app.canvas, EDITOR)),
     }
     h.run_steps(4);
     h
@@ -155,6 +168,7 @@ fn pick(h: &mut Shell, kind: Kind) {
             let editor = app.timeline_editor.as_mut().unwrap();
             (editor.selected, editor.playhead_us) = (Some(clip), 2_000_000);
         }
+        Kind::Mask => app.mask_editor.as_mut().unwrap().prompt = "A lighthouse on the horizon, its lamp lit".into(),
     }
     h.run_steps(3);
 }
@@ -172,15 +186,18 @@ fn names(h: &Shell, name: &str) -> Vec<Rect> {
     h.query_all_by_label(name).map(|node| node.rect()).collect()
 }
 
-/// The three editors close at the same place, in every window, and nothing in their row of tools is cut off:
+/// The editors close at the same place, in every window, and nothing in their row of tools is cut off:
 /// what has no room there is in the menu at its end.
 #[test]
 fn every_editor_closes_at_the_same_place_and_keeps_all_its_tools() {
-    let tools: [&[&str]; 3] = [
+    let tools: [&[&str]; 4] = [
         &["Add text", "Add shape"],
         &["Add slide", "Add text", "Add shape", "Add source", "Export", "Present"],
         &["Split at playhead", "Add picture track", "Add sound track", "Add caption", "Export for another editor…"],
+        &["Brush", "Eraser", "Undo stroke", "Clear"],
     ];
+    // There is still an edit to make once a mask is painted.
+    let close = |kind| if kind == Kind::Mask { super::editor_frame::CLOSE } else { super::editor_frame::DONE };
     let mut ends = Vec::new();
     for ((kind, _), tools) in KINDS.into_iter().zip(tools) {
         let mut h = opened(kind, WINDOWS[0].0, crate::theme::ThemeKind::Dark);
@@ -193,12 +210,12 @@ fn every_editor_closes_at_the_same_place_and_keeps_all_its_tools() {
             assert_eq!(crate::a11y_check::unnamed_controls(&h), Vec::<String>::new(), "{at}");
             let window = h.ctx.content_rect();
             let mut before = f32::NEG_INFINITY;
-            for name in tools.iter().copied().chain(["Undo", "Redo", "Done"]) {
+            for name in tools.iter().copied().chain(["Undo", "Redo", close(kind)]) {
                 let Some(rect) = names(&h, name).first().copied() else { continue };
                 assert!(window.contains_rect(rect) && rect.left() >= before, "{at}: {name} at {rect:?}, the one before ends at {before}");
                 before = rect.right();
             }
-            closed.push(["Undo", "Redo", "Done"].map(|name| names(&h, name)[0]));
+            closed.push(["Undo", "Redo", close(kind)].map(|name| names(&h, name)[0]));
             let hidden: Vec<&str> = tools.iter().copied().filter(|name| names(&h, name).is_empty()).collect();
             assert_eq!(hidden.is_empty(), names(&h, super::editor_frame::MORE).is_empty(), "{at}: {hidden:?}");
             if !hidden.is_empty() {
@@ -208,7 +225,7 @@ fn every_editor_closes_at_the_same_place_and_keeps_all_its_tools() {
                 h.key_press(egui::Key::Escape);
                 h.run_steps(20);
                 assert!(!egui::Popup::is_any_open(&h.ctx), "{at}");
-                assert_eq!(names(&h, "Done").len(), 1, "{at}: Escape closes the menu, not the editor");
+                assert_eq!(names(&h, close(kind)).len(), 1, "{at}: Escape closes the menu, not the editor");
             }
         }
         ends.push(closed);
@@ -219,10 +236,11 @@ fn every_editor_closes_at_the_same_place_and_keeps_all_its_tools() {
 /// A narrow window shows one column at a time, and every one of them can be reached.
 #[test]
 fn a_narrow_window_has_the_columns_as_tabs() {
-    let shows: [&[(&str, &str)]; 3] = [
+    let shows: [&[(&str, &str)]; 4] = [
         &[("Layers", "Show Badge"), ("Settings", "Add font file…"), ("Edit", "Layer stage")],
         &[("Slides", "2 · Closing"), ("Layers", "Show Dune at dusk"), ("Settings", "Add font file…"), ("Edit", "Layer stage")],
         &[("Clips", "Play Narration"), ("Settings", "Render quality"), ("Timeline", "Playhead")],
+        &[("Settings", "Hardness"), ("Paint", "Mask painting area")],
     ];
     for ((kind, _), shows) in KINDS.into_iter().zip(shows) {
         let mut h = opened(kind, Vec2::new(320.0, 200.0), crate::theme::ThemeKind::Dark);
@@ -296,7 +314,12 @@ fn an_editor_nobody_touches_asks_for_no_frame() {
             h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
             h.hover_at(Pos2::new(1.0, 1.0));
             super::appearance::tests::assert_still(&mut h, name);
-            for over in ["Done", if kind == Kind::Timeline { "Later" } else { "Raise" }] {
+            let tools = match kind {
+                Kind::Timeline => ["Done", "Later"],
+                Kind::Mask => ["Close", "Eraser"],
+                Kind::Layers | Kind::Deck => ["Done", "Raise"],
+            };
+            for over in tools {
                 h.hover_at(names(&h, over)[0].center());
                 // Until its tooltip is there.
                 h.run_steps(50);
@@ -329,6 +352,18 @@ fn pictures_of_the_editors() {
             if size.x >= 1000.0 {
                 pick(&mut h, kind);
                 save_both(&mut h, folder, &format!("{name}-{at}-picked"));
+            }
+            if kind == Kind::Mask && (size.x == 1000.0 || size.x == 320.0) {
+                // Another picture under the mask, of another shape, and then none.
+                let square = nodecraft_media::encode_png(240, 240, &[150; 240 * 240 * 4], &Default::default()).unwrap();
+                let app = h.state_mut();
+                let asset = import_media(&mut app.session, &Incoming { name: "square.png", bytes: &square }).unwrap();
+                for (now, value) in [("reshaped", json!(Value::Media(asset))), ("empty", json!(null))] {
+                    let canvas = h.state().canvas;
+                    h.state_mut().session.dispatch("node.param_set", &json!({"canvas": canvas, "id": PICTURE, "name": "asset", "value": value})).unwrap();
+                    wait(&mut h);
+                    save_both(&mut h, folder, &format!("{name}-{at}-{now}"));
+                }
             }
             if kind == Kind::Timeline && size.x >= 1000.0 {
                 h.get_by_label("Dunes at dusk").click();

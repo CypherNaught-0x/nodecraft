@@ -1,4 +1,4 @@
-//! The frame of the editors that take the whole window (layers, slides, the timeline): one row of tools at
+//! The frame of the editors that take the whole window (layers, slides, the timeline, a mask): one row of tools at
 //! the top, which every one of them closes at the same place, lists at the left, settings at the right and
 //! what is edited between them.
 //!
@@ -15,6 +15,8 @@ use egui::{Color32, Id, Rect, Sense, UiBuilder, Vec2};
 
 /// The button with the tools a narrow window has no room for.
 pub(super) const MORE: &str = "More tools";
+pub(super) const DONE: &str = "Done";
+pub(super) const CLOSE: &str = "Close";
 /// What the columns keep at least: a list, the settings, and the picture between them.
 const LIST: f32 = 200.0;
 const SETTINGS: f32 = 240.0;
@@ -24,6 +26,8 @@ const STAGE: f32 = 320.0;
 pub(super) enum Does<'a, K> {
     /// This, at once.
     Act(K),
+    /// This, from now on: one of a few ways to work, and whether it is the one in use.
+    Be(K, bool),
     /// One of these, from a menu, or what it says while there are none.
     Offer(&'a [(String, K)], &'a str),
 }
@@ -47,6 +51,8 @@ pub(super) struct Head<'a, K> {
     pub make: Vec<Vec<Tool<'a, K>>>,
     /// What is done with the whole.
     pub give: Vec<Tool<'a, K>>,
+    /// What the way back to the canvas is called: [`DONE`], or [`CLOSE`] where there is more to be done.
+    pub close: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,8 +129,10 @@ fn row<K: Copy>(ui: &mut egui::Ui, t: &Tokens, head: &Head<'_, K>, asked: &mut O
     ui.spacing_mut().item_spacing.x = gap;
     let ways = [("Undo", "Take the last change back", Asked::Undo), ("Redo", "Make the last undone change again", Asked::Redo)];
     let quiet = |name: &'static str| controls::button(name).look(Look::Quiet);
-    let done = controls::button("Done");
-    let ends = ways.iter().map(|(name, ..)| quiet(name).width(ui, t) + gap).sum::<f32>() + done.width(ui, t);
+    // It stands at the same place in every editor.
+    let wide = [DONE, CLOSE].map(|name| controls::button(name).width(ui, t)).into_iter().fold(0.0, f32::max);
+    let done = controls::button(head.close).at_least(wide);
+    let ends = ways.iter().map(|(name, ..)| quiet(name).width(ui, t) + gap).sum::<f32>() + wide;
     // A hairline with room on both sides sets one group off from the next.
     let set_off = t.space_s * 2.0 + t.stroke_hairline + gap;
 
@@ -216,12 +224,13 @@ fn row<K: Copy>(ui: &mut egui::Ui, t: &Tokens, head: &Head<'_, K>, asked: &mut O
 }
 
 fn worded<'a, K>(tool: &Tool<'a, K>) -> controls::Button<'a> {
-    let button = controls::button(tool.name).look(Look::Quiet).enabled(tool.why_not);
+    let look = if matches!(tool.does, Does::Be(_, true)) { Look::Secondary } else { Look::Quiet };
+    let button = controls::button(tool.name).look(look).enabled(tool.why_not);
     match (&tool.does, tool.icon) {
         // An arrow says that a menu opens.
         (Does::Offer(..), _) => button.icon_after(Icon::Down),
-        (Does::Act(_), Some(icon)) => button.icon(icon),
-        (Does::Act(_), None) => button,
+        (Does::Act(_) | Does::Be(..), Some(icon)) => button.icon(icon),
+        (Does::Act(_) | Does::Be(..), None) => button,
     }
 }
 
@@ -231,9 +240,12 @@ fn stand<K: Copy>(ui: &mut egui::Ui, t: &Tokens, tool: &Tool<'_, K>, face: Face,
         (Face::Icon, Some(icon)) => controls::tool_button(ui, t, icon, tool.name, None, tool.about, tool.why_not),
         _ => worded(tool).show(ui, t).on_hover_text(tool.about),
     };
+    if let Does::Be(_, on) = tool.does {
+        button.ctx.accesskit_node_builder(button.id, |node| node.set_toggled(on.into()));
+    }
     match &tool.does {
-        Does::Act(does) if button.clicked() => *asked = Some(Asked::Tool(*does)),
-        Does::Act(_) => {}
+        Does::Act(does) | Does::Be(does, _) if button.clicked() => *asked = Some(Asked::Tool(*does)),
+        Does::Act(_) | Does::Be(..) => {}
         Does::Offer(choices, none) => {
             crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| offers(ui, t, choices, none, asked));
         }
@@ -268,8 +280,9 @@ fn more<K: Copy>(ui: &mut egui::Ui, t: &Tokens, rest: &[&Tool<'_, K>], asked: &m
         egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, |ui| {
             for tool in rest {
                 match &tool.does {
-                    Does::Act(does) => {
-                        let row = MenuRow { icon: tool.icon, name: tool.name, why_not: tool.why_not, ..Default::default() }.show(ui, t);
+                    Does::Act(does) | Does::Be(does, _) => {
+                        let chosen = if let Does::Be(_, on) = tool.does { Some(on) } else { None };
+                        let row = MenuRow { icon: tool.icon, name: tool.name, why_not: tool.why_not, chosen, ..Default::default() }.show(ui, t);
                         if row.on_hover_text(tool.about).clicked() {
                             *asked = Some(Asked::Tool(*does));
                         }
@@ -321,7 +334,9 @@ pub(super) fn panes<const N: usize>(ui: &mut egui::Ui, t: &Tokens, names: [&str;
     ui.allocate_rect(all, Sense::hover());
     let edge = |ui: &egui::Ui, x: f32| ui.painter().vline(x, all.y_range(), egui::Stroke::new(t.stroke_hairline, t.hairline));
     let columns = N as f32;
-    let spare = all.width() - STAGE - LIST * columns - SETTINGS;
+    // Without a list there is nothing to share a column with.
+    let stage_least = if N == 0 { SETTINGS } else { STAGE };
+    let spare = all.width() - stage_least - LIST * columns - SETTINGS;
     if spare >= 0.0 {
         let grow = spare / 2.0 / (columns + 1.0);
         let list = (LIST + grow).min(t.layers_panel_width);
@@ -337,7 +352,8 @@ pub(super) fn panes<const N: usize>(ui: &mut egui::Ui, t: &Tokens, names: [&str;
         edge(ui, right);
         return Panes {
             lists,
-            stage: Some(Rect::from_x_y_ranges(left + t.stroke_hairline..=right, all.y_range())),
+            // Past the line of the last list, if there is one.
+            stage: Some(Rect::from_x_y_ranges(if N == 0 { left } else { left + t.stroke_hairline }..=right, all.y_range())),
             settings: Some(all.with_min_x(right + t.stroke_hairline)),
         };
     }

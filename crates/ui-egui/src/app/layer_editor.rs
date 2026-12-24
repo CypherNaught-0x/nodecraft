@@ -705,7 +705,14 @@ impl NodeCraftApp {
         let notice = self.notices.line(self.notice.as_ref());
         editor_frame::window(&ctx, &t, "layer_editor", |ui| {
             let shapes = shapes(|new| new);
-            let head = Head { title: "Layers", name: &node.title, note: "", make: vec![new_tools(New::Text, &shapes, None)], give: Vec::new() };
+            let head = Head {
+                title: "Layers",
+                name: &node.title,
+                note: "",
+                make: vec![new_tools(New::Text, &shapes, None)],
+                give: Vec::new(),
+                close: editor_frame::DONE,
+            };
             match editor_frame::head(ui, &t, &head) {
                 Some(Asked::Undo) => commands.push(("edit.undo", json!({}))),
                 Some(Asked::Redo) => commands.push(("edit.redo", json!({}))),

@@ -145,7 +145,7 @@ its columns are laid out from `sheet_index_width` and `sheet_column_width` ([A s
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
 the top-left corner (`panel_fill` behind the status colour) and an `accent` outline when its row is
 selected; the Sheets panel has the new sheet's title and its button in one row, and below it the project's canvases and sheets as rows with how much each holds. In the editors that take the whole window
-a list is at most 250 wide and the settings 280 ([their frame](#layers-slides-and-the-timeline)); a dragged layer snaps within 6 points of a guide, and its rotate
+a list is at most 250 wide and the settings 280 ([their frame](#layers-slides-the-timeline-and-a-mask)); a dragged layer snaps within 6 points of a guide, and its rotate
 handle sits 24 points above it. App mode's form is 640 wide, and its media and result
 thumbnails 120 across ([App mode](#app-mode)). The timeline's lanes
 are 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
@@ -1108,14 +1108,15 @@ An input's name has at its right that it still holds the Technique's example, or
 below its field. A result shows itself on the node when pressed; **Export…** is in its corner and **Send to canvas** below it. Pictures in tiles go through
 `card::show_tile_image`, which keeps their corners inside the tile's. Notices stand above the bottom line, never over the price.
 
-### Layers, slides and the timeline
+### Layers, slides, the timeline and a mask
 
-The Layer Editor, a deck's slides and the Timeline editor have the whole window and one frame (`app/editor_frame.rs`), so that what
+The Layer Editor, a deck's slides, the Timeline editor and the mask editor have the whole window and one frame (`app/editor_frame.rs`), so that what
 is learned in one holds in the others:
 
 - **One row at the top** (`editor_frame::head`): what is edited and the card's name; the tools that add or change something, in groups;
   at the right what is done with the whole (**Export**, **Present**), then **Undo**, **Redo** (`Quiet`) and **Done**, which stand at the
-  same place in all three. There is no `Primary`: nothing here runs or costs anything. A message, or what is wrong with a clip, is a line below it.
+  same place in all of them (a mask's says **Close**, since an edit may still be wanted). There is no `Primary` but a mask's **Create edit**,
+  which puts a card on the canvas: nothing here runs or costs anything. A message, or what is wrong with a clip, is a line below it.
 - What **adds** something is in that row. What **orders or removes** the picked thing is a small tool at the head of its list, under the
   name it always had (**Raise**, **Up**, **Earlier**), and says on hover why it is off.
 - **Lists at the left, settings at the right**, the picture or the tracks between them on `canvas_bg`, from edge to edge. Settings are rows
@@ -1129,6 +1130,10 @@ is learned in one holds in the others:
 Each lane of the timeline starts with its name, or with its sign alone where there is little room. A clip has the colour of its wire at `tile_tint`, its
 name along the top and its picture under it; a fade is a shaded corner, and a line at the bottom says how far a clip crosses into the next. The ruler is
 a slider named **Playhead**: press or drag it, or move it by one frame of the output with the arrow keys.
+
+In a mask, **Brush** and **Eraser** are in the row (`Does::Be`: the one in use has a button's ground), beside **Undo stroke** and **Clear**, so that they are
+in reach while the picture is a tab. The settings are the stroke's size and hardness, what counts as painted, how far the canvas is expanded, and at
+the end the change: its words, the model and **Create edit**. That the image changed under the strokes is a line under the row, with its answers.
 
 ## Starter templates in the Techniques panel
 
@@ -1551,7 +1556,7 @@ and no crossing controls inside their `Dialog` node.
 | Search | rail, Ctrl/⌘+F | pinned chrome | `menus959_tests` (open, Escape), `topbar_tests` (focus) |
 | Comments (Discussions) | rail | docked | `menus959_tests` (open, close), `comment_layout_tests` |
 | Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window), `shell::whole_tests` |
-| Layers, Slides, Timeline | their card's menu | full window | `editors_tests` (at every size from 1440 × 900 to 320 × 200 and at 200 %: Undo, Redo and Done at the same place, every tool in the row or in **More tools**, the tabs, still with full and with less motion) |
+| Layers, Slides, Timeline, Mask | their card's menu | full window | `editors_tests` (at every size from 1440 × 900 to 320 × 200 and at 200 %: Undo, Redo and Done at the same place, every tool in the row or in **More tools**, the tabs, still with full and with less motion) |
 | Quick-add, Turn into | canvas | menus | `palette_scroll_tests`, `palette1121_tests` (sections, ranking, unavailable commands, on screen from the bottom-right corner at 1440 × 900 and 640 × 400), `turn_into_tests` |
 
 Since #1116 there are no windows outside `floating.rs`: questions are modals sized to the window,

@@ -509,7 +509,7 @@ impl NodeCraftApp {
             ];
             let about = "Save an FCPXML document and the media it plays as one archive, without rendering.";
             let give = vec![act(Some(Icon::Download), "Export for another editor…", about, None, Do::Export)];
-            match editor_frame::head(ui, &t, &Head { title: "Timeline", name: &node.title, note: &length, make, give }) {
+            match editor_frame::head(ui, &t, &Head { title: "Timeline", name: &node.title, note: &length, make, give, close: editor_frame::DONE }) {
                 Some(Asked::Undo) => commands.push(("edit.undo", json!({}))),
                 Some(Asked::Redo) => commands.push(("edit.redo", json!({}))),
                 Some(Asked::Done) => close = true,

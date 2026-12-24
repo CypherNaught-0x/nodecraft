@@ -377,7 +377,7 @@ impl NodeCraftApp {
                     does: Does::Act(Do::Present),
                 },
             ];
-            let asked = editor_frame::head(ui, &t, &Head { title: "Slides", name: &node.title, note: "", make, give });
+            let asked = editor_frame::head(ui, &t, &Head { title: "Slides", name: &node.title, note: "", make, give, close: editor_frame::DONE });
             // On a line of its own: beside the buttons it would push the editor out of the window.
             if let Some(notice) = notice {
                 editor_frame::say(ui, &t, |ui| {
