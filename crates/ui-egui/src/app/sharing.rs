@@ -183,6 +183,9 @@ struct Live {
     kept: Option<(u64, Blake3)>,
     /// What was agreed with the room, once the thread ended by itself.
     agreed: Option<Agreed>,
+    /// Who a test says is in the room, whatever the connection reports meanwhile.
+    #[cfg(test)]
+    cast: Option<Vec<nodecraft_sync::Person>>,
 }
 
 /// How a session enters its room.
@@ -312,7 +315,7 @@ impl Sharing {
         // The browser has no files to keep them in: it takes only what fits in memory.
         #[cfg(target_arch = "wasm32")]
         let _ = large;
-        let worker = Worker::spawn(link.relay().to_owned(), make, keeper, move || wake.request_repaint())?;
+        let worker = Worker::spawn(link.relay().to_owned(), make, keeper, move || crate::wake::wake(&wake))?;
         *desk = Desk { links, role: status.role, live: true };
         drop(desk);
         if !again {
@@ -341,6 +344,8 @@ impl Sharing {
             room_kept: false,
             kept: None,
             agreed: None,
+            #[cfg(test)]
+            cast: None,
         });
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.live = true;
@@ -857,6 +862,10 @@ impl NodeCraftApp {
                 return Err(why);
             }
             live.status = report.status;
+            #[cfg(test)]
+            if let Some(cast) = &live.cast {
+                live.status.people.clone_from(cast);
+            }
             // Who shares the project changed what this person's link lets them do.
             if let (Some(before), Some(now)) = (live.role, live.status.role)
                 && before != now

@@ -63,6 +63,13 @@ fn first_node(app: &NodeCraftApp) -> NodeId {
     *app.session.document().canvases().get(&app.canvas).unwrap().nodes().keys().next().unwrap()
 }
 
+/// Puts a Text card on the canvas of a new window, which starts empty.
+fn add_card(app: &mut NodeCraftApp) -> NodeId {
+    let id = NodeId::from_bytes([3; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": id, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+    id
+}
+
 #[test]
 fn a_question_is_sent_with_the_selection_and_the_agent_reads_through_the_live_session() {
     let mut app = NodeCraftApp::headless().unwrap();
@@ -125,7 +132,7 @@ fn a_run_that_waits_for_a_yes_is_told_from_an_edit() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf()));
     let mut app = NodeCraftApp::with_settings(&ctx, store).unwrap();
-    let (canvas, node) = (app.canvas, first_node(&app));
+    let (canvas, node) = (app.canvas, add_card(&mut app));
     let card = NodeId::from_bytes([0x78; 16]);
     // It runs on this computer, so that no provider need be set up.
     app.session.dispatch("node.create", &json!({"canvas": canvas, "id": card, "kind": "text.replace", "pos": {"x": 400.0, "y": 0.0}})).unwrap();
@@ -283,6 +290,14 @@ fn costs_show_rounded_up_to_the_cent() {
         effects: Effects::default(),
     });
     assert_eq!(impact_text(&run), "runs, up to $0.02, part of the price unknown");
+    // Each currency a run may charge is named: the amount to stop at may be in one no price is in.
+    let run = Impact::Run(nodecraft_agent::RunImpact {
+        ceiling: BTreeMap::from([(Currency::USD, 20_000), (Currency::EUR, 50_000_000)]),
+        partial: false,
+        unpriced_jobs: 0,
+        effects: Effects::default(),
+    });
+    assert_eq!(impact_text(&run), "runs, up to 50.00 EUR and $0.02");
 }
 
 fn shell(panel: AgentPanel) -> crate::shell::Shell {
@@ -564,7 +579,7 @@ fn a_reply_waits_for_a_background_save_instead_of_spending_turns_on_busy() {
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
     let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
-    let node = first_node(&app);
+    let node = add_card(&mut app);
     let (mut panel, script) = panel(AgentSettings::default());
     panel.apply(vec![Intent::Mode(Mode::Auto)], &mut app, &ctx);
     let gate = Arc::new(Gate::default());
@@ -612,7 +627,7 @@ fn approval_and_replies_wait_for_a_background_open() {
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
     let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
-    let node = first_node(&app);
+    let node = add_card(&mut app);
     let file = base.path().join("agent-open.ncraft");
     app.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
     let (mut panel, script) = panel(AgentSettings::default());
@@ -745,6 +760,157 @@ fn the_sidebar_leaves_a_small_window_half_its_canvas_and_keeps_its_bounds() {
     }
 }
 
+/// Asks for two steps, one of which removes the first card, and waits until they need a yes.
+fn wait_for_a_yes(h: &mut egui_kittest::Harness<'_, crate::shell::Shell>, script: &Script) -> NodeId {
+    let (node, canvas) = (first_node(&h.state().app), h.state().app.canvas);
+    h.state_mut().app.session.dispatch("node.title", &json!({"canvas": canvas, "id": node, "title": "Harbour at dawn"})).unwrap();
+    h.state_mut().agent.input = "Tidy up, then add a card that writes a caption for the harbour".into();
+    let ctx = h.ctx.clone();
+    let shell = h.state_mut();
+    shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
+    let run = |id: &str, command: &str, params: serde_json::Value| Part::ToolUse {
+        id: id.into(),
+        name: "command_run".into(),
+        input: json!({"id": command, "params": params}),
+    };
+    let create = json!({"canvas": canvas, "id": NodeId::from_bytes([0x77; 16]), "kind": "generation.text", "pos": {"x": 0.0, "y": 0.0}});
+    script.release.send(reply(vec![run("a", "node.remove", json!({"canvas": canvas, "id": node})), run("b", "node.create", create)])).unwrap();
+    let start = Instant::now();
+    while h.state().agent.agent().status() != Status::Waiting {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shell = h.state_mut();
+    shell.agent.apply(vec![Intent::Mention(node)], &mut shell.app, &ctx);
+    node
+}
+
+/// In a low window nothing of the sidebar lies over something else or below its edge: neither the
+/// answers to a step nor the settings push the message away.
+#[test]
+fn a_low_window_keeps_the_answers_the_settings_and_the_message_apart() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for size in [egui::vec2(640.0, 400.0), egui::vec2(900.0, 480.0), egui::vec2(1000.0, 700.0)] {
+        let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+        let mut h = Harness::builder().with_size(size).build_ui_state(frame, shell(panel));
+        h.run_steps(8);
+        let bottom = |h: &Harness<'_, crate::shell::Shell>| {
+            let (send, field) = (h.get_by_label("Send").rect(), h.ctx.read_response(AgentPanel::input_id()).unwrap().rect);
+            assert!(send.max.y <= size.y && field.max.y <= send.min.y, "{size:?}: field {field:?}, Send {send:?}");
+            field.min.y
+        };
+        bottom(&h);
+        h.get_by_label("Settings").click();
+        h.run_steps(8);
+        let (endpoint, top) = (h.get_by_label("Endpoint").rect(), bottom(&h));
+        assert!(endpoint.min.y > 0.0 && endpoint.max.y <= top, "{size:?}: Endpoint {endpoint:?}, message from {top}");
+        h.get_by_label("Settings").click();
+        h.run_steps(4);
+        wait_for_a_yes(&mut h, &script);
+        h.run_steps(8);
+        let top = bottom(&h);
+        for answer in ["Approve next", "Approve all 2", "Decline"] {
+            let rect = h.get_by_label(answer).rect();
+            assert!(rect.min.y > 0.0 && rect.max.y <= top, "{size:?}: {answer} {rect:?}, message from {top}");
+        }
+        h.get_by_label("Decline").click();
+        h.run_steps(2);
+        assert_ne!(h.state().agent.agent().status(), Status::Waiting, "{size:?}: the answer can't be clicked");
+    }
+}
+
+/// With the settings open, too, whoever is asked for a yes sees what it is for, beside the answers.
+#[test]
+fn steps_that_wait_are_in_sight_with_the_settings_open_in_a_low_window() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for size in [egui::vec2(640.0, 400.0), egui::vec2(900.0, 480.0), egui::vec2(1000.0, 700.0)] {
+        let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+        let mut h = Harness::builder().with_size(size).build_ui_state(frame, shell(panel));
+        h.run_steps(8);
+        h.get_by_label("Settings").click();
+        h.run_steps(8);
+        wait_for_a_yes(&mut h, &script);
+        h.run_steps(8);
+        assert!(h.state().agent.draft.is_some() && h.query_by_label("Endpoint").is_none(), "{size:?}: the settings are kept, out of the way");
+        let steps: Vec<_> = h.get_all_by_label("needs your approval").map(|step| step.rect()).collect();
+        assert_eq!(steps.len(), 2, "{size:?}: both steps are told");
+        let removed = h.get_all_by_label_contains("Harbour at dawn").map(|line| line.rect()).filter(|rect| rect.max.y <= steps[0].min.y + 1.0).count();
+        assert!(removed > 0, "{size:?}: the card that goes is named");
+        let answer = h.get_by_label("Approve next").rect();
+        assert!(steps[1].max.y <= answer.min.y && steps[1].max.y > 0.0, "{size:?}: {steps:?}, answers from {answer:?}");
+        h.get_by_label("Decline").click();
+        h.run_steps(4);
+        script.release.send(say("As you like.")).unwrap();
+        let start = Instant::now();
+        while h.state().agent.agent().status() != Status::Idle {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run_steps(4);
+        assert!(h.query_by_label("Endpoint").is_some(), "{size:?}: back with what was typed");
+    }
+}
+
+/// With more steps than fit, the one “Approve next” runs is in sight each time, settings or not; answered,
+/// the conversation is read from its end again.
+#[test]
+fn the_step_that_is_approved_next_is_in_sight_however_many_wait() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for settings in [false, true] {
+        let size = egui::vec2(1000.0, 700.0);
+        let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+        let mut h = Harness::builder().with_size(size).build_ui_state(frame, shell(panel));
+        h.run_steps(8);
+        if settings {
+            h.get_by_label("Settings").click();
+            h.run_steps(8);
+        }
+        const STEPS: usize = 9;
+        let (canvas, ctx) = (h.state().app.canvas, h.ctx.clone());
+        let mut calls = Vec::new();
+        for n in 0..STEPS {
+            let id = NodeId::from_bytes([0x80 + n as u8; 16]);
+            let shell = h.state_mut();
+            shell.app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+            shell.app.session.dispatch("node.title", &json!({"canvas": canvas, "id": id, "title": format!("Harbour {n}")})).unwrap();
+            let input = json!({"id": "node.remove", "params": {"canvas": canvas, "id": id}});
+            calls.push(Part::ToolUse { id: format!("step{n}"), name: "command_run".into(), input });
+        }
+        let shell = h.state_mut();
+        shell.agent.input = "Tidy up".into();
+        shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
+        script.release.send(reply(calls)).unwrap();
+        let wait = |h: &mut Harness<'_, crate::shell::Shell>, status: Status| {
+            let start = Instant::now();
+            while h.state().agent.agent().status() != status {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                h.run_steps(1);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.run_steps(6);
+        };
+        wait(&mut h, Status::Waiting);
+        let above = h.get_by_label("Assist").rect().max.y;
+        for n in 0..STEPS - 1 {
+            let answer = h.get_by_label("Approve next").rect();
+            let name = format!("Harbour {n}");
+            let named = h.get_all_by_label_contains(&name).map(|line| line.rect());
+            let seen = named.filter(|rect| rect.min.x > size.x / 2.0 && rect.min.y >= above && rect.max.y <= answer.min.y).count();
+            assert!(seen > 0, "settings {settings}: step {n} is out of sight");
+            h.get_by_label("Approve next").click();
+            h.run_steps(6);
+        }
+        h.get_by_label("Approve").click();
+        h.run_steps(6);
+        script.release.send(say("All tidy now.")).unwrap();
+        wait(&mut h, Status::Idle);
+        let (end, field) = (h.get_by_label("All tidy now.").rect(), h.ctx.read_response(AgentPanel::input_id()).unwrap().rect);
+        assert!(end.min.y >= above && end.max.y <= field.min.y, "settings {settings}: {end:?}");
+    }
+}
+
 /// The sidebar with nothing said, with steps that wait for a yes, and with its settings open.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
@@ -770,30 +936,22 @@ fn pictures_of_the_agent() {
             save(&mut h, "agent-settings");
             h.get_by_label("Settings").click();
             h.run_steps(4);
-            let (node, canvas) = (first_node(&h.state().app), h.state().app.canvas);
-            h.state_mut().app.session.dispatch("node.title", &json!({"canvas": canvas, "id": node, "title": "Harbour at dawn"})).unwrap();
-            h.state_mut().agent.input = "Tidy up, then add a card that writes a caption for the harbour".into();
-            let ctx = h.ctx.clone();
-            let shell = h.state_mut();
-            shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
-            let run = |id: &str, command: &str, params: serde_json::Value| Part::ToolUse {
-                id: id.into(),
-                name: "command_run".into(),
-                input: json!({"id": command, "params": params}),
-            };
-            let create = json!({"canvas": canvas, "id": NodeId::from_bytes([0x77; 16]), "kind": "generation.text", "pos": {"x": 0.0, "y": 0.0}});
-            script.release.send(reply(vec![run("a", "node.remove", json!({"canvas": canvas, "id": node})), run("b", "node.create", create)])).unwrap();
-            let start = Instant::now();
-            while h.state().agent.agent().status() != Status::Waiting {
-                assert!(start.elapsed() < Duration::from_secs(10));
-                h.run_steps(1);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let shell = h.state_mut();
-            shell.agent.apply(vec![Intent::Mention(node)], &mut shell.app, &ctx);
+            wait_for_a_yes(&mut h, &script);
             save(&mut h, "agent-waiting");
             h.get_all_by_label("Details").next().unwrap().click();
             save(&mut h, "agent-details");
+            h.get_by_label("@").click();
+            save(&mut h, "agent-mention");
+            // Its settings were open when the steps came.
+            let (panel, script) = self::panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+            let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).wgpu();
+            let mut h = builder.build_ui_state(frame, shell(panel));
+            h.state_mut().app.theme = kind;
+            h.run_steps(8);
+            h.get_by_label("Settings").click();
+            h.run_steps(8);
+            wait_for_a_yes(&mut h, &script);
+            save(&mut h, "agent-waiting-settings");
         }
     }
 }

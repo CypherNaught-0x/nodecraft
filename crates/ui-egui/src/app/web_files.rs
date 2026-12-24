@@ -26,7 +26,7 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use browser::pick_package;
 #[cfg(target_arch = "wasm32")]
-pub(super) use browser::{download, guard_unload};
+pub(super) use browser::{download, guard_unload, pick_files, pick_table, read_table};
 
 pub(super) type PickFuture<T, E = String> = Pin<Box<dyn Future<Output = Result<T, E>>>>;
 
@@ -251,10 +251,10 @@ fn file_name(location: &str) -> &str {
 struct Repaint(egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -272,8 +272,7 @@ impl NodeCraftApp {
         recovery: Option<WebRecovery>,
     ) -> Result<Self, Error> {
         storage.1 = recovery.as_ref().map(WebRecovery::journal);
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (project, canvas) = Self::starter_document(&kinds)?;
+        let (project, canvas) = Self::starter_document()?;
         let snapshot = Snapshot { project, assets: AssetStore::default(), epoch: 0 };
         let session = nodecraft_engine::Session::with_storage(snapshot, Box::new(storage))?.with_services(services);
         let mut app = Self::from_session(session, canvas)?;

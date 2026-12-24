@@ -305,6 +305,18 @@ fn a_clip_is_sped_up_placed_and_turned_and_the_render_quality_picked() {
     let canvas = h.state().canvas;
     let node = h.state().session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&EDITOR)).cloned().unwrap();
     assert_eq!(node.params.get("quality"), Some(&Value::Text("draft".into())), "{:?}", h.state().notice);
+    // And the kind of file it makes, in one undo step.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Render file type").click();
+    h.run_steps(2);
+    h.get_by_label("MP4 (H.264 and AAC)").click();
+    h.run_steps(3);
+    let format = |h: &Harness<'_, NodeCraftApp>| {
+        let canvas = h.state().canvas;
+        h.state().session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&EDITOR)).unwrap().params.get("format").cloned()
+    };
+    assert_eq!(format(&h), Some(Value::Text("mp4".into())), "{:?}", h.state().notice);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_ne!(format(&h), Some(Value::Text("mp4".into())));
 }
 
 #[test]
@@ -353,8 +365,8 @@ fn tracks_are_added_hold_clips_dragged_onto_them_and_remove_once_empty() {
 #[test]
 #[ignore = "needs installed ffmpeg and ffprobe"]
 fn measured_videos_show_their_lengths_and_trim_to_their_ends() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let make = |seconds: &str| {
         let path = std::env::temp_dir().join(format!("nodecraft-timeline-editor-{}-{seconds}.webm", std::process::id()));
         let status = std::process::Command::new(&ffmpeg)

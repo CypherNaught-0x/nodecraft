@@ -14,6 +14,7 @@ use nodecraft_engine::{
     generation_catalog::GenerationCatalog,
     provider_setup::Readiness,
     run_cmds::RunCatalog,
+    run_jobs::{JobState, Made},
 };
 use nodecraft_provider_testkit::mock::{MockModel, MockOutput, MockProvider};
 use nodecraft_providers::Output;
@@ -181,6 +182,172 @@ fn a_picture_that_cant_be_drawn_shows_nothing() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!is_shown(&h));
+}
+
+/// A card at work, in a window whose frames are short enough to watch something settle.
+fn at_work(builder: HarnessBuilder<NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+    let mut h = scene(builder.with_step_dt(1.0 / 60.0), vec![], u32::MAX);
+    generate(&mut h);
+    frames_until(&mut h, |h| h.state().runs.as_ref().unwrap().jobs().iter().any(|job| job.sent));
+    h.run_steps(4);
+    h
+}
+
+/// Records `png` as a result of the card.
+fn record(h: &mut Harness<'static, NodeCraftApp>, n: u8, png: &[u8]) -> nodecraft_types::Blake3 {
+    let hash = h.state_mut().session.import_asset(png).unwrap();
+    let image = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    let made = nodecraft_graph::Generation::new(nodecraft_types::GenerationId::from_bytes([n; 16]), vec![image]);
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": N, "generation": made}]})).unwrap();
+    hash
+}
+
+/// The card's job ends well, having made `made`; `None` where it doesn't say.
+fn done(h: &mut Harness<'static, NodeCraftApp>, made: Option<nodecraft_types::Blake3>) {
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| {
+        for job in jobs {
+            job.state = JobState::Done;
+            job.made = made.map(|made| Made { attempt: 1, assets: vec![made] });
+        }
+    });
+}
+
+/// How much of the card's picture covers its average colour in this frame: 1 is all of it. `None` while
+/// there is no picture.
+fn covers(h: &Harness<'static, NodeCraftApp>) -> Option<f32> {
+    fn find(shape: &egui::Shape) -> Option<f32> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+            egui::Shape::Rect(rect) if rect.brush.is_some() => Some(f32::from(rect.fill.a()) / 255.0),
+            _ => None,
+        }
+    }
+    h.output().shapes.iter().find_map(|shape| find(&shape.shape))
+}
+
+/// What [`covers`] says in each frame of the next half second, from the first with a picture.
+fn settling(h: &mut Harness<'static, NodeCraftApp>) -> Vec<f32> {
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while seen.len() < 30 {
+        h.step();
+        seen.extend(covers(h));
+        if seen.is_empty() {
+            assert!(Instant::now() < deadline, "no picture came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    seen
+}
+
+#[track_caller]
+fn assert_there(h: &mut Harness<'static, NodeCraftApp>, what: &str) {
+    let seen = settling(h);
+    assert!(seen.iter().all(|share| *share == 1.0), "{what}: {seen:?}");
+}
+
+#[test]
+fn a_result_settles_out_of_its_average_colour_once_and_never_again() {
+    for says in [true, false] {
+        let mut h = at_work(Harness::builder());
+        let old = super::card_surface_tests::picture();
+        let Output::Bytes { bytes: new, .. } = sketch(8) else { panic!("a picture") };
+        let made = record(&mut h, 1, &new);
+        done(&mut h, says.then_some(made));
+        let seen = settling(&mut h);
+        assert!(seen[0] < 0.1 && seen.is_sorted() && seen.last() == Some(&1.0), "{seen:?}");
+        let frames = seen.iter().filter(|share| **share < 1.0).count();
+        assert!((14..=17).contains(&frames), "260 ms of 60 frames a second: {frames}");
+        let still = |h: &Harness<'static, NodeCraftApp>| h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::from_millis(30);
+        h.run_steps(8);
+        assert!(still(&h), "then nothing asks for the next frame at once");
+
+        let pan = h.state().view.pan;
+        h.state_mut().view.pan = pan + Vec2::new(9000.0, 0.0);
+        h.run_steps(5);
+        assert_eq!(covers(&h), None, "out of sight");
+        h.state_mut().view.pan = pan;
+        assert_there(&mut h, "back in sight");
+        let zoom = h.state().view.zoom;
+        h.state_mut().view.zoom = 0.3;
+        assert_there(&mut h, "as a poster");
+        h.state_mut().view.zoom = zoom;
+        assert_there(&mut h, "close again");
+
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(covers(&h), None, "undone");
+        h.state_mut().session.dispatch("edit.redo", &json!({})).unwrap();
+        assert_there(&mut h, "brought back");
+
+        record(&mut h, 2, &old);
+        assert_there(&mut h, "recorded without a run in this window");
+        h.state_mut().session.dispatch("history.previous", &json!({"canvas": C, "id": N})).unwrap();
+        assert_there(&mut h, "an older one, chosen");
+
+        // The same project in a window that opens.
+        let again = Session::with_registries(h.state().session.document().clone(), Registry::builtins().unwrap(), h.state().session.kinds().clone()).unwrap();
+        let mut app = NodeCraftApp::from_session(again, C).unwrap();
+        app.session.import_asset(&new).unwrap();
+        let mut h =
+            Harness::builder().with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 900.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        assert_there(&mut h, "in a project that opens");
+    }
+}
+
+#[test]
+fn a_result_that_comes_while_nobody_looks_is_simply_there() {
+    let Output::Bytes { bytes: new, .. } = sketch(8) else { panic!("a picture") };
+    // Out of sight.
+    let mut h = at_work(Harness::builder());
+    let pan = h.state().view.pan;
+    h.state_mut().view.pan = pan + Vec2::new(9000.0, 0.0);
+    h.run_steps(2);
+    let made = record(&mut h, 1, &new);
+    done(&mut h, Some(made));
+    h.run_steps(5);
+    h.state_mut().view.pan = pan;
+    assert_there(&mut h, "it came out of sight");
+
+    // With less motion.
+    let mut h = at_work(Harness::builder());
+    h.state_mut().session.dispatch("view.motion.set", &json!({"motion": "less"})).unwrap();
+    h.run_steps(2);
+    let made = record(&mut h, 1, &new);
+    done(&mut h, Some(made));
+    assert_there(&mut h, "with less motion");
+
+    // The file the card showed all along.
+    let mut h = at_work(Harness::builder());
+    record(&mut h, 1, &new);
+    assert_there(&mut h, "from before");
+    let made = record(&mut h, 2, &new);
+    done(&mut h, Some(made));
+    assert_there(&mut h, "the same picture made again");
+}
+
+/// The picture a run made, a third of the way in, half and all of it.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_result_that_settles() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&folder).unwrap();
+    for theme in [ThemeKind::Dark, ThemeKind::Light] {
+        let mut h = at_work(Harness::builder().with_pixels_per_point(2.0).wgpu());
+        h.state_mut().theme = theme;
+        let made = record(&mut h, 1, &super::card_surface_tests::picture());
+        done(&mut h, Some(made));
+        while covers(&h).is_none() {
+            h.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for at in 0..=17 {
+            if [0, 3, 7, 17].contains(&at) {
+                h.render().unwrap().save(folder.join(format!("settle-{at:02}-{}.png", if theme == ThemeKind::Dark { "dark" } else { "light" }))).unwrap();
+            }
+            h.step();
+        }
+    }
 }
 
 #[test]

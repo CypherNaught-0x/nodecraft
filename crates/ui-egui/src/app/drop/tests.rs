@@ -136,14 +136,27 @@ fn dropped_files_become_nodes_at_the_pointer_as_one_undo_step() {
     assert_eq!(h.state().session.document(), &before, "one undo removes the whole drop");
 }
 
+/// Only a sheet has rows: on a canvas a table is a card beside the pictures it is dropped with (#1251).
+#[test]
+fn a_table_dropped_on_a_canvas_with_a_picture_is_a_card_of_its_own() {
+    let (mut h, _worker) = drop_harness();
+    let before = nodes(&h).len();
+    let png = nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap();
+    let scratch = Scratch::new("table1251");
+    drop_at(&mut h, Pos2::new(700.0, 150.0), &[scratch.write("shots.csv", b"Prompt,Steps\na fox,20\n"), scratch.write("pic.png", &png)]);
+    let all = nodes(&h);
+    assert_eq!(all.len(), before + 2, "{:?}", h.state().notice);
+    assert!(h.state().notice.is_none() && ["source.text", "source.image"].iter().all(|kind| all.iter().any(|node| node.kind == *kind)));
+}
+
 /// Exercises the real acquisition → configured video service → atomic import → timeline path.
 /// No provider calls; the two explicit environment paths opt into installed local tools.
 #[test]
 #[ignore = "runs explicitly configured ffmpeg and ffprobe"]
 fn imported_video_lengths_reach_timeline_before_any_render() {
     use nodecraft_types::{EdgeId, NodeId, Value};
-    let ffmpeg = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let scratch = Scratch::new("video-lengths572");
     let (mut h, _worker) = drop_harness();
     let canvas = h.state().canvas;

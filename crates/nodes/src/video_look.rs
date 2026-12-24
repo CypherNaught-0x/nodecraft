@@ -2,7 +2,7 @@
 //! watermark over it or copy it. Each runs locally on the host's video service (but Duplicate,
 //! which only copies the reference); the source is never changed and its sound is kept.
 use crate::action::{ActionKind, choice, color, count, kind, port, slider, text, when};
-use crate::video_edit::quality;
+use crate::video_edit::{format, quality};
 use nodecraft_graph::Port;
 use nodecraft_types::{Error, Modality};
 
@@ -54,6 +54,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
                 slider("saturation", "Saturation", 0.0, 3.0, 0.01, 1.0)?,
                 slider("gamma", "Gamma", 0.1, 4.0, 0.01, 1.0)?,
                 quality(),
+                format(),
             ],
         ),
         kind(
@@ -79,6 +80,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
                 when(slider("sharpen", "Sharpen amount", 0.1, 3.0, 0.05, 1.0)?, "effect", "sharpen"),
                 when(slider("vignette", "Vignette strength", 0.05, 1.0, 0.05, 0.5)?, "effect", "vignette"),
                 quality(),
+                format(),
             ],
         ),
         kind(
@@ -92,6 +94,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
                 slider("blend", "Edge softness", 0.0, 1.0, 0.01, 0.05)?,
                 color("background_color", "Behind (without a picture)", "#000000ff"),
                 quality(),
+                format(),
             ],
         )
         .optional_last(),
@@ -110,6 +113,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
                 slider("margin", "Margin (% of the height)", 0.0, 25.0, 0.5, 4.0)?,
                 slider("opacity", "Opacity", 0.0, 1.0, 0.01, 0.7)?,
                 quality(),
+                format(),
             ],
         )
         .optional_last(),

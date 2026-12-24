@@ -66,6 +66,9 @@ pub(super) fn show(ui: &mut egui::Ui, row: Row<'_>, block: f32, editor: &mut Edi
             };
             let shown = options.iter().find(|option| option.value == current).map_or("Choose…", |option| option.label.as_str());
             let response = about(controls::setting_row(ui, t, label, Setting::Choice { shown }, why_not));
+            if editor.draft_limit.is_some() {
+                editor.choices.insert(response.id);
+            }
             pick(&response, options, current, t)
         }
         ParamControl::Slider { min: Some(min), max: Some(max), step } if !editor.text.contains_key(&spec.name) => {
@@ -99,6 +102,35 @@ pub(super) fn show(ui: &mut egui::Ui, row: Row<'_>, block: f32, editor: &mut Edi
             changed
         }
     }
+}
+
+/// The row a form has for `spec`, as a card shows it. Returns what [`show`] does.
+pub(crate) fn setting(ui: &mut egui::Ui, spec: &ParamSpec, value: Option<&Value>, editor: &mut EditorState, t: &Tokens) -> Option<Option<Value>> {
+    show(ui, Row { spec, value, editable: true, choices: None, empty: "Not set" }, block_least(t), editor, t)
+}
+
+/// The row that sets `spec` for several cards at once, as each of them shows it: `value` is what they all
+/// have. While they differ a choice says `Mixed`, and what is typed starts empty.
+pub(crate) fn shared(ui: &mut egui::Ui, spec: &ParamSpec, value: Option<&Value>, mixed: bool, editor: &mut EditorState, t: &Tokens) -> Option<Option<Value>> {
+    if let (ParamControl::Choice { options }, true) = (&spec.control, mixed) {
+        let response = controls::setting_row(ui, t, &spec.label, Setting::Choice { shown: "Mixed" }, None);
+        editor.choices.insert(response.id);
+        let response = if let Some(description) = &spec.description { response.on_hover_text(description) } else { response };
+        return pick(&response, options, "", t);
+    }
+    show(ui, Row { spec, value, editable: true, choices: None, empty: "Not set" }, block_least(t), editor, t)
+}
+
+/// A form's field for several lines of text, `label` to a screen reader and `name` to the editor. The
+/// caller says above it what it is.
+pub(crate) fn words(ui: &mut egui::Ui, label: &str, value: &Value, name: &str, editor: &mut EditorState, t: &Tokens) -> Option<Value> {
+    const TEXT: ParamControl = ParamControl::Text { multiline: true, max_bytes: 1024 * 1024 };
+    let height = block_least(t);
+    let rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(ui.available_width(), height));
+    let changed = framed(ui, height, t, |ui, height| entry(ui, &TEXT, Some(value), name, editor, Place::Block { label, height, hint: "", off: false }, t));
+    let stroke = if editor.text.contains_key(name) { ui.visuals().selection.stroke } else { Stroke::new(t.stroke_hairline, t.control_stroke) };
+    ui.painter().rect_stroke(rect, t.control_radius, stroke, StrokeKind::Inside);
+    changed.flatten()
 }
 
 /// The colour a row holds, before its value.
@@ -279,15 +311,23 @@ pub(super) fn held(modality: Modality, value: Option<&Value>) -> String {
     let kind = asset.mime.essence();
     let kind = kind.rsplit(['/', '+']).next().unwrap_or(kind);
     let kind = kind.strip_prefix("x-").unwrap_or(kind).to_uppercase();
-    match (asset.meta.width, asset.meta.height) {
+    let mut said = match (asset.meta.width, asset.meta.height) {
         (Some(w), Some(h)) => format!("{w} × {h} · {kind}"),
         _ => kind,
+    };
+    // The colours its file was saved in, when they aren't sRGB (or may not be).
+    match (asset.meta.color_profile, asset.meta.color_space) {
+        (Some(nodecraft_types::ColorProfile::Srgb), _) => {}
+        (Some(profile), _) => said.push_str(&format!(" · {}", profile.label())),
+        (None, Some(nodecraft_types::ColorSpace::IccProfile)) => said.push_str(" · color profile not used"),
+        (None, _) => {}
     }
+    said
 }
 
 /// Something about the card that isn't changed here: no control, so no ground of one. An `Err` is what is said while there is nothing. `room` is kept
 /// free at its right.
-pub(super) fn fact(ui: &mut egui::Ui, label: &str, value: Result<&str, &str>, room: f32, t: &Tokens) -> (Rect, egui::Response) {
+pub(crate) fn fact(ui: &mut egui::Ui, label: &str, value: Result<&str, &str>, room: f32, t: &Tokens) -> (Rect, egui::Response) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), t.card_row_height), Sense::hover());
     ground(ui.painter(), rect, t);
     let inner = Rect::from_min_max(rect.min + Vec2::new(t.space_s + t.inset, 0.0), rect.max - Vec2::new(t.space_s + t.inset + room, 0.0));

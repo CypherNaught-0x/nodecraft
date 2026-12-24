@@ -107,8 +107,9 @@ struct Place {
 }
 
 /// A sound to show: an asset to read, or a preview's bytes.
-enum Source<'a, R> {
-    Asset(&'a AssetRef, R),
+enum Source<'a> {
+    /// What reads it is called once at most.
+    Asset(&'a AssetRef, &'a mut dyn FnMut() -> Result<PreviewAssetRead, PreviewReadError>),
     Preview(&'a AudioPreview),
 }
 
@@ -154,7 +155,8 @@ impl Audios {
         asset: &AssetRef,
         read: impl FnOnce() -> Result<PreviewAssetRead, PreviewReadError>,
     ) -> AudioView {
-        self.show(ctx, node, asset.hash, None, Source::Asset(asset, read))
+        let mut read = Some(read);
+        self.show(ctx, node, asset.hash, None, Source::Asset(asset, &mut || once(&mut read)))
     }
 
     /// What `node`'s card shows of its result `asset`, made by `take` when its job is known: a
@@ -167,22 +169,16 @@ impl Audios {
         take: Option<Take>,
         read: impl FnOnce() -> Result<PreviewAssetRead, PreviewReadError>,
     ) -> AudioView {
-        self.show(ctx, node, asset.hash, take, Source::Asset(asset, read))
+        let mut read = Some(read);
+        self.show(ctx, node, asset.hash, take, Source::Asset(asset, &mut || once(&mut read)))
     }
 
     /// What `node`'s card shows of the sound its job has sent so far.
     pub fn view_preview(&mut self, ctx: &egui::Context, node: NodeId, preview: &AudioPreview) -> AudioView {
-        self.show::<fn() -> Result<PreviewAssetRead, PreviewReadError>>(ctx, node, preview.hash, Some(preview.take), Source::Preview(preview))
+        self.show(ctx, node, preview.hash, Some(preview.take), Source::Preview(preview))
     }
 
-    fn show<R: FnOnce() -> Result<PreviewAssetRead, PreviewReadError>>(
-        &mut self,
-        ctx: &egui::Context,
-        node: NodeId,
-        hash: Blake3,
-        take: Option<Take>,
-        source: Source<'_, R>,
-    ) -> AudioView {
+    fn show(&mut self, ctx: &egui::Context, node: NodeId, hash: Blake3, take: Option<Take>, source: Source<'_>) -> AudioView {
         let frame = ctx.cumulative_pass_nr();
         // What the card's player does with this sound: keep it, go on into it, or start again.
         let (kept, place) = match self.players.get_mut(&node) {
@@ -304,6 +300,11 @@ impl Audios {
         self.failed.retain(|id, _| keep(*id));
     }
 
+    /// Stops whatever plays, and whatever would play on by itself.
+    pub fn quiet(&mut self) {
+        self.stop();
+    }
+
     /// Pauses every card.
     pub fn stop(&mut self) {
         for player in self.players.values_mut() {
@@ -345,14 +346,13 @@ fn micros(seconds: f64) -> u64 {
     if seconds.is_finite() && seconds > 0.0 { (seconds * 1_000_000.0) as u64 } else { 0 }
 }
 
+/// Reads with `read`, which is there for one time.
+fn once(read: &mut Option<impl FnOnce() -> Result<PreviewAssetRead, PreviewReadError>>) -> Result<PreviewAssetRead, PreviewReadError> {
+    read.take().map_or(Err(PreviewReadError::Unavailable), |read| read())
+}
+
 /// A player for `source`, going on from `place` when it continues a sound of the same take.
-fn open<R: FnOnce() -> Result<PreviewAssetRead, PreviewReadError>>(
-    hash: Blake3,
-    take: Option<Take>,
-    preview: bool,
-    source: Source<'_, R>,
-    place: Option<Place>,
-) -> Result<Player, Fail> {
+fn open(hash: Blake3, take: Option<Take>, preview: bool, source: Source<'_>, place: Option<Place>) -> Result<Player, Fail> {
     let url = match source {
         Source::Preview(preview) => blob_url(&preview.bytes, preview.mime)?,
         Source::Asset(asset, read) => {

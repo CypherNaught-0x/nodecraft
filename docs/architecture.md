@@ -93,7 +93,10 @@ image or buffer. An absent field means unknown, never a default (8-bit, opaque, 
 fills an image's size, `has_alpha`, `bits_per_channel` and `color_space` from its header
 (`nodecraft_format::image_header_meta`), and `format` refuses a reference whose claims its bytes
 contradict, on save and on open
-([decision](decisions/2026-10-21-image-header-metadata.md)). `Money` stores non-negative millionths of a named currency, with
+([decision](decisions/2026-10-21-image-header-metadata.md)). `color_profile` is different: it says
+the image's colors are converted from the RGB profile its file embeds whenever it is decoded, so it
+is part of what the reference stands for and of the hash of what is made from it
+([decision](decisions/2026-12-24-embedded-color-profiles.md)). `Money` stores non-negative millionths of a named currency, with
 checked arithmetic and explicit errors for overflow, underflow and mixed currencies. Micros
 serialize as decimal strings so browser JSON clients preserve every bit. Currency validation
 checks the three-uppercase-letter syntax, not membership in a currency registry.
@@ -504,7 +507,7 @@ the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
 `file_status()` plus `status_revision()` notify hosts of save/dirty/recovery changes independently
 of `DocChanged`; saving does not manufacture document edits.
-`file.new {discard_dirty?}` puts a new, untitled project (`engine::starter`, also what a window starts
+`file.new {discard_dirty?}` puts a new, untitled project with one empty canvas (`engine::starter`, also what a window starts
 with) in place of the open one, under the same refusals as Open and with a project id of its own
 ([decision](decisions/2026-12-22-new-project-and-canvases.md)).
 A host that installs a `SaveRunner` (the native app) can pass `background: true` to `file.save`/
@@ -811,6 +814,12 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
   editing; a real expansion is one changeset, adds at most 100 rows, and records each row's
   values under node config `nodecraft.sheet_expansion`, which the recipe hash leaves out. See
   [the template decision](decisions/2026-10-28-sheet-templates.md).
+- `sheet.rows_import` turns the rows of a table into sheet rows: each column goes to the prompt,
+  the model, a setting, or a `{{variable}}` of one template. Up to 1000 rows are one changeset. A
+  cell that can't be used is reported with its row and column. `dry_run` returns the counts, the
+  problems and the first rows. The table is read by `nodecraft_engine::table`, the one reader of
+  CSV, TSV and pasted cells, which `nodecraft-cli batch` uses too. See
+  [the decision](decisions/2026-12-24-rows-from-a-table.md).
 - `sheet.place` puts rows' active results on a plain canvas as source cards (as
   `history.extract` makes them), four across in row order, each recording its sheet, row, result,
   output, item and asset under node config `nodecraft.sheet_result`; one changeset. A row's
@@ -830,14 +839,16 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
 Commands that add nodes or wires take one `seed` and derive every new id from it with blake3, so
 replays are deterministic. Cells are card parameters, so bulk edits use
 `node.params_set_bulk`, and a run of rows uses `run.quote` and `run.start`. The row commands
-refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
+refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and, except for `sheet.rows_import`, add at most
+100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
 In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's
 canvases and sheets and makes, opens, renames, copies and removes them. When the open canvas is a
 sheet, the shell (`app/sheet_view.rs`) draws it as a table in place of the node graph. Each row has an editable prompt, which is committed with
 `node.param_set` when the field loses focus, plus its model, references, result, live run status,
-and buttons to move and run it. The toolbar adds, duplicates, removes and runs rows. Running
+and buttons to move and run it. One row of tools above it does the rest, with what has no room in a menu
+(`sheet_view/header.rs`; [how it gives way](ui-design.md#a-sheet)): it adds, duplicates, removes and runs rows. Running
 rows, whether selected, one or all, quotes them together in one price confirmation, the same one
 Generate uses (`request_runs`). A prompt still being typed is committed before the save and
 open keys act, and when a dialog takes the input; a project opens on its first plain canvas
@@ -845,7 +856,9 @@ open keys act, and when a dialog takes the input; a project opens on its first p
 project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
-Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status
+Expand stays disabled until the expansion fits. Pasted cells and a dropped or chosen CSV or TSV file open "Rows from a table"
+(`sheet_view/import.rs`), which reads them off the UI thread, guesses where the columns go (`import/columns.rs`), keeps a dry run of
+`sheet.rows_import` beside the choices (`import/dialog.rs`) and then dispatches it. A prompt filter (ignoring case) and a status
 filter (not run, running, done, out of date, partial, failed) narrow the rows shown, keep each
 row's own number, and "Select shown" selects exactly the rows a filter shows. A template
 variable is Text (with an optional empty value) or Images (image sources on the sheet). The
@@ -854,14 +867,15 @@ badges; clicking a tile selects its row, and ‹/› step through a row's older 
 canvas" dispatches `sheet.place` to the plain canvas open before the sheet (a picker chooses
 another when there are several), and "Export N"/"Export all" (at most 256 rows)
 asks for a folder and opens the shared workflow-result save (#966) on those rows' active results,
-written off the UI thread; macOS and Linux only, like that save. A second toolbar selects every
-row, opens the model picker for the selected rows or every row (a row's model cell opens it for
-that row), opens Row settings (the bulk parameter panel, #473, for one or more selected rows, with
-Mixed values), wires and unwires the sheet's sources as references (files dropped onto a sheet
-become sources; the menu disables a source the row's model can't take), retries the failed rows
-it can without paying twice and cancels the running ones. Rows show Held for a paid result
+written off the UI thread; macOS and Linux only, like that save. The tools also open the model picker for the selected rows or every row (a row's model cell opens it for
+that row), open Row settings (the bulk parameter panel, #473, for one or more selected rows, with
+Mixed values), wire and unwire the sheet's sources as references (files dropped onto a sheet
+become sources; the menu disables a source the row's model can't take), retry the failed rows
+it can without paying twice and cancel the running ones. Rows show Held for a paid result
 waiting in the queue, and "No mode fits" when their references leave the model no mode. The Aspect column is the
-row contract's aspect parameter, or "Not offered". The header renames the sheet.
+row contract's aspect parameter, or "Not offered". The box over the first
+column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, `import`, and `tools`
+(what the tools work out: references, what to retry, row contracts).
 
 ## Official workflow templates (#953)
 

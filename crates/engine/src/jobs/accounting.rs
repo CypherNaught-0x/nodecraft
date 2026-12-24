@@ -111,11 +111,17 @@ pub(super) fn finish(input: Finish<'_>) -> CompletionAccounting {
     let estimated = || reserved.map(|r| r.estimate).or_else(|| price.and_then(|p| p.estimate)).map(|cost| Amount { cost, basis: None });
     let amount = if permit.is_some() { reported } else { reported.or_else(estimated) };
     let Some(amount) = amount else {
+        if let Some((price, ceiling)) = price.and_then(|price| Some((price, price.ceiling.as_ref()?))) {
+            ceiling.unreported(&price.model);
+        }
         if let Some(permit) = permit {
             lock_log(budget).note_unpriced(&permit, UnpricedOutcome::Finished);
         }
         return CompletionAccounting::NoReportedCost;
     };
+    if let Some((price, ceiling)) = price.and_then(|price| Some((price, price.ceiling.as_ref()?))) {
+        ceiling.charged(&attempt.provider, &attempt.key, &price.model, price.estimate, amount.cost);
+    }
     let mut log = lock_log(budget);
     if let Some(mut token) = permit.take() {
         return match log.finalize_metadata_as(&mut token, amount.cost, amount.basis) {

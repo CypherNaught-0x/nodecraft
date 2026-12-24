@@ -187,6 +187,20 @@ impl SettingsStore {
         self.save()
     }
 
+    /// [`Self::flush`], and writes everything again where the file can't be used as it is, though
+    /// nothing changed here.
+    pub fn repair(&mut self) -> Result<(), SettingsError> {
+        let sound = self.dir().is_none_or(|dir| matches!(super::read_at(dir), Some((_, true))));
+        if !sound && !self.is_read_only() {
+            let same = self.get().clone();
+            // The upstream store writes only what changed.
+            self.inner.update(|settings| settings.notices.runs = !settings.notices.runs);
+            self.inner.update(|settings| *settings = same);
+            self.dirty = true;
+        }
+        self.flush()
+    }
+
     /// Takes over what other windows, or a hand edit, changed in the file since this window last
     /// saw it. What this window changed and hasn't saved stays. Whether anything came in is what
     /// [`Self::take_merged`] says.

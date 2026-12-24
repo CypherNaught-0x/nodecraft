@@ -641,6 +641,10 @@ impl NodeKind for ComfyWorkflowKind {
         self.resolve_instance(node)?;
         Ok(ModeId::new(REMOTE_MODEL).ok())
     }
+    /// One submitted workflow.
+    fn fixed_jobs(&self, _: &Node) -> Option<usize> {
+        Some(1)
+    }
     /// One job for the `comfyui` provider: the workflow, the card's values and its output nodes as
     /// text inputs, each wired file under its `<node>.<input>` role, no model parameters. Every
     /// input port must be wired.

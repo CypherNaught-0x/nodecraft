@@ -58,6 +58,8 @@ mod tests {
             priced: true,
             up_to: false,
             state: JobState::Cancelled,
+            behind_run: false,
+            lane: None,
             sent: true,
             cancel_requested: false,
             cancel_refused: false,
@@ -74,6 +76,7 @@ mod tests {
             detail: None,
             timing: Default::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }

@@ -290,8 +290,8 @@ fn turntable575_visual() {
     runs.install(&mut app.session);
     app.runs = Some(runs);
     app.install_mesh_renderer(&render);
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     app.set_media_tools(Some((&ffmpeg, &ffprobe)));
     let mut h = Harness::builder()
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render))
@@ -504,4 +504,15 @@ fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
         h.run_steps(2);
         assert_eq!(h.state().session.document().canvases()[&canvas].nodes()[&convert].params["format"], Value::Text("stl".into()));
     }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_tools() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let mut h = harness();
+    add_cube(&mut h);
+    let mut h = super::appearance::look_tests::shell(h.into_state(), Vec2::new(1000.0, 700.0), crate::theme::ThemeKind::Dark);
+    assert!(wait_for(&mut h, "3D model, 12 triangles, shaded view"));
+    super::appearance::look_tests::save_both(&mut h, &folder, "mesh");
 }

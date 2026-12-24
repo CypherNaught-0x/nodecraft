@@ -672,6 +672,10 @@ impl NodeKind for GenerationKind {
     fn check_known_inputs(&self, ctx: &crate::PreflightCtx<'_>) -> Result<(), Error> {
         self.check_known_media(ctx)
     }
+    /// One model call, whatever text or media its inputs bring.
+    fn fixed_jobs(&self, _: &Node) -> Option<usize> {
+        Some(1)
+    }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
         self.validate_instance(ctx.node, true)?;
         let definition = self.definition(ctx.node)?;

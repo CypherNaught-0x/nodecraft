@@ -59,31 +59,31 @@ fn the_record_bound_refuses_new_work_but_still_accounts_adopted_work() {
     let ceiling = ceiling(u64::MAX, u64::MAX);
     for n in 0..MAX_CEILING_RESERVATIONS {
         ceiling.debit(&target(), &format!("k{n}"), usd(1), false).unwrap();
-        ceiling.admit_unpriced(&target(), &format!("u{n}"), false).unwrap();
+        ceiling.admit_unpriced(&target(), &format!("u{n}"), "writer", false).unwrap();
     }
     assert!(ceiling.debit(&target(), "new", usd(1), false).is_err());
-    assert!(ceiling.admit_unpriced(&target(), "new", false).is_err());
+    assert!(ceiling.admit_unpriced(&target(), "new", "writer", false).is_err());
     let before = ceiling.status(Currency::USD).1;
     assert!(!ceiling.debit(&target(), "adopted", usd(5), true).unwrap(), "aggregated, never refundable");
     ceiling.credit(&target(), "adopted");
     assert_eq!(ceiling.status(Currency::USD).1, before + 5, "the adopted exposure stays");
-    ceiling.admit_unpriced(&target(), "adopted", true).unwrap();
+    ceiling.admit_unpriced(&target(), "adopted", "writer", true).unwrap();
     assert_eq!(ceiling.unpriced_status().1, MAX_CEILING_RESERVATIONS as u64 + 1);
 }
 
 #[test]
 fn unknown_price_jobs_use_the_accepted_count_once_per_submission() {
     let ceiling = ceiling(0, 2);
-    ceiling.admit_unpriced(&target(), "a", false).unwrap();
-    ceiling.admit_unpriced(&target(), "a", false).unwrap();
+    ceiling.admit_unpriced(&target(), "a", "writer", false).unwrap();
+    ceiling.admit_unpriced(&target(), "a", "writer", false).unwrap();
     assert_eq!(ceiling.unpriced_status(), (2, 1), "a same-key retry uses nothing more");
-    ceiling.admit_unpriced(&target(), "b", false).unwrap();
-    let err = ceiling.admit_unpriced(&target(), "c", false).unwrap_err();
+    ceiling.admit_unpriced(&target(), "b", "writer", false).unwrap();
+    let err = ceiling.admit_unpriced(&target(), "c", "writer", false).unwrap_err();
     assert!(err.contains("used up"), "{err}");
-    ceiling.admit_unpriced(&target(), "d", true).unwrap();
+    ceiling.admit_unpriced(&target(), "d", "writer", true).unwrap();
     assert_eq!(ceiling.unpriced_status(), (2, 3), "adopted work is counted past the limit");
     let none = RunCeiling::new(BTreeMap::new(), 0);
-    assert!(none.admit_unpriced(&target(), "a", false).unwrap_err().contains("no jobs of unknown price"));
+    assert!(none.admit_unpriced(&target(), "a", "writer", false).unwrap_err().contains("no jobs of unknown price"));
 }
 
 #[test]

@@ -9,9 +9,13 @@
 //! `deck.*` command on that slide instead, and the slide's layers this version can't read are
 //! kept where they are.
 use super::NodeCraftApp;
+use super::editor_frame::{self, Asked, Does, Head, Kept, Tool, choice, either, pair, switch};
 use super::layer_fonts::{self, FontFiles, HeldFont};
-use crate::stock::{StockChoice as _, StockUi as _};
+use crate::controls::{self, MenuRow, PartRow, PartTool, Size, note, part_head, section_head};
+use crate::icons::Icon;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_actions::deck::{self, Item};
 use nodecraft_actions::image::ImageLimits;
@@ -27,6 +31,15 @@ const ROTATE_STEP: f64 = 15.0;
 const NUDGE: f64 = 1.0;
 const ALIGN: [(Edge, &str); 6] =
     [(Edge::Left, "Left"), (Edge::Center, "Centre"), (Edge::Right, "Right"), (Edge::Top, "Top"), (Edge::Middle, "Middle"), (Edge::Bottom, "Bottom")];
+
+/// Something to put on the stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum New {
+    Text,
+    Shape(ShapeKind),
+    /// What the card at this place of [`Listing::choices`] shows.
+    Source(usize),
+}
 
 /// What the editor's layers belong to.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +67,8 @@ pub(super) struct LayerEditor {
     /// A field had focus last frame: egui drops it on Escape before the frame runs, so this is
     /// how Escape knows to discard the draft rather than apply it.
     typing: bool,
+    /// A menu was open last frame, so an Escape now is the menu's.
+    menu: bool,
     /// Frame pixels to screen points, and where the frame's corner is, as last drawn; text
     /// renders at this scale.
     pub(super) scale: f64,
@@ -81,6 +96,7 @@ impl LayerEditor {
             textures: HashMap::new(),
             draft: None,
             typing: false,
+            menu: false,
             scale: 1.0,
             origin: Pos2::ZERO,
             font_files: FontFiles::default(),
@@ -115,6 +131,12 @@ impl LayerEditor {
     /// After drawing: whether a field has focus, for the next frame's Escape.
     pub(super) fn end(&mut self, ctx: &egui::Context) {
         self.typing = crate::canvas::text_input_focused(ctx);
+        self.menu = egui::Popup::is_any_open(ctx);
+    }
+
+    /// Whether a field holds what is typed or dragged and hasn't applied it yet.
+    pub(super) fn holds(&self) -> bool {
+        self.draft.is_some()
     }
 
     /// Keeps the selection and renderings to layers that still exist.
@@ -491,6 +513,7 @@ pub(super) fn param_json(value: Value) -> Json {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn number(
     ui: &mut egui::Ui,
+    t: &Tokens,
     draft: &mut Option<(String, String)>,
     key: &str,
     label: &str,
@@ -499,14 +522,30 @@ pub(super) fn number(
     speed: f64,
     decimals: usize,
 ) -> Option<f64> {
+    measure(ui, t, draft, key, label, value, range, speed, decimals, "")
+}
+
+/// [`number`] with its `unit` after it.
+#[allow(clippy::too_many_arguments)]
+fn measure(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    draft: &mut Option<(String, String)>,
+    key: &str,
+    label: &str,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    decimals: usize,
+    unit: &str,
+) -> Option<f64> {
     let mut v = match draft {
         Some((k, text)) if k == key => text.parse().unwrap_or(value),
         _ => value,
     };
-    let label = ui.label(label);
     // Only what the person changes is clamped: a stored value outside the range is left alone.
-    let field = egui::DragValue::new(&mut v).range(range).clamp_existing_to_range(false).speed(speed).max_decimals(decimals);
-    let r = ui.add_field(field).labelled_by(label.id);
+    let field = egui::DragValue::new(&mut v).range(range).clamp_existing_to_range(false).speed(speed).max_decimals(decimals).suffix(unit);
+    let r = controls::number_row(ui, t, label, field);
     if !ui.is_enabled() {
         return None;
     }
@@ -520,16 +559,27 @@ pub(super) fn number(
 }
 
 /// A text field that applies when it loses focus.
-pub(super) fn text_field(ui: &mut egui::Ui, draft: &mut Option<(String, String)>, key: &str, label: &str, value: &str, multiline: bool) -> Option<String> {
+pub(super) fn text_field(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    draft: &mut Option<(String, String)>,
+    key: &str,
+    label: &str,
+    value: &str,
+    multiline: bool,
+) -> Option<String> {
+    typed(draft, key, value, |text| if multiline { controls::text_block(ui, t, label, text, 3) } else { controls::text_row(ui, t, label, text, None) })
+}
+
+/// Shows a field of the text that `key` holds, and returns the text once it applies.
+fn typed(draft: &mut Option<(String, String)>, key: &str, value: &str, show: impl FnOnce(&mut String) -> egui::Response) -> Option<String> {
     let mut text = match draft {
         Some((k, text)) if k == key => text.clone(),
         _ => value.to_owned(),
     };
-    let label = ui.label(label);
-    let edit = if multiline { egui::TextEdit::multiline(&mut text).desired_rows(3) } else { egui::TextEdit::singleline(&mut text) };
-    let r = ui.add_field(edit.desired_width(f32::INFINITY)).labelled_by(label.id);
+    let r = show(&mut text);
     if r.has_focus() {
-        *draft = Some((key.into(), text.clone()));
+        *draft = Some((key.into(), text));
         None
     } else if draft.as_ref().is_some_and(|(k, _)| k == key) {
         *draft = None;
@@ -548,20 +598,11 @@ pub(super) fn colour_field(
     value: Option<&str>,
     t: &Tokens,
 ) -> Option<Option<String>> {
-    let mut out = None;
-    ui.horizontal(|ui| {
-        let swatch = value.and_then(|v| layers::parse_color(v).ok());
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(t.body_size), Sense::hover());
-        match swatch {
-            Some([r, g, b, _]) => ui.painter().rect_filled(rect, t.inset, Color32::from_rgb(r, g, b)),
-            None => ui.painter().rect_stroke(rect, t.inset, egui::Stroke::new(t.stroke_hairline, t.panel_stroke), egui::StrokeKind::Inside),
-        };
-        if let Some(text) = text_field(ui, draft, key, label, value.unwrap_or(""), false) {
-            let text = text.trim().to_owned();
-            out = Some((!text.is_empty()).then_some(text));
-        }
-    });
-    out
+    let swatch = value.and_then(|v| layers::parse_color(v).ok()).map(|[r, g, b, _]| Color32::from_rgb(r, g, b));
+    typed(draft, key, value.unwrap_or(""), |text| controls::text_row(ui, t, label, text, Some(swatch))).map(|text| {
+        let text = text.trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    })
 }
 
 pub(super) type Commands = Vec<(&'static str, Json)>;
@@ -635,7 +676,7 @@ impl NodeCraftApp {
                     let image = listing.inputs.iter().filter(|i| &i.origin == origin).nth(*nth as usize).and_then(|i| i.image.as_ref());
                     let texture = image.and_then(|asset| {
                         let assets = self.session.assets();
-                        match self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(asset)) {
+                        match self.previews.request_asset(&ctx, asset, edge, || assets.preview_read(asset)) {
                             crate::preview::Preview::Ready { texture, source_size, .. } => Some((texture, source_size)),
                             _ => None,
                         }
@@ -666,42 +707,28 @@ impl NodeCraftApp {
 
         let mut commands: Commands = Vec::new();
         let mut close = false;
-        let notice = self.notices.line(self.notice.as_ref());
-        let content = ctx.content_rect();
-        let gap = t.control_gap * 2.0;
-        let shell = egui::Frame::NONE.fill(t.panel_fill).inner_margin(gap);
-        egui::Modal::new(egui::Id::new("layer_editor")).frame(shell).backdrop_color(t.canvas_bg).show(&ctx, |ui| {
-            let size = (content.size() - Vec2::splat(gap * 2.0)).max(Vec2::splat(1.0));
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            ui.horizontal(|ui| {
-                ui.title("Layers");
-                ui.label(egui::RichText::new(&node.title).color(t.text_muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.button("Done").clicked();
-                    if ui.button("Redo").clicked() {
-                        commands.push(("edit.redo", json!({})));
-                    }
-                    if ui.button("Undo").clicked() {
-                        commands.push(("edit.undo", json!({})));
-                    }
-                });
-            });
-            // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = notice {
-                notice.show(ui, &t);
+        editor_frame::window(&ctx, &t, "layer_editor", |ui| {
+            let shapes = shapes(|new| new);
+            let head = Head {
+                title: "Layers",
+                name: &node.title,
+                note: "",
+                make: vec![new_tools(New::Text, &shapes, None)],
+                give: Vec::new(),
+                close: editor_frame::DONE,
+            };
+            match editor_frame::head(ui, &t, &head) {
+                Some(Asked::Undo) => commands.push(("edit.undo", json!({}))),
+                Some(Asked::Redo) => commands.push(("edit.redo", json!({}))),
+                Some(Asked::Done) => close = true,
+                Some(Asked::Tool(new)) => add_new(&mut editor, &listing, new, &mut commands),
+                None => {}
             }
-            let body = ui.available_rect_before_wrap();
-            let side = t.layers_panel_width.min(body.width() / 4.0);
-            let left = Rect::from_min_size(body.min, Vec2::new(side, body.height()));
-            let right = Rect::from_min_max(Pos2::new(body.max.x - side, body.min.y), body.max);
-            let centre = Rect::from_min_max(Pos2::new(left.max.x + gap, body.min.y), Pos2::new(right.min.x - gap, body.max.y));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| layers_panel(ui, &mut editor, &listing, &t, &mut commands));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-                egui::ScrollArea::vertical().id_salt("layer_properties").show(ui, |ui| properties(ui, &mut editor, &listing, &frame_params, &t, &mut commands));
-            });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(centre), |ui| stage(ui, &mut editor, &listing, &art, &frame_params, &t, &mut commands));
-            ui.allocate_rect(body, Sense::hover());
+            let panes = editor_frame::panes(ui, &t, ["Layers"], "Edit", editor.holds().then_some(1));
+            let [list] = panes.lists;
+            editor_frame::column(ui, &t, "layers", list, |ui| layers_panel(ui, &mut editor, &listing, &t, &mut commands));
+            editor_frame::settings(ui, &t, "layer_properties", panes.settings, |ui| properties(ui, &mut editor, &listing, &frame_params, &t, &mut commands));
+            stage_in(ui, panes.stage, &mut editor, &listing, &art, &frame_params, &t, &mut commands);
         });
         close |= keys(ui, &mut editor, &listing, &mut commands);
         editor.end(&ctx);
@@ -781,6 +808,7 @@ impl NodeCraftApp {
     }
 }
 
+const ADD_FONT: &str = "Add font file…";
 /// Whether the font picker is offered here.
 pub(super) const PICKS_FONTS: bool = cfg!(not(target_arch = "wasm32"));
 
@@ -795,26 +823,43 @@ pub(super) fn font_fallback(files: &FontFiles, held: &[HeldFont], font: &str) ->
     }
 }
 
-/// A choice of Lato and the card's fonts for a text; the name chosen, when it changed.
-pub(super) fn font_choice(ui: &mut egui::Ui, key: &str, font: &str, held: &[HeldFont]) -> Option<String> {
+/// What was chosen for a text.
+pub(super) enum Font {
+    Named(String),
+    /// One from a file, which the card is to hold from now on.
+    File,
+}
+
+/// A choice of Lato, the card's fonts and a file for a text; what was chosen, when it changed.
+pub(super) fn font_choice(ui: &mut egui::Ui, t: &Tokens, font: &str, held: &[HeldFont]) -> Option<Font> {
     let mut chosen = None;
-    let label = ui.label("Font");
-    let names = std::iter::once("Lato").chain(held.iter().map(|f| f.name.as_str()));
-    let shown = egui::ComboBox::from_id_salt(key).selected_text(font).width(ui.available_width()).show_choice(ui, |ui| {
-        for name in names {
-            if ui.selectable_label(same_name(name, font), name).clicked() && !same_name(name, font) {
-                chosen = Some(name.to_owned());
+    let names = || std::iter::once("Lato").chain(held.iter().map(|f| f.name.as_str()));
+    choice(ui, t, "Font", names().find(|name| same_name(name, font)).unwrap_or(font), |ui| {
+        for name in names() {
+            let now = same_name(name, font);
+            if (MenuRow { name, chosen: Some(now), ..Default::default() }).show(ui, t).clicked() && !now {
+                chosen = Some(Font::Named(name.to_owned()));
+            }
+        }
+        if PICKS_FONTS {
+            ui.menu_line();
+            if (MenuRow { icon: Some(Icon::Plus), name: ADD_FONT, ..Default::default() }).show(ui, t).clicked() {
+                chosen = Some(Font::File);
             }
         }
     });
-    shown.response.labelled_by(label.id);
     chosen
+}
+
+/// Something to know about the setting above, that may need to be put right.
+pub(super) fn caution(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    controls::standing(ui, t, Icon::Warning, t.stale, text);
 }
 
 /// What the text's own font and Lato lack: characters left out, and those another font draws.
 pub(super) fn text_notes(ui: &mut egui::Ui, report: &layers::TextReport, t: &Tokens) {
     for note in [layer_fonts::gap_note(report), layer_fonts::borrowed_note(report)].into_iter().flatten() {
-        ui.label(egui::RichText::new(note).color(t.stale).small());
+        caution(ui, t, &note);
     }
 }
 
@@ -833,33 +878,24 @@ fn fonts_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing, t
 /// one to remove, and whether one is to be added.
 pub(super) fn held_fonts(ui: &mut egui::Ui, held: &[HeldFont], files: &FontFiles, t: &Tokens) -> (Option<String>, bool) {
     let mut removed = None;
-    ui.separator();
-    ui.label(egui::RichText::new("Fonts").color(t.text_muted));
-    ui.horizontal(|ui| {
-        ui.label("Lato");
-        ui.label(egui::RichText::new("built in").color(t.text_muted).small());
-    });
+    section_head(ui, t, "Fonts", "");
+    Kept { name: "Lato", about: "built in", ..Default::default() }.show(ui, t);
     for font in held {
-        ui.horizontal(|ui| {
-            ui.label(&font.name);
-            if !files.readable(held, &font.name) {
-                ui.label(egui::RichText::new("can't be read; draws as Lato").color(t.stale).small());
-            }
-            let remove = ui.low_button("Remove").on_hover_text("Text in this font draws as Lato until it is added again");
-            remove.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Remove {}", font.name)));
-            if remove.clicked() {
-                removed = Some(font.name.clone());
-            }
-        });
+        let alert = !files.readable(held, &font.name);
+        let remove = format!("Remove {}", font.name);
+        let row = Kept {
+            name: &font.name,
+            about: if alert { "can't be read; draws as Lato" } else { "" },
+            alert,
+            remove: Some((&remove, "Text in this font draws as Lato until it is added again", None)),
+            ..Default::default()
+        };
+        if ui.push_id(&font.name, |ui| row.show(ui, t)).inner {
+            removed = Some(font.name.clone());
+        }
     }
-    let add = PICKS_FONTS && ui.button("Add font file…").clicked();
-    ui.label(
-        egui::RichText::new(
-            "A .ttf or .otf file, up to 16 MiB; at most 16 per card, and one of a name the card holds replaces it. It is saved with the project.",
-        )
-        .color(t.text_muted)
-        .small(),
-    );
+    let add = PICKS_FONTS && controls::button(ADD_FONT).size(Size::Card).show(ui, t).clicked();
+    note(ui, t, "A .ttf or .otf file, up to 16 MiB; at most 16 per card, and one of a name the card holds replaces it. It is saved with the project.");
     (removed, add)
 }
 
@@ -975,7 +1011,7 @@ fn align_cmd(editor: &LayerEditor, listing: &Listing, ids: &[&str], to: Edge) ->
 }
 
 /// Keys the editor answers while no field has focus: arrows nudge, Delete removes, Escape
-/// cancels a drag, then clears the selection, then closes; undo and redo work as on the canvas.
+/// closes a menu or cancels a drag, then clears the selection, then closes; undo and redo work as on the canvas.
 /// True to close.
 pub(super) fn keys(ui: &egui::Ui, editor: &mut LayerEditor, listing: &Listing, commands: &mut Commands) -> bool {
     use egui::{Key, Modifiers};
@@ -984,6 +1020,9 @@ pub(super) fn keys(ui: &egui::Ui, editor: &mut LayerEditor, listing: &Listing, c
     }
     let mut close = false;
     ui.input_mut(|i| {
+        if editor.menu {
+            i.consume_key(Modifiers::NONE, Key::Escape);
+        }
         for (id, shortcut) in [("edit.redo", "Command+Shift+Z"), ("edit.redo", "Command+Y"), ("edit.undo", "Command+Z")] {
             if super::consume_shortcut(i, shortcut) {
                 commands.push((id, json!({})));
@@ -1035,91 +1074,143 @@ fn pick(editor: &mut LayerEditor, id: &str, add: bool) {
     }
 }
 
-/// The stack, top first, with buttons to add, raise, lower and delete.
-pub(super) fn layers_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing, t: &Tokens, commands: &mut Commands) {
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Add text").clicked() {
+/// The kinds of shape to add, for a menu, `made` into what the caller's tools do.
+pub(super) fn shapes<K>(made: impl Fn(New) -> K) -> Vec<(String, K)> {
+    [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle].map(|shape| (shape_label(shape).to_owned(), made(New::Shape(shape)))).into()
+}
+
+/// The cards that a new layer of a slide can show, as [`shapes`].
+pub(super) fn sources<K>(listing: &Listing, made: impl Fn(New) -> K) -> Vec<(String, K)> {
+    listing.choices.iter().enumerate().map(|(n, (_, title))| (title.clone(), made(New::Source(n)))).collect()
+}
+
+/// The tools that put something on the stack.
+pub(super) fn new_tools<'a, K>(text: K, shapes: &'a [(String, K)], sources: Option<&'a [(String, K)]>) -> Vec<Tool<'a, K>> {
+    let mut tools = vec![
+        Tool { icon: Some(Icon::Text), name: "Add text", about: "Put a line of text on top", why_not: None, does: Does::Act(text) },
+        Tool {
+            icon: Some(Icon::Elements),
+            name: "Add shape",
+            about: "Put a rectangle, an ellipse or a triangle on top",
+            why_not: None,
+            does: Does::Offer(shapes, ""),
+        },
+    ];
+    if let Some(sources) = sources {
+        let does = Does::Offer(sources, "No other cards on this canvas.");
+        tools.push(Tool { icon: Some(Icon::Image), name: "Add source", about: "Put what another card makes on top", why_not: None, does });
+    }
+    tools
+}
+
+/// Puts a new layer on the stack and selects it.
+pub(super) fn add_new(editor: &mut LayerEditor, listing: &Listing, new: New, commands: &mut Commands) {
+    let layer = match new {
+        New::Text => {
             let mut layer = new_layer(listing, text_content(1.0), "text", "Text");
             layer.content = text_content(layer.height);
-            editor.selected = vec![layer.id.clone()];
-            commands.push(add_layer(editor, listing, &layer));
+            layer
         }
-        ui.menu("Add shape", |ui| {
-            for shape in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle] {
-                if ui.button(shape_label(shape)).clicked() {
-                    let layer = new_layer(listing, shape_content(shape), "shape", shape_label(shape));
-                    editor.selected = vec![layer.id.clone()];
-                    commands.push(add_layer(editor, listing, &layer));
-                    ui.close();
-                }
-            }
-        });
-        if matches!(editor.target, Target::Slide(_)) {
-            ui.menu("Add source", |ui| {
-                if listing.choices.is_empty() {
-                    ui.label(egui::RichText::new("No other cards on this canvas.").color(t.text_muted));
-                }
-                for (origin, title) in &listing.choices {
-                    if ui.button(title).clicked() {
-                        let (w, h) = (f64::from(listing.width), f64::from(listing.height));
-                        let mut layer = deck::source_layer(origin, title, (w / 2.0, h / 2.0), (w / 2.0, h / 2.0));
-                        layer.id = fresh_id(listing, "source");
-                        editor.selected = vec![layer.id.clone()];
-                        commands.push(add_layer(editor, listing, &layer));
-                        ui.close();
-                    }
-                }
-            });
+        New::Shape(shape) => new_layer(listing, shape_content(shape), "shape", shape_label(shape)),
+        New::Source(n) => {
+            let Some((origin, title)) = listing.choices.get(n) else { return };
+            let (w, h) = (f64::from(listing.width), f64::from(listing.height));
+            let mut layer = deck::source_layer(origin, title, (w / 2.0, h / 2.0), (w / 2.0, h / 2.0));
+            layer.id = fresh_id(listing, "source");
+            layer
         }
-    });
+    };
+    editor.selected = vec![layer.id.clone()];
+    commands.push(add_layer(editor, listing, &layer));
+}
+
+/// What a layer is, for the sign on its row.
+fn kind_of(content: &Content, t: &Tokens) -> (Icon, Color32) {
+    match content {
+        Content::Text { .. } => (Icon::Text, t.wire_text),
+        Content::Shape { .. } => (Icon::Elements, t.wire_style),
+        Content::Source { .. } | Content::Image { .. } => (Icon::Image, t.wire_image),
+    }
+}
+
+/// The stack, top first, with what raises, lowers and deletes the picked layer at its head.
+pub(super) fn layers_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing, t: &Tokens, commands: &mut Commands) {
     let one = (editor.selected.len() == 1).then(|| editor.selected.first().cloned()).flatten();
     let index = one.as_ref().and_then(|id| listing.layers.iter().position(|l| &l.id == id));
-    ui.horizontal_wrapped(|ui| {
-        let top = listing.layers.len().saturating_sub(1);
-        for (label, raise, enabled) in [("Raise", true, index.is_some_and(|i| i < top)), ("Lower", false, index.is_some_and(|i| i > 0))] {
-            if ui.add_enabled(enabled, egui::Button::new(label)).clicked()
-                && let (Some(id), Some(i)) = (&one, index)
-            {
-                commands.extend(reorder(editor, listing, id, i, raise));
-            }
-        }
-        if ui.add_enabled(!editor.selected.is_empty(), egui::Button::new("Delete")).clicked() {
+    let top = listing.layers.len().saturating_sub(1);
+    let pick_one = "Select one layer first";
+    let tools = [
+        PartTool {
+            icon: Icon::Up,
+            name: "Raise",
+            about: "In front of the layer above",
+            why_not: index.map_or(Some(pick_one), |i| (i >= top).then_some("This layer is on top")),
+        },
+        PartTool {
+            icon: Icon::Down,
+            name: "Lower",
+            about: "Behind the layer below",
+            why_not: index.map_or(Some(pick_one), |i| (i == 0).then_some("This layer is at the bottom")),
+        },
+        PartTool { icon: Icon::Trash, name: "Delete", about: "Undo brings it back", why_not: editor.selected.is_empty().then_some("Select a layer first") },
+    ];
+    match (part_head(ui, t, "Layers", &tools), &one, index) {
+        (Some(n @ 0..=1), Some(id), Some(i)) => commands.extend(reorder(editor, listing, id, i, n == 0)),
+        (Some(2), ..) => {
             let ids = std::mem::take(&mut editor.selected);
             remove_layers(editor, listing, &ids, commands);
         }
-    });
-    ui.separator();
-    egui::ScrollArea::vertical().id_salt("layer_list").show(ui, |ui| {
+        _ => {}
+    }
+    editor_frame::scrolled(ui, t, "layer_list", |ui| {
+        ui.spacing_mut().item_spacing.y = t.space_xs / 2.0;
         if listing.layers.is_empty() {
-            let empty = match editor.target {
-                Target::Card => "Wire images into the card, or add text or a shape.",
-                Target::Slide(_) => "Add text, a shape or a source.",
-            };
-            ui.label(egui::RichText::new(empty).color(t.text_muted));
+            note(
+                ui,
+                t,
+                match editor.target {
+                    Target::Card => "Wire images into the card, or add text or a shape.",
+                    Target::Slide(_) => "Add text, a shape or a source.",
+                },
+            );
         }
         for layer in listing.layers.iter().rev() {
-            ui.horizontal(|ui| {
-                let mut visible = layer.visible;
-                let shown = ui.check(&mut visible, "").on_hover_text("Show in the output");
-                shown.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, visible, format!("Show {}", layer.name)));
-                if shown.changed() {
-                    commands.push(update(editor, &layer.id, json!({"visible": visible})));
-                }
-                let is_selected = editor.selected.contains(&layer.id);
-                let mut name = egui::RichText::new(&layer.name);
-                if !layer.visible {
-                    name = name.color(t.text_muted);
-                }
-                if ui.selectable_label(is_selected, name).clicked() {
-                    let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-                    pick(editor, &layer.id, add);
-                }
-                if layer.locked {
-                    ui.label(egui::RichText::new("locked").color(t.text_muted));
-                }
-            });
+            let row = PartRow {
+                tick: (&format!("Show {}", layer.name), "Show in the output", layer.visible),
+                kind: kind_of(&layer.content, t),
+                name: &layer.name,
+                hint: "",
+                locked: layer.locked,
+                faint: !layer.visible,
+                picked: editor.selected.contains(&layer.id),
+            };
+            let press = ui.push_id(&layer.id, |ui| row.show(ui, t)).inner;
+            if let Some(visible) = press.ticked {
+                commands.push(update(editor, &layer.id, json!({"visible": visible})));
+            }
+            if press.words.clicked() {
+                let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                pick(editor, &layer.id, add);
+            }
         }
     });
+}
+
+/// The edges to line `ids` up along, as two rows of buttons.
+fn alignment(ui: &mut egui::Ui, editor: &LayerEditor, listing: &Listing, ids: &[&str], t: &Tokens, commands: &mut Commands) {
+    section_head(ui, t, "Align", "");
+    let hint = if ids.len() == 1 { "Against the frame" } else { "Against the selection" };
+    let wide = ((ui.available_width() - t.space_xs * 2.0) / 3.0).floor();
+    for row in ALIGN.chunks(3) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_xs;
+            for (to, label) in row {
+                if controls::button(*label).size(Size::Card).at_least(wide).show(ui, t).on_hover_text(hint).clicked() {
+                    commands.extend(align_cmd(editor, listing, ids, *to));
+                }
+            }
+        });
+    }
 }
 
 /// The selected layer's fields, alignment, or (with nothing selected) the frame's.
@@ -1134,167 +1225,148 @@ pub(super) fn properties(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &
         (_, Some(layer)) => vec![layer.clone()],
         _ => selected(editor, listing).cloned().collect(),
     };
-    if !chosen.is_empty() {
-        ui.label(egui::RichText::new("Align").color(t.text_muted));
-        // The layers the panel shows, which is the selection unless a held edit says otherwise.
-        let ids: Vec<&str> = chosen.iter().map(|l| l.id.as_str()).collect();
-        ui.horizontal_wrapped(|ui| {
-            for (to, label) in ALIGN {
-                let hint = if chosen.len() == 1 { "Against the frame" } else { "Against the selection" };
-                if ui.button(label).on_hover_text(hint).clicked() {
-                    commands.extend(align_cmd(editor, listing, &ids, to));
-                }
-            }
-        });
-        ui.separator();
-    }
+    // The layers the panel shows, which is the selection unless a held edit says otherwise.
+    let ids: Vec<&str> = chosen.iter().map(|l| l.id.as_str()).collect();
     let [layer] = chosen.as_slice() else {
         if chosen.is_empty() {
             frame_properties(ui, editor, frame, t, commands);
             fonts_panel(ui, editor, listing, t, commands);
         } else {
-            ui.label(egui::RichText::new(format!("{} layers selected", chosen.len())).color(t.text_muted));
+            part_head(ui, t, &format!("{} layers selected", chosen.len()), &[]);
+            alignment(ui, editor, listing, &ids, t, commands);
         }
         return;
     };
     let id = layer.id.clone();
     let key = |field: &str| format!("{id}.{field}");
-    let draft = &mut editor.draft;
     let mut set: Vec<Json> = Vec::new();
-    if let Some(name) = text_field(ui, draft, &key("name"), "Name", &layer.name, false) {
+    part_head(ui, t, "Layer", &[]);
+    if let Some(name) = text_field(ui, t, &mut editor.draft, &key("name"), "Name", &layer.name, false) {
         set.push(json!({"name": name}));
     }
-    ui.horizontal(|ui| {
-        for (field, label, on) in [("visible", "Visible", layer.visible), ("locked", "Locked", layer.locked)] {
+    for (field, label, on) in [("visible", "Visible", layer.visible), ("locked", "Locked", layer.locked)] {
+        let mut v = on;
+        if switch(ui, t, label, &mut v) {
+            set.push(json!({field: v}));
+        }
+    }
+    content_fields(ui, editor, listing, layer, t, &mut set);
+    section_head(ui, t, "Position", "");
+    let draft = &mut editor.draft;
+    ui.add_enabled_ui(!layer.locked, |ui| {
+        let limit = layers::MAX_COORD;
+        for row in [[("x", "X", layer.x, -limit), ("y", "Y", layer.y, -limit)], [("width", "W", layer.width, 1.0), ("height", "H", layer.height, 1.0)]] {
+            pair(ui, t, row, |ui, (field, label, value, min)| {
+                if let Some(v) = number(ui, t, draft, &key(field), label, value, min..=limit, 1.0, 1) {
+                    set.push(json!({field: v}));
+                }
+            });
+        }
+        if let Some(v) = number(ui, t, draft, &key("rotation"), "Rotation", layer.rotation, -180.0..=180.0, 1.0, 1) {
+            set.push(json!({"rotation": v}));
+        }
+        for (field, label, on) in [("flip_x", "Flip across", layer.flip_x), ("flip_y", "Flip down", layer.flip_y)] {
             let mut v = on;
-            if ui.check(&mut v, label).changed() {
+            if switch(ui, t, label, &mut v) {
                 set.push(json!({field: v}));
             }
         }
     });
-    ui.add_enabled_ui(!layer.locked, |ui| {
-        egui::Grid::new("layer_geometry").num_columns(4).show(ui, |ui| {
-            let limit = layers::MAX_COORD;
-            for row in [[("x", "X", layer.x, -limit), ("y", "Y", layer.y, -limit)], [("width", "W", layer.width, 1.0), ("height", "H", layer.height, 1.0)]] {
-                for (field, label, value, min) in row {
-                    if let Some(v) = number(ui, draft, &key(field), label, value, min..=limit, 1.0, 1) {
-                        set.push(json!({field: v}));
-                    }
-                }
-                ui.end_row();
-            }
-            if let Some(v) = number(ui, draft, &key("rotation"), "Rotation", layer.rotation, -180.0..=180.0, 1.0, 1) {
-                set.push(json!({"rotation": v}));
-            }
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            for (field, label, on) in [("flip_x", "Flip across", layer.flip_x), ("flip_y", "Flip down", layer.flip_y)] {
-                let mut v = on;
-                if ui.check(&mut v, label).changed() {
-                    set.push(json!({field: v}));
-                }
-            }
-        });
-    });
-    ui.horizontal(|ui| {
-        if let Some(v) = number(ui, draft, &key("opacity"), "Opacity", (layer.opacity * 100.0).round(), 0.0..=100.0, 1.0, 0) {
-            set.push(json!({"opacity": v / 100.0}));
-        }
-        ui.label("%");
-    });
-    ui.separator();
+    if let Some(v) = measure(ui, t, draft, &key("opacity"), "Opacity", (layer.opacity * 100.0).round(), 0.0..=100.0, 1.0, 0, "%") {
+        set.push(json!({"opacity": v / 100.0}));
+    }
+    for change in set {
+        commands.push(update(editor, &id, change));
+    }
+    alignment(ui, editor, listing, &ids, t, commands);
+}
+
+/// What a layer shows, and how.
+fn content_fields(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing, layer: &Layer, t: &Tokens, set: &mut Vec<Json>) {
+    let id = layer.id.as_str();
+    let key = |field: &str| format!("{id}.{field}");
     match &layer.content {
         Content::Text { text, font, size, line_spacing, tracking, align, color } => {
-            if let Some(v) = text_field(ui, draft, &key("text"), "Text", text, true) {
+            section_head(ui, t, "Text", "");
+            if let Some(v) = text_field(ui, t, &mut editor.draft, &key("text"), "Text", text, true) {
                 set.push(json!({"content": {"text": v}}));
             }
-            if let Some(v) = font_choice(ui, &key("font"), font, &listing.fonts) {
-                set.push(json!({"content": {"font": v}}));
+            match font_choice(ui, t, font, &listing.fonts) {
+                Some(Font::Named(v)) => set.push(json!({"content": {"font": v}})),
+                Some(Font::File) => editor.add_font = Some(Some(id.to_owned())),
+                None => {}
             }
             if let Some(why) = font_fallback(&editor.font_files, &listing.fonts, font) {
-                ui.label(egui::RichText::new(why).color(t.stale).small());
+                caution(ui, t, &why);
             }
-            if let Some(rendered) = editor.textures.get(&id) {
+            if let Some(rendered) = editor.textures.get(id) {
                 text_notes(ui, &rendered.report, t);
             }
-            if PICKS_FONTS && ui.button("Add font file…").clicked() {
-                editor.add_font = Some(Some(id.clone()));
+            for (field, label, value, range, speed) in [
+                ("size", "Size", *size, layers::MIN_TEXT_SIZE..=layers::MAX_TEXT_SIZE, 0.5),
+                ("line_spacing", "Line spacing", *line_spacing, 0.5..=5.0, 0.01),
+                ("tracking", "Tracking (em)", *tracking, -1.0..=2.0, 0.005),
+            ] {
+                if let Some(v) = number(ui, t, &mut editor.draft, &key(field), label, value, range, speed, 3) {
+                    set.push(json!({"content": {field: v}}));
+                }
             }
-            egui::Grid::new("layer_text").num_columns(2).show(ui, |ui| {
-                for (field, label, value, range, speed) in [
-                    ("size", "Size", *size, layers::MIN_TEXT_SIZE..=layers::MAX_TEXT_SIZE, 0.5),
-                    ("line_spacing", "Line spacing", *line_spacing, 0.5..=5.0, 0.01),
-                    ("tracking", "Tracking (em)", *tracking, -1.0..=2.0, 0.005),
-                ] {
-                    if let Some(v) = number(ui, draft, &key(field), label, value, range, speed, 3) {
-                        set.push(json!({"content": {field: v}}));
-                    }
-                    ui.end_row();
-                }
-            });
-            ui.horizontal(|ui| {
-                for (choice, label, word) in [(Align::Left, "Left", "left"), (Align::Center, "Centre", "center"), (Align::Right, "Right", "right")] {
-                    if ui.selectable_label(*align == choice, label).clicked() && *align != choice {
-                        set.push(json!({"content": {"align": word}}));
-                    }
-                }
-            });
-            if let Some(Some(v)) = colour_field(ui, draft, &key("color"), "Colour", Some(color), t) {
+            let mut to = *align;
+            if either(ui, t, "Lines", &mut to, &[(Align::Left, "Left"), (Align::Center, "Centre"), (Align::Right, "Right")]) {
+                let word = match to {
+                    Align::Left => "left",
+                    Align::Center => "center",
+                    Align::Right => "right",
+                };
+                set.push(json!({"content": {"align": word}}));
+            }
+            if let Some(Some(v)) = colour_field(ui, &mut editor.draft, &key("color"), "Colour", Some(color), t) {
                 set.push(json!({"content": {"color": v}}));
             }
         }
         Content::Shape { shape, fill, stroke, stroke_width } => {
-            ui.horizontal(|ui| {
-                for choice in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle] {
-                    if ui.selectable_label(*shape == choice, shape_label(choice)).clicked() && *shape != choice {
-                        set.push(json!({"content": {"shape": choice}}));
-                    }
-                }
-            });
-            if let Some(v) = colour_field(ui, draft, &key("fill"), "Fill", fill.as_deref(), t) {
+            section_head(ui, t, "Shape", "");
+            let mut to = *shape;
+            if either(ui, t, "Kind", &mut to, &[ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle].map(|kind| (kind, shape_label(kind)))) {
+                set.push(json!({"content": {"shape": to}}));
+            }
+            if let Some(v) = colour_field(ui, &mut editor.draft, &key("fill"), "Fill", fill.as_deref(), t) {
                 set.push(json!({"content": {"fill": v}}));
             }
-            if let Some(v) = colour_field(ui, draft, &key("stroke"), "Outline", stroke.as_deref(), t) {
+            if let Some(v) = colour_field(ui, &mut editor.draft, &key("stroke"), "Outline", stroke.as_deref(), t) {
                 set.push(json!({"content": {"stroke": v}}));
             }
-            ui.horizontal(|ui| {
-                if let Some(v) = number(ui, draft, &key("stroke_width"), "Outline width", *stroke_width, 0.0..=layers::MAX_STROKE, 0.5, 1) {
-                    set.push(json!({"content": {"stroke_width": v}}));
-                }
-            });
+            if let Some(v) = number(ui, t, &mut editor.draft, &key("stroke_width"), "Outline width", *stroke_width, 0.0..=layers::MAX_STROKE, 0.5, 1) {
+                set.push(json!({"content": {"stroke_width": v}}));
+            }
         }
         Content::Source { fit, .. } | Content::Image { fit, .. } => {
+            section_head(ui, t, "Picture", "");
             let mut v = *fit;
-            if ui.check(&mut v, "Keep proportions").on_hover_text("Fit the whole image in the box rather than stretching it").changed() {
+            let row = controls::setting_row(ui, t, "Keep proportions", controls::Setting::Switch(&mut v), None);
+            if row.on_hover_text("Fit the whole image in the box rather than stretching it").changed() {
                 set.push(json!({"content": {"fit": v}}));
             }
         }
-    }
-    for change in set {
-        commands.push(update(editor, &id, change));
     }
 }
 
 fn frame_properties(ui: &mut egui::Ui, editor: &mut LayerEditor, frame: &FrameParams, t: &Tokens, commands: &mut Commands) {
     let (canvas, id) = (editor.canvas, editor.node);
     let param = |name: &str, value: Value| ("node.param_set", json!({"canvas": canvas, "id": id, "name": name, "value": param_json(value)}));
-    ui.label(egui::RichText::new("Frame").color(t.text_muted));
+    part_head(ui, t, "Frame", &[]);
     if matches!(editor.target, Target::Slide(_)) {
         // Every slide shares the deck's frame, and slide edits are all `deck.*` commands.
-        ui.label(format!("{} × {} pixels", frame.width, frame.height));
-        ui.label(egui::RichText::new("Every slide shares this size; change it on the Deck card.").color(t.text_muted).small());
+        ui.label(Role::Label.text(format!("{} × {} pixels", frame.width, frame.height), t.text));
+        note(ui, t, "Every slide shares this size; change it on the Deck card.");
         return;
     }
     let (min, max) = (f64::from(layers::MIN_FRAME), f64::from(layers::MAX_FRAME));
-    egui::Grid::new("layer_frame").num_columns(2).show(ui, |ui| {
-        for (name, label, value) in [("width", "Width", frame.width), ("height", "Height", frame.height)] {
-            if let Some(v) = number(ui, &mut editor.draft, &format!("frame.{name}"), label, f64::from(value), min..=max, 4.0, 0) {
-                commands.push(param(name, Value::Unsigned(nodecraft_types::Unsigned(v.round() as u64))));
-            }
-            ui.end_row();
+    for (name, label, value) in [("width", "Width", frame.width), ("height", "Height", frame.height)] {
+        if let Some(v) = number(ui, t, &mut editor.draft, &format!("frame.{name}"), label, f64::from(value), min..=max, 4.0, 0) {
+            commands.push(param(name, Value::Unsigned(nodecraft_types::Unsigned(v.round() as u64))));
         }
-    });
+    }
     let colour = match &frame.colour {
         Some(Value::Text(text)) => text.clone(),
         _ => "#ffffff".into(),
@@ -1303,11 +1375,11 @@ fn frame_properties(ui: &mut egui::Ui, editor: &mut LayerEditor, frame: &FramePa
         commands.push(param("background", Value::Text(v)));
     }
     if let Some(mut clear) = frame.transparent
-        && ui.check(&mut clear, "Transparent background").changed()
+        && switch(ui, t, "Transparent background", &mut clear)
     {
         commands.push(param("transparent", Value::Bool(clear)));
     }
-    ui.label(egui::RichText::new("Pixels, 100 to 4096. Layers keep their place when the frame changes size.").color(t.text_muted).small());
+    note(ui, t, "Pixels, 100 to 4096. Layers keep their place when the frame changes size.");
 }
 
 /// Two triangles covering `quad` (screen corners, clockwise from the box's top left) with the
@@ -1385,6 +1457,28 @@ fn grip_at(editor: &LayerEditor, listing: &Listing, stage: Stage, p: Pos2, t: &T
     listing.layers.iter().rev().find(|l| l.visible && contains(l, at)).map(|l| (l.id.clone(), Grip::Move))
 }
 
+/// The [`stage`] in its place, if it has one now.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_in(
+    ui: &mut egui::Ui,
+    place: Option<Rect>,
+    editor: &mut LayerEditor,
+    listing: &Listing,
+    art: &HashMap<String, Art>,
+    frame: &FrameParams,
+    t: &Tokens,
+    commands: &mut Commands,
+) {
+    if let Some(place) = place {
+        let id = ui.id().with("stage");
+        let mut inner = ui.new_child(egui::UiBuilder::new().id(id).max_rect(place));
+        stage(&mut inner, editor, listing, art, frame, t, commands);
+    } else {
+        // A window that got narrow under a gesture ends it, as Escape does.
+        editor.drag = None;
+    }
+}
+
 /// The frame and its layers, the selection with its handles, and pointer gestures.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage(
@@ -1398,7 +1492,7 @@ pub(super) fn stage(
 ) {
     let area = ui.available_rect_before_wrap();
     let (fw, fh) = (f64::from(listing.width.max(1)), f64::from(listing.height.max(1)));
-    let room = area.shrink(f32::from(t.panel_radius));
+    let room = area.shrink(t.space_l.min(area.size().min_elem() / 8.0));
     let scale = (f64::from(room.width()) / fw).min(f64::from(room.height()) / fh);
     if !scale.is_finite() || scale <= 0.0 {
         return;
@@ -1474,19 +1568,19 @@ pub(super) fn stage(
 
     // Guides, the selection, and the handles of a single unlocked layer.
     if let Some(drag) = &editor.drag {
-        let guide = egui::Stroke::new(t.stroke_hairline, t.accent);
         for g in &drag.guides {
-            match *g {
-                Guide::X(x) => painter.vline(stage.screen((x, 0.0)).x, area.y_range(), guide),
-                Guide::Y(y) => painter.hline(area.x_range(), stage.screen((0.0, y)).y, guide),
+            let ends = match *g {
+                Guide::X(x) => [area.top(), area.bottom()].map(|y| Pos2::new(stage.screen((x, 0.0)).x, y)),
+                Guide::Y(y) => [area.left(), area.right()].map(|x| Pos2::new(x, stage.screen((0.0, y)).y)),
             };
+            editor_frame::traced(&painter, ends.to_vec(), false, t.stroke_hairline, t);
         }
     }
     let outline = egui::Stroke::new(t.handle_stroke, t.accent);
     let chosen: Vec<Layer> = selected(editor, listing).map(current).collect();
     for layer in &chosen {
         let corners = quad(stage, layer, (0.0, 0.0), (layer.width, layer.height)).to_vec();
-        painter.add(egui::Shape::closed_line(corners, outline));
+        editor_frame::traced(&painter, corners, true, outline.width, t);
     }
     if let [layer] = chosen.as_slice()
         && !layer.locked
@@ -1494,11 +1588,16 @@ pub(super) fn stage(
         let radius = t.port_radius;
         let top = stage.screen(corner(layer, (0.0, -1.0)));
         let knob = stage.screen(rotate_handle(layer, f64::from(t.layer_rotate_offset) / scale));
-        painter.line_segment([top, knob], outline);
+        // Round each handle, too, what stands out where its own edge doesn't.
+        let around = outline.width / 2.0 + t.stroke_hairline;
+        editor_frame::traced(&painter, vec![top, knob], false, outline.width, t);
+        painter.circle_filled(knob, radius + around, t.accent_ink);
         painter.circle(knob, radius, t.handle_fill, outline);
         for side in CORNERS {
             let at = stage.screen(corner(layer, side));
-            painter.rect(Rect::from_center_size(at, Vec2::splat(radius * 2.0)), 1.0, t.handle_fill, outline, egui::StrokeKind::Middle);
+            let handle = Rect::from_center_size(at, Vec2::splat(radius * 2.0));
+            painter.rect_filled(handle.expand(around), 1.0, t.accent_ink);
+            painter.rect(handle, 1.0, t.handle_fill, outline, egui::StrokeKind::Middle);
         }
     }
 

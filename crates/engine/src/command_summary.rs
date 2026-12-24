@@ -33,6 +33,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("run.workflow", "Prices and runs every card on this canvas"),
     ("run.reuse", "Uses cached results where the inputs match"),
     ("run.held", "Paid results waiting for a place to go"),
+    ("run.held_place_all", "Puts every held result beside its card"),
     ("run.jobs", "Runs queued, running and finished"),
     ("canvas.stale", "Finds results that are out of date"),
     ("canvas.delete", "Deletes the selected cards"),

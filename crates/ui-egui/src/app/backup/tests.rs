@@ -133,6 +133,9 @@ fn a_project_and_libraries_go_from_one_computer_to_the_next() {
     let file = std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.path()).find(|path| path.extension().is_some_and(|e| e == "ncraft")).unwrap();
 
     // As Open does, it waits for what is typed here and in no file.
+    let (canvas, text) = (h.state().canvas, NodeId::from_bytes([46; 16]));
+    let create = json!({"canvas": canvas, "id": text, "kind": "source.text", "pos": {"x": 0, "y": 0}});
+    h.state_mut().session.dispatch("node.create", &create).unwrap();
     let here = h.state().session.document().clone();
     crate::app::publish_technique::tests::fill_in(h.state_mut(), "Tides");
     click(&mut h, Role::Button, "Open the project");

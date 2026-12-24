@@ -191,6 +191,8 @@ struct Keeper {
     ignores_keys: Arc<std::sync::atomic::AtomicBool>,
     /// Takes one job at a time: the others wait for their turn.
     one_at_a_time: Arc<std::sync::atomic::AtomicBool>,
+    /// What it says an answered job cost, in micro-dollars.
+    says_cost: Arc<Mutex<Option<u64>>>,
 }
 
 impl Keeper {
@@ -220,6 +222,7 @@ impl Keeper {
             seeds: Arc::new(Mutex::new(self.seeds.lock().unwrap().clone())),
             ignores_keys: Arc::clone(&self.ignores_keys),
             one_at_a_time: Arc::clone(&self.one_at_a_time),
+            says_cost: Arc::clone(&self.says_cost),
         }
     }
     fn sent(&self) -> Vec<String> {
@@ -308,7 +311,9 @@ impl Provider for Keeper {
             None => match self.mode(&prompt) {
                 Mode::Answer => {
                     self.hold(&key, &prompt, false);
-                    Ok(Submission::Finished(Completed::new(vec![image()])))
+                    let mut done = Completed::new(vec![image()]);
+                    done.usage.cost = self.says_cost.lock().unwrap().map(|micros| nodecraft_types::Money::new(nodecraft_types::Currency::USD, micros));
+                    Ok(Submission::Finished(done))
                 }
                 Mode::LoseReply | Mode::LoseThenRefuse => {
                     self.hold(&key, &prompt, false);
@@ -1289,7 +1294,11 @@ const STEP: NodeId = NodeId::from_bytes([3; 16]);
 /// Like [`fixture`], with a free Replace text step between the batch and the painter, so the
 /// painter's jobs are planned from what the step makes in the same run.
 fn fixture_with_step() -> Fixture {
-    let mut f = fixture();
+    fixture_with_step_on(catalog(PER_CALL))
+}
+
+fn fixture_with_step_on(catalog: Catalog) -> Fixture {
+    let mut f = fixture_of(catalog);
     let mut step = f.session.kinds().get("text.replace").unwrap().instantiate_instance(STEP, Default::default(), &Default::default()).unwrap();
     step.params.insert("find".into(), Value::Text("zebra".into()));
     f.session.dispatch("node.add", &json!({"canvas": C, "node": step})).unwrap();
@@ -1449,3 +1458,14 @@ fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
         hen_survives(what, f, &before, stop);
     }
 }
+
+#[path = "batch_keys517/exact_quotes.rs"]
+mod exact_quotes;
+#[path = "batch_keys517/free_jobs.rs"]
+mod free_jobs;
+
+#[path = "batch_keys517/stop_at.rs"]
+mod stop_at;
+
+#[path = "batch_keys517/variations_left.rs"]
+mod variations_left;

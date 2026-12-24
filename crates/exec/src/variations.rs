@@ -6,9 +6,11 @@
 //! The count lives in the node's `config` under [`VARIATIONS_CONFIG`], not its parameters, so
 //! it never reaches a provider and changing it never makes a result stale.
 
+use crate::planner::RunPlan;
 use nodecraft_graph::Node;
 use nodecraft_nodes::JobSpec;
-use nodecraft_types::Value;
+use nodecraft_types::{NodeId, Value};
+use std::collections::BTreeMap;
 
 /// The node `config` key holding how many variations a run makes: a whole number from 1 to
 /// [`MAX_VARIATIONS`]. Absent means one.
@@ -23,6 +25,19 @@ pub fn requested(node: &Node) -> usize {
     match node.config.get(VARIATIONS_CONFIG) {
         Some(Value::Unsigned(n)) => usize::try_from(n.0).unwrap_or(MAX_VARIATIONS).clamp(1, MAX_VARIATIONS),
         _ => 1,
+    }
+}
+
+/// Leaves each step of `plan` that `most` names with at most that many variations: a run that goes
+/// on after one that made some of them makes only the others. Never more than were planned.
+pub fn limit(plan: &mut RunPlan, most: &BTreeMap<NodeId, usize>) {
+    for step in &mut plan.steps {
+        let Some(keep) = most.get(&step.node).map(|most| (*most).max(1)).filter(|keep| *keep < step.variations) else { continue };
+        if let Some(jobs) = &mut step.jobs {
+            // Every variation has the same jobs, one variation after the other.
+            jobs.truncate(jobs.len().checked_div(step.variations).unwrap_or(0).saturating_mul(keep));
+        }
+        step.variations = keep;
     }
 }
 

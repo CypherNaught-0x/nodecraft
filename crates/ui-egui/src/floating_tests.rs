@@ -226,6 +226,13 @@ fn a_list_opened_from_a_question_lies_over_it() {
     h.get_by_label("As video").click();
     h.run_steps(4);
     assert_eq!(*h.state(), 1);
+    // Opened again it lies on top again.
+    h.run_steps(6);
+    h.get_by_role(Kind::ComboBox).click();
+    h.run_steps(6);
+    let row = h.get_by_label("As pictures").rect().center();
+    assert!(h.ctx.layer_id_at(row).is_some_and(|layer| layer != question), "the list is on top a second time");
+    assert_eq!(h.ctx.layer_id_at(answer), Some(question), "and the question over the rest");
 }
 
 /// A panel that fits what it shows to its room comes to rest beside another. Its header was measured

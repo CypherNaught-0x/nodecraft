@@ -1,5 +1,8 @@
 ## 2026-10-23 · A spending cap per project, kept in the shared spending log (#847)
 
+Amended by [One spending record for every program](2026-12-22-one-spending-record-for-every-program.md): `nodecraft-cli` is
+held to the saved caps and its spending is recorded.
+
 - **What a charge records.** Every `UsageEntry` names the project its run started in
   (`project`, omitted when there is none). The run host's log stays one file shared by every
   project, and keeps each project's own total beside the overall and per-session ones. Charges

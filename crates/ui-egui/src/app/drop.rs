@@ -3,9 +3,7 @@ use super::NodeCraftApp;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ids;
 use crate::theme::Tokens;
-#[cfg(not(target_arch = "wasm32"))]
-use egui::Pos2;
-use egui::Rect;
+use egui::{Pos2, Rect};
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_engine::import::{Incoming, MAX_MEDIA_BYTES, MAX_PROJECT_MEDIA_BYTES};
 use nodecraft_graph::Position;
@@ -192,7 +190,7 @@ impl NodeCraftApp {
                         .inner_margin(egui::Vec2::splat(t.space_m))
                         .show(ui, |ui| {
                             ui.set_max_width(width);
-                            ui.label(crate::type_roles::Role::Name.text("Reading dropped files…", t.text));
+                            ui.label(crate::type_roles::Role::Name.text("Reading files…", t.text));
                             let why_not = other_owner.then_some("Finish the text edit, menu or gesture first");
                             let button = crate::controls::button("Cancel file reading").size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
                             // egui can report a click from the previous pointer position
@@ -293,11 +291,21 @@ impl NodeCraftApp {
         if hovering {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("drop_hint")));
             painter.rect_filled(viewport, 0.0, t.marquee_fill);
-            // On a sheet (#163) dropped files are sources to wire into rows, never rows.
-            let hint = if self.on_sheet() { "Drop to add as sources for the rows' references" } else { "Drop to add as nodes" };
-            painter.text(viewport.center(), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(t.heading_size), t.text);
+            // On a sheet (#163) dropped files are sources to wire into rows; only a table is rows (#1251).
+            let hint = match self.files_refused() {
+                Some(why) => why,
+                None if self.on_sheet() && ui.input(|i| super::sheet_view::import::hovers(&i.raw.hovered_files)) => "Drop to add its rows".into(),
+                None if self.on_sheet() => "Drop to add as sources for the rows' references".into(),
+                None => "Drop to add as nodes".into(),
+            };
+            let words = painter.layout(hint, egui::FontId::proportional(t.heading_size), t.text, (viewport.width() - t.space_l * 2.0).max(1.0));
+            painter.galley(viewport.center() - words.size() / 2.0, words, t.text);
         }
         if ui.input(|i| i.raw.dropped_files.is_empty()) {
+            return;
+        }
+        if let Some(why) = self.files_refused() {
+            self.notice = self.notices.warning(why);
             return;
         }
         if self.comments.drag.is_some() || self.comments.gesture_cancelled {
@@ -309,8 +317,11 @@ impl NodeCraftApp {
             let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let position = Position { x: world.x, y: world.y };
-            let files = ui.input(|i| i.raw.dropped_files.clone());
-            self.start_web_drop(ui.ctx(), &files, position, t.card_width + t.card_padding * 4.0);
+            let files: Vec<_> = ui.input(|i| i.raw.dropped_files.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect());
+            if self.take_table(ui.ctx(), &files) {
+                return;
+            }
+            self.start_web_drop(ui.ctx(), files, position, step(t));
             ui.ctx().request_repaint();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -323,6 +334,9 @@ impl NodeCraftApp {
             let at: Pos2 = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let paths: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect());
+            if self.take_table(ui.ctx(), &paths) {
+                return;
+            }
             let position = crate::card::position(world - egui::Vec2::new(t.card_width, t.card_min_height) * 0.5, t);
             if self.drop_folders(&paths, world, position) {
                 ui.ctx().request_repaint();
@@ -332,28 +346,74 @@ impl NodeCraftApp {
                 Ok(service) => ui.input(|i| service.start(&i.raw.dropped_files)),
                 Err(e) => Err(*e),
             };
-            let ticket = match ticket {
-                Ok(ticket) => ticket,
-                Err(e) => {
-                    self.notify(e.kind(), e.message());
-                    return;
-                }
-            };
-            let identity = crate::navigation::Geometry::identity(&mut self.session);
-            self.drop_acquisition.pending = Some(Pending {
-                ticket,
-                probe: None,
-                identity,
-                project: self.session.document().id(),
-                canvas: self.canvas,
-                revision: self.session.revision(),
-                position: Position { x: world.x, y: world.y },
-                step: t.card_width + t.card_padding * 4.0,
-            });
+            if !self.await_files(ticket, world, t) {
+                return;
+            }
             self.notice = None;
             ui.ctx().request_repaint();
         }
     }
+    /// Imports what `ticket` reads once it is read, the first file's card centred on `world`; whether it
+    /// is being read.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn await_files(&mut self, ticket: Result<native::Ticket, native::Failure>, world: Pos2, t: &Tokens) -> bool {
+        let ticket = match ticket {
+            Ok(ticket) => ticket,
+            Err(e) => {
+                self.notify(e.kind(), e.message());
+                return false;
+            }
+        };
+        let identity = crate::navigation::Geometry::identity(&mut self.session);
+        self.drop_acquisition.pending = Some(Pending {
+            ticket,
+            probe: None,
+            identity,
+            project: self.session.document().id(),
+            canvas: self.canvas,
+            revision: self.session.revision(),
+            position: Position { x: world.x, y: world.y },
+            step: step(t),
+        });
+        true
+    }
+    /// Puts files a person chose where they would go had they been dropped in the middle of `viewport`,
+    /// side by side round it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn add_files(&mut self, ctx: &egui::Context, paths: Vec<std::path::PathBuf>, viewport: Rect, t: &Tokens) {
+        if self.drop_acquisition.pending.is_some() || self.drop_pointer_owned() {
+            self.notice = self.notices.warning("File reading is already in progress; open the files again after it finishes.");
+            return;
+        }
+        let world = self.row_round_the_middle(paths.len(), viewport, t);
+        let ticket = match &self.drop_acquisition.service {
+            Ok(service) => service.start_paths(&paths),
+            Err(e) => Err(*e),
+        };
+        if self.await_files(ticket, world, t) {
+            self.notice = None;
+            ctx.request_repaint();
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn add_files(&mut self, ctx: &egui::Context, files: Vec<web_sys::File>, viewport: Rect, t: &Tokens) {
+        let world = self.row_round_the_middle(files.len(), viewport, t);
+        let files = files.into_iter().map(|file| (web::name(std::path::Path::new(&file.name())), Some(file))).collect();
+        self.start_web_drop(ctx, files, Position { x: world.x, y: world.y }, step(t));
+        ctx.request_repaint();
+    }
+    /// Where the first of `count` cards side by side goes, for all of them to stand round the middle of
+    /// `viewport`; for more than fit, the first is still in sight.
+    fn row_round_the_middle(&self, count: usize, viewport: Rect, t: &Tokens) -> Pos2 {
+        let [middle, corner] = [viewport.center(), self.clear_of_the_frame(viewport, t).min].map(|at| self.view.to_world(self.viewport.min, at));
+        let back = count.clamp(1, 32).saturating_sub(1) as f32 * step(t) / 2.0;
+        let first = corner.x + t.card_width / 2.0 + t.space_xl;
+        Pos2::new((middle.x - back).max(first.min(middle.x)), middle.y)
+    }
+}
+/// From one card of several files to the next.
+fn step(t: &Tokens) -> f32 {
+    t.card_width + t.card_padding * 4.0
 }
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]

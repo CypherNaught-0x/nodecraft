@@ -52,11 +52,25 @@ Decode sRGB channels to linear light with the standard piecewise sRGB transfer. 
 coverage. Color grade and tint formulas use unassociated linear RGB. Sampling, convolution and
 source-over use premultiplied linear RGBA, then unpremultiply and encode once per stage. Clamp final SDR
 channels to [0, 1], round to nearest byte; if quantized alpha is zero, newly computed RGB is zero.
-Luminance is `0.2126 R + 0.7152 G + 0.0722 B`. The media pipeline currently assumes sRGB rather
-than applying ICC profiles; this API does not claim HDR or color-profile fidelity. An imported
-image's reference records what its file says (`color_space`: untagged, sRGB, ICC profile or
-other), but no action reads or applies it yet, and action outputs record only their size
-([decision](decisions/2026-10-21-image-header-metadata.md)).
+Luminance is `0.2126 R + 0.7152 G + 0.0722 B`. The actions work on sRGB pixels. An
+image whose reference names the color profile its file embeds (`color_profile`) is converted to
+sRGB in the one decode step every reader of project images shares (`nodecraft_format::decode_image`:
+actions, thumbnails, layers, stills, exports), so nothing after it knows about profiles.
+
+- Read: RGB profiles made of primaries and tone curves, ICC version 2 or 4 (Display P3, Adobe RGB,
+  ProPhoto RGB, Rec. 2020 and custom monitor profiles). Colors outside sRGB are clipped, not
+  compressed. Alpha is untouched, and a 16-bit image is converted before it is reduced to 8 bits.
+- Left as they are: CMYK, gray and lookup-table profiles, and HDR (PQ or HLG) profiles. Such an
+  image is read as sRGB, as before. Its `color_profile` is `unsupported`, so its card says the
+  profile can't be used and doesn't offer to.
+- An image added now gets its `color_profile` when it is added. One added by an older version
+  keeps the pixels it always had, and so do the results made from it, until the card's **Use
+  embedded color profile** (`image.use_profile`) turns the conversion on. The source card names
+  the profile in use ([decision](decisions/2026-12-24-embedded-color-profiles.md)).
+
+This is no claim of HDR or print fidelity. An image's reference also records what its file says
+about color in general (`color_space`: untagged, sRGB, ICC profile or other;
+[decision](decisions/2026-10-21-image-header-metadata.md)). Action outputs are untagged sRGB.
 
 Admitted identity paths and exact byte copies/permutations preserve every stored byte, including
 hidden RGB at alpha zero and low-alpha colors. Computed operations may canonicalize hidden RGB.
@@ -228,6 +242,26 @@ buffers and all row-ring/column scratch. Source owners not visible through a bor
 outside that extent-based bound; separate executors/caller-retained outputs need host admission.
 This is not an allocator-exact or global process-memory guarantee.
 
+### Photos of up to 50 megapixels
+
+Resize, Crop, crop to Aspect, Grade, Filter, Tint, Key, Replace color and Flip also take the
+ceilings of `ImageLimits::large()`: 50,331,648 pixels, 192 MiB each for the photo and the result,
+400 MiB of working storage and 3,000,000,000 visits. They need no room besides the photo and its
+result, so there is nothing to cut into tiles. A request that needs more room (blurs, Rotate, Pad,
+Overlay, Duplicate) is refused with those ceilings (`InvalidLimits`).
+
+In the app, on the CPU, that comes to at most about 1 GiB for a moment: the decoded file (up to
+384 MiB for 16-bit RGBA), the photo, the result and the encoder. A Timeline's pictures are read
+within the same bounds, as they are scaled to the frame first. The other tools keep to 16 megapixels.
+A card that refuses a larger photo says so and offers **Reduce to 16 MP** (`image.reduce`), which
+puts a Resize card between the photo and itself. A photo of more than 50 megapixels is too large for
+that card as well, so there is no offer: the message asks for a smaller copy made in another app.
+Sizes are read from the header, before any memory is set aside for the pixels.
+
+A result is stored as a PNG. One of more than 16 MiB, which a project doesn't keep, is stored as a
+JPEG instead when nothing in it is transparent, at the best quality of 95, 90, 85 and 80 that fits
+([decision](decisions/2026-12-24-large-photos.md)). A transparent one is refused.
+
 Work is capped at 1,000,000,000 sample/neighbor visits, counting bilinear's four taps, separable
 passes and compound stages. Preflight precedes output allocation. Gaussian and box use bounded
 row rings rather than full-frame float copies; box uses running sums. Worker callbacks allocate no
@@ -330,7 +364,7 @@ with `min(CPU alpha, GPU alpha) <= 2` may instead use maximum alpha error `2/255
 per-channel **premultiplied linear RGB** error `2/255`, calculated from returned bytes. Their
 straight-channel maxima are reported. This exception never waives hard decisions, raw-byte
 contracts or computed zero-alpha canonicalization. These are tested tolerances, not a universal
-precision proof across f32 backends. There is no HDR/ICC or speedup claim.
+precision proof across f32 backends. There is no HDR or speedup claim.
 
 Actual-device tests are explicitly ignored in ordinary CI: run
 `cargo test -p nodecraft-gpu actual_gpu_ -- --ignored --nocapture` on a compatible adapter.

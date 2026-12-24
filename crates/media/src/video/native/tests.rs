@@ -16,11 +16,8 @@ pub(super) fn service() -> VideoService {
     service_limits(VideoLimits::default())
 }
 fn service_limits(limits: VideoLimits) -> VideoService {
-    let paths = ToolPaths::new(
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").expect("explicit ffmpeg test path")),
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").expect("explicit ffprobe test path")),
-    )
-    .unwrap();
+    let paths = ToolPaths::new(crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap())
+        .unwrap();
     let mut opening = VideoService::begin_open(ServiceConfig::new(paths, std::env::temp_dir(), limits).unwrap()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -119,7 +116,7 @@ fn authored_rotation(untagged: bool, geometry: bool, angle: u16) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-video-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("input.mp4");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let mut args = process::args(&[
         "-v",
         "error",
@@ -191,6 +188,7 @@ fn authored_rotation(untagged: bool, geometry: bool, angle: u16) -> Vec<u8> {
             counters: None,
             status: &Arc::default(),
             progress: None,
+            sink: None,
         },
         &mut || {},
     )
@@ -214,6 +212,7 @@ fn authored_rotation(untagged: bool, geometry: bool, angle: u16) -> Vec<u8> {
                 counters: None,
                 status: &Arc::default(),
                 progress: None,
+                sink: None,
             },
             &mut || {},
         )
@@ -798,7 +797,7 @@ fn generated(name: &str, size: &str, seconds: &str, tone: bool, webm: bool) -> V
     let dir = std::env::temp_dir().join(format!("nodecraft-compose-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join(if webm { format!("{name}.webm") } else { format!("{name}.mp4") });
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let card = format!("testsrc2=size={size}:rate=10:duration={seconds}");
     let mut args = process::args(&["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", &card]);
     if tone {
@@ -897,7 +896,7 @@ fn beep() -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-beep-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("beep.wav");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let args = process::args(&["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.5", "-c:a", "pcm_s16le", "-ar", "44100"]);
     let status = std::process::Command::new(tool).args(&args).arg(&path).status().unwrap();
     assert!(status.success());
@@ -953,7 +952,7 @@ fn actual_layers_align_sound_to_picture() {
     fs::create_dir(&dir).unwrap();
     let path = dir.join("out.webm");
     fs::write(&path, &bytes).unwrap();
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let out = std::process::Command::new(tool).args(["-v", "error", "-i"]).arg(&path).args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"]).output().unwrap();
     fs::remove_dir_all(&dir).unwrap();
     assert!(out.status.success());
@@ -1012,7 +1011,7 @@ fn long_red_then_green() -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-long-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("long.mp4");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let graph = "color=c=red:s=320x240:r=30:d=590[a];color=c=lime:s=320x240:r=30:d=10[b];[a][b]concat=n=2:v=1:a=0";
     let mut args = process::args(&["-v", "error", "-nostdin", "-y", "-filter_complex", graph]);
     args.extend(process::args(&["-c:v", "libx264", "-preset", "ultrafast", "-g", "300", "-pix_fmt", "yuv420p"]));
@@ -1052,7 +1051,7 @@ fn hard_cut(webm: bool) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-cut-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join(if webm { "cut.webm" } else { "cut.mp4" });
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let graph = "color=c=red:s=64x48:r=10:d=1.5[a];color=c=blue:s=64x48:r=10:d=1.5[b];[a][b]concat=n=2:v=1:a=0[v];sine=frequency=440:duration=3[s]";
     let mut args = process::args(&["-v", "error", "-nostdin", "-y", "-filter_complex", graph, "-map", "[v]", "-map", "[s]"]);
     if webm {
@@ -1112,7 +1111,7 @@ fn made(args: &[&str]) -> Arc<[u8]> {
     let dir = std::env::temp_dir().join(format!("nodecraft-made-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("out.mp4");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let status = std::process::Command::new(tool).args(["-v", "error", "-nostdin", "-y"]).args(args).arg(&path).status().unwrap();
     assert!(status.success());
     let bytes = fs::read(&path).unwrap();
@@ -1352,4 +1351,190 @@ fn actual_a_render_says_how_far_it_is_and_a_failure_says_why() {
     assert_eq!(finished(&mut job).err(), Some(VideoError::Process));
     let detail = job.detail().unwrap();
     assert!(detail.contains("moov atom not found") && !detail.contains('/'), "{detail}");
+}
+/// Where `name` first shows in a file: an MP4's boxes carry their names in the open.
+fn position(bytes: &[u8], name: &[u8]) -> usize {
+    bytes.windows(name.len()).position(|w| w == name).unwrap()
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_an_mp4_is_written_by_an_encoder_that_works_here_and_reads_back() {
+    let service = service();
+    let clip = wait(&mut service.import(Arc::from(generated("a", "640x360", "2", true, false)), ColorPolicy::default()).ok().unwrap()).unwrap();
+    // A size video hardware takes, at a rate that isn't whole, and one it may refuse.
+    for (size, fps, quality) in [((640, 360), (30_000, 1001), Quality::Standard), ((16, 16), (10, 1), Quality::Draft)] {
+        let clips = vec![ComposeClip::new(clip.clone(), 0, 2_000_000).unwrap()];
+        let spec = ComposeSpec::new(size.0, size.1, fps, [0; 3], clips).unwrap().with_quality(quality).with_format(VideoFormat::Mp4);
+        let made = finished(&mut service.compose(spec).unwrap()).unwrap();
+        let bytes = all_bytes(&service, &made);
+        assert_eq!(crate::sniff(&bytes).unwrap().mime, VideoFormat::Mp4.mime());
+        assert!(position(&bytes, b"moov") < position(&bytes, b"mdat"), "the index comes first");
+        assert!(position(&bytes, b"avc1") > 0 && position(&bytes, b"mp4a") > 0);
+        // What was sealed can be cut again, like any video taken in.
+        let again = wait(&mut service.import(bytes, ColorPolicy::RequireDeclared).ok().unwrap()).unwrap();
+        for m in [made.asset().metadata(), again.metadata()] {
+            assert!(m.has_audio());
+            assert!(m.duration_us.abs_diff(2_000_000) < 120_000, "{size:?}: {} µs", m.duration_us);
+        }
+        let wanted = FrameRequest::new(1_000_000, size.0, size.1).unwrap();
+        let before = wait(&mut service.frame(&clip, wanted).unwrap()).unwrap();
+        let after = wait(&mut service.frame(made.asset(), wanted).unwrap()).unwrap();
+        assert_eq!((after.width, after.height), size);
+        if size.0 > 16 {
+            let off: u64 = before.pixels().iter().zip(after.pixels()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+            assert!(off / (before.pixels().len() as u64) < 12, "the picture and its colors stay: {off}");
+        }
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_every_h264_encoder_this_ffmpeg_offers_and_can_start_writes_an_mp4() {
+    let mut ctx = isolated_context();
+    ctx.config.tools.ffmpeg = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let (cancel, deadline) = (Arc::new(AtomicBool::new(false)), Instant::now() + Duration::from_secs(60));
+    let mut worked = Vec::new();
+    for encoder in output::H264 {
+        // One that isn't in this build, or finds no hardware, fails its trial and is passed over.
+        if ctx.try_h264(encoder, (640, 360), &cancel, deadline).is_ok() {
+            worked.push(encoder);
+        }
+    }
+    eprintln!("working H.264 encoders: {worked:?}");
+    assert!(!worked.is_empty());
+    assert_eq!(ctx.h264((640, 360), &cancel, deadline), Ok(worked[0]));
+    let spawned = ctx.control.counters.spawned.load(Ordering::Relaxed);
+    assert_eq!(ctx.h264((640, 360), &cancel, deadline), Ok(worked[0]));
+    assert_eq!(ctx.control.counters.spawned.load(Ordering::Relaxed), spawned, "a working encoder is tried once a size");
+    fs::remove_dir_all(&ctx.dir).unwrap();
+}
+fn frames_of(service: &VideoService, asset: &VideoAsset, times: &[u64], side: u32) -> Result<Vec<VideoFrame>> {
+    let mut stream = service.frames(asset, FramesRequest::new(times.to_vec(), side, side).unwrap())?;
+    let (mut got, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(60));
+    loop {
+        match stream.try_next()? {
+            NextFrame::Frame(frame) => got.push(frame),
+            NextFrame::Wait => thread::sleep(Duration::from_millis(2)),
+            NextFrame::End => return Ok(got),
+        }
+        assert!(Instant::now() < deadline);
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_many_frames_from_one_run_are_the_frames_asked_for_one_by_one() {
+    let service = service();
+    let card = |rate: &str, more: &[&str]| {
+        let source = format!("testsrc2=size=96x64:rate={rate}:duration=3");
+        let mut args = vec!["-f", "lavfi", "-i", source.as_str(), "-pix_fmt", "yuv420p"];
+        args.extend(more);
+        made(&args)
+    };
+    let x264 = ["-c:v", "libx264", "-g", "25", "-bf", "2"];
+    let uneven = ["-vf", "select='not(mod(n\\,7))+gt(n\\,40)'", "-fps_mode", "vfr", "-c:v", "libx264"];
+    let clips: [(&str, Arc<[u8]>); 4] = [
+        ("whole rate, B-frames", card("25", &x264)),
+        ("30000/1001", card("30000/1001", &x264)),
+        ("a rate that comes and goes", card("25", &uneven)),
+        // Turned, stretched, uneven, and starting five seconds in.
+        ("nonzero start", Arc::from(authored_input(false, true))),
+    ];
+    for (what, bytes) in clips {
+        let asset = wait(&mut service.import(bytes, ColorPolicy::default()).ok().unwrap()).unwrap();
+        let end = asset.metadata().duration_us;
+        // Every 25th of a second, then twice the same time, sparser times and the very end.
+        let mut times: Vec<u64> = (5..45).map(|i| i * 40_000).filter(|t| *t < end).collect();
+        times.extend([end / 2, end / 2, end * 3 / 5, end * 4 / 5]);
+        times.sort_unstable();
+        let one =
+            |time| wait(&mut service.frame(&asset, FrameRequest::new(time, 64, 64).unwrap()).unwrap()).unwrap_or_else(|e| panic!("{what} at {time}: {e}"));
+        let singly: Vec<VideoFrame> = times.iter().map(|t| one(*t)).collect();
+        let before = service.statistics().0;
+        let together = frames_of(&service, &asset, &times, 64).unwrap();
+        assert!(service.statistics().0 - before <= 3, "{what}: one decode, after asking twice what FFmpeg has");
+        assert_eq!(together.len(), times.len(), "{what}");
+        for (a, b) in singly.iter().zip(&together) {
+            assert_eq!((a.width, a.height, a.requested_time_us), (b.width, b.height, b.requested_time_us), "{what}");
+            assert!(a.pixels() == b.pixels(), "{what}: the frame at {}", a.requested_time_us);
+        }
+        assert_eq!(frames_of(&service, &asset, &[end], 64).err(), Some(VideoError::NoFrame), "{what}");
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_a_dropped_stream_of_frames_stops_its_tool_and_keeps_nothing() {
+    let service = service();
+    let asset = wait(&mut service.import(Arc::from(generated("a", "640x360", "3", false, false)), ColorPolicy::default()).ok().unwrap()).unwrap();
+    let (idle, _, _, _) = service.usage().unwrap();
+    for wait_for_one in [false, true] {
+        let mut stream = service.frames(&asset, FramesRequest::new((0..30).map(|i| i * 100_000).collect(), 640, 640).unwrap()).unwrap();
+        while wait_for_one && !matches!(stream.try_next().unwrap(), NextFrame::Frame(_)) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(stream);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while service.usage().unwrap().0 != idle {
+            assert!(Instant::now() < deadline, "{:?} of {idle}", service.usage());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_keyframes_are_found() {
+    let service = service();
+    for webm in [false, true] {
+        let codec = if webm { ["-c:v", "libvpx-vp9", "-deadline", "realtime"] } else { ["-c:v", "libx264", "-bf", "2"] };
+        let mut args = vec!["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=3", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced)"];
+        args.extend(codec);
+        args.extend(["-f", if webm { "webm" } else { "mp4" }]);
+        let asset = wait(&mut service.import(made(&args), ColorPolicy::default()).ok().unwrap()).unwrap();
+        let found = wait(&mut service.keyframes(&asset).unwrap()).unwrap();
+        for second in [0u64, 1_000_000, 2_000_000] {
+            assert!(found.iter().any(|t| t.abs_diff(second) < 1000), "webm {webm}: {found:?}");
+        }
+        assert!(found.len() <= 5, "webm {webm}: {found:?}");
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_sound_is_played_backwards_with_its_pictures() {
+    let service = service();
+    // Silence, then a tone from 2 s to the end at 4 s.
+    let source = wait(&mut service.import(late_sound(), ColorPolicy::default()).ok().unwrap()).unwrap();
+    for format in [VideoFormat::WebM, VideoFormat::Mp4] {
+        for (there_first, total) in [(false, 40), (true, 78)] {
+            let spec = RenderSpec::new(64, 48, (10, 1), total, [0; 3]).unwrap().with_format(format);
+            let (mut sender, mut job) = service.render(spec).unwrap();
+            for index in 0..total {
+                let mut packet = FramePacket { index, rgba: Arc::from([200u8, 0, 0, 255].repeat(64 * 48)) };
+                while let Err(refused) = sender.try_send(packet) {
+                    assert_eq!(refused.error, VideoError::Busy);
+                    packet = refused.packet;
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+            assert!(sender.finish().is_ok());
+            let silent = finished(&mut job).unwrap();
+            assert!(!silent.asset().metadata().has_audio());
+            let made = finished(&mut service.with_sound(&silent, &source, Backwards::new(40, (10, 1), there_first).unwrap()).unwrap()).unwrap();
+            assert_eq!((made.format(), made.frames()), (format, total));
+            let heard = wait(&mut service.import_soundtrack(all_bytes(&service, &made)).ok().unwrap()).unwrap();
+            let pcm = |from: u64| wait(&mut service.pcm(&heard, from, 3_900_000).unwrap()).unwrap();
+            let loud = |samples: &[i16], from: f64, to: f64| loudest(samples, 96_000.0, from, to);
+            let first = pcm(0);
+            if there_first {
+                // Silence, the tone on the way there and back in one piece, and silence again.
+                assert!(loud(first.samples(), 0.0, 1.9) < 300 && loud(first.samples(), 2.1, 3.8) > 2000);
+                let rest = pcm(3_900_000);
+                assert!(loud(rest.samples(), 0.0, 1.7) > 2000 && loud(rest.samples(), 2.1, 3.7) < 300);
+            } else {
+                assert!(loud(first.samples(), 0.0, 1.9) > 2000 && loud(first.samples(), 2.1, 3.8) < 300, "{format:?}");
+            }
+            assert!(heard.metadata().duration_us.abs_diff(u64::from(total) * 100_000) < 150_000, "{format:?} {total}: {}", heard.metadata().duration_us);
+        }
+    }
+    // A video with no sound, or one too long to hold, isn't taken.
+    assert!(Backwards::new(0, (10, 1), false).is_err());
+    let made = wait(&mut service.import(Arc::from(generated("a", "64x48", "1", false, false)), ColorPolicy::default()).ok().unwrap()).unwrap();
+    assert!(!made.metadata().has_audio());
 }

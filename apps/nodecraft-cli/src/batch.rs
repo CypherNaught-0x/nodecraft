@@ -3,7 +3,7 @@ use crate::{
     inputs::{Binding, Files, Target},
     run::{Consent, Runner, Spend},
 };
-use nodecraft_engine::commands::Services;
+use nodecraft_engine::{commands::Services, table};
 use nodecraft_types::{Currency, Error, ErrorKind, Money, NodeId};
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +24,8 @@ struct Args {
     max_cost: BTreeMap<String, u64>,
     max_total: Option<(String, u64)>,
     timeout: Duration,
+    /// `--ignore-budgets`: the caps saved in the app aren't applied.
+    ignore_budgets: bool,
     /// How long a row past its timeout is given to stop.
     grace: Duration,
 }
@@ -32,6 +34,7 @@ fn args(args: &[String]) -> Result<Args, Error> {
     let mut csv = None;
     let mut quote_only = false;
     let mut keep_going = false;
+    let mut ignore_budgets = false;
     let mut max_cost = BTreeMap::new();
     let mut max_total = None;
     let mut timeout = Duration::from_secs(3600);
@@ -44,6 +47,7 @@ fn args(args: &[String]) -> Result<Args, Error> {
             "--csv" => csv = Some(PathBuf::from(value()?)),
             "--quote" => quote_only = true,
             "--keep-going" => keep_going = true,
+            "--ignore-budgets" => ignore_budgets = true,
             "--max-cost" => {
                 let (code, amount) = crate::serve::parse_max_cost(&value()?).map_err(invalid)?;
                 if max_cost.insert(code, amount).is_some() {
@@ -86,6 +90,7 @@ fn args(args: &[String]) -> Result<Args, Error> {
         max_cost,
         max_total,
         timeout,
+        ignore_budgets,
         grace: crate::run::CANCEL_GRACE,
     })
 }
@@ -95,8 +100,8 @@ fn read_csv(path: &Path) -> Result<String, Error> {
     }
     let file = std::fs::File::open(path).map_err(|_| invalid("CSV file cannot be opened"))?;
     let mut text = String::new();
-    file.take((crate::csv::MAX_BYTES + 1) as u64).read_to_string(&mut text).map_err(|_| invalid("CSV must be readable UTF-8"))?;
-    if text.len() > crate::csv::MAX_BYTES {
+    file.take((table::MAX_BYTES + 1) as u64).read_to_string(&mut text).map_err(|_| invalid("CSV must be readable UTF-8"))?;
+    if text.len() > table::MAX_BYTES {
         return Err(invalid("CSV exceeds 8 MiB"));
     }
     Ok(text)
@@ -215,17 +220,15 @@ fn row_folder(out: &Path, count: usize) -> Result<Vec<PathBuf>, Error> {
     }
     Err(Error::new(ErrorKind::Conflict, "cannot allocate a unique batch output folder"))
 }
-/// The rows' spending is one session's.
-const BUDGET: &str = "cli-batch";
-
-fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut crate::quote::Maker<'_>) -> Result<Value, Error> {
+fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut crate::quote::Maker<'_>, spend: &Spend) -> Result<Value, Error> {
     let out = args.options.out.as_deref().map(Path::new).map(crate::run::out_folder).transpose()?;
-    let spend = Spend::default();
+    // The rows' spending is one session's, of this batch alone.
+    let batch = format!("cli-batch-{}", crate::session_id());
     if let Some((code, micros)) = &args.max_total {
         let currency = Currency::try_from(code.clone()).map_err(|_| invalid("invalid total currency"))?;
-        spend.budgets.lock().map_err(|_| invalid("batch budget lock unavailable"))?.project = Some(Money { currency, micros: *micros });
+        spend.cap_launch(Money { currency, micros: *micros });
     }
-    let mut runner = Runner::with_spend(&mut Services::default(), BUDGET.into(), &spend)?;
+    let mut runner = Runner::with_spend(&mut Services::default(), batch.clone(), spend)?;
     let mut quotes = Vec::new();
     let mut totals = BTreeMap::new();
     let mut all_complete = true;
@@ -245,7 +248,7 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
         up_to |= crate::quote::up_to(&quote);
         limits(&quote, &args.max_cost)?;
         if !args.quote_only
-            && let Err(error) = crate::run::check_consent(&quote, Consent { spend: args.options.yes })
+            && let Err(error) = crate::run::check_consent(&quote, Consent { spend: args.options.yes }).and_then(|()| spend.check_caps(&quote))
         {
             refusal.get_or_insert(error);
         }
@@ -270,7 +273,7 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
             // A runner of its own, on the same budget: a job of an earlier row that didn't stop in
             // time can then never end up on this row's cards, which have the same ids.
             let mut services = Services::default();
-            let mut runner = Runner::with_spend(&mut services, BUDGET.into(), &spend)?.with_grace(args.grace);
+            let mut runner = Runner::with_spend(&mut services, batch.clone(), spend)?.with_grace(args.grace);
             let mut session = session(target, row, services)?;
             let wanted = targets(&session, target)?;
             crate::quote::prepare(&mut session, target.canvas, &wanted, maker)?;
@@ -306,7 +309,7 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
 pub fn command(arguments: &[String]) -> ExitCode {
     let result = (|| {
         let args = args(arguments)?;
-        let records = crate::csv::parse(&read_csv(&args.csv)?)?;
+        let records = table::strict(&read_csv(&args.csv)?)?;
         let rows = rows(records, &args.options.inputs)?;
         let source = args.options.positional.first().ok_or_else(|| invalid("missing batch target"))?;
         let target = Target::open(source, &args.options)?;
@@ -326,7 +329,8 @@ pub fn command(arguments: &[String]) -> ExitCode {
         }
         drop(rows);
         let mut maker = crate::providers::keychain_maker(nodecraft_engine::settings::peek().providers)?;
-        let report = execute(&args, &target, &prepared, &mut maker)?;
+        let spend = Spend::saved(args.ignore_budgets)?;
+        let report = execute(&args, &target, &prepared, &mut maker, &spend)?;
         let failed = report["rows"].as_array().into_iter().flatten().any(|r| r["status"].as_str().is_some_and(|status| status != "done"));
         let printed = crate::print(args.options.json, &report, text_report);
         Ok::<_, Error>(if failed { ExitCode::FAILURE } else { printed })

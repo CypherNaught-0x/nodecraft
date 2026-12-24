@@ -449,6 +449,11 @@ impl Session {
         Ok(())
     }
 
+    /// The provider chosen for each card, as far as they are set up.
+    pub(crate) fn provider_targets(&self) -> &nodecraft_types::TargetSelection {
+        self.routing.routing.targets()
+    }
+
     /// Changes whenever a routing is installed.
     pub fn provider_routing_stamp(&self) -> crate::provider_routing::RoutingStamp {
         self.routing.stamp()
@@ -1059,7 +1064,7 @@ impl Session {
         if self.file_status().dirty && !discard_dirty {
             return Err(Error::new(ErrorKind::Conflict, "a new project would discard unsaved changes"));
         }
-        let (project, canvas) = crate::starter::project(&self.kinds, crate::starter::fresh_id()?)?;
+        let (project, canvas) = crate::starter::project(crate::starter::fresh_id()?)?;
         self.adopt_as(Snapshot { project, assets: AssetStore::default(), epoch: 0 }, "file.new")?;
         Ok(serde_json::json!({"created": true, "canvas": canvas}))
     }

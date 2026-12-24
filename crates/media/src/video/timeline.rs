@@ -335,6 +335,25 @@ pub struct ComposeSpec {
     pub(crate) layers: Vec<Layer>,
     pub(crate) captions: Vec<ComposeCaption>,
     pub(crate) quality: Quality,
+    pub(crate) format: VideoFormat,
+}
+/// The kind of file a finished video is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoFormat {
+    /// VP9 and Opus: the same file from the same input on every computer.
+    #[default]
+    WebM,
+    /// H.264 and AAC, which editors, phones and websites take. The person's own FFmpeg encodes
+    /// it, on the graphics hardware when it can, so the file differs from computer to computer.
+    Mp4,
+}
+impl VideoFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::WebM => "video/webm",
+            Self::Mp4 => "video/mp4",
+        }
+    }
 }
 /// How hard the encoder works to keep detail, and how many bits it may spend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -373,10 +392,14 @@ impl ComposeSpec {
         }
         let spans: Vec<Span> = clips.iter().map(|c| c.span).collect();
         validate(frame, &spans)?;
-        Ok(Self { frame, clips, layers: Vec::new(), captions: Vec::new(), quality: Quality::default() })
+        Ok(Self { frame, clips, layers: Vec::new(), captions: Vec::new(), quality: Quality::default(), format: VideoFormat::default() })
     }
     pub fn with_quality(mut self, quality: Quality) -> Self {
         self.quality = quality;
+        self
+    }
+    pub fn with_format(mut self, format: VideoFormat) -> Self {
+        self.format = format;
         self
     }
     /// Add clips that start at their own time, each `(clip, at_us)`, rounded to whole frames.
@@ -541,6 +564,10 @@ pub(super) fn seek(m: &VideoMetadata, span: &Span) -> String {
 /// Where a sound-only clip's stream starts reading, in seconds from the file's start.
 pub(super) fn seek_audio(m: &AudioMetadata, span: &Span) -> String {
     start(m.format_start, m.stream_start, span.in_us)
+}
+/// Where a video's picture starts, in seconds from the file's start.
+pub(super) fn picture_start(m: &VideoMetadata) -> String {
+    start(m.format_start, m.stream_start, 0)
 }
 fn start(format_start: i128, stream_start: i128, in_us: u64) -> String {
     let offset = u64::try_from(stream_start.saturating_sub(format_start)).unwrap_or(0);
@@ -834,6 +861,29 @@ fn aligned(g: &mut String, k: usize, stream: u32, media_us: u64) -> Result<()> {
 fn lasting(us: u64) -> String {
     let t = seconds(us);
     format!("apad=whole_dur={t},asettb=1/48000,asetpts=N,atrim=duration={t}")
+}
+/// The graph that plays the sound of input 1 from `stream` in `order`, into `[aout]`: each moment
+/// is heard with the frame it belongs to.
+pub(super) fn backwards(m: &VideoMetadata, stream: u32, order: Backwards) -> Result<String> {
+    let mut g = String::new();
+    // Input 1: input 0 is the picture this goes with. `areverse` holds all it is given, so that is
+    // whole numbers, half the size.
+    aligned(&mut g, 1, stream, m.duration_us.min(order.shown_us()))?;
+    write!(g, ",{},aformat=sample_fmts=s16", lasting(order.shown_us())).map_err(|_| VideoError::Limit)?;
+    let (from, to) = order.back_us();
+    if !order.there_first {
+        g.push_str(",areverse");
+    } else if to > from {
+        write!(
+            g,
+            ",asplit[there][back];[back]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,areverse[turned];[there][turned]concat=n=2:v=0:a=1",
+            a = seconds(from),
+            b = seconds(to)
+        )
+        .map_err(|_| VideoError::Limit)?;
+    }
+    write!(g, ",{}[aout]", lasting(order.total_us())).map_err(|_| VideoError::Limit)?;
+    Ok(g)
 }
 /// Input `k`'s sound from `stream`, resampled, at its speed, cut to the clip's frames and faded, unlabelled.
 fn sound(g: &mut String, k: usize, stream: u32, span: &Span, frame: Frame) -> Result<()> {

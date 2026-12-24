@@ -177,7 +177,16 @@ fn fixture(batched: bool, store: &MemoryHeld) -> Fixture {
 }
 
 fn fixture_on(batched: bool, store: Box<dyn HeldStore>) -> Fixture {
-    let canned = Canned::default();
+    let mut f = fixture_of(project(batched), store);
+    if !batched {
+        return f;
+    }
+    let edge = json!({"id": EdgeId::from_bytes([10; 16]), "from": {"node": BATCH, "port": "item"}, "to": {"node": PAINTER, "port": "prompt"}, "order": 0});
+    f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    f
+}
+
+fn project(batched: bool) -> Project {
     let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([74; 16]), "Held restart").unwrap();
@@ -190,6 +199,14 @@ fn fixture_on(batched: bool, store: Box<dyn HeldStore>) -> Fixture {
     for node in [batch, painter] {
         Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
     }
+    project
+}
+
+/// A host on `store` with `project` open.
+fn fixture_of(project: Project, store: Box<dyn HeldStore>) -> Fixture {
+    let canned = Canned::default();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
+    let kinds = snapshot.registry().unwrap();
     let mut resources = Resources::default();
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
@@ -210,13 +227,7 @@ fn fixture_on(batched: bool, store: Box<dyn HeldStore>) -> Fixture {
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
-    let mut f = Fixture { session, host, canned, budget, binding, opened };
-    if !batched {
-        return f;
-    }
-    let edge = json!({"id": EdgeId::from_bytes([10; 16]), "from": {"node": BATCH, "port": "item"}, "to": {"node": PAINTER, "port": "prompt"}, "order": 0});
-    f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
-    f
+    Fixture { session, host, canned, budget, binding, opened }
 }
 
 /// Quotes and accepts a run of the painter.
@@ -347,7 +358,7 @@ fn held_results_are_placed_and_discarded_after_a_restart() {
     let mut f = fixture(true, &store);
     let held = f.host.held_results();
     let [fanned, single] = held.as_slice() else { panic!("{held:?}") };
-    assert_eq!((fanned.outputs, fanned.retry, single.outputs, single.retry), (3, false, 1, true), "in the order they were held");
+    assert_eq!((fanned.outputs, fanned.retry, single.outputs, single.retry), (3, true, 1, true), "in the order they were held");
     let notices = act(&mut f, "run.held_place", fanned.id);
     assert!(notices.contains(&RunNotice::Placed { canvas: C, node: PAINTER }), "{notices:?}");
     assert_eq!(placed(&f), vec!["source.image"; 3]);
@@ -468,7 +479,7 @@ fn a_new_record_never_takes_a_set_aside_ones_number() {
 #[test]
 fn a_record_from_a_newer_nodecraft_is_left_in_place() {
     let mut newer = a_record();
-    let at = newer.windows(11).position(|w| w == br#""version":1"#).unwrap();
+    let at = newer.windows(11).position(|w| w == br#""version":2"#).unwrap();
     newer[at + 10] = b'9';
     let store = MemoryHeld::default();
     store.put_raw(1, newer);
@@ -536,16 +547,17 @@ fn quitting_mid_batch_keeps_the_items_that_finished() {
     let mut f = relaunch(&store, &journal);
     let held = f.host.held_results();
     let [fox] = held.as_slice() else { panic!("the fox is held: {held:?}") };
-    assert!(fox.saved && !fox.retry && fox.outputs == 1, "{fox:?}");
+    assert!(fox.saved && fox.retry && fox.outputs == 1, "{fox:?}");
     assert_eq!(fox.reason, "NodeCraft stopped before the rest of its step finished");
     drive(&mut f);
-    let outputs: usize = f.host.held_results().iter().map(|h| h.outputs).sum();
-    assert_eq!(outputs, 2, "both paid images survive: {:?}", f.host.held_results());
+    // The owl is on its card, in a result that lacks the fox (#1239); see `back`.
+    let [partial] = &history(&f)[..] else { panic!("{:?}", history(&f)) };
+    assert_eq!(partial.incomplete.as_ref().map(|incomplete| incomplete.missing.len()), Some(1));
+    let held = f.host.held_results();
+    assert_eq!(held.iter().map(|h| h.outputs).sum::<usize>(), 1, "both paid images survive: {held:?}");
     assert_eq!(f.canned.requests(), 0, "nothing is bought again");
-    for view in f.host.held_results() {
-        act(&mut f, "run.held_place", view.id);
-    }
-    assert_eq!(placed(&f), vec!["source.image"; 2]);
+    act(&mut f, "run.held_place", held[0].id);
+    assert_eq!(placed(&f), vec!["source.image"; 1]);
     assert!(saved(&store).is_empty() && f.host.held_results().is_empty());
 }
 
@@ -576,13 +588,14 @@ fn a_finished_item_that_cant_be_saved_keeps_its_handle_until_its_step_ends() {
 
     let mut f = relaunch(&MemoryHeld::default(), &journal);
     drive(&mut f);
-    assert_eq!(f.host.held_results().iter().map(|h| h.outputs).sum::<usize>(), 2);
+    let [whole] = &history(&f)[..] else { panic!("{:?}", history(&f)) };
+    assert!(whole.incomplete.is_none() && f.host.held_results().is_empty(), "both are on their card (#1239): {whole:?}");
     assert_eq!((f.canned.requests(), charges(&f)), (0, 2), "fetched, not bought, and charged once each");
     assert!(followed(&journal).is_empty());
 }
 
 #[test]
-fn a_result_both_saved_and_still_followed_after_a_crash_is_held_once() {
+fn a_result_both_saved_and_still_followed_after_a_crash_lands_once() {
     let (store, journal) = (MemoryHeld::default(), MemoryJournal::default());
     let mut f = mid_batch(Box::new(store.clone()), &journal);
     // The journal as a crash between the two saves would leave it: the fox saved, and followed.
@@ -592,7 +605,11 @@ fn a_result_both_saved_and_still_followed_after_a_crash_is_held_once() {
     nodecraft_engine::run_journal::JournalStore::save(&journal, &both).unwrap();
     let mut f = relaunch(&store, &journal);
     drive(&mut f);
-    assert_eq!(f.host.held_results().iter().map(|h| h.outputs).sum::<usize>(), 2, "{:?}", f.host.held_results());
+    f.host.put_back(&f.session);
+    drive(&mut f);
+    let [whole] = &history(&f)[..] else { panic!("{:?}", history(&f)) };
+    assert!(whole.incomplete.is_none(), "{whole:?}");
+    assert!(f.host.held_results().is_empty() && saved(&store).is_empty(), "the fox is on its card, once: {:?}", f.host.held_results());
 }
 
 #[test]
@@ -726,3 +743,6 @@ fn a_held_result_that_found_no_room_is_saved_once_there_is_some() {
     f.host.shut_down();
     assert_eq!(saved(&store).len(), 1);
 }
+
+#[path = "held_restart614/back.rs"]
+mod back;

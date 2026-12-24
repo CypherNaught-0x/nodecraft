@@ -86,7 +86,7 @@ impl Reading {
                 if cancelled.check().is_err() || send.send((id, held)).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                crate::wake::wake(&ctx);
             }
         });
         match spawned {

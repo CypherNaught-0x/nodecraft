@@ -13,9 +13,12 @@
 use super::NodeCraftApp;
 use super::generate::RunKind;
 use super::notices::{NoticeKind, Target};
+use crate::controls::{self, Look, note, number_row, section_head, standing};
+use crate::icons::Icon;
 use crate::ids;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use nodecraft_engine::shader_assist_cmds::{MAX_ERROR_BYTES, MAX_REQUEST_BYTES, answer, parse_reply};
 use nodecraft_engine::shader_library::{MAX_NAME_CHARS, valid_name};
 use nodecraft_gpu::shader::{MAX_PARAMS, MAX_SOURCE, ShaderParam, ShaderSpec, validate};
@@ -107,7 +110,7 @@ impl ShaderEditor {
         self.base = on_card;
     }
 
-    fn recheck(&mut self) {
+    pub(super) fn recheck(&mut self) {
         let spec = ShaderSpec {
             source: self.draft.source.clone(),
             params: self
@@ -122,7 +125,7 @@ impl ShaderEditor {
 
     /// What a fix request carries: the compiler's message for the draft, else why the model's
     /// last answer was refused. Cut to the request's limit.
-    fn message(&self) -> Option<String> {
+    pub(super) fn message(&self) -> Option<String> {
         match &self.check {
             Some(Err(message)) => Some(clip(message, MAX_ERROR_BYTES)),
             _ => self.refusal.as_ref().map(|message| clip(message, MAX_ERROR_BYTES)),
@@ -297,153 +300,63 @@ impl NodeCraftApp {
         let applied = on_card.as_ref() == Some(&editor.draft);
         let mut open = true;
         let mut action = None;
+        let title = card.map(|card| card.title.clone()).unwrap_or_default();
+        let valid = matches!(editor.check, Some(Ok(())));
+        let mut decided = None;
         // Opens at the right, below the toolbar, leaving the canvas and its card in view.
-        crate::floating::panel(ctx, "Custom shader", egui::Id::new("nodecraft.shader_editor"), crate::floating::Home::Beside, t)
-            .open(&mut open)
-            .default_width(t.shader_editor_width)
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new("fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32>, run once a pixel. Read a parameter as name(); pixel(x, y) and size() read the image.")
-                        .color(t.text_muted),
-                );
-                let mut changed = false;
-                let label = ui.label("WGSL source");
-                egui::ScrollArea::vertical().id_salt("shader-source").max_height(t.shader_editor_height).show(ui, |ui| {
-                    let source = egui::TextEdit::multiline(&mut editor.draft.source)
-                        .code_editor()
-                        .char_limit(MAX_SOURCE)
-                        .desired_rows(12)
-                        .desired_width(t.shader_editor_width)
-                        .hint_text("WGSL");
-                    changed |= ui.add_field(source).labelled_by(label.id).changed();
-                });
-                ui.separator();
+        let id = egui::Id::new("nodecraft.shader_editor");
+        let high = source_height(crate::floating::body_room(ctx, id, t), t);
+        let panel = crate::floating::panel(ctx, "Custom shader", id, crate::floating::Home::Beside, t);
+        panel.hint(title).open(&mut open).default_width(t.shader_editor_width).show_with_footer(
+            ctx,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = t.space_xs;
+                let mut changed = source(ui, &mut editor.draft.source, high, t);
+                match &editor.check {
+                    Some(Err(message)) => wrong(ui, "shader-check", message, true, t),
+                    Some(Ok(())) => {
+                        standing(ui, t, Icon::Check, t.done, "The shader is valid.");
+                    }
+                    None => {}
+                }
+                for (salt, message) in [("shader-refusal", &editor.refusal), ("shader-error", &editor.error)] {
+                    if let Some(message) = message {
+                        wrong(ui, salt, message, false, t);
+                    }
+                }
+                note(ui, t, "fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32>, run once a pixel. Read a parameter as name(); pixel(x, y) and size() read the image.");
                 changed |= params(ui, &mut editor.draft.params, t);
                 if changed {
                     editor.recheck();
                     editor.refusal = None;
                     editor.error = None;
                 }
-                match &editor.check {
-                    Some(Err(message)) => {
-                        // Compiler reports run long; they scroll rather than push the buttons away.
-                        egui::ScrollArea::vertical().id_salt("shader-check").max_height(t.shader_message_height).show(ui, |ui| {
-                            ui.colored_label(t.danger, message);
-                        });
-                    }
-                    Some(Ok(())) => {
-                        ui.label(egui::RichText::new("The shader is valid.").color(t.text_muted));
-                    }
-                    None => {}
+                if let Some(asked) = library(ui, editor, from.as_ref(), latest, applied, t) {
+                    action = Some(asked);
                 }
-                if let Some(refusal) = &editor.refusal {
-                    egui::ScrollArea::vertical().id_salt("shader-refusal").max_height(t.shader_message_height).show(ui, |ui| {
-                        ui.colored_label(t.danger, refusal);
+                if let Some(asked) = model(ui, editor, busy, t) {
+                    action = Some(asked);
+                }
+            },
+            |ui| {
+                let why_not = (!valid).then_some("Fix the shader's errors first; it applies once it compiles");
+                if controls::button("Apply").look(Look::Primary).enabled(why_not).show(ui, t).on_hover_text("Store this shader on the card; one undo step").clicked() {
+                    decided = Some(Action::Store);
+                }
+                if controls::button("Revert").look(Look::Quiet).show(ui, t).on_hover_text("Go back to the card's shader").clicked() {
+                    decided = Some(Action::Revert);
+                }
+                if !applied {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = t.space_xs;
+                        controls::mark(ui, t, Icon::Warning, t.stale, t.control_height);
+                        ui.add(egui::Label::new(Role::Hint.text("Not applied yet", t.text_muted)).truncate());
                     });
                 }
-                if let Some(error) = &editor.error {
-                    egui::ScrollArea::vertical().id_salt("shader-error").max_height(t.shader_message_height).show(ui, |ui| {
-                        ui.colored_label(t.danger, error);
-                    });
-                }
-                ui.horizontal(|ui| {
-                    let valid = matches!(editor.check, Some(Ok(())));
-                    if ui.add_enabled(valid, egui::Button::new("Apply")).on_hover_text("Store this shader on the card; one undo step").on_disabled_hover_text("Fix the shader's errors first; it applies once it compiles").clicked() {
-                        action = Some(Action::Store);
-                    }
-                    if ui.button("Revert").on_hover_text("Go back to the card's shader").clicked() {
-                        action = Some(Action::Revert);
-                    }
-                    if !applied {
-                        ui.label(egui::RichText::new("Not applied yet").color(t.text_muted));
-                    }
-                });
-                if let Some(Err(error)) = &editor.library {
-                    ui.separator();
-                    ui.label(egui::RichText::new(format!("The shader library can't be used: {error}")).color(t.text_muted));
-                }
-                if let Some(Ok(_)) = &editor.library {
-                    ui.separator();
-                    if let Some(pin) = &from {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("From the library: {} v{}", super::sheet_view::line(&pin.name), pin.version)).color(t.text_muted));
-                            if let Some(latest) = latest.filter(|latest| *latest > pin.version)
-                                && ui
-                                    .add_enabled(applied, egui::Button::new(format!("Update to v{latest}")))
-                                    .on_hover_text("Give the card the library's latest version; one undo step")
-                                    .on_disabled_hover_text("Apply or revert the draft first")
-                                    .clicked()
-                            {
-                                action = Some(Action::Update);
-                            }
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Save as");
-                        ui.add_field(egui::TextEdit::singleline(&mut editor.save_as).char_limit(MAX_NAME_CHARS).desired_width(t.shader_name_width).hint_text("Name"))
-                            .labelled_by(label.id);
-                        let valid = matches!(editor.check, Some(Ok(())));
-                        let named = valid_name(editor.save_as.trim());
-                        if ui
-                            .add_enabled(applied && valid && named, egui::Button::new("Save to library"))
-                            .on_hover_text("Keep the card's shader as the next version of this name, for every project")
-                            .on_disabled_hover_text("Name a valid, applied shader to save it")
-                            .clicked()
-                        {
-                            action = Some(Action::Save);
-                        }
-                    });
-                    if let Some(saved) = &editor.saved {
-                        ui.label(egui::RichText::new(saved).color(t.text_muted));
-                    }
-                }
-                ui.separator();
-                let label = ui.label("Ask a model");
-                ui.add_field(
-                    egui::TextEdit::multiline(&mut editor.request)
-                        .char_limit(MAX_REQUEST_BYTES)
-                        .desired_rows(2)
-                        .desired_width(t.shader_editor_width)
-                        .hint_text("Describe the filter, or how to change it"),
-                )
-                .labelled_by(label.id);
-                // Asking again isn't blocked by a request still waiting: its run may have been
-                // declined or failed, and the newest request is the one waited for.
-                let waiting = editor.pending.is_some();
-                ui.horizontal(|ui| {
-                    let asked = !editor.request.trim().is_empty();
-                    if ui
-                        .add_enabled(asked && !busy, egui::Button::new("Write with a model"))
-                        .on_hover_text("Add a text card asked for this shader; you see its price before it runs").on_disabled_hover_text(if asked { "A text card is already writing; wait for it" } else { "Say what the shader should do first" })
-                        .clicked()
-                    {
-                        action = Some(Action::Write { fix: false });
-                    }
-                    if editor.message().is_some()
-                        && ui
-                            .add_enabled(!busy, egui::Button::new("Fix with a model"))
-                            .on_hover_text("Add a text card asked to fix the shader for this message; you see its price before it runs").on_disabled_hover_text("A text card is already writing; wait for it")
-                            .clicked()
-                    {
-                        action = Some(Action::Write { fix: true });
-                    }
-                });
-                if editor.offered.is_some() {
-                    let kept = if editor.changed() { "Your changes are kept." } else { "It hasn't replaced the shader shown here." };
-                    ui.label(format!("The model's answer is ready. {kept}"));
-                    ui.horizontal(|ui| {
-                        if ui.button("Use the answer").on_hover_text("Replace the shader here, and any changes you made to it, with the model's").clicked() {
-                            action = Some(Action::Answer(true));
-                        }
-                        if ui.button("Keep mine").on_hover_text("The answer stays on its text card").clicked() {
-                            action = Some(Action::Answer(false));
-                        }
-                    });
-                }
-                if waiting {
-                    ui.label(egui::RichText::new("Waiting for the model's answer; run its card to get one.").color(t.text_muted));
-                }
-            });
+            },
+        );
+        let action = decided.or(action);
+        let Some(editor) = &mut self.shader_editor else { return };
         if !open {
             self.put_shader_aside();
             return;
@@ -637,35 +550,229 @@ impl NodeCraftApp {
     }
 }
 
-/// The declared parameters' rows; whether any changed.
-fn params(ui: &mut egui::Ui, params: &mut Vec<StoredParam>, t: &Tokens) -> bool {
-    let mut changed = false;
-    let mut remove = None;
-    egui::Grid::new("shader-params").num_columns(6).spacing([t.control_gap, t.control_gap]).show(ui, |ui| {
-        for heading in ["Name", "Label", "Min", "Max", "Default", ""] {
-            ui.label(egui::RichText::new(heading).color(t.text_muted));
-        }
-        ui.end_row();
-        for (n, param) in params.iter_mut().enumerate() {
-            changed |= ui.add_field(egui::TextEdit::singleline(&mut param.name).char_limit(32).desired_width(t.shader_name_width)).changed();
-            changed |= ui.add_field(egui::TextEdit::singleline(&mut param.label).char_limit(64).desired_width(t.shader_name_width)).changed();
-            for value in [&mut param.min, &mut param.max, &mut param.default] {
-                changed |= ui.add_field(egui::DragValue::new(value).speed(0.01).max_decimals(4)).changed();
+/// How high the code is in a panel with `room` for its body: in a low window it leaves what is said about it in
+/// sight, under it and above the buttons.
+fn source_height(room: f32, t: &Tokens) -> f32 {
+    let around = Role::Name.line_height() + t.space_xs * 4.0 + t.bar_height;
+    let answer = Role::Hint.line_height() * 2.0;
+    (room - around - answer).max(t.control_height * 2.0).min(t.shader_editor_height)
+}
+
+/// The shader's code, in a field `high` at most that scrolls by itself; whether it changed.
+fn source(ui: &mut egui::Ui, code: &mut String, high: f32, t: &Tokens) -> bool {
+    let name = controls::first_head(ui, t, "WGSL source");
+    let id = ui.make_persistent_id("shader-wgsl");
+    let edge = if ui.memory(|memory| memory.has_focus(id)) {
+        egui::Stroke::new(t.stroke_strong, t.accent)
+    } else {
+        egui::Stroke::new(t.stroke_hairline, t.control_stroke)
+    };
+    let ground = egui::Frame::NONE.fill(t.prompt_fill).corner_radius(t.control_radius).inner_margin(t.stroke_strong);
+    let shown = ground.show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("shader-source").max_height(high).show(ui, |ui| {
+            // No more empty lines than are in sight: they alone would make it scroll.
+            let line = ui.text_style_height(&egui::TextStyle::Monospace).max(1.0);
+            let rows = ((high - t.space_s * 2.0) / line).floor().clamp(1.0, 12.0) as usize;
+            let source = egui::TextEdit::multiline(code)
+                .id(id)
+                .code_editor()
+                .frame(egui::Frame::NONE.inner_margin(t.space_s))
+                .char_limit(MAX_SOURCE)
+                .desired_rows(rows)
+                .desired_width(f32::INFINITY)
+                .hint_text("WGSL");
+            ui.add(source).labelled_by(name.id).changed()
+        })
+    });
+    // Around what scrolls, so that it is whole wherever that stands.
+    ui.painter().rect_stroke(shown.response.rect, t.control_radius, edge, egui::StrokeKind::Inside);
+    shown.inner.inner
+}
+
+/// What is wrong. Compiler reports run long; they scroll rather than push the rest away. One that points at a
+/// place in the `code` is written like it.
+fn wrong(ui: &mut egui::Ui, salt: &str, message: &str, code: bool, t: &Tokens) {
+    let list = egui::ScrollArea::vertical().id_salt(salt).max_height(t.shader_message_height).auto_shrink([false, true]);
+    list.show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_xs;
+            let text = if code { egui::RichText::new(message).monospace().color(t.text) } else { Role::Hint.text(message, t.text) };
+            controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
+            ui.add(egui::Label::new(text).wrap());
+        });
+    });
+}
+
+/// Where the shader came from, and keeping it for every project.
+fn library(ui: &mut egui::Ui, editor: &mut ShaderEditor, from: Option<&Pin>, latest: Option<u32>, applied: bool, t: &Tokens) -> Option<Action> {
+    let listed = editor.library.as_ref()?;
+    let mut action = None;
+    section_head(ui, t, "Library", "");
+    if let Err(error) = listed {
+        standing(ui, t, Icon::Warning, t.stale, &format!("The shader library can't be used: {error}"));
+        return None;
+    }
+    if let Some(pin) = from {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            note(ui, t, &format!("From the library: {} v{}", super::sheet_view::line(&pin.name), pin.version));
+            if let Some(latest) = latest.filter(|latest| *latest > pin.version)
+                && controls::button(format!("Update to v{latest}"))
+                    .size(controls::Size::Card)
+                    .enabled((!applied).then_some("Apply or revert the draft first"))
+                    .show(ui, t)
+                    .on_hover_text("Give the card the library's latest version; one undo step")
+                    .clicked()
+            {
+                action = Some(Action::Update);
             }
-            if ui.button("Remove").on_hover_text("Stop declaring this parameter").clicked() {
-                remove = Some(n);
-            }
-            ui.end_row();
+        });
+    }
+    let label = ui.label(Role::Label.text("Save as", t.text_muted));
+    let ready = applied && matches!(editor.check, Some(Ok(()))) && valid_name(editor.save_as.trim());
+    let save = controls::button("Save to library").enabled((!ready).then_some("Name a valid, applied shader to save it"));
+    beside(ui, save.width(ui, t), t, |ui, width| {
+        ui.add_field(egui::TextEdit::singleline(&mut editor.save_as).char_limit(MAX_NAME_CHARS).desired_width(width).hint_text("Name")).labelled_by(label.id);
+        if save.show(ui, t).on_hover_text("Keep the card's shader as the next version of this name, for every project").clicked() {
+            action = Some(Action::Save);
         }
     });
+    if let Some(saved) = &editor.saved {
+        standing(ui, t, Icon::Check, t.done, saved);
+    }
+    action
+}
+
+/// A field, as wide as what is left beside a button `wide`, or a line of its own where that is too little.
+fn beside(ui: &mut egui::Ui, wide: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui, f32)) {
+    let room = ui.available_width();
+    let left = room - wide - t.space_s;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_s;
+        ui.spacing_mut().interact_size.y = t.control_height;
+        add(ui, if left < t.shader_name_width { room } else { left });
+    });
+}
+
+/// Having a model write or fix the shader, and what became of that.
+fn model(ui: &mut egui::Ui, editor: &mut ShaderEditor, busy: bool, t: &Tokens) -> Option<Action> {
+    let mut action = None;
+    let label = section_head(ui, t, "Ask a model", "");
+    ui.add_field(
+        egui::TextEdit::multiline(&mut editor.request)
+            .char_limit(MAX_REQUEST_BYTES)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY)
+            .hint_text("Describe the filter, or how to change it"),
+    )
+    .labelled_by(label.id);
+    ui.add_space(t.space_xs);
+    let writing = busy.then_some("A text card is already writing; wait for it");
+    // Asking again isn't blocked by a request still waiting: its run may have been
+    // declined or failed, and the newest request is the one waited for.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_s;
+        let why_not = if editor.request.trim().is_empty() { Some("Say what the shader should do first") } else { writing };
+        let write = controls::button("Write with a model").icon(Icon::Wand).enabled(why_not).show(ui, t);
+        if write.on_hover_text("Add a text card asked for this shader; you see its price before it runs").clicked() {
+            action = Some(Action::Write { fix: false });
+        }
+        if editor.message().is_some()
+            && controls::button("Fix with a model")
+                .enabled(writing)
+                .show(ui, t)
+                .on_hover_text("Add a text card asked to fix the shader for this message; you see its price before it runs")
+                .clicked()
+        {
+            action = Some(Action::Write { fix: true });
+        }
+    });
+    if editor.offered.is_some() {
+        let kept = if editor.changed() { "Your changes are kept." } else { "It hasn't replaced the shader shown here." };
+        standing(ui, t, Icon::Info, t.text, &format!("The model's answer is ready. {kept}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            let answer = controls::button("Use the answer").show(ui, t);
+            if answer.on_hover_text("Replace the shader here, and any changes you made to it, with the model's").clicked() {
+                action = Some(Action::Answer(true));
+            }
+            if controls::button("Keep mine").look(Look::Quiet).show(ui, t).on_hover_text("The answer stays on its text card").clicked() {
+                action = Some(Action::Answer(false));
+            }
+        });
+    }
+    if editor.pending.is_some() {
+        standing(ui, t, Icon::Clock, t.text_muted, "Waiting for the model's answer; run its card to get one.");
+    }
+    action
+}
+
+/// The declared parameters: a table, or two rows for each where that has no room. Whether any changed.
+fn params(ui: &mut egui::Ui, params: &mut Vec<StoredParam>, t: &Tokens) -> bool {
+    /// How wide the table's numbers are.
+    const NUMBER: f32 = 64.0;
+    fn number(value: &mut f64) -> egui::DragValue<'_> {
+        egui::DragValue::new(value).speed(0.01).max_decimals(4)
+    }
+    let mut changed = false;
+    let mut remove = None;
+    section_head(ui, t, "Parameters", "");
+    let gap = t.space_xs;
+    let room = ui.available_width() - t.min_target - gap;
+    let words = (room - (NUMBER + gap) * 3.0) / 2.0 - gap;
+    let table = words >= t.shader_name_width;
+    let words = if table { words } else { (room / 2.0 - gap).max(t.min_target) };
+    if table && !params.is_empty() {
+        let row = egui::vec2(ui.available_width(), Role::Hint.line_height());
+        ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (heading, width) in [("Name", words), ("Label", words), ("Min", NUMBER), ("Max", NUMBER), ("Default", NUMBER)] {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(width, Role::Hint.line_height()), egui::Sense::hover());
+                let heading = controls::cut(ui, heading, Role::Hint.weight(400.0), width);
+                ui.painter().galley(rect.min, heading, t.text_muted);
+            }
+        });
+    }
+    // Each field says what it is, also where a heading does so for the eye.
+    let mut take = |response: egui::Response, name: &str| {
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+        changed |= response.changed();
+    };
+    for (n, param) in params.iter_mut().enumerate() {
+        ui.push_id(("shader-param", n), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (name, value, limit) in [("Name", &mut param.name, 32), ("Label", &mut param.label, 64)] {
+                    take(ui.add_field(egui::TextEdit::singleline(value).char_limit(limit).desired_width(words)), name);
+                }
+                if table {
+                    ui.spacing_mut().interact_size.x = NUMBER;
+                    for (name, value) in [("Min", &mut param.min), ("Max", &mut param.max), ("Default", &mut param.default)] {
+                        take(ui.add_field(number(value)), name);
+                    }
+                }
+                if controls::small_tool(ui, t, Icon::Trash, "Remove", None).on_hover_text("Stop declaring this parameter").clicked() {
+                    remove = Some(n);
+                }
+            });
+            if !table {
+                ui.columns_const(|[low, high, start]| {
+                    take(number_row(low, t, "Min", number(&mut param.min)), "Min");
+                    take(number_row(high, t, "Max", number(&mut param.max)), "Max");
+                    take(number_row(start, t, "Default", number(&mut param.default)), "Default");
+                });
+                ui.add_space(t.space_xs);
+            }
+        });
+    }
     if let Some(n) = remove
         && n < params.len()
     {
         params.remove(n);
         changed = true;
     }
-    let room = params.len() < MAX_PARAMS;
-    if ui.add_enabled(room, egui::Button::new("Add parameter")).on_disabled_hover_text("A shader declares at most 16 parameters").clicked() {
+    let why_not = (params.len() >= MAX_PARAMS).then_some("A shader declares at most 16 parameters");
+    if controls::button("Add parameter").size(controls::Size::Card).icon(Icon::Plus).enabled(why_not).show(ui, t).clicked() {
         let name = (1..=MAX_PARAMS).map(|n| format!("value{n}")).find(|name| params.iter().all(|p| p.name != *name)).unwrap_or_default();
         params.push(StoredParam { label: "Value".into(), name, min: 0.0, max: 1.0, default: 0.5 });
         changed = true;

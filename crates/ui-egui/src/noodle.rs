@@ -77,6 +77,53 @@ pub fn distance(curve: &[Pos2; 4], p: Pos2) -> f32 {
     points.windows(2).filter_map(|w| Some(segment_distance(*w.first()?, *w.get(1)?, p))).fold(f32::INFINITY, f32::min)
 }
 
+/// A curve one can go along by its length.
+pub struct Measured {
+    curve: [Pos2; 4],
+    /// How long it is up to each of its samples.
+    up_to: Vec<f32>,
+}
+
+/// Into how many parts of `t` a curve is measured.
+const PARTS: usize = 48;
+
+impl Measured {
+    pub fn of(curve: &[Pos2; 4]) -> Self {
+        let (mut last, mut sum) = (point(curve, 0.0), 0.0);
+        let up_to = (0..=PARTS).map(|i| {
+            let next = point(curve, i as f32 / PARTS as f32);
+            sum += last.distance(next);
+            last = next;
+            sum
+        });
+        Self { curve: *curve, up_to: up_to.collect() }
+    }
+
+    pub fn length(&self) -> f32 {
+        self.up_to.last().copied().unwrap_or(0.0)
+    }
+
+    /// The `t` at which the curve is `way` long.
+    fn at(&self, way: f32) -> f32 {
+        let next = self.up_to.partition_point(|sum| *sum < way);
+        let Some(before) = next.checked_sub(1).and_then(|i| self.up_to.get(i)) else { return 0.0 };
+        let Some(after) = self.up_to.get(next) else { return 1.0 };
+        ((next - 1) as f32 + (way - before) / (after - before).max(f32::MIN_POSITIVE)) / PARTS as f32
+    }
+
+    /// The part of the curve from one length along it to another, as points close enough to look round.
+    /// Empty where that is all before its start or past its end.
+    pub fn between(&self, from: f32, to: f32) -> Vec<Pos2> {
+        const STEPS: usize = 8;
+        let (from, to) = (from.max(0.0), to.min(self.length()));
+        if from >= to {
+            return Vec::new();
+        }
+        let (start, end) = (self.at(from), self.at(to));
+        (0..=STEPS).map(|i| point(&self.curve, start + (end - start) * i as f32 / STEPS as f32)).collect()
+    }
+}
+
 fn segment_distance(a: Pos2, b: Pos2, p: Pos2) -> f32 {
     let ab = b - a;
     let len = ab.length_sq();
@@ -224,6 +271,30 @@ mod tests {
             Change::Connect { canvas: C, edge }.apply(&mut project).unwrap();
         }
         project
+    }
+
+    #[test]
+    fn a_measured_curve_is_gone_along_by_its_length() {
+        let curve = bezier(Pos2::new(0.0, 0.0), Pos2::new(300.0, 120.0));
+        let wire = Measured::of(&curve);
+        assert!((Pos2::ZERO.distance(Pos2::new(300.0, 120.0))..500.0).contains(&wire.length()), "{}", wire.length());
+        let along = |points: &[Pos2]| points.windows(2).map(|pair| pair[0].distance(pair[1])).sum::<f32>();
+        // As long wherever it is, though the curve's own parameter runs faster in the middle.
+        for from in [0.0, 60.0, 150.0, wire.length() - 40.0] {
+            let part = wire.between(from, from + 40.0);
+            assert!((along(&part) - 40.0).abs() < 1.5, "from {from}: {}", along(&part));
+            assert!(part.iter().all(|p| distance(&curve, *p) < 1.0), "from {from}: on the wire");
+        }
+        let all = wire.between(-50.0, wire.length() + 50.0);
+        assert_eq!((all.first(), all.last()), (Some(&curve[0]), Some(&curve[3])), "no farther than its ends");
+        assert!(wire.between(-60.0, -10.0).is_empty() && wire.between(wire.length() + 1.0, wire.length() + 9.0).is_empty());
+        // One without a length stays where it is, and one that leads nowhere goes wrong nowhere.
+        let point = Pos2::new(5.0, 5.0);
+        assert!(Measured::of(&[point; 4]).between(0.0, 10.0).iter().all(|p| p.distance(point) < 0.001));
+        for bad in [f32::NAN, f32::INFINITY] {
+            Measured::of(&[Pos2::ZERO, Pos2::new(bad, 0.0), Pos2::new(0.0, bad), point]).between(0.0, 10.0);
+            wire.between(bad, bad);
+        }
     }
 
     #[test]

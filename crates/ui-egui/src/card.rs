@@ -1,5 +1,5 @@
 //! Graph-backed cards. Widgets keep only drafts; all accepted edits become engine commands.
-use crate::stock::{StockChoice as _, StockUi as _};
+use crate::stock::StockUi as _;
 use crate::{
     canvas::CanvasView,
     history::{self, HistoryIntent},
@@ -45,10 +45,11 @@ pub(crate) use layout::{SLIDES, slide_width, slides_foot};
 pub use listed::Listed;
 pub(crate) use ports::dots_again;
 pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
-pub(crate) use settings::control_with_mode;
+pub(crate) use rows::{fact, setting, shared, words};
 pub use settings::folder_summary;
+pub(crate) use settings::model_row;
 pub use slot::grid_lines;
-pub(crate) use slot::{mat, nothing, show_image};
+pub(crate) use slot::{mat, nothing, show_audio, show_image, show_tile_image, show_video, video_controls};
 pub use title::title;
 
 pub const BODY_MIN_ZOOM: f32 = 0.55;
@@ -730,6 +731,10 @@ impl EditorState {
     pub(crate) fn owns_popup(&self, ctx: &egui::Context) -> bool {
         self.choices.iter().any(|id| egui::ComboBox::is_open(ctx, *id))
     }
+    /// Whether something is being typed for `name`, or was and couldn't be set.
+    pub(crate) fn is_typed(&self, name: &str) -> bool {
+        self.text.contains_key(name)
+    }
     pub(crate) fn begin_empty(&mut self, name: &str) {
         self.text.insert(name.to_owned(), Draft { original: String::new(), text: String::new(), focus: true, was_focused: false });
     }
@@ -740,6 +745,10 @@ impl EditorState {
     }
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|(_, message)| message.as_str())
+    }
+    /// What is wrong with what was typed for `name`.
+    pub(crate) fn error_of(&self, name: &str) -> Option<&str> {
+        self.error.as_ref().filter(|(target, _)| matches!(target, EditTarget::Parameter(field) if field == name)).map(|(_, message)| message.as_str())
     }
     /// Drafts remain recoverable view state while a model preview is open. Applying a model
     /// cannot silently discard them or copy them into a semantically different parameter.

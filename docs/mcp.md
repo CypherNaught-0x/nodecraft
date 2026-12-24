@@ -243,17 +243,21 @@ own provider records (#325), as does `usage.resolve_charge` for what a reconcile
 (#332), and `usage.resolve_unresolved` for what an ordinary unresolved charge was billed (#298);
 agents can still review those charges with `usage.ownership`, `usage.unsettled` and
 `usage.unresolved`, and see what was spent with `usage.summary`. `run.held_discard` lets a held paid result go for good (#369); agents can list held
-results with `run.held` and retry or place them with `run.held_retry` and `run.held_place`.
+results with `run.held`, retry or place them with `run.held_retry` and `run.held_place`, and place all of the open project's with
+`run.held_place_all`. A held result with `reuse` was made inside a Technique that didn't finish: run the Technique again, and a step
+that asks for exactly the same uses it instead of paying again. One without `reuse` waits for a person, and running its card would
+buy it again. `items` says which batch items it is for, and `pending: "use"` that
+a run has it just now.
 Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167), or everything
 or one card with `run.cancel_all`. `run.jobs` gives state, queue position and progress where the
-provider says, `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
+provider says, `waiting_for_another_run` (it could start but for another run's jobs at the same provider), `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
 model usually takes, when known), `estimate` (with `up_to` when it is the most the job can cost, not
 what it will cost), `charge` (what the usage log has for it by now: settled, and whether the provider
 said so, or unresolved), `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
 billed). A `skipped` row is a card that never got a job because it, or a card it waits on, was
-stopped. A failed local job, such as a video render, may also give `detail`: what the tool it ran
+stopped. A `paid_before` row used a held result: nothing was sent or charged for it. A failed local job, such as a video render, may also give `detail`: what the tool it ran
 said, in a few lines without paths. A finished job may give `note`: the files it made that were too
 large or too many to fetch, and where they still are. None of these commands spends money. A job not
 yet sent is cancelled as asked; one already sent is cancelled only with `accept_loss: true` (which
@@ -348,6 +352,16 @@ that `mode`. A node with work between two nodes of the run runs too; nodes after
 feeds are listed in `waiting` for the next run. They start nothing; start the quoted run with `run.start {canvas, mode, accept}`.
 In the app they are **Run changed** (⌘/Ctrl+Enter) and **Run workflow**.
 
+**A run of unknown price:** `run.quote` says in `usual` what the latest jobs of each model without a
+price cost here. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost
+altogether: what such jobs turn out to cost counts, and none is sent once it is reached or likely to
+be passed. It never raises a budget. A job left out fails with "the run stopped at its limit"; quote
+the same cards again and accept to run only what is missing. For a card that makes several variations,
+add `variations: {NodeId: count}` with how many are missing ("2 of 4 variations didn't finish"), the
+same in `run.quote` and `run.start`; without it the card makes, and charges, all of them again.
+The number is of the card's variations and stays right when a run that went on made none; after an
+edit or an undo, compare what the card holds with what it asks for.
+
 **Provider prices:** Standalone `nodecraft-cli mcp` supports `command_run` with
 `id: "run.estimate"` and the same parameters as `run.quote`. It sends the job's inputs to the
 providers (including image uploads), submits no generation and charges nothing. After adapter/keychain setup, the price wait lasts
@@ -363,8 +377,10 @@ earlier prices; estimate affected cards again. Provider server settings are read
 restart MCP after changing them. Successful `keys.set` / `keys.remove` commands make the next
 estimate rebuild its adapters. If optional estimate support cannot start, MCP warns on stderr
 and keeps ordinary commands available; `run.estimate` then returns Unsupported.
-The standalone host still does not offer paid execution; the desktop
-bridge retains its asynchronous `{accepted, request}` result.
+The standalone host still does not offer paid execution, so it spends nothing against the caps saved
+in Budgets; the desktop
+bridge retains its asynchronous `{accepted, request}` result. No tool or command raises a cap or
+goes past one; `--ignore-budgets` is an option of `nodecraft-cli run`, `batch` and `serve` only.
 
 The file CLI offers the same request with `nodecraft-cli quote project.ncraft --estimate`
 and `nodecraft-cli run project.ncraft --estimate --yes`. The flag explicitly allows sending job

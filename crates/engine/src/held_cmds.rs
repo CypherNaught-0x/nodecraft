@@ -5,6 +5,7 @@
 //!   result whose step was its alone.
 //! - `run.held_place {id}`: puts its outputs on its canvas as source nodes, in order, as one undo
 //!   step.
+//! - `run.held_place_all {}`: the same for every held result of the open project.
 //! - `run.held_discard {id}` (human only): lets it go for good.
 //!
 //! None of them calls the provider or charges again. Retry and place are carried out by the host
@@ -65,6 +66,11 @@ fn run_place(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     request(c, value, "place")
 }
 
+fn run_place_all(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+    enabled_list(c, value)?;
+    Ok(Effect::Service { capability: HELD_SERVICE, request: json!({"op": "place_all", "project": c.document.id()}) })
+}
+
 fn run_discard(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     request(c, value, "discard")
 }
@@ -86,7 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {held: [{id, canvas, node, provider, model, reason, outputs, retry, pending, saved}], max}. Paid results a run couldn't keep (they couldn't be converted, fitted to the node's ports or recorded), oldest first. `retry` says whether run.held_retry can record it; `pending` is retry|place while the host carries that out. While `max` are held, new jobs are refused before they are sent. `saved` says whether it survives a restart: the desktop saves held results, except one too large to keep or that couldn't be written. Read-only.",
+            params_doc: "{} -> {held: [{id, canvas, node, provider, model, reason, outputs, retry, reuse, items, pending, saved, paid}], max}. Paid results that aren't on their card (they couldn't be converted, fitted to the node's ports or recorded, or a Technique stopped before it finished what they were made for), oldest first. `retry` says whether run.held_retry can record it. `reuse`: the next run of its card, a Technique, uses it where a step asks for exactly the same again, and doesn't pay for that again. `items`: the batch items it was made for, counted from 0; empty when it isn't known or there is no batch. `pending` is retry|place while the host carries that out, and use while a run has it: then it can't be kept, placed or discarded. While `max` are held, new jobs that cost something are refused before they are sent. `saved` says whether it survives a restart: the desktop saves held results, except one too large to keep or that couldn't be written. `paid` false: its jobs were free. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -96,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: id_schema,
-            params_doc: "{id} -> {id, pending: \"retry\"}. Records a held result on its card again, as its step would have, without calling the provider. Only for a result whose step was its alone (`retry` in run.held). The host does it on its next frame; the result stays held until it works, and a failure is reported on the card.",
+            params_doc: "{id} -> {id, pending: \"retry\"}. Records a held result on its card again, as its step would have, without calling the provider. Only for a result whose step was its alone, or for batch items made by one job each, which go into a partial result of the card (`retry` in run.held). The host does it on its next frame; the result stays held until it works, and a failure is reported on the card. Refused while a run uses it.",
             enabled: enabled_id,
             run: run_retry,
         },
@@ -106,9 +112,19 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: id_schema,
-            params_doc: "{id} -> {id, pending: \"place\"}. Puts a held result's outputs on its canvas as source nodes, in order, to the right of its node, as one undo step, without calling the provider. The host does it on its next frame; the result stays held until it works.",
+            params_doc: "{id} -> {id, pending: \"place\"}. Puts a held result's outputs on its canvas as source nodes, in order, to the right of its node, as one undo step, without calling the provider. The host does it on its next frame; the result stays held until it works. Refused while a run uses it.",
             enabled: enabled_id,
             run: run_place,
+        },
+        CommandSpec {
+            id: "run.held_place_all",
+            label: "Put all held results on the canvas",
+            shortcut: None,
+            alternate_shortcuts: &[],
+            input_schema: list_schema,
+            params_doc: "{} -> {placing, in_other_projects}. run.held_place for every held result of the open project, one undo step each; `placing` counts them, `in_other_projects` those of projects that aren't open, which stay held, as do those a run is using.",
+            enabled: enabled_list,
+            run: run_place_all,
         },
         CommandSpec {
             id: "run.held_discard",
@@ -116,7 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: id_schema,
-            params_doc: "{id} -> {id, discarded: true}. Lets a held result go for good; its charge stands. Refused while it is being retried or placed. Human only.",
+            params_doc: "{id} -> {id, discarded: true}. Lets a held result go for good; its charge stands. Refused while it is being retried or placed, or a run uses it. Human only.",
             enabled: enabled_id,
             run: run_discard,
         },

@@ -191,7 +191,7 @@ impl NodeCraftApp {
                         .transpose()
                 });
                 let _ = tx.send(result);
-                repaint.request_repaint();
+                crate::wake::wake(&repaint);
             }),
         );
         if spawned.is_err() {
@@ -233,7 +233,7 @@ impl NodeCraftApp {
                 }
                 .map(Some);
                 let _ = tx.send(result);
-                repaint.request_repaint();
+                crate::wake::wake(&repaint);
             }),
         );
         if spawned.is_err() {

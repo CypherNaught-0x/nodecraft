@@ -1,5 +1,8 @@
 ## 2026-10-21 · Held results are saved one record each, beside the run journal (#614)
 
+Amended by [Batch items return after a restart](2026-12-22-batch-items-return-after-restart.md): a saved item of a batch goes back to its card
+at the next launch.
+
 - **One record per held result.** A held result (#369) is saved when it is held and removed
   when it is recorded, placed or discarded. It is never rewritten. The run journal is rewritten
   on every usage change, so held media don't go in it.

@@ -10,8 +10,11 @@
 mod blank;
 mod entry;
 mod field;
+mod part;
 mod price;
 mod rows;
+mod scrub;
+mod typed;
 
 use std::sync::Arc;
 
@@ -26,9 +29,13 @@ pub use blank::{cant_load, empty, loading};
 pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row, slider_row};
 pub(crate) use field::{select_all, typed_row};
+pub use part::{PartPress, PartRow, PartTool, part_head};
 pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
 pub(crate) use rows::TILE_INSET;
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, StartRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
+pub use scrub::scrubber;
+pub(crate) use scrub::slides;
+pub(crate) use typed::{number_row, text_block, text_row};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +165,7 @@ impl<'a> Button<'a> {
     }
 
     /// How wide it is with its words on one line.
-    pub(crate) fn width(&self, ui: &Ui, t: &Tokens) -> f32 {
+    pub fn width(&self, ui: &Ui, t: &Tokens) -> f32 {
         let words = line(ui, &self.text, Role::Name.weight(500.0)).size().x;
         let detail = self.detail.map_or(0.0, |detail| line(ui, detail, Role::Name.weight(400.0)).size().x + t.space_s);
         (self.size.padding(t) * 2.0 + self.icon.map_or(0.0, |_| t.icon_size + ICON_GAP) + words + detail).max(self.at_least)
@@ -287,6 +294,12 @@ pub fn tool_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option
     })
 }
 
+/// A tool as small as those on a card, in a row that repeats it: the caller says what it does on hover. A
+/// reason switches it off.
+pub fn small_tool(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, why_not: Option<&str>) -> Response {
+    switched(ui, why_not, |ui| glyph(ui, t, icon, name, Size::Card, false, why_not.is_some()))
+}
+
 /// [`icon_button`] without its tooltip; `off` is painted as what can't be used now.
 fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, off: bool) -> Response {
     let (side, mark) = size.icon(t);
@@ -381,22 +394,27 @@ pub fn chip(ui: &mut Ui, t: &Tokens, face: Chip<'_>, name: &str, on: bool, off: 
 /// name and stays a button that is pressed or not, as a selectable label is. The response has changed
 /// when `value` has.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
-    parts(ui, t, name, value, items, WidgetType::SelectableLabel)
+    parts(ui, t, name, value, items, WidgetType::SelectableLabel, false)
+}
+
+/// [`segmented`] on a line of its own, all of it.
+pub(crate) fn segmented_across<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    parts(ui, t, name, value, items, WidgetType::SelectableLabel, true)
 }
 
 /// [`segmented`] for the answer to a question: a screen reader hears radio buttons, one of which is
 /// chosen.
 pub fn radios<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
-    parts(ui, t, name, value, items, WidgetType::RadioButton)
+    parts(ui, t, name, value, items, WidgetType::RadioButton, false)
 }
 
-fn parts<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)], kind: WidgetType) -> Response {
+fn parts<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)], kind: WidgetType, across: bool) -> Response {
     let words: Vec<_> = items.iter().map(|(_, text)| line(ui, text, Role::Label.weight(500.0))).collect();
     let [_, padding, _] = t.button_padding_x;
     let wanted: f32 = words.iter().map(|words| words.size().x + padding * 2.0).sum();
     let room = (ui.available_width() - t.inset * 2.0).max(t.control_height);
     // Too narrow for all of them: every part gives way in proportion, and says its name on hover.
-    let share = if wanted > room { room / wanted } else { 1.0 };
+    let share = if wanted > room || across && wanted > 0.0 { room / wanted } else { 1.0 };
     let (rect, mut all) = ui.allocate_exact_size(vec2(wanted * share + t.inset * 2.0, t.control_height), Sense::hover());
     all.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, ui.is_enabled(), name));
     ui.painter().rect_filled(rect, t.control_radius, t.prompt_fill);
@@ -452,7 +470,7 @@ pub fn switch(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool) -> Response {
 /// A switch's track and knob in `rect`, for a control that is answered elsewhere.
 fn paint_switch(ui: &Ui, response: &Response, rect: Rect, on: bool, off: bool, t: &Tokens) {
     let radius = rect.height() / 2.0;
-    let slid = ui.ctx().animate_bool_with_time(response.id.with("slid"), on, ui.style().animation_time);
+    let slid = ui.ctx().animate_bool_with_time(response.id.with("slid"), on, crate::theme::press_time(ui.ctx()));
     let painter = ui.painter();
     let (track, knob) = if off {
         (Color32::TRANSPARENT, t.text_off)
@@ -500,7 +518,7 @@ fn check(ui: &mut Ui, t: &Tokens, label: &str, words: Arc<Galley>, on: &mut bool
     if ui.is_rect_visible(rect) {
         // Beside the first line of what may be several.
         let first = rect.top() + (rect.height() - words.size().y) / 2.0 + Role::Body.line_height() / 2.0;
-        let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), *on, t);
+        let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), Some(*on), t);
         let ink = if ui.is_enabled() { t.text } else { t.text_off };
         ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, ink);
         ring(ui, &response, tick, f32::from(t.check_radius), t);
@@ -508,15 +526,45 @@ fn check(ui: &mut Ui, t: &Tokens, label: &str, words: Arc<Galley>, on: &mut bool
     response
 }
 
-/// The box of a checkbox round `middle`; where it stands.
-fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: bool, t: &Tokens) -> Rect {
+/// A checkbox without words, for a row that says what it is: `name` is what a screen reader hears. All
+/// of `size` takes the press.
+pub fn tick(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool, size: Vec2) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, name));
+    paint_tick(ui, t, &response, rect, Some(*on));
+    response
+}
+
+/// A button that looks like the checkbox of everything below it, `name` saying what a press does. `all`
+/// is `None` while only some of it is checked.
+pub fn tick_all(ui: &mut Ui, t: &Tokens, name: &str, all: Option<bool>, size: Vec2) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), name, None));
+    paint_tick(ui, t, &response, rect, all);
+    response
+}
+
+fn paint_tick(ui: &Ui, t: &Tokens, response: &Response, rect: Rect, on: Option<bool>) {
+    if ui.is_rect_visible(rect) {
+        let tick = tick_box(ui, response, rect.center(), on, t);
+        ring(ui, response, tick, f32::from(t.check_radius), t);
+    }
+}
+
+/// The box of a checkbox round `middle`, a dash in it when `on` is `None`; where it stands.
+pub(crate) fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: Option<bool>, t: &Tokens) -> Rect {
     let tick = Rect::from_center_size(middle, Vec2::splat(t.check_size));
-    if on {
-        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.accent, t.accent_hover, t.accent_pressed));
-        Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(middle, Vec2::splat(t.icon_small_size)), t.accent_ink, t);
-    } else {
+    if on == Some(false) {
         ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
         ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
+    } else {
+        let mark = if on.is_some() { Icon::Check } else { Icon::Minus };
+        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.accent, t.accent_hover, t.accent_pressed));
+        mark.paint(ui.ctx(), ui.painter(), Rect::from_center_size(middle, Vec2::splat(t.icon_small_size)), t.accent_ink, t);
     }
     tick
 }
@@ -575,9 +623,25 @@ pub fn busy(ui: &mut Ui, t: &Tokens, words: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_s;
         ui.spacing_mut().interact_size.y = t.min_target;
-        ui.add(egui::Spinner::new().size(t.icon_size).color(t.text_muted));
+        turning(ui, t);
         ui.add(egui::Label::new(Role::Body.text(words, t.text)).wrap());
     });
+}
+
+/// That ring. With less motion it stands still, but still looks now and then whether the work is done, as
+/// what waits for it may only ask while it is drawn.
+pub fn turning(ui: &mut Ui, t: &Tokens) -> Response {
+    if !crate::theme::reduced_motion(ui.ctx()) {
+        return ui.add(egui::Spinner::new().size(t.icon_size).color(t.text_muted));
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(t.icon_size), Sense::hover());
+    response.widget_info(|| WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+    // Three quarters of a circle, as the one that turns has.
+    let radius = rect.width() / 2.0 - t.stroke_strong;
+    let points = (0..=18).map(|step| rect.center() + radius * Vec2::angled(std::f32::consts::TAU * 0.75 * step as f32 / 18.0));
+    ui.painter().add(egui::Shape::line(points.collect(), Stroke::new(t.stroke_strong, t.text_muted)));
+    response
 }
 
 /// How far something is, as a thin line. The words beside it say the same.
@@ -648,7 +712,7 @@ fn state(ui: &Ui, response: &Response) -> State {
 /// A control's ground, which fades to `over` as the pointer arrives and answers a press at once.
 pub(crate) fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
     let state = state(ui, response);
-    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, ui.style().animation_time);
+    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, crate::theme::press_time(ui.ctx()));
     if state == State::Pressed { pressed } else { rest.lerp_to_gamma(over, near) }
 }
 

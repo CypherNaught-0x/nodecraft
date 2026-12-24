@@ -10,13 +10,13 @@ use egui_kittest::{
 use std::time::Duration;
 
 /// How long egui would wait before the next frame if nothing happened.
-fn next_frame(h: &Harness<'static, NodeCraftApp>) -> Duration {
+pub(in crate::app) fn next_frame(h: &Harness<'static, NodeCraftApp>) -> Duration {
     h.output().viewport_output.get(&egui::ViewportId::ROOT).unwrap().repaint_delay
 }
 
 /// Runs until nothing asks for a frame, following only what the app itself schedules.
 #[track_caller]
-fn assert_still(h: &mut Harness<'static, NodeCraftApp>, what: &str) {
+pub(in crate::app) fn assert_still(h: &mut Harness<'static, NodeCraftApp>, what: &str) {
     for _ in 0..40 {
         h.step();
         if next_frame(h) == Duration::MAX {
@@ -50,7 +50,14 @@ fn the_first_frame_installs_the_theme_and_a_change_replaces_it() {
 
 #[test]
 fn an_idle_window_asks_for_no_repaint() {
+    for motion in ["full", "less"] {
+        idle_with(motion);
+    }
+}
+
+fn idle_with(motion: &str) {
     let mut h = chain_harness();
+    h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
     assert_still(&mut h, "a canvas with cards and wires");
 
     let node = chain_id(2);
@@ -80,6 +87,36 @@ fn an_idle_window_asks_for_no_repaint() {
 
     h.state_mut().theme = ThemeKind::Light;
     assert_still(&mut h, "after a change of theme");
+}
+
+/// Every panel, a notice that stays and a panel that floats: none of them keeps the window drawing.
+#[test]
+fn an_idle_window_with_a_panel_or_a_notice_open_asks_for_no_repaint() {
+    use crate::app::shell::{dock::Dockable, dock_tests::open_panel};
+    for motion in ["full", "less"] {
+        let mut h = chain_harness();
+        h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+        h.state_mut().sharing = Some(crate::app::sharing::tests::crowd(&["Mara", "Jon"]));
+        h.run_steps(8);
+        let mut opened = 0;
+        for panel in Dockable::ALL {
+            if open_panel(h.state_mut(), panel) {
+                opened += 1;
+                assert_still(&mut h, &format!("{panel:?} open, {motion} motion"));
+            }
+        }
+        assert!(opened >= Dockable::ALL.len() - 3, "{opened} panels opened");
+        h.state_mut().selection.only(chain_id(2));
+        h.state_mut().open_details(None);
+        assert_still(&mut h, &format!("the details of a card, {motion} motion"));
+        h.state_mut().details.open = false;
+        assert!(h.state_mut().publish_canvas(None), "{:?}", h.state().notice);
+        assert_still(&mut h, &format!("the panel to publish with, {motion} motion"));
+        h.state_mut().publishing = None;
+        let app = h.state_mut();
+        app.notice = app.notices.with_action(NoticeKind::Error, "One result was made but not kept.", "Show card", "canvas.fit_all");
+        assert_still(&mut h, &format!("a notice that stays, {motion} motion"));
+    }
 }
 
 #[test]
@@ -152,11 +189,11 @@ fn the_commands_change_the_theme_and_the_motion_of_the_window() {
     h.state_mut().session.dispatch("view.theme.set", &json!({"theme": "light"})).unwrap();
     h.step();
     assert_eq!((h.state().theme, theme::applied(&h.ctx)), (ThemeKind::Light, Some(ThemeKind::Light)));
-    assert_eq!(h.ctx.global_style().animation_time, theme::LIGHT.motion_press);
+    assert_eq!((h.ctx.global_style().animation_time, theme::press_time(&h.ctx)), (theme::LIGHT.motion_open, theme::LIGHT.motion_press));
     h.state_mut().session.dispatch("view.motion.set", &json!({"motion": "less"})).unwrap();
     h.step();
     assert!(h.state().reduced_motion() && theme::reduced_motion(&h.ctx));
-    assert_eq!(h.ctx.global_style().animation_time, 0.0, "nothing fades");
+    assert_eq!((h.ctx.global_style().animation_time, theme::press_time(&h.ctx)), (0.0, 0.0), "nothing fades");
     // A theme set on the app itself, as tests do, isn't undone, and the command then replaces it.
     h.state_mut().theme = ThemeKind::Dark;
     h.step();

@@ -16,13 +16,17 @@ nodecraft-cli serve fox.ncraft --max-cost USD=0.50
 | `--max-cost <CUR=amount>` | none | The most one run may cost in that currency, e.g. `USD=1.50`. Repeat for more currencies. A run that would charge a currency without a limit is refused. |
 | `--allow-unpriced` | off | Let runs start whose price isn't fully known (a provider that reports no price). |
 | `--max-total <CUR=amount>` | none | The most every run together may spend while the server runs, e.g. `USD=20`. A run that would take the total past it is refused. One currency: with it, a run that would spend any other currency, or whose price isn't fully known, is refused even with `--allow-unpriced`. |
+| `--ignore-budgets` | off | Go past the spending caps saved in the app's Budgets. Without it every run is held to them, together with what the app and every other NodeCraft program on this computer spent. What is spent is recorded either way. Requests can't ask for it. |
 | `--run-timeout <seconds>` | 3600 | How long one run may take, counted from when it leaves the queue. Past it the run is cancelled and fails (`timeout`), keeping what it had finished; jobs a provider had already accepted may still be charged. |
 | `--webhook-allow <url>` | none | Let runs name a webhook under this URL: the same scheme, host and port, and a path under its path. Repeat for more. Without it, requests can't name webhooks. |
 | `--webhook-allow-private` | off | Let webhooks reach loopback, private and link-local addresses (a receiver on your own network). |
 
 Without `--max-cost`, only free runs (local actions, ComfyUI) are served, plus runs whose price
 isn't known if `--allow-unpriced` is set. `--max-cost` is per run; `--max-total` caps them all
-together, counted from when the server starts (a restart starts the count again). Keep the token
+together, counted from when the server starts (a restart starts the count again). The caps saved in
+the app's Budgets hold as well: they are read again for each run, so a change in the app holds from
+the next run on, and the count is shared with the app and other servers, also at the same time. If
+they can't be read, paid runs are refused with an error that names the file. Keep the token
 to yourself, and set provider-side spending limits too.
 
 ## Requests

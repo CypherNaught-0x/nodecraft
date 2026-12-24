@@ -131,6 +131,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "sheet.list",
     "sheet.rows",
     "sheet.rows_add",
+    "sheet.rows_import",
     "sheet.rows_duplicate",
     "sheet.rows_remove",
     "sheet.row_move",
@@ -263,6 +264,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "run.held",
     "run.held_retry",
     "run.held_place",
+    "run.held_place_all",
     // Seeing and stopping jobs never spends money (#167): an agent that can start a paid run can
     // stop it. A cancel is no refund, and run.jobs says when a job may still be billed.
     "run.jobs",
@@ -306,6 +308,10 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // quoted) through run.start.
     "image.tools",
     "image.tool",
+    // So do a smaller photo and a converted video; using a profile is one undoable edit.
+    "image.use_profile",
+    "image.reduce",
+    "video.convert",
     // Keeping or fitting strokes is one undoable edit; the status is read-only.
     "mask.refit",
     "mask.status",

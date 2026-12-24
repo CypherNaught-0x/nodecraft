@@ -12,7 +12,6 @@ use nodecraft_nodes::{
 };
 use nodecraft_providers::{JobInput, Output, ProviderJob, RunLimits, mock::MockProvider, run_to_completion};
 use nodecraft_types::{AssetRef, MediaMeta, NodeId, ParamValues, Unsigned, Value};
-use std::path::PathBuf;
 use std::time::Duration;
 
 fn planned(text: String) -> ParamValues {
@@ -42,7 +41,7 @@ fn planned(text: String) -> ParamValues {
 #[ignore = "actual ffmpeg; explicit NODECRAFT_VIDEO_TEST_FFMPEG and NODECRAFT_VIDEO_TEST_FFPROBE"]
 fn several_timeline_renders_respect_the_shared_staging_quota() {
     let tools =
-        (PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()), PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()));
+        (nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
     let open = service(&tools, &|| false).unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let rgba: Vec<u8> = std::iter::repeat_n([17, 31, 55, 255], 16 * 16).flatten().collect();

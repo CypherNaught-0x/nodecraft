@@ -132,7 +132,18 @@ mod tests {
         }
     }
     fn step(n: u8, jobs: Option<Vec<JobSpec>>) -> Step {
-        Step { node: node(n), kind: "k".into(), mode: ModeId::new("generate").unwrap(), after: vec![], inputs: vec![], jobs, fanout: None, variations: 1 }
+        Step {
+            node: node(n),
+            kind: "k".into(),
+            mode: ModeId::new("generate").unwrap(),
+            after: vec![],
+            inputs: vec![],
+            jobs,
+            fanout: None,
+            variations: 1,
+            asked: 1,
+            jobs_each: None,
+        }
     }
     fn plan(steps: Vec<Step>) -> RunPlan {
         RunPlan { steps, edges: vec![], inner: Default::default() }

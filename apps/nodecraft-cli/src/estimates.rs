@@ -123,6 +123,7 @@ pub fn quote(path: &std::path::Path, options: &crate::Options) -> std::process::
         crate::quote::prepare(&mut session, canvas, &targets, &mut maker)?;
         runner.install(&mut session);
         let estimate = for_targets(&mut runner, &mut session, canvas, &targets)?;
+        crate::run::show_caps(&mut session);
         let mut quoted = crate::quote::quote(&mut session, canvas, &targets)?;
         quoted.as_object_mut().ok_or_else(|| Error::new(ErrorKind::Internal, "run.quote returned an invalid response"))?.insert("estimate".into(), estimate);
         Ok::<_, Error>(crate::print(options.json, &quoted, |value| {

@@ -647,7 +647,10 @@ fn a_live_result_waits_for_a_background_save_and_frames_go_on() {
     let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
     let (session, canvas, _, _) = NodeCraftApp::storage_session(setup).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
-    let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
+    let source = NodeId::from_bytes([3; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": canvas, "id": source, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+    let words = Value::Text("A quiet forest at dawn, soft light through the trees.".into());
+    app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": source, "name": "text", "value": words})).unwrap();
     app.session.dispatch("node.create", &json!({"canvas": canvas, "id": REPLACE, "kind": "text.replace", "pos": {"x": 420, "y": 0}})).unwrap();
     for (name, value) in [("find", "forest"), ("replacement", "sea")] {
         app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": REPLACE, "name": name, "value": Value::Text(value.into())})).unwrap();

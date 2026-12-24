@@ -1,5 +1,7 @@
 ## 2026-10-17 · Cost admission and usage-log retention (#214)
 
+Amended by [A card whose kind fixes its number of jobs is priced whole](2026-12-22-fixed-job-counts-in-quotes.md).
+
 - **A guess is admitted provisionally.** `cost::check` returns an `Admission`. When a session or
   project cap is set, paid steps quoted at one job before their job count is known are listed as
   `provisional`: the run may start, but the check didn't cover their real cost. The guarantee is

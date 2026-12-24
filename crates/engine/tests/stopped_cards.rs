@@ -484,6 +484,7 @@ fn a_stopped_batchs_finished_items_go_no_further() {
     notices.extend(drive(&mut f));
     assert_eq!((f.canned.sent("writer"), f.canned.sent("editor")), (3, 0), "{:?}", f.canned.calls.lock().unwrap());
     assert_eq!(f.host.held_results().len(), 1, "the two finished items are kept: {:?}", f.host.held_results());
+    assert!(f.host.made(C, CARD).is_some_and(|(_, made)| made.is_empty()), "but not on the card");
     stopped_for_good(&mut f, &notices);
 }
 
@@ -500,7 +501,14 @@ fn a_card_after_stopped_variations_is_never_sent() {
     notices.extend(drive(&mut f));
     assert_eq!(f.canned.sent("writer"), 3);
     assert_eq!(results(&f, CARD), 1, "the finished variation is kept");
+    let made = |f: &Fixture| f.host.made(C, CARD).map(|(run, made)| (run, made.to_vec())).unwrap();
+    let history = |f: &Fixture| f.session.document().canvases()[&C].nodes()[&CARD].history.iter().map(|result| result.id).collect::<Vec<_>>();
+    let first = made(&f);
+    assert_eq!(first.1, history(&f), "the stopped run made it");
     stopped_for_good(&mut f, &notices);
+    let second = made(&f);
+    assert!(second.0 > first.0);
+    assert_eq!(second.1, history(&f)[1..], "what the first run made isn't the second one's");
 }
 
 /// Stopping one job of a chain counts the same whether or not the provider obeys: the card after

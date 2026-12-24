@@ -214,6 +214,21 @@ pub struct NodeMigration {
     pub warnings: Vec<String>,
 }
 
+/// What [`NodeKind::validate_instance`] does unless a kind says otherwise, for one that only adds
+/// to it.
+pub(crate) fn validated<K: NodeKind + ?Sized>(kind: &K, node: &Node, ready: bool) -> Result<crate::ResolvedParams, Error> {
+    let descriptor = kind.resolve_instance(node)?;
+    if node.inputs != descriptor.inputs || node.outputs != descriptor.outputs {
+        return Err(invalid("node ports do not match its instance descriptor"));
+    }
+    // The contract (#162) decides what is submitted: hidden or disabled values never are.
+    // This is instance_contract on the descriptor already resolved; a kind overriding
+    // instance_contract must override this too (generation does).
+    let contract = kind.contract(&descriptor);
+    contract.validate(&descriptor)?;
+    contract.resolve(&node.params, ready)?.into_resolved(ready)
+}
+
 pub trait NodeKind: Send + Sync {
     fn descriptor(&self) -> &NodeDescriptor;
     /// Runtime-only identity of an immutable definition snapshot. It is not a serialized
@@ -242,16 +257,7 @@ pub trait NodeKind: Send + Sync {
         Ok(descriptor)
     }
     fn validate_instance(&self, node: &Node, ready: bool) -> Result<crate::ResolvedParams, Error> {
-        let descriptor = self.resolve_instance(node)?;
-        if node.inputs != descriptor.inputs || node.outputs != descriptor.outputs {
-            return Err(invalid("node ports do not match its instance descriptor"));
-        }
-        // The contract (#162) decides what is submitted: hidden or disabled values never are.
-        // This is instance_contract on the descriptor already resolved; a kind overriding
-        // instance_contract must override this too (generation does).
-        let contract = self.contract(&descriptor);
-        contract.validate(&descriptor)?;
-        contract.resolve(&node.params, ready)?.into_resolved(ready)
+        validated(self, node, ready)
     }
     fn instantiate_instance(&self, id: NodeId, config: BTreeMap<String, Value>, supplied: &ParamValues) -> Result<Node, Error> {
         self.descriptor().validate()?;
@@ -318,6 +324,13 @@ pub trait NodeKind: Send + Sync {
     /// still runs after all inputs arrive. Legacy kinds need no partial-input implementation.
     fn check_known_inputs(&self, _ctx: &PreflightCtx<'_>) -> Result<(), Error> {
         Ok(())
+    }
+    /// How many jobs [`Self::plan`] makes for one run of `node` (one item, one variation), when
+    /// that never depends on the values its inputs bring. A run counts and prices a step fed by
+    /// another step with it, and refuses to plan another number. `None` where an input's value
+    /// decides: the count is then known once the step before it is done.
+    fn fixed_jobs(&self, _node: &Node) -> Option<usize> {
+        None
     }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error>;
 }

@@ -274,6 +274,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "sheet.reference_wire",
         "sheet.reference_unwire",
         "sheet.expand",
+        "sheet.rows_import",
         "sheet.place",
         "sheet.rename",
         "technique.draft",
@@ -532,6 +533,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "run.held",
         "run.held_retry",
         "run.held_place",
+        "run.held_place_all",
         "run.held_discard",
         "run.jobs",
         "run.cancel",
@@ -563,6 +565,9 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "style.use",
         "style.card",
         "folder.fill",
+        "image.use_profile",
+        "image.reduce",
+        "video.convert",
     ]
     .into_iter()
     .collect();

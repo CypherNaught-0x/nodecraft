@@ -52,7 +52,7 @@ impl Shell {
 impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The project named at startup starts opening before any request is pumped, so one sent
-        // meanwhile is refused as busy instead of landing on the sample project (#367).
+        // meanwhile is refused as busy instead of landing on the starter project (#367).
         self.app.begin_startup_open();
         // What the window waited for is done with before a request can change the project again.
         self.app.take_in_files(ctx);

@@ -247,6 +247,28 @@ fn template(id: &str) -> (Session, Value) {
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(5),"kind":"source.image","pos":{"x":0,"y":0}})).unwrap();
         document = seed.document().clone();
     }
+    if id == "image.reduce" {
+        // A photo of 48 megapixels wired into a blur, by what its reference says.
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.image"), (7, "image.blur")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let meta = nodecraft_types::MediaMeta { width: Some(8064), height: Some(6048), ..Default::default() };
+        let photo = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([0x74; 32]), mime: "image/jpeg".parse().unwrap(), meta };
+        seed.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(5),"name":"asset","value":nodecraft_types::Value::Media(photo)})).unwrap();
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"image"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
+    if id == "video.convert" {
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.video"), (7, "video.trim")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"video"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
     if id.starts_with("shader.") {
         let mut seed = Session::new(document.clone()).unwrap();
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(0x5a),"kind":"image.shader","pos":{"x":0,"y":0}})).unwrap();
@@ -384,6 +406,14 @@ fn template(id: &str) -> (Session, Value) {
         let mut session = Session::with_storage(snapshot, Box::new(storage)).unwrap();
         session.dispatch("file.save_as", &json!({"location":"template.ncraft"})).unwrap();
         session
+    } else if id == "sheet.rows_import" {
+        // Its cells are read by the model's settings, which come with the catalog.
+        let (kinds, catalog) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+        let mut resources = nodecraft_engine::commands::Resources::default();
+        resources.insert(catalog.run_catalog());
+        resources.insert(catalog);
+        let commands = nodecraft_engine::commands::Registry::builtins().unwrap();
+        Session::with_registries(document, commands, kinds).unwrap().with_resources(resources)
     } else {
         Session::new(document).unwrap()
     };
@@ -408,6 +438,18 @@ fn template(id: &str) -> (Session, Value) {
             nodecraft_graph::Position::default(),
             0.0,
             &[nodecraft_engine::import::Incoming { name: "public.pdf", bytes: &bytes }],
+            &[node_id(5)],
+        )
+        .unwrap();
+    }
+    if id == "image.use_profile" {
+        let bytes = nodecraft_media::display_p3_png(4, 4, [200, 100, 50]).unwrap();
+        nodecraft_engine::import::import_files(
+            &mut session,
+            canvas(),
+            nodecraft_graph::Position::default(),
+            0.0,
+            &[nodecraft_engine::import::Incoming { name: "p3.png", bytes: &bytes }],
             &[node_id(5)],
         )
         .unwrap();
@@ -700,6 +742,9 @@ fn template(id: &str) -> (Session, Value) {
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
         "sheet.rows_add" => json!({"canvas":sheet,"seed":node_id(0x54),"prompts":["three"],"after":sheet_rows[0]}),
+        "sheet.rows_import" => json!({"canvas":sheet,"seed":node_id(0x58),"after":sheet_rows[0],"template":"a {{colour}} fox","skip_unusable":true,
+            "columns":[{"to":"variable","name":"colour"},{"to":"model"},{"to":"setting","name":"seed"}],
+            "rows":[["red","",""],["blue","no such model",7],[null,true,"1,500"]]}),
         "sheet.rows_duplicate" => json!({"canvas":sheet,"seed":node_id(0x54),"rows":[sheet_rows[0]]}),
         "sheet.rows_remove" => json!({"canvas":sheet,"rows":[sheet_rows[0], sheet_rows[1]]}),
         "sheet.row_move" => json!({"canvas":sheet,"row":sheet_rows[1],"index":0}),
@@ -831,17 +876,16 @@ fn template(id: &str) -> (Session, Value) {
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
         }
         "canvas.paste" => json!({"canvas":canvas(),"nodes":[node(3)],"edges":[]}),
-        "run.quote" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
-        "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
+        "run.quote" | "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}}),
         "run.changed" | "run.workflow" => json!({"canvas":canvas()}),
         "run.start" => {
-            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]});
+            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}});
             let quote = session.dispatch("run.quote", &request).unwrap();
-            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true});
+            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"stop_at":{"USD":250_000}});
             request
         }
         "run.record" => {
-            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]}}]})
+            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]},"fill":true}]})
         }
         "usage.export_csv" => json!({}),
         // A real folder plus the fixture's own node, so a hunt reaches name rendering, collision
@@ -967,6 +1011,7 @@ fn template(id: &str) -> (Session, Value) {
         "plugins.result" | "plugins.forget" => json!({"pending":pending.unwrap()}),
         "run.reuse" => json!({"canvas":canvas()}),
         "run.held" => json!({}),
+        "run.held_place_all" => json!({}),
         "run.held_retry" | "run.held_place" | "run.held_discard" => json!({"id":1}),
         "share.links" => json!({}),
         "share.link_create" => json!({"role":"comment","name":"Ana"}),
@@ -993,6 +1038,13 @@ fn template(id: &str) -> (Session, Value) {
         "image.tools" => json!({"canvas":canvas(),"from":{"node":node_id(5),"port":"out"}}),
         "image.tool" => json!({"canvas":canvas(),"tool":"grade","from":{"node":node_id(5),"port":"out"},"id":node_id(7),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16])],"pos":{"x":1,"y":2}}),
+        "image.reduce" => {
+            json!({"canvas":canvas(),"id":node_id(7),"resize":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "video.convert" => {
+            json!({"canvas":canvas(),"id":node_id(5),"convert":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "image.use_profile" => json!({"canvas":canvas(),"id":node_id(5),"apply":false}),
         "mask.refit" => json!({"canvas":canvas(),"id":node_id(1),"fit":true}),
         "mask.status" => json!({"canvas":canvas()}),
         "layers.list" => json!({"canvas":canvas(),"id":node_id(9)}),
@@ -1139,6 +1191,11 @@ fn typed_template_panic_hunt() {
             "/tags/0",
             "/rows/0",
             "/rows/1",
+            "/rows/0/0",
+            "/rows/0/1",
+            "/rows/0/2",
+            "/columns/0/to",
+            "/columns/2",
             "/prompts/0",
         ] {
             if valid.pointer(path).is_some() {
@@ -1176,6 +1233,9 @@ fn typed_template_panic_hunt() {
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
             }
+            if id.starts_with("image.") && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the edit: {result:?}");
+            }
             if id == "usage.summary" && params == valid {
                 assert!(result.is_ok(), "the valid {id} template reaches the adding up: {result:?}");
             }
@@ -1184,6 +1244,9 @@ fn typed_template_panic_hunt() {
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
             if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the clip code: {result:?}");
+            }
+            if id == "sheet.rows_import" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the cells: {result:?}");
             }
             match result {
                 Err(error) => {

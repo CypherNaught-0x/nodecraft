@@ -84,18 +84,21 @@ Geist lacks. Every size and weight comes from one of six roles in
 A weight is a variation of the font (`Role::Name.weight(600.0)` for the few names that stand out),
 never a font family of its own: egui panics on a family nobody bound, and a test refuses one. Digits
 are equally wide, so a price or a time doesn't jump as it counts. Text a stock egui widget lays out
-itself (`ui.button("…")`) has the size and the plain weight. The fonts and why:
+itself (`ui.label("…")`) has the size and the plain weight. The fonts and why:
 [decision](decisions/2026-12-22-geist-for-the-interface.md).
 
 **Waiting is not disabled.** A menu, a question, a drag or typing elsewhere can stop the canvas and its
 bars from taking input for a moment. They keep their full strength then: `stock::inert` and
-`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own is dimmed:
-add it with `ui.add_when`, since `ui.add_enabled` dims nothing on a surface that already waits.
+`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own looks off:
+the shell's controls have colours for that (`enabled(why_not)`), where `ui.add_enabled` dims nothing on a surface that already waits.
 
 **Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
 panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
-along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_repaint` proves that a
-still window asks for no frame.
+along a wire. A control asks for the first with `theme::press_time`: egui's own `animation_time` is
+`motion_open`, as what egui fades by itself is a menu or a panel. Nothing moves in a window at rest:
+`an_idle_window_asks_for_no_repaint` proves that a still window asks for no frame, and whatever moves by
+itself gets a test next to it in `app/motion_tests.rs`. What moves, when, and what it is instead with
+less motion is under [Theme and motion](#theme-and-motion).
 
 **Floating surfaces** have one recipe: `theme::panel_frame(t)`, or `theme::paint_panel` for one that
 lays out its own content. One row of controls over the canvas, and a notice, is `theme::bar_frame(t)`
@@ -130,23 +133,22 @@ as what to do ("Select at least one row to run"); a shared control takes it as `
 Labels and names (#1118): menus and buttons use sentence case ("Add note"). An ellipsis marks an
 item that opens a dialog or asks for more before acting ("Export…", "Save project as…"), never a
 submenu ("Export", "Save as", "Save to folder"). A glyph-only control ("…", "‹", "›") goes through
-`Icon::icon_button` or `history::named` so a screen reader hears its name ("More for fox", "Previous
+`controls::icon_button`, `controls::small_tool` or `Icon::icon_button` so a screen reader hears its name ("More for fox", "Previous
 result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rather than its colour alone.
 `a11y_check::unnamed_controls` finds any clickable AccessKit node whose name is empty or only
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
 Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
 label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, port dot radius 5 in a recess of 9 (`socket_radius`), the `+` of an output 10 (`handle_radius`). Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. How tall one is follows from what it shows ([How tall a card is](#how-tall-a-card-is)); `card_min_height`, `composer_body_height` and `card_preview_height` are what it used to be made of, and count only for the most a card on an older canvas may have. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. The title row is 36 high (`card_head_height`) and each row of ports 24 (`noodle::ROW`); a port takes the pointer on the whole height of its row, so adjacent ones stay apart at any zoom. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
-points across; the toolbar of a selected card is 36 high, 10 above it; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
-120-wide model, aspect, references, result, status and button columns, the prompt taking the
-rest but never less than 180; Row settings opens at the right edge five control rows down; its
+points across; the toolbar of a selected card is 36 high, 10 above it; the image viewer opens 720 wide. A sheet's rows are 56 high (`sheet_row_height`), and
+its columns are laid out from `sheet_index_width` and `sheet_column_width` ([A sheet](#a-sheet)); its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
 the top-left corner (`panel_fill` behind the status colour) and an `accent` outline when its row is
-selected; the Canvases panel is described [below](#canvases-panel). The Layer Editor's layers and
-properties panels are 250 wide; a dragged layer snaps within 6 points of a guide, and its rotate
-handle sits 24 points above it. App mode's form is 640 wide, and its media and result
-thumbnails 120 across. The Timeline editor shares the Layer Editor's panel width; its clip track
-is 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
+selected; the Canvases panel is described [below](#canvases-panel). In the editors that take the whole window
+a list is at most 250 wide and the settings 280 ([their frame](#layers-slides-the-timeline-and-a-mask)); a dragged layer snaps within 6 points of a guide, and its rotate
+handle sits 24 points above it. App mode's form is 640 wide, its media and older results are tiles
+120 across, and the pieces of one result tiles of 60 ([App mode](#app-mode)). The timeline's lanes
+are 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
 columns.
@@ -181,12 +183,16 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `icon_button` | an action that is only an icon; its name and keys are the tooltip | 24, 28, 36 |
 | `segmented` | one of two to four short choices; each is a stop for Tab, and the arrow keys move between them | 32 |
 | `switch` / `checkbox` | a setting that acts at once / a choice that is sent or saved later | 32 × 20 / 18 |
+| `tick` / `tick_all` | the box alone, where a table says beside it what it picks / the one over a column of them, with a dash when some are picked. Both are named for a screen reader | the place they are given |
+| `small_tool` | an icon button in the row of a table, which says why it is off | 24 |
 | `stepper` | a small count between two buttons | 24 |
 | `key_cap` | keys, in Geist Mono | 18 |
 | `search_field` | what a list is searched by: the icon, the words, and a hint until something is typed | 32 |
 | `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
 | `setting_row` | a setting on one line: its label left, its value right, or, muted, what having none means | 28 |
 | `slider_row` / `count_row` | a slider's row that leaves typing its number to the caller / a setting that is counted | 28 |
+| `number_row` / `text_row` / `text_block` | a number that is dragged or typed, a line of words (with a swatch where it is a colour), and several lines of them: the row is the field. A press beside the words writes on at their end | 28; `text_block` its lines |
+| `PartRow` with `part_head` | a layer, slide, clip or caption in the list of what something is put together from: a box that uses it, what it is, a second line about it. The head has small tools for the one that is picked | 32, or 44 with a second line |
 | `small_choice` | one of several where there is no room for a label: the value and an arrow | 24 |
 | `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
 | `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / something to choose, with what it does, what sort of thing it is and its key / something made or found, with a picture and two facts at the right, and an outline and a word when it is the one in use | 32 / 44 / 56, or 52 (`low`) in a long list |
@@ -197,6 +203,7 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `tile` | the icon square that says what kind of thing a row is | any |
 | `chip` | one of a strip of small buttons on a card, such as its results | as high as its row |
 | `name_link` | the name of a thing in a row, which goes to it | 24 |
+| `scrubber` | where something that plays is: a line that fills up to a mark. Press or drag it, or use the arrow keys | 24 |
 | `progress` / `meter` | how far something is / how full it is, as a thin line below words that say the same | 2 |
 | `note` / `standing` | a quiet sentence about what is above or below it / how something stands now, with its icon | wraps |
 | `fold` | what few people need, closed until asked for | 28 |
@@ -237,7 +244,12 @@ with **Try again** where that can help and **Copy details** for the cause.
 **egui's own buttons only get fewer.** `controls/bare_widgets.txt` holds how many bare buttons,
 selectable labels and radio buttons each file of the shell still has, and a test fails when a file has
 more, or has fewer than the list says ([decision](decisions/2026-12-22-rows-and-the-bare-widget-count.md)).
-Whoever replaces some writes the smaller number down in the same change.
+The list is empty now: the shell draws every button, row and choice itself, and `stock.rs` only gives egui's
+text fields, numbers, checkboxes, choices and menus the shell's look.
+
+Buttons that lie on a 3D model stand on a strip of `panel_fill` (`mesh_view.rs`): how the model is drawn at the bottom left, what makes a card
+of the view at the bottom right. The list a parameter's fetched options open and the list of cards after `@` are menus:
+`MenuRow`s in a menu's margins, as many as the window has the height for.
 
 `pictures_of_the_controls` (an ignored test) draws all of them in every state in both themes:
 `NODECRAFT_SHOTS=/tmp/pics cargo test -p nodecraft-ui-egui pictures_of -- --ignored`.
@@ -297,12 +309,12 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Right-click (or long-press) a card | menu: select the upstream / downstream chain of the selection, or all nodes of the card's kind; an unselected card becomes the selection first |
 | Double-click the title | rename; Enter or blur commits, Escape cancels; empty restores the automatic title |
 | **Reuse identical results** in a generation card's **Run settings** (the sliders icon under its prompt) | turns result reuse on or off for that card (`node.cache_set`, one undo step, saved with the project, #1059): on, a run whose inputs and settings match a result already made takes that result free instead of asking the model again; model cards start off. While it is on, the card says **Reuses identical results** above that row |
-| Enter on a focused generation card, ⌘/Ctrl+Enter in its prompt, or its run button with the price | quote a run of that card (`run.quote`) and show its price, anything blocking it and any unknown part (a by-usage step whose provider can quote it is asked first, `run.estimate`, and the price shown again with its answer); **Generate for …** starts priced work (`run.start` with the quote's token and totals). The confirmation counts cached reuse as **N reused, free**; with only cached results, it says results are used where needed, already-active results stay in place, and nothing generates. Its button is **Continue without generating**: `run.start` applies any needed cached results but does nothing when they are already active. Cancel or Escape starts nothing. An edit after the quote makes it stale: nothing starts until it is quoted again. If the start fails, the dialog offers only Close, since the host may have taken the run. F2 or double-click still renames a generation card |
+| Enter on a focused generation card, ⌘/Ctrl+Enter in its prompt, or its run button with the price | quote a run of that card (`run.quote`) and show its price, anything blocking it and any unknown part (a by-usage step whose provider can quote it is asked first, `run.estimate`, and the price shown again with its answer); **Generate for …** starts priced work (`run.start` with the quote's token and totals). When part of the price isn't known, **Stop at** takes the most the run may cost altogether (`stop_at`), filled in with what such jobs usually cost when the model was charged here before; the checkbox that accepts the unknown part stays. The confirmation counts cached reuse as **N reused, free**; with only cached results, it says results are used where needed, already-active results stay in place, and nothing generates. Its button is **Continue without generating**: `run.start` applies any needed cached results but does nothing when they are already active. Cancel or Escape starts nothing. An edit after the quote makes it stale: nothing starts until it is quoted again. If the start fails, the dialog offers only Close, since the host may have taken the run. F2 or double-click still renames a generation card |
 | ⌘/Ctrl+Enter outside text fields, or **Run changed** in the palette | quote a run of every card that changed or hasn't run (`run.changed`, mode `pending`): each generation, action and technique card whose result is stale, part-made or missing, with the upstream it needs, in dependency order (notes, decks, routers, batches and sources have nothing to run). The confirmation, titled **Run changed**, names the cards that run (**Runs N cards: …**), the total, anything blocking it and any unknown part, as a card's own run does; **Run changed for …** starts exactly the quoted cards (`run.start`, mode `pending`), and Cancel or Escape starts nothing. A card with work between two cards of the run runs too, in order. Cards after a batch the run feeds wait for its results; the dialog says so, and the next ⌘/Ctrl+Enter runs them. A card still running from an earlier run keeps the start button off until it finishes, so nothing is charged twice. When everything is up to date it says **Nothing to run** and opens no dialog. A focused field keeps its own ⌘/Ctrl+Enter (a prompt quotes its card; multiline text commits), and the key yields to drags, open menus, the palette, panels, dialogs and the recovery question. Free actions still recompute on their own when their inputs change, without a quote (#965) |
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Out of date** (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** (shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** in the run bar (or **2 running**, **1 needs you**, which is the same button) | open the queue panel in the dock: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. A running card's run button is a square that stops that card the same way; where the button takes no clicks (55 to 84 % zoom, or a hidden prompt block) the square is in the title row and the price stands alone: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (why on the card), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held, to be continued, or perhaps billed) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as its price and, below it, **cost unresolved**, and stands under **Needs you** until the charge is settled. Once a job ended, its price is what the spending log has: **0.35 USD charged** where the provider said so or a person confirmed it, with the estimate beside its status when it differs (**Done (est. 0.50 USD)**), and otherwise still **0.35 USD est.** A job its provider asks nothing for is **Free**. A row says each thing once: the price column how much, the status whether anybody knows that it was billed. Where the list holds others too, **All**, **Running**, **Failed** and **Unresolved** list some of the jobs; with more than one job, **Total** above them adds up the listed ones, each currency on its own and charged, estimated, running and unresolved amounts apart. The filter is view state, forgotten when the panel closes. Under the same head **N charges may have been billed** counts every open charge of the spending log, also of jobs that were cleared or ran before a restart, and **Review charges** opens the panel that settles them (`usage.unresolved`). A price that is the most the job can cost shows as **Up to 0.08 USD**, open or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). A card says its own state in its title row, an icon and a word (**Waiting**, **42 %**, **Failed**), with the time left or why it failed and what can be done where its result goes ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). Once earlier runs show how long a model usually takes, a running card says about how much is left. A failed job in the queue has **Show details**, which writes out its error and what the provider or tool said; a press on **Failed** in the card's title row, or on **Details** below it, opens the queue there. Below 55% zoom the state is an icon in the card's corner, with the same press |
+| Click **Queue** in the run bar (or **2 running**, **1 needs you**, which is the same button) | open the queue panel in the dock: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; a card its run left out at the amount to stop at has **Continue with a higher limit** instead (on the card too), which quotes only what is missing, the items or variations its card lacks (a technique's card is quoted in full, and uses what was paid for; a row whose card is finished by now, and a card of which it isn't known what is missing have **Retry**, on the card **Try again**). Several such jobs of one card stand next to each other, and the last of them has the button for all. Both, and **Run again** after a stop, make only the variations a card lacks where that is known, and the price says how many and what stays; where a paid result of the card is still held, the price says that the run doesn't use it and may be charged again; a job held back by another run's jobs at the same provider says **Waiting for another run**; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. A running card's run button is a square that stops that card the same way; where the button takes no clicks (55 to 84 % zoom, or a hidden prompt block) the square is in the title row and the price stands alone: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (why on the card), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held, to be continued, or perhaps billed) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as its price and, below it, **cost unresolved**, and stands under **Needs you** until the charge is settled. Once a job ended, its price is what the spending log has: **0.35 USD charged** where the provider said so or a person confirmed it, with the estimate beside its status when it differs (**Done (est. 0.50 USD)**), and otherwise still **0.35 USD est.** A job its provider asks nothing for is **Free**. A row says each thing once: the price column how much, the status whether anybody knows that it was billed. Where the list holds others too, **All**, **Running**, **Failed** and **Unresolved** list some of the jobs; with more than one job, **Total** above them adds up the listed ones, each currency on its own and charged, estimated, running and unresolved amounts apart. The filter is view state, forgotten when the panel closes. Under the same head **N charges may have been billed** counts every open charge of the spending log, also of jobs that were cleared or ran before a restart, and **Review charges** opens the panel that settles them (`usage.unresolved`). A price that is the most the job can cost shows as **Up to 0.08 USD**, open or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. With several, **Place all** (`run.held_place_all`) puts those of the open project on the canvas. What a card inside a technique made for a batch item that wasn't finished, or before its technique failed, is held too, with the items it is for: the technique's next run uses it where it asks for exactly the same (the price says so, the job reads **Paid before**, **Done with a held result**), and while one does it can't be kept, placed or discarded ([decision](decisions/2026-12-22-techniques-use-what-was-paid-for.md)). While 16 are held, new jobs that cost something are refused unsent. What a batch finished around a restart isn't held: it goes into a partial result of its card, unless that changed ([decision](decisions/2026-12-22-batch-items-return-after-restart.md)). The desktop app saves held results so they survive a restart (#614). A card says its own state in its title row, an icon and a word (**Waiting**, **42 %**, **Failed**), with the time left or why it failed and what can be done where its result goes ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). Once earlier runs show how long a model usually takes, a running card says about how much is left. A failed job in the queue has **Show details**, which writes out its error and what the provider or tool said; a press on **Failed** in the card's title row, or on **Details** below it, opens the queue there. Below 55% zoom the state is an icon in the card's corner, with the same press |
 | Click **Plugins** in the project menu | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` under a generation card's prompt | one variation fewer or more. How many images one request makes (the parameter tagged `generated_image_count`) and **Variations as cards** are in **Run settings** |
 | Select one card | a toolbar above it with what acts on the card: **Expand** (it has an image), **Save result**, **Duplicate** (⌘/Ctrl+D), **Improve prompt** (a generation card), **Open as app** (a Technique card) and the card's menu. With several results **Save result** is a menu. A model that is switched off or about to be has a warning there that opens the model picker or its replacement |
@@ -481,6 +493,10 @@ Further out it is a poster. See the decisions on
   row for them: what it holds begins under its title.
 - **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
   others stand back to `wire_rest` of it. With nothing selected all are alike.
+- **The current.** While a card's job runs, a short light runs along the wires into it: three lines of 46, 30
+  and 14 points that end together, at 30, 55 and 100 % of `current`, as wide as a wire under the pointer. It
+  moves on screen at the same speed at any zoom, and on a short wire it pauses rather than flickers. Below 55 % zoom
+  a card is a poster, which says how far it is by itself.
 - **The order of a list** is a number on each of its wires, near the input or in the middle of a short one.
   Between cards too close for it the number is there under the pointer and while another is dragged, so that it
   never covers a port.
@@ -500,6 +516,7 @@ Further out it is a poster. See the decisions on
   | Failed | error, **Failed**; click it for the details | the cause, what it cost, **Try again**, **Details** |
   | Stopped | square, **Stopped** | what it cost as far as known, **Run again** |
   | A paid result waits | wallet, **Needs you**; click it for the queue | **Keep result**, **Details** |
+  | What a technique's next run uses waits, after a restart | wallet, **Needs you**; click it for the queue | **Run again**, **Details** |
 
   The first that holds has its word, the others are icons. **Not saved** and **Bypassed** stand there too
   (`title::state`) and are part of the accessible name. While a card runs its run button is the stop button,
@@ -780,6 +797,15 @@ the project. A final output-coordinate or transaction error can still reject dis
 Unavailable toolbar primary clicks are consumed by a one-pass, exact-focus and topmost-layer
 capability before widgets render; keyboard, scroll, other buttons and popup owners remain active.
 
+### Shared parameters
+
+With two or more cards of one kind selected, **Shared parameters** (a sheet calls it **Row settings**) shows what
+they have in common in the rows the cards themselves use (`card::shared`), the model by its name. At the right of
+each row a button puts the default back for all of them; it is off while none of them has set anything. In a low
+window how many are selected stands beside the title, and the panel scrolls as a whole.
+Where they differ the row says **Mixed**: a choice offers its list, a switch **On for all** and **Off for all**, and
+anything typed **Edit for all…**, which starts empty and goes back to Mixed with Escape.
+
 ### Colour tags
 
 Colour tags use `Tokens::tag_colors` (eight named palette entries), `tag_marker_width`, `tag_panel_width`, `tag_panel_height` and `tag_row_height`. Dark and light colors are deliberately distinct; unknown/missing palette identifiers use `text_muted`. A marker before the card's tile, in its title row, identifies the tag independently of the selected border; zoomed out it is in the card's corner. Filter matches use the existing accent token plus dashed inset corners, while nonmatches use the quiet panel stroke without fading text. Selected-card borders remain intact. A row of a tag list is a checkbox, the tag's colour and its title; the end of its ID is shown only where another tag has the same title, and its accessible name always has the whole ID. Definition controls are on the row’s context menu. Behavior, command inventory and persistence compatibility are specified in [color-tags.md](color-tags.md).
@@ -854,8 +880,11 @@ placement, then invoke the same engine importer once; one undo removes the batch
 ## PDF reader
 
 The PDF reader (#590) is a window over one PDF: thumbnails `reader_thumb_width` (112 screen points)
-wide on the left, the page on the right, zoomed from 50% to 400%. Pages have a 1-point `card_stroke` edge so a white
-page shows on a light window; the current thumbnail is outlined in the accent colour. Dragging over the page selects a rectangle drawn with `marquee_fill` and
+wide on the left, the page on the right, zoomed from 50% to 400%. The tools are one row of shared controls; where they don't fit with their words, those that make
+cards are icons. In a short window (`floating::roomy`) the tools scroll away with the page, and which pages a card reads is chosen from
+a menu in their row, so that the page is in sight as soon as the reader opens; in a narrow one the thumbnails
+go. A thumbnail has the room its page's shape needs. Pages have a 1-point edge so a white
+page shows on a light window; the current thumbnail has an outline in the accent colour that stands off it, and its number under it. Dragging over the page selects a rectangle drawn with `marquee_fill` and
 `marquee_stroke`, the canvas's box-select tokens; "New Text node from selection" reads the text inside it.
 
 ## Agent sidebar
@@ -867,12 +896,13 @@ the canvas (#1115); the sidebar never goes below its minimum. Its header shows t
 Auto, `segmented`) and icons for Settings and Clear, then says what that mode does, the model, and
 what auto mode has accepted of its budget; notices are inline errors. What the person asked stands in
 a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
-bottom; where the panel area is too low for that (`floating::roomy`) only the message does, and the rest scrolls down to
-the question. Steps waiting
+bottom; in a sidebar lower than `agent_roomy_height` (560) only the message does, one line high, and the
+rest scrolls: down to the question, or to the start of the settings while they are open. While steps wait for a yes
+the settings fold away and keep what was typed, and the list goes to the first of them, which **Approve next** runs. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, after a red
 sign; all parameters are under Details. Several steps are approved together or one at a time
-(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or
+(Approve all, Approve next), or declined; where the three have no room side by side **Decline** goes on a line of its own ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or
 Cancel, beside Send, stops the agent while it works or waits.
 
 ## Local text action previews
@@ -1006,7 +1036,7 @@ same rules: while it is open the canvas gets no keys or clicks.
 
 **New project** (#1226; the menu, the palette, Cmd/Ctrl+N) puts what a first start shows in place of the open project. In the
 browser that key opens a window before the page hears of it, so no key is shown there. A saved project goes
-without a question, and so does the sample nobody touched. Unsaved changes are asked about: **Save**, **Cancel** and, apart from
+without a question, and so does a new one nobody touched. Unsaved changes are asked about: **Save**, **Cancel** and, apart from
 them, **Discard**; the browser, which can't save on the way, offers **Discard and start new** and **Cancel**. While the project
 is shared live it always asks, since a new one ends that here. The question also says how many jobs still run and how many
 results are held for this project, and how to get them. It stays when results or others' edits come in, and
@@ -1087,6 +1117,120 @@ go back with. The end of a joined session, and
 closing its window, ask in a centred question whether to keep a copy. See the
 [layout and ownership decision](decisions/2026-10-27-unified-top-bar.md) and the
 [small-window decision](decisions/2026-11-08-small-window-layout.md).
+
+### A sheet
+
+A sheet (`app/sheet_view.rs`) takes the frame's `content`, less the window's margin: beside the rail, below the bars, and never
+under either. At its top is one row, `control_height` high, and below it the rows.
+
+**One row of tools** (`sheet_view/header.rs`). From the left: the sheet's name, how many rows there are, and what can be
+done with the selected ones; at the right end the filters, **Table** or **Grid**, **Add row**, **More sheet tools** and the run. The run is the row's one
+`Primary`: **Run all**, or **Run 2 selected** while rows are selected; the other of the two is in the menu. Every tool is either
+in the row or in the menu, never in both and never cut off. `Plan::of` decides it from measured widths, in one order: with
+everything in words; else the tools as icons, where an icon says enough; else the least wanted go to the menu. **Add row** and the
+filter go last. So a wider window never shows less. A new tool is one more `Tool` with its place in `Now::wanted`, and has
+its name, its hint and its reason for being off in one place for both.
+
+**The rows** (`sheet_view/table.rs`). What picks a row, moves it and runs it stands at the left and stays there when the rest is
+scrolled sideways, so the buttons are never behind an edge or the rail. What the columns leave goes to the status, a third of it until
+a held row fits on one line, and to the prompt; in a
+narrow table the result loses its picture before anything has to scroll. A prompt shows two lines and an ellipsis, and all of itself, to scroll,
+while it is typed in. It stands on `card_fill` with an edge in `button_stroke`, as a result still to come does, so that both show on a light canvas. Model and aspect are `Quiet` until the pointer or the keyboard is on them, so a table of them doesn't read as
+a wall of boxes. A selected row has `control_fill_hover` and a bar in `accent` at its left edge. How a row went is a sign and
+two short lines; the sentence is the tooltip. In the grid, a row that was run more than once has the way to its other results on
+the picture, so that every tile has its number and prompt below.
+
+**Row settings** opens at the right, below the tools; the table ends beside it where that leaves it six columns, and otherwise
+goes under it. **Rows from a template** opens between the tools and the rows, and has the sheet to itself in a window too low for
+both. An empty sheet says so and offers **Add row**, **From template** and **From a table…**, side by side or, where there is no room
+for that, under each other.
+
+**Rows from a table** (`sheet_view/import.rs`) is a question. It opens for cells pasted while no field has the keyboard, for one
+`.csv`, `.tsv` or `.tab` file dropped on the sheet, and for a file chosen with **From a table…** (or with Open files while a sheet is
+open). In a field, pasted text goes into the field. The dialog shows, from the top: what is read and how large it is; what separates the
+columns; whether the first row is headings; on an empty sheet, what the rows make; the template, if the prompts come from one; every
+column with its first values and the place it goes to; what can't be used, each with its row, column and reason; and the first rows as
+they will be. The columns are guessed from their headings, and a place takes one column; one that a person placed or left out stays so while
+the table is split the same way. The template of the last row is offered unless a column brings prompts of its own. **Add 12 rows** says how many are added, in one
+undo step; the rows that can't be used are left out, and a notice says so afterwards. The title and the answers stay in sight while the rest
+scrolls; the smallest windows scroll all of it. A press beside the dialog doesn't close it. A large table is read by a worker, and
+**Cancel** ends the wait. Files named in cells are never opened; a note says how to bring them. Nothing runs.
+
+`sheet_tests/place.rs` checks all of this in windows from 1440 × 900 to 320 × 200 and at 200 %.
+
+### App mode
+
+A Technique as a form (`app/app_mode/view.rs`) has the whole window, in three parts with a hairline between them. At the top: its
+name, version and title, **Undo** and **Redo** (`Quiet`) and **Done**. In the middle one column, `app_form_width` (640) wide, that scrolls: the
+description, what is wrong with its settings, **Inputs**, **Settings**, **Result** and **Results**, each under a `section_head`. At the bottom,
+always in sight: how its run stands, the price, and **Run**, the only `Primary`. In a window narrower than the form, how the run stands is a line
+above the price. A window twice as wide as the form or wider has the form at the left, three quarters of its width, and the results in the rest;
+each scrolls by itself, and the price and **Run** stay below the form.
+
+An input's name has at its right that it still holds the Technique's example, or **Use the example** once it doesn't. Text is a field
+(`card::words`), and a setting is the row a card has for it (`card::setting`) with **Reset** after it; what is wrong with something typed is said
+below its field. Pictures in tiles go through `card::show_tile_image`, which keeps their corners inside the tile's. Notices stand above the bottom
+line, never over the price.
+
+**Result** (`app/app_mode/view/stage.rs`) is one place for what a run does and what it made, from top to bottom:
+
+- What the run does now, with **Stop**, or how it ended and what to do next, in the words its card has (`card::states`). An older result stays
+  below it and is said to be older; what a run made before it failed or was stopped is said to be what it did finish.
+  Beside a paid result that waits to be kept, it is said to be another one; beside what the next run uses, to be made without it. A run that
+  stopped at its limit has **Continue with a higher limit** here too, and its price is asked over the form.
+- Which result this is, when there are several, and whether it is the one in use.
+- Its pieces, when it has more than one: all outputs, and every item of a batch. **‹** and **›** go through them, and the tiles between go to one.
+  Tiles this small show a sign in place of a word that wouldn't fit. A window without room for them has only the arrows.
+- The piece itself, as large as the window allows: a picture, a video or a sound with the card's own players, a 3D model to turn, the first page of
+  a PDF, or a text to scroll, select and copy. Only the first 64 KiB of a text are laid out, and it says so. What can't be shown says why and what
+  to do; a missing FFmpeg offers **Set up media tools…**.
+- What can be done with it: **Use this result**, **View larger** or **Read**, **Export…**, **Copy**, **Send to canvas**, **Details**, **Export all…**.
+
+**Results** has every result as a tile, the newest first, with a check mark on the one in use. A press on a tile only looks at that result; **Use this
+result** is what changes the project. A tile shows a picture, the start of a text or a word such as "Sound", never a file type.
+
+The viewer, the PDF reader, Details and Settings open over the form (`app/app_mode/over.rs`, `floating::raise`), one at a time. Escape closes what is
+on top, then the form. The form has one player of its own (`app_mode::PLAYER`): what plays ends when another piece or result is
+shown, when a run begins and when the form closes, and what played on the canvas ends when the form opens.
+
+By keyboard, Tab goes through all of it and scrolls to what it is on; the arrow keys scroll a long text and turn a model, and **+** and **−** bring
+a model nearer.
+
+### Layers, slides, the timeline and a mask
+
+The Layer Editor, a deck's slides, the Timeline editor and the mask editor have the whole window and one frame (`app/editor_frame.rs`), so that what
+is learned in one holds in the others:
+
+- **One row at the top** (`editor_frame::head`): what is edited and the card's name; the tools that add or change something, in groups;
+  at the right what is done with the whole (**Export**, **Present**), then **Undo**, **Redo** (`Quiet`) and **Done**, which stand at the
+  same place in all of them (a mask's says **Close**, since an edit may still be wanted). There is no `Primary` but a mask's **Create edit**,
+  which puts a card on the canvas: nothing here runs or costs anything. What is wrong with a clip is a line below it. A message floats
+  over what is edited, below this row (`editor_frame::notices`), as it does over the canvas, and is said only there; a menu or a question
+  in front of the editor stays in front of it.
+- What **adds** something is in that row. What **orders or removes** the picked thing is a small tool at the head of its list, under the
+  name it always had (**Raise**, **Up**, **Earlier**), and says on hover why it is off.
+- **Lists at the left, settings at the right**, the picture or the tracks between them on `canvas_bg`, from edge to edge. Settings are rows
+  that fill their column; the scroll bar stands in its margin, so a row keeps its width.
+- **A narrow window** cuts nothing off. In the row at the top the tools at the right lose their words first, then the others from the last
+  one on; then the last ones go to **More tools**. Where the lists, the picture and the settings have no room beside each other, one
+  column with tabs is left beside the picture, and in the smallest windows the picture is a tab too. A column with a field that is still being
+  typed in stays until the field has let go. A tool that takes away or keeps something says so in one row with short words there
+  (**Keep**, **Fit**), under its full name to a screen reader.
+- **A line over a picture** (a guide, the outline and handles of what is picked, a clip's place in the frame) is `accent` with
+  `accent_ink` around it (`editor_frame::traced`), so that it shows on any picture in both themes. The picked slide has the ring
+  every picked picture has: `selection_ring` in `accent`, `focus_ring_gap` away from its edge.
+- A font from a file is the last row of a text's **Font** menu; the fonts a card holds are listed under **Fonts**.
+- Escape in an open menu closes the menu, and nothing else.
+
+Each lane of the timeline starts with its name, or with its sign alone where there is little room. A clip has the colour of its wire at `tile_tint`, its
+name along the top and its picture under it; a fade is a shaded corner below the name, and a line at the bottom says how far a clip crosses into the next. In a
+lane too low for two lines the shade of a fade has no edge, which would go through the name. Where the lanes would leave the picture above them less than 72 points, it
+is a tab of its own, **Preview**, and the lanes have all the height. The ruler is
+a slider named **Playhead**: press or drag it, or move it by one frame of the output with the arrow keys.
+
+In a mask, **Brush** and **Eraser** are in the row (`Does::Be`: the one in use has a button's ground), beside **Undo stroke** and **Clear**, so that they are
+in reach while the picture is a tab. The settings are the stroke's size and hardness, what counts as painted, how far the canvas is expanded, and at
+the end the change: its words, the model and **Create edit**. That the image changed under the strokes is a line under the row, with its answers.
 
 ## Starter templates in the Techniques panel
 
@@ -1245,18 +1389,37 @@ closed, and says so ([decision](decisions/2026-11-03-library-url-import-and-glob
 
 ## First run and the empty canvas
 
-An empty canvas shows a quiet panel in its middle (#1119): **Double-click anywhere to add a node**,
-**Drop images, video or a folder here**, and two buttons: **Add a node** opens the quick-add palette in the
-middle of the canvas, **Open a Technique…** the Techniques panel. It keeps clear of the bars, and in the smallest windows it
-is the two buttons alone. While the canvas holds
-only the sample Text card with nothing wired, a tip beside it says **Drag from + to connect to a
+An empty canvas asks one question in its middle, **What are we making?** (#1231), and so does a new window, which
+starts with one. The question stands on the canvas itself, without a panel round it; only the dots end there.
+
+- **The line under it** takes a description. Enter, or **Put on the canvas** inside the line, puts a generation card with those words
+  in the middle of the canvas as one undo step (`node.add`), selects it and brings it into view down to the button that runs it,
+  smaller where the window is too low for all of it. Beside the
+  question, **Image**, **Video** and **Audio** choose what the card makes. Without words the button puts an empty card down
+  and Enter does nothing.
+- **Open files** opens the system's picker. The files take the way of dropped ones, side by side in the middle. A single
+  `.ncraft` file is opened as a project instead (desktop only), which asks about unsaved changes first and waits for
+  what isn't applied yet, as **Open project…** does. Files chosen after another project was opened are not added.
+- **Use a template** opens the Library tab of the Techniques panel at the starter templates.
+- **Nothing runs until you confirm a price.** is always the last line. Nothing here starts a run.
+
+It is centred in the window, or in what the bars and the dock leave of it where the middle isn't free; a panel that
+fills the window hides it. It moves up above notices, and is gone while they leave it no room or a panel that floats lies on
+it, except from under someone who is typing in it. Where the choice has no room beside the question it goes under it. In the smallest windows (640 × 400
+at 200 %) the choice goes, the two ways to begin are buttons without a second line, and **Put on the canvas** is a check: a `+` is the canvas' own button to add a card. The line isn't
+focused by itself: a blinking caret keeps an idle window drawing, and the canvas' shortcuts would end up as letters.
+The two ways to begin are `controls::StartRow`: a tile, a name, one line on what to know first and an arrow, on
+`panel_fill`.
+
+While the canvas holds only a Text card with nothing wired, a tip beside it says **Drag from + to connect to a
 model** until it is dismissed or something is wired; where the frame leaves it no room there it waits. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
 a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
 and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
-never see it, and a shared-room viewer who can't add nodes gets no prompt to.
+never see it, and a shared-room viewer who can't add nodes gets no prompt to. Files they drop are refused with
+that reason, which the drag already shows, before any of them is read.
 
-A project shared live can be left without any canvas, when two people each remove one of the last two (#1226). The same
-panel then says **This project has no canvas** and offers **New canvas**, or that someone who can edit has to add one.
+A project shared live can be left without any canvas, when two people each remove one of the last two (#1226). A
+panel in its middle then says **This project has no canvas** and offers **New canvas**, or that someone who can edit has to add one.
 
 ## Settings
 
@@ -1329,11 +1492,28 @@ and questions (#1116) fit, which a test checks at 150 % and 200 %.
 `view.motion.set {motion}` picks `full` (default) or `less` motion. **Appearance** in the project menu has the same
 four choices. Both are settings of this installation: `[appearance] theme` and `motion` in
 `config.toml`, this origin's `localStorage` (`nodecraft.theme`, `nodecraft.motion`) in the browser. A
-`motion` the file holds that is neither value reads as full and costs the section nothing else. With
-less motion every animation time is 0, and nothing moves by itself. In the browser the first value
+`motion` the file holds that is neither value reads as full and costs the section nothing else. In the browser the first value
 follows the page's `prefers-reduced-motion`; egui can't ask the system on the desktop, so there it
 starts at full. The commands work like the interface size's: live-only, no document change, no undo
 step, and each returns the new value and `previous`.
+
+| What moves | Full | Less |
+|---|---|---|
+| A control's colour under the pointer | 90 ms | at once |
+| A menu, a panel, a hint that opens | fades in for 160 ms where it stays | at once |
+| The current, on the wires into a card in sight whose job runs | 20 frames a second | the wire is wider and has a bright line inside |
+| A picture or clip that a run in this window has just made | comes in out of its average colour, once, in 260 ms | at once |
+| The ring beside "Reading the file…" and the like | turns | stands still |
+| A list that brings something into view | glides | jumps |
+
+- **A menu doesn't slide.** Whatever moves under the pointer makes a click hit the neighbour of what was aimed
+  at, so what opens only fades. Its rows take clicks from the first frame in which they can be seen.
+- **The current** (`app/current.rs`) asks for its next frame with a timer, as often as a running job is followed
+  anyway, and only where a wire with light on it was drawn. In a window that is minimized or covered, and behind
+  a question or an editor over the whole canvas, nothing runs: there the wire looks as it does with less motion.
+- **A result settles once** (`app/arrivals.rs`): only one whose job was seen at work in this window, on a card in sight.
+  One that scrolls back, one in a project that opens, one that undo brings back and an older one somebody
+  picks are simply there. Words, sounds and 3D models don't fade.
 
 ## Overlays and stacking
 
@@ -1502,7 +1682,7 @@ and no crossing controls inside their `Dialog` node.
 | Result details | a card's results, its menu, the image viewer, the History tab, palette `view.details` | floating panel | `result_details_tests` (every way in; restoring, undo, the seed, a new card, copying; with pictures at 640 × 400), `shell::whole_tests` |
 | Automation | project menu (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
-| Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
+| Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check; every field and button in reach down to 320 × 200; still with full and with less motion) |
 | Keyboard shortcuts | project menu, palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
 | Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900), `sharing::tests::panel` (every control; long lists and the questions down to 320 × 240 and at 200 %) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
@@ -1523,6 +1703,7 @@ and no crossing controls inside their `Dialog` node.
 | Search | rail, Ctrl/⌘+F | pinned chrome | `menus959_tests` (open, Escape), `topbar_tests` (focus) |
 | Comments (Discussions) | rail | docked | `menus959_tests` (open, close), `comment_layout_tests` |
 | Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window), `shell::whole_tests` |
+| Layers, Slides, Timeline, Mask | their card's menu | full window | `editors_tests` (at every size from 1440 × 900 to 320 × 200 and at 200 %: Undo, Redo and Done at the same place, every tool in the row or in **More tools**, the tabs, still with full and with less motion) |
 | Quick-add, Turn into | canvas | menus | `palette_scroll_tests`, `palette1121_tests` (sections, ranking, unavailable commands, on screen from the bottom-right corner at 1440 × 900 and 640 × 400), `turn_into_tests` |
 
 Since #1116 there are no windows outside `floating.rs`: questions are modals sized to the window,
@@ -1536,7 +1717,7 @@ and settles inside once laid out; the checks run after placement settles. The im
 past the bottom of the window for a tall or square image; it now shows the image smaller, keeping
 its shape, so the panel fits (`floating::body_room`).
 
-**Not yet reviewed or covered:** Provider servers (browser only), every modal (app mode, deck editor and presenter, tag
+**Not yet reviewed or covered:** Provider servers (browser only), every modal (the deck presenter, tag
 definition, export, results save, file progress, unsaved-changes confirmation),
 card and field context menus, the inspector and bulk panels, notices, and the
 Tag filter (#958). The issue's per-surface checklist (focus order, Enter, empty and disabled
@@ -1575,8 +1756,8 @@ the time shown.
 
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
 cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
-`notice_width` wide; several stand in one frame with a line between them. An editor that fills the
-window says the latest one on a line below its title, with the same icon.
+`notice_width` wide; several stand in one frame with a line between them. Over an editor that fills the
+window they stand in the same frame, clear of its tools.
 
 | Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
@@ -1623,6 +1804,13 @@ choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `
 (`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). What a key does stands left, its
 `key_cap`s right, with "or" between two that do the same. ⌘/Ctrl+K opens the palette from
 the keyboard. Tab stays focus navigation and never opens it.
+
+## Custom shader
+
+The shader editor is a panel beside its card, not a full-window editor: applying a shader shows on the card, and a model that writes one is a card to run.
+Its parts are the code in a field that scrolls by itself, and right below it whether it compiles; the parameters, a table that becomes two rows for
+each in a narrow window; the library; and **Ask a model**. The footer stays in sight: **Apply** (`Primary`) and **Revert**, and at the left
+**Not applied yet** while the draft differs from the card. In a low window the code gets lower, so that what is wrong with it stays in sight. The code and the compiler's message are in Geist Mono, so that the message points at the right letter.
 
 ## Custom shader drafts
 
