@@ -155,7 +155,11 @@ fn storage_that_stays_busy_fails_each_kind_of_step_and_says_so() {
 #[test]
 fn a_waiting_step_ends_when_it_is_stopped() {
     let mut disk = Disk::new();
-    let steps = steps(&mut disk);
+    let mut steps = steps(&mut disk);
+    let (font, picture, video) = (disk.add(&big_lato(), "font/ttf"), disk.add(&png(8, 6), "image/png"), disk.add(b"not looked at", "video/mp4"));
+    steps.push((layers::ID.into(), lettering(std::slice::from_ref(&font)), vec![]));
+    // Its font is read first, and all of it before a video tool is looked for.
+    steps.push((timeline::ID.into(), captioned(&font), vec![picture]));
     let _hold = Hold::new(&disk.assets);
     for closing in [false, true] {
         for (id, params, inputs) in &steps {
@@ -168,6 +172,14 @@ fn a_waiting_step_ends_when_it_is_stopped() {
             let error = actions.execute_watched(id, params, inputs, Watch { cancelled: &|| stopped.get(), report: &report }).unwrap_err();
             assert!(error.contains("cancelled"), "{id}: {error}");
         }
+        // What every video step reads its videos and sounds with.
+        let actions = disk.actions(SILENT);
+        let stopped = Cell::new(false);
+        let report = |_| if closing { actions.cancel_captures() } else { stopped.set(true) };
+        let cancelled = || stopped.get();
+        let step = Step::new(Watch { cancelled: &cancelled, report: &report });
+        let error = actions.video_bytes(Some(&video), false, "", &step).unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
     }
 }
 
