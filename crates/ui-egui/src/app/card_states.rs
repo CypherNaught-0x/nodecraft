@@ -1,5 +1,6 @@
 //! What each card says about its run and its result, worked out from its jobs, its held results and the
 //! checks of its inputs. `card/states.rs` draws it and offers what can be done; the app does that.
+use super::notices::Work;
 use super::queue_panel::{CardStatus, card_status};
 use super::runs::Runs;
 use super::*;
@@ -152,6 +153,18 @@ impl Facts<'_> {
             }
         }
         status
+    }
+}
+
+/// Whose failure the message of `said` tells, if it tells one.
+pub(super) fn told(said: &Status) -> Option<Work> {
+    said.message.as_ref().filter(|_| said.going.is_none())?;
+    match said.marks.first().map(|mark| mark.kind) {
+        Some(Kind::Failed) => Some(Work::Run),
+        // It is about that result, or about a run somebody stopped.
+        Some(Kind::Held | Kind::Stopped | Kind::Waiting | Kind::Running(_)) => None,
+        // A run that failed has its mark first.
+        _ => Some(Work::Live),
     }
 }
 

@@ -552,7 +552,7 @@ impl NodeCraftApp {
                         // It tells of others as well, which putting this one right leaves as they are.
                         self.notices.with_target(kind, notice, show.label, show.target)
                     } else {
-                        self.notices.failure(kind, notice, (canvas, node), Some(show))
+                        self.notices.failure(kind, notice, ((canvas, node), super::notices::Work::Run), Some(show))
                     }
                 }
                 None => self.notices.notify(kind, notice),

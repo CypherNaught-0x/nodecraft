@@ -1,5 +1,5 @@
 //! Typed, stacked, dismissible and announced notices (#1110).
-use super::notices::{DISMISS, NoticeKind, TIMEOUT_SECS, VISIBLE};
+use super::notices::{DISMISS, NoticeKind, TIMEOUT_SECS, Target, VISIBLE, Work};
 use super::*;
 use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -202,7 +202,7 @@ fn a_blocked_paste_is_a_warning_and_a_damaged_one_an_error() {
     // A NodeCraft copy that can't be read is a fault.
     h.event(egui::Event::Paste(format!("{{\"format\":\"{}\", damaged", crate::clipboard::FORMAT)));
     h.run();
-    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.starts_with("Can't paste these nodes")), "{:?}", h.state().notice);
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.starts_with("Can't paste these cards")), "{:?}", h.state().notice);
     assert_eq!(latest_kind(&h), Some(NoticeKind::Error));
 }
 
@@ -313,6 +313,29 @@ fn a_message_added_beside_another_shows_each_once() {
     h.run();
     assert_eq!(h.state().notices.kind_of(&format!("Plain note. {ADDED}")), Some(NoticeKind::Warning));
     assert!(h.query_by_label("Plain note.").is_none(), "folded into one entry");
+}
+
+/// Beside as many errors as are kept, a failure that would go by itself takes none of their places, and an
+/// offer, which stays, takes the oldest one's. Neither is mistaken for the error that is last.
+#[test]
+fn a_full_stack_keeps_its_errors_apart_from_what_comes_after() {
+    let mut h = super::tests::harness();
+    let app = h.state_mut();
+    let card = (app.canvas, NodeId::from_bytes([1; 16]));
+    let error = |n: usize| format!("Error {n}.");
+    for n in 0..8 {
+        app.notice = app.notices.error(error(n));
+    }
+    app.notice = app.notices.failure(NoticeKind::Warning, "It can't be split.", (card, Work::Live), None);
+    app.notices.told((card, Work::Live), &mut app.notice);
+    app.notices.settled(&[card], &mut app.notice);
+    for n in 0..8 {
+        assert_eq!(app.notices.kind_of(&error(n)), Some(NoticeKind::Error), "{n}");
+    }
+    app.notice = app.notices.offer("It can be opened now.", "Open the project", Target::HeldOpen);
+    h.run_steps(past_timeout());
+    let kind = |text: &str| h.state().notices.kind_of(text);
+    assert_eq!((kind("It can be opened now."), kind(&error(0)), kind(&error(1))), (Some(NoticeKind::Info), None, Some(NoticeKind::Error)));
 }
 
 /// A notice never lies on an open panel's controls: it stays left of the panel, or in a window too
@@ -429,7 +452,7 @@ fn a_notice_about_a_card_leaves_that_card_in_sight() {
         let mut plain = None;
         for about in [false, true] {
             let app = h.state_mut();
-            app.notice = if about { app.notices.failure(NoticeKind::Error, ERROR, (canvas, node), None) } else { app.notices.error(ERROR) };
+            app.notice = if about { app.notices.failure(NoticeKind::Error, ERROR, ((canvas, node), Work::Run), None) } else { app.notices.error(ERROR) };
             h.run_steps(8);
             let close = h.get_by_role_and_label(Role::Button, DISMISS).rect();
             let notice = h.get_by_label(ERROR).rect().union(close);

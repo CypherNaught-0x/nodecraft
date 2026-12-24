@@ -94,7 +94,7 @@ fn converting_a_video_takes_back_what_was_said_about_it() {
     let app = h.state_mut();
     let canvas_id = app.canvas;
     for (text, node) in [(REFUSED, id(TRIM)), (OTHER, id(9))] {
-        app.notice = app.notices.failure(super::notices::NoticeKind::Warning, text, (canvas_id, node), None);
+        app.notice = app.notices.failure(super::notices::NoticeKind::Warning, text, ((canvas_id, node), super::notices::Work::Live), None);
     }
     h.run_steps(3);
     h.get_by_label("Convert for editing").click();

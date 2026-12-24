@@ -110,6 +110,15 @@ pub(crate) enum Target {
 /// A card, and the canvas it is on.
 type Card = (nodecraft_types::CanvasId, nodecraft_types::NodeId);
 
+/// What failed on a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Work {
+    /// A run somebody asked for.
+    Run,
+    /// Its recompute after an edit.
+    Live,
+}
+
 /// A button on a notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NoticeAction {
@@ -122,8 +131,8 @@ pub(crate) struct Notice {
     pub kind: NoticeKind,
     pub text: String,
     pub action: Option<NoticeAction>,
-    /// The card whose failure it tells, which says so itself.
-    failed: Option<Card>,
+    /// The card whose failure it tells, and of what.
+    failed: Option<(Card, Work)>,
     /// Stays until dismissed (errors).
     pub sticky: bool,
     id: u64,
@@ -137,13 +146,17 @@ pub(crate) struct Notice {
 }
 
 impl Notice {
+    fn new(kind: NoticeKind, text: String, action: Option<NoticeAction>) -> Self {
+        Self { kind, text, action, failed: None, sticky: kind == NoticeKind::Error, id: 0, legacy: false, remaining: TIMEOUT_SECS, shown: false }
+    }
+
     fn timed(&self) -> bool {
         !self.sticky && !self.legacy
     }
 
     /// The card it is about.
     fn card(&self) -> Option<Card> {
-        self.failed.or_else(|| match self.action.as_ref()?.target {
+        self.failed.map(|(card, _)| card).or_else(|| match self.action.as_ref()?.target {
             Target::Card(canvas, node) | Target::Shader(canvas, node) => Some((canvas, node)),
             _ => None,
         })
@@ -233,7 +246,7 @@ impl Notices {
     /// Queue `text` as `kind` and return it for the legacy slot:
     /// `self.notice = self.notices.notify(kind, text)`.
     pub(crate) fn notify(&mut self, kind: NoticeKind, text: impl Into<String>) -> Option<String> {
-        self.push(kind, text.into(), None)
+        self.push(Notice::new(kind, text.into(), None))
     }
     pub(crate) fn error(&mut self, text: impl Into<String>) -> Option<String> {
         self.notify(NoticeKind::Error, text)
@@ -250,39 +263,37 @@ impl Notices {
     }
     /// Queue `text` with a button that goes to `target`.
     pub(crate) fn with_target(&mut self, kind: NoticeKind, text: impl Into<String>, label: &'static str, target: Target) -> Option<String> {
-        self.push(kind, text.into(), Some(NoticeAction { label, target }))
+        self.push(Notice::new(kind, text.into(), Some(NoticeAction { label, target })))
     }
 
     /// Queue `text` with a button for something the person asked for before, until they take it or dismiss it.
     pub(crate) fn offer(&mut self, text: impl Into<String>, label: &'static str, target: Target) -> Option<String> {
-        let said = self.with_target(NoticeKind::Info, text, label, target);
-        if let Some(entry) = self.entries.last_mut() {
-            entry.sticky = true;
-        }
-        said
+        self.push(Notice { sticky: true, ..Notice::new(NoticeKind::Info, text.into(), Some(NoticeAction { label, target })) })
     }
 
     /// Take back the notices whose button goes to `target`.
     pub(crate) fn withdraw(&mut self, target: &Target, slot: &mut Option<String>) {
-        while let Some(id) = self.entries.iter().find(|entry| entry.action.as_ref().is_some_and(|action| action.target == *target)).map(|entry| entry.id) {
-            self.dismiss(id, slot);
-        }
+        self.take_back(&|entry| entry.action.as_ref().is_some_and(|action| action.target == *target), slot);
     }
 
-    /// Queue `text`, which tells that the work of `card` failed, with a button that does something about it. It
-    /// goes when that is put right ([`Self::settled`]).
-    pub(crate) fn failure(&mut self, kind: NoticeKind, text: impl Into<String>, card: Card, action: Option<NoticeAction>) -> Option<String> {
-        let said = self.push(kind, text.into(), action);
-        if let Some(entry) = self.entries.last_mut() {
-            entry.failed = Some(card);
-        }
-        said
+    /// Queue `text`, which tells that this work of `card` failed, with a button that does something about it. It
+    /// goes when that is put right ([`Self::settled`]) or said elsewhere ([`Self::told`]).
+    pub(crate) fn failure(&mut self, kind: NoticeKind, text: impl Into<String>, failed: (Card, Work), action: Option<NoticeAction>) -> Option<String> {
+        self.push(Notice { failed: Some(failed), ..Notice::new(kind, text.into(), action) })
     }
 
-    /// Take back what was said about the failures of `cards`: it was put right, or is said where the
-    /// person is.
+    /// Take back what was said about the failures of `cards`: it was put right.
     pub(crate) fn settled(&mut self, cards: &[Card], slot: &mut Option<String>) {
-        while let Some(id) = self.entries.iter().find(|entry| entry.failed.is_some_and(|card| cards.contains(&card))).map(|entry| entry.id) {
+        self.take_back(&|entry| entry.failed.is_some_and(|(card, _)| cards.contains(&card)), slot);
+    }
+
+    /// Take back what was said about this failure: it is said where the person is.
+    pub(crate) fn told(&mut self, failed: (Card, Work), slot: &mut Option<String>) {
+        self.take_back(&|entry| entry.failed == Some(failed), slot);
+    }
+
+    fn take_back(&mut self, which: &dyn Fn(&Notice) -> bool, slot: &mut Option<String>) {
+        while let Some(id) = self.entries.iter().find(|entry| which(entry)).map(|entry| entry.id) {
             self.dismiss(id, slot);
         }
     }
@@ -292,33 +303,29 @@ impl Notices {
         self.visible().filter_map(Notice::card)
     }
 
-    fn push(&mut self, kind: NoticeKind, text: String, action: Option<NoticeAction>) -> Option<String> {
+    fn push(&mut self, notice: Notice) -> Option<String> {
         // The slot is about to hold this text, so the entry that mirrored it goes.
         self.entries.retain(|entry| !entry.legacy);
-        self.insert(kind, text.clone(), action, false);
+        let text = notice.text.clone();
+        self.insert(notice);
         self.seen = Some(text.clone());
         Some(text)
     }
 
-    fn insert(&mut self, kind: NoticeKind, text: String, action: Option<NoticeAction>, legacy: bool) {
+    fn insert(&mut self, mut notice: Notice) {
         // The same message again moves to the top rather than showing twice.
-        if let Some(index) = self.entries.iter().position(|entry| entry.text == text) {
-            let mut entry = self.entries.remove(index);
-            entry.remaining = TIMEOUT_SECS;
-            entry.shown = false;
-            if !legacy {
-                entry.failed = None;
-                entry.kind = kind;
-                entry.sticky = kind == NoticeKind::Error;
-                entry.action = action;
-                entry.legacy = false;
+        if let Some(index) = self.entries.iter().position(|entry| entry.text == notice.text) {
+            let old = self.entries.remove(index);
+            if notice.legacy {
+                notice = Notice { remaining: TIMEOUT_SECS, shown: false, ..old };
+            } else {
+                notice.id = old.id;
             }
-            self.entries.push(entry);
-            return;
+        } else {
+            notice.id = self.next_id;
+            self.next_id = self.next_id.wrapping_add(1);
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.entries.push(Notice { kind, text, action, failed: None, sticky: kind == NoticeKind::Error, id, legacy, remaining: TIMEOUT_SECS, shown: false });
+        self.entries.push(notice);
         while self.entries.len() > MAX_ENTRIES {
             let index = self.entries.iter().position(|entry| !entry.sticky).unwrap_or(0);
             if index >= self.entries.len() {
@@ -336,7 +343,7 @@ impl Notices {
         }
         self.entries.retain(|entry| !entry.legacy);
         if let Some(text) = slot {
-            self.insert(NoticeKind::Info, text.clone(), None, true);
+            self.insert(Notice { legacy: true, ..Notice::new(NoticeKind::Info, text.clone(), None) });
         }
         self.seen = slot.clone();
     }
@@ -362,16 +369,16 @@ impl Notices {
     /// one is folded into this entry, as one message.
     pub(crate) fn add(&mut self, kind: NoticeKind, slot: Option<String>, text: impl Into<String>, first: bool) -> Option<String> {
         let text = text.into();
-        let Some(previous) = slot else { return self.push(kind, text, None) };
+        let Some(previous) = slot else { return self.push(Notice::new(kind, text, None)) };
         let joined = if first { format!("{text} {previous}") } else { format!("{previous} {text}") };
         if self.entries.iter().any(|entry| !entry.legacy && entry.text == previous) {
             self.entries.retain(|entry| !entry.legacy);
-            self.insert(kind, text, None, false);
+            self.insert(Notice::new(kind, text, None));
             // The slot holds both; the stack shows each with its own kind.
             self.seen = Some(joined.clone());
             Some(joined)
         } else {
-            self.push(kind, joined, None)
+            self.push(Notice::new(kind, joined, None))
         }
     }
 
