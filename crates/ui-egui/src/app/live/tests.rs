@@ -866,3 +866,21 @@ fn an_element_settles_while_what_its_unrun_sheet_card_reads_waits_for_a_run() {
         assert_eq!(output(h.state()).unwrap(), "a sea in the rain", "the cards that do follow it");
     });
 }
+
+/// Storage in use says nothing about a card (#1256): it is worked out again in the next round, and
+/// what it said goes once it has a result.
+#[test]
+fn a_card_that_met_busy_storage_is_tried_again() {
+    let mut app = app();
+    let canvas = app.canvas;
+    let failed = [(REPLACE, nodecraft_engine::action_exec::STORAGE_BUSY.to_owned(), Some(nodecraft_types::Blake3::from_bytes([3; 32])))];
+    app.live_failures(&failed);
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("storage")) && app.live.failure(canvas, REPLACE).is_some());
+    app.notice = None;
+    app.live_failures(&failed);
+    assert!(app.notice.is_none(), "said once");
+    assert!(!app.live.failed.contains_key(&REPLACE));
+    let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    settle(&mut h, |app| output(app).is_some());
+    assert_eq!(h.state().live.failure(canvas, REPLACE), None);
+}

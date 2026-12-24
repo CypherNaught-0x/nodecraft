@@ -293,6 +293,10 @@ impl NodeCraftApp {
                     self.live.running = None;
                     self.live.settled = None;
                     if !obsolete {
+                        // One made again after its storage was busy has the inputs it failed with.
+                        for (node, _) in &outcome.results {
+                            self.live.errors.remove(&(outcome.canvas, *node));
+                        }
                         if outcome.canvas == self.canvas && outcome.base == self.session.revision() {
                             self.live_failures(&outcome.failed);
                         }
@@ -441,7 +445,7 @@ impl NodeCraftApp {
     }
 
     /// Remembers what failed, shown once as a notice, so it isn't retried until its inputs or
-    /// settings change.
+    /// settings change. One that only met busy storage is tried again in the next round.
     fn live_failures(&mut self, failed: &[(NodeId, String, Option<nodecraft_types::Blake3>)]) {
         if !failed.is_empty() {
             self.text_previews.invalidate();
@@ -452,8 +456,13 @@ impl NodeCraftApp {
             if self.live.errors.len() >= 4096 {
                 self.live.errors.pop_first();
             }
-            self.live.errors.insert((self.canvas, *node), (*hash, reason.chars().take(1024).collect()));
-            if self.live.failed.insert(*node, *hash) != Some(*hash) {
+            let said = self.live.errors.insert((self.canvas, *node), (*hash, reason.chars().take(1024).collect()));
+            let again = if nodecraft_engine::action_exec::is_storage_busy(reason) {
+                said.is_some_and(|(before, _)| before == *hash)
+            } else {
+                self.live.failed.insert(*node, *hash) == Some(*hash)
+            };
+            if !again {
                 // A warning, timed: the card keeps showing the failure itself, and recomputes run
                 // after every edit, so sticky errors would pile up while the person types.
                 self.notice = self.notices.warning(reason.clone());
