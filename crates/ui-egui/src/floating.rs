@@ -778,7 +778,7 @@ fn panel_header(ui: &mut egui::Ui, id: Id, words: [&str; 2], toggle: Option<&mut
     if dock {
         dock_move(ui.ctx(), DockMove::Dock(id));
     }
-    header_drag(ui, id, ui.cursor().top(), right);
+    header_drag(ui, id, ui.cursor().top(), right, t);
     closed
 }
 
@@ -811,14 +811,18 @@ fn header_row(ui: &mut egui::Ui, words: [&str; 2], buttons: usize, t: &Tokens) -
 /// The header's move handle: the title strip above the content (from the panel's top edge down
 /// to `bottom`), left of the close button (`right`). Only this senses a drag, so pressing or
 /// dragging inside the body never moves the panel.
-fn header_drag(ui: &mut egui::Ui, id: Id, bottom: f32, right: f32) {
+fn header_drag(ui: &mut egui::Ui, id: Id, bottom: f32, right: f32, t: &Tokens) {
     let Some(area) = ui.ctx().memory(|m| m.area_rect(id)) else { return };
     let height = bottom - area.top();
     if !(height.is_finite() && height > 0.0 && area.is_finite() && right.is_finite()) {
         return;
     }
-    // Measured for the cascade: everything above the content is title and close button.
-    ui.ctx().data_mut(|data| data.insert_temp(header_height_id(id), height));
+    // Measured for the cascade: everything above the content is title and close button. From where the
+    // panel is now, not from `area`, which is where it was: one that moves would change its own size.
+    let above = bottom - ui.max_rect().top() + t.stroke_hairline;
+    if above.is_finite() && above > 0.0 {
+        ui.ctx().data_mut(|data| data.insert_temp(header_height_id(id), above));
+    }
     let rect = Rect::from_min_max(area.min, Pos2::new(right.max(area.left()).min(area.right()), bottom));
     let response = ui.interact(rect, header_id(id), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
     let ctx = ui.ctx().clone();

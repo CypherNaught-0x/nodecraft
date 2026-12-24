@@ -174,7 +174,7 @@ impl NodeCraftApp {
             ids::edge_id(document, ("mask-edge", node, revision, 0)),
             ids::edge_id(document, ("mask-edge", node, revision, 1)),
         ) else {
-            self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return;
         };
         let pos = mask_cmds::beside(source.pos, 1.0);
@@ -303,7 +303,7 @@ impl NodeCraftApp {
             ids::edge_id(document, ("mask-edit-edge", editor.mask, revision, 0)),
             ids::edge_id(document, ("mask-edit-edge", editor.mask, revision, 1)),
         ) else {
-            self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return false;
         };
         let model = chosen_model(editor, models).map(|(id, _)| id);

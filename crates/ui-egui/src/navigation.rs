@@ -82,7 +82,7 @@ impl Geometry {
                 }
                 Err(_) => {
                     self.error = true;
-                    self.labels.insert(node.id, if crate::search::fallback_label(node) { "Unknown node".to_owned() } else { String::new() });
+                    self.labels.insert(node.id, if crate::search::fallback_label(node) { "Unknown card".to_owned() } else { String::new() });
                 }
             }
         }
@@ -126,7 +126,7 @@ fn instance_info<'a>(
     let placeholder = || {
         let rect = card::place(node.pos, size_of(None, None, None), t);
         if valid_rect(rect) {
-            Ok((rect, None, if crate::search::fallback_label(node) { "Unknown node".to_owned() } else { String::new() }))
+            Ok((rect, None, if crate::search::fallback_label(node) { "Unknown card".to_owned() } else { String::new() }))
         } else {
             Err(Error::new(ErrorKind::InvalidInput, "node placeholder geometry is unavailable"))
         }
@@ -142,7 +142,7 @@ fn instance_info<'a>(
         let size = size_of(Some(&descriptor), Some(&admitted.roles), Some(&admitted.visible));
         let rect = card::place(node.pos, size, t);
         if !valid_rect(rect) {
-            return Err(Error::new(ErrorKind::InvalidInput, "node geometry is unavailable"));
+            return Err(Error::new(ErrorKind::InvalidInput, "a card can't be measured"));
         }
         return Ok((rect, Some(size), if crate::search::fallback_label(node) { descriptor.label.clone() } else { String::new() }));
     }
@@ -200,7 +200,7 @@ fn instance_info<'a>(
     let size = size_of(Some(&descriptor), None, Some(&shown));
     let rect = card::place(node.pos, size, t);
     if !valid_rect(rect) {
-        return Err(Error::new(ErrorKind::InvalidInput, "node geometry is unavailable"));
+        return Err(Error::new(ErrorKind::InvalidInput, "a card can't be measured"));
     }
     Ok((rect, Some(size), if crate::search::fallback_label(node) { descriptor.label.clone() } else { String::new() }))
 }

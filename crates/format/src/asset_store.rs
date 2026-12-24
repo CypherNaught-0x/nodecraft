@@ -579,12 +579,16 @@ impl AssetStore {
             self.context.cache_verified(&entry.identity, data.clone())?;
             return Ok(data);
         }
-        let data = {
-            if !self.context.supports_large_assets() {
-                return Err(Error::new(ErrorKind::Unsupported, "this host cannot privately verify indexed assets"));
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
+        if !self.context.supports_large_assets() {
+            return Err(Error::new(ErrorKind::Unsupported, "this host cannot privately verify indexed assets"));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(Error::new(ErrorKind::Unsupported, "indexed asset verification is unavailable on this host"))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let data = {
                 self.context.prune_cache()?;
                 self.context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_IMPORT, stage)?;
                 let mut origin = entry._origin.lock().map_err(|_| unavailable())?;
@@ -604,14 +608,10 @@ impl AssetStore {
                 self.context.cache_verified(&entry.identity, data.clone())?;
                 *origin = None;
                 data
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                return Err(Error::new(ErrorKind::Unsupported, "indexed asset verification is unavailable on this host"));
-            }
-        };
-        self.context.cache_verified(&entry.identity, data.clone())?;
-        Ok(data)
+            };
+            self.context.cache_verified(&entry.identity, data.clone())?;
+            Ok(data)
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn compact_in_stage(

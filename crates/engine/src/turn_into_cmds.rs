@@ -109,14 +109,13 @@ fn enabled_create_connected(c: &Context<'_>, value: &Json) -> Result<(), Error> 
 
 fn create_connected_schema() -> Json {
     let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     let endpoint = json!({"type": "object", "required": ["node", "port"], "additionalProperties": false,
         "properties": {"node": uuid, "port": {"type": "string", "maxLength": 256}}});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "id", "kind", "pos", "edge"],
         "oneOf": [{"required": ["from"]}, {"required": ["to"]}],
         "properties": {"canvas": uuid, "id": uuid, "kind": {"type": "string", "maxLength": 128}, "edge": uuid,
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "from": endpoint, "to": endpoint}})
 }
 

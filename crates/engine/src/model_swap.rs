@@ -53,7 +53,7 @@ fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
 }
 fn budget() -> Error {
-    Error::new(ErrorKind::Budget, "model migration exceeds the existing replay or complete-report limit; select fewer nodes")
+    Error::new(ErrorKind::Budget, "model migration exceeds the existing replay or complete-report limit; select fewer cards")
 }
 fn add(a: usize, b: usize) -> Result<usize, Error> {
     a.checked_add(b).ok_or_else(budget)
@@ -92,7 +92,7 @@ fn ids(selection: &Selection) -> Result<Vec<NodeId>, Error> {
     ids.extend_from_slice(&selection.nodes);
     ids.sort_unstable();
     if ids.windows(2).any(|pair| pair.first() == pair.get(1)) {
-        return Err(invalid("model selection contains duplicate node IDs"));
+        return Err(invalid("the model selection names a card twice"));
     }
     Ok(ids)
 }

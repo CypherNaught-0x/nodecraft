@@ -344,10 +344,6 @@ macro_rules! spec {
     };
 }
 
-fn coordinate() -> Json {
-    json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE})
-}
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec!(
@@ -356,14 +352,14 @@ pub fn specs() -> Vec<CommandSpec> {
             schema(
                 &["canvas", "version", "id", "pos"],
                 json!({"canvas": uuid(), "version": uuid(), "id": uuid(),
-                    "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate(), "y": coordinate()}}})
+                    "pos": crate::command_schemas::position()})
             ),
             "{canvas, version: CanvasId of a published version, id: new NodeId, pos: {x, y}} -> {id, technique, version}; one node running that version: its inputs and outputs are the technique's, its parameters the ones the technique exposes. It keeps that version until upgraded.",
             place
         ),
         spec!(
             "technique.upgrade",
-            "Upgrade a technique node",
+            "Upgrade a Technique card",
             schema(&["canvas", "node", "version"], json!({"canvas": uuid(), "node": uuid(), "version": uuid()})),
             "{canvas, node, version: CanvasId of another version of the same technique} -> {node, technique, version, dropped_params: [name], disconnected}; switches the node to that version. Parameters it still has keep their values; wires to ports it no longer has, or of another type, are taken off.",
             upgrade
@@ -377,7 +373,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!(
             "technique.detach",
-            "Detach a technique node",
+            "Detach a Technique card",
             schema(&["canvas", "node", "seed"], json!({"canvas": uuid(), "node": uuid(), "seed": uuid()})),
             "{canvas, node, seed: new UUID} -> {nodes: [NodeId], technique, version}; replaces the node with a copy of its version's nodes, wired as it was and with its parameter values, as one undo step. Input nodes a wire fed are replaced by what fed them. New ids derive from `seed`.",
             detach

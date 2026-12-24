@@ -2227,14 +2227,14 @@ fn take_up(
     routes: &[GenerateOutput],
 ) -> bool {
     let Ok(target) = active.run.binding(spec.id).map(|binding| binding.target().clone()) else { return false };
-    let Some(request) = active.run.job_request(spec.id) else { return false };
+    let Some(asks) = active.run.job_asks(spec.id).cloned() else { return false };
     let wanted = held::Wanted {
         project: session.document().id(),
         canvas: active.canvas,
         node,
         plugin: session.plugins().provider(target.adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
         target,
-        digest: request.digest,
+        asks,
         item: active.run.item_of(spec.id),
     };
     let mut paid_under = None;

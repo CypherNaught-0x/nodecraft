@@ -1495,7 +1495,8 @@ fn unapplied_shader_changes_hold_back_opening_and_are_mentioned_after_saving() {
     assert!(!h.state_mut().begin_file("file.open", &ctx));
     assert_eq!(calls.get(), 1, "no picker opened");
     assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("Apply or revert")), "{:?}", h.state().notice);
-    h.step();
+    // It says so beside the card it is about, once it knows its own height.
+    h.run_steps(8);
     h.query_all_by_label("Show shader").next().unwrap().click();
     settle(&mut h);
     assert!(h.state().shader_editor.as_ref().is_some_and(|editor| editor.node == shader && editor.draft.source.contains("oops")));

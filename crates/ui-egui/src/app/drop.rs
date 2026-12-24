@@ -118,7 +118,7 @@ impl NodeCraftApp {
                 ids::node_id(self.session.document(), ("drop", self.session.revision(), index, pending.position.x.to_bits(), pending.position.y.to_bits()))
                     .filter(|id| !new_ids.contains(id));
             let Some(id) = fresh else {
-                self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+                self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
                 return;
             };
             new_ids.push(id);
@@ -287,21 +287,24 @@ impl NodeCraftApp {
         }
     }
     pub(super) fn drop_files(&mut self, ui: &egui::Ui, viewport: Rect, t: &Tokens) {
-        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
-        if hovering {
+        // Out of egui first, as what is dropped is.
+        let hovered = ui.input(|i| i.raw.hovered_files.clone());
+        if !hovered.is_empty() {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("drop_hint")));
             painter.rect_filled(viewport, 0.0, t.marquee_fill);
             // On a sheet (#163) dropped files are sources to wire into rows; only a table is rows (#1251).
             let hint = match self.files_refused() {
                 Some(why) => why,
-                None if self.on_sheet() && ui.input(|i| super::sheet_view::import::hovers(&i.raw.hovered_files)) => "Drop to add its rows".into(),
+                None if self.on_sheet() && super::sheet_view::import::hovers(&hovered) => "Drop to add its rows".into(),
                 None if self.on_sheet() => "Drop to add as sources for the rows' references".into(),
-                None => "Drop to add as nodes".into(),
+                None => "Drop to add as cards".into(),
             };
             let words = painter.layout(hint, egui::FontId::proportional(t.heading_size), t.text, (viewport.width() - t.space_l * 2.0).max(1.0));
             painter.galley(viewport.center() - words.size() / 2.0, words, t.text);
         }
-        if ui.input(|i| i.raw.dropped_files.is_empty()) {
+        // Out of egui first: its input stays locked in there, and what is done with them takes other locks.
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
             return;
         }
         if let Some(why) = self.files_refused() {
@@ -317,7 +320,7 @@ impl NodeCraftApp {
             let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let position = Position { x: world.x, y: world.y };
-            let files: Vec<_> = ui.input(|i| i.raw.dropped_files.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect());
+            let files: Vec<_> = dropped.iter().map(|file| (web::name(file.path()), file.web_file().cloned())).collect();
             if self.take_table(ui.ctx(), &files) {
                 return;
             }
@@ -333,7 +336,7 @@ impl NodeCraftApp {
             // A dropped folder becomes a Folder card, or refills the one it is dropped on.
             let at: Pos2 = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
-            let paths: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect());
+            let paths: Vec<std::path::PathBuf> = dropped.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect();
             if self.take_table(ui.ctx(), &paths) {
                 return;
             }
@@ -343,7 +346,7 @@ impl NodeCraftApp {
                 return;
             }
             let ticket = match &self.drop_acquisition.service {
-                Ok(service) => ui.input(|i| service.start(&i.raw.dropped_files)),
+                Ok(service) => service.start(&dropped),
                 Err(e) => Err(*e),
             };
             if !self.await_files(ticket, world, t) {

@@ -449,11 +449,10 @@ fn empty_schema() -> Value {
 
 fn import_schema() -> Value {
     let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "id", "pos", "workflow"],
         "properties": {"canvas": uuid, "id": uuid,
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "workflow": {"type": "string", "maxLength": nodecraft_comfy::MAX_WORKFLOW_BYTES},
             "title": {"type": "string", "maxLength": 256},
             "params": {"type": "array", "maxItems": MAX_EXPOSE, "items": {"type": "string", "maxLength": 256}}}})

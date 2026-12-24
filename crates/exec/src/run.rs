@@ -181,8 +181,8 @@ struct JobState {
     key: Option<String>,
     /// It gets the result an earlier run paid for under `key` ([`Run::job_paid_before`]).
     paid_before: bool,
-    /// What it asks for, taken before the run chose its seeds ([`JobRequest::digest`]).
-    asked: Option<nodecraft_types::Blake3>,
+    /// What it asks for, taken before the run chose its seeds.
+    asked: Option<Asks>,
     /// The numbers the run chose for its seeds, kept with `billed_key`.
     seeds: ParamValues,
 }
@@ -397,7 +397,7 @@ fn fit(canvas: CanvasId, node: &Node, generation: Generation) -> Result<Vec<Chan
         bytes = bytes.saturating_sub(json_bytes(old));
     }
     if len >= MAX_HISTORY || bytes > MAX_NODE_BYTES {
-        return Err(invalid("the result is too large to record on its node"));
+        return Err(invalid("the result is too large to record on its card"));
     }
     let id = generation.id;
     changes.push(Change::AddGeneration { canvas, id: node.id, index: len, generation });
@@ -941,7 +941,7 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    asked.push(again::digest(job));
+                    asked.push(Asks::of(job));
                     seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
                 let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
@@ -1371,7 +1371,7 @@ impl Run {
             && let Some(resume) = fanout.resume.as_ref().filter(|r| r.generation.is_none())
         {
             for item in (0..fanout.items.len()).filter(|item| !resume.runs(*item)) {
-                gaps.entry(item).or_insert_with(|| (Missing::Cancelled, "its technique node keeps this item from its last result".into()));
+                gaps.entry(item).or_insert_with(|| (Missing::Cancelled, "its technique card keeps this item from its last result".into()));
             }
         }
         gaps
@@ -1779,7 +1779,7 @@ pub const MAX_HELD_OUTPUT_BYTES: usize = MAX_PLAN_INPUT_BYTES;
 
 /// Why a result over `cap` held bytes is refused, with what to do about it.
 fn too_much_held(cap: usize) -> String {
-    format!("its results would bring what the run keeps past {} of results; run fewer nodes together, or make their results smaller", size(cap))
+    format!("its results would bring what the run keeps past {} of results; run fewer cards together, or make their results smaller", size(cap))
 }
 
 /// `bytes` for a person: whole MiB when it is at least one, else bytes.
@@ -1823,7 +1823,7 @@ impl Outputs {
         let held = pending.bytes.saturating_sub(replaced);
         if held.checked_add(bytes).is_none_or(|total| total > cap) {
             return Err(format!(
-                "its result would make the run hold more than {} of results waiting to be recorded; run fewer nodes together, or make its result smaller",
+                "its result would make the run hold more than {} of results waiting to be recorded; run fewer cards together, or make its result smaller",
                 size(cap)
             ));
         }
@@ -2002,7 +2002,7 @@ mod again;
 mod land;
 mod resume;
 mod seed;
-pub use again::JobRequest;
+pub use again::{Asks, JobRequest};
 pub use land::{Layout, Part, fill_changes, land, layout};
 pub use resume::{RecipeItem, RecipePort, RecipeVariations, ResumeRecipe, items_digest};
 pub use seed::SeedCounts;

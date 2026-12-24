@@ -69,7 +69,7 @@ fn describe_schema() -> Value {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "node.describe",
-        label: "Describe node",
+        label: "Describe card",
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: describe_schema,

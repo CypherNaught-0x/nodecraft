@@ -149,8 +149,8 @@ impl TurnInto {
                 egui::Frame::NONE.inner_margin(egui::vec2(t.space_m, 0.0)).show(ui, |ui| controls::section_head(ui, t, title, ""));
                 if entries.is_empty() {
                     let message = match self.side {
-                        Side::Output => "No node takes this connection yet",
-                        Side::Input => "No node has a compatible output",
+                        Side::Output => "No card takes this connection yet",
+                        Side::Input => "No card has a compatible output",
                     };
                     controls::empty(ui, t, Icon::Search, message, "", None);
                 }

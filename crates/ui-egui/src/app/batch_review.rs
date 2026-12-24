@@ -297,6 +297,11 @@ impl NodeCraftApp {
         let mut open = true;
         let mut pick = None;
         let mut view = false;
+        // What the shown item gave, to choose to go on with.
+        let values = generation.filter(|_| !matches!(shown, Shown::Missing));
+        let values = values.map_or_else(Vec::new, |generation| self.values_on(open_review.node, generation, Some(item)));
+        let choosing = self.chosen.shown();
+        let (mut tick, mut go_on) = (false, false);
         // A tool the person works in beside the canvas: a floating review panel (#1116).
         crate::floating::panel(ctx, "Batch items", egui::Id::new(BATCH_REVIEW_ID), crate::floating::Home::CenterTop, t)
             .open(&mut open)
@@ -336,6 +341,21 @@ impl NodeCraftApp {
                 if let Some((_, state)) = review.items.get(item) {
                     self.review_item(ui, state, &shown, t);
                 }
+                if choosing.edits && (!values.is_empty() || !choosing.picks.is_empty()) {
+                    controls::entry_buttons(ui, t, |ui| {
+                        if !values.is_empty() {
+                            let mut on = values.iter().all(|value| choosing.picks.contains(value));
+                            let why_not = if on { None } else { choosing.full() };
+                            let chosen = controls::pick(ui, t, "Choose this item", &mut on, why_not);
+                            tick = chosen.on_hover_text("Tick the items you like, then go on with all of them at once").changed();
+                        }
+                        go_on =
+                            !choosing.picks.is_empty() && choosing.onward().size(Size::Card).show(ui, t).on_hover_text(crate::history::choose::ABOUT).clicked();
+                    });
+                    if let Some(why) = choosing.why_not.as_deref().filter(|_| !choosing.picks.is_empty()) {
+                        crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, why);
+                    }
+                }
                 if let Some(grid) = &review.grid {
                     ui.separator();
                     self.review_grid(ui, review, grid, item, &mut pick, t);
@@ -349,6 +369,12 @@ impl NodeCraftApp {
             }
             let node = open_review.node;
             self.batch_review = Some(open_review);
+            if tick {
+                self.tick_values(&values);
+            }
+            if go_on {
+                self.continue_chosen(None, t);
+            }
             if view {
                 let spot = self.spot_of_item(node, item);
                 self.view_picture(node, spot, None);

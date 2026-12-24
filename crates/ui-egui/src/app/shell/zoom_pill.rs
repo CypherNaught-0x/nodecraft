@@ -107,7 +107,7 @@ pub(crate) fn map(ui: &egui::Ui, layout: &Layout, board: &Board<'_>, t: &Tokens)
         }
         if board.partial {
             let words = egui::Rect::from_center_size(layout.map.center(), layout.map.size() - Vec2::splat(t.space_l));
-            let why = crate::type_roles::Role::Hint.text("Some node geometry is unavailable", t.text);
+            let why = crate::type_roles::Role::Hint.text("Some cards can't be measured", t.text);
             ui.put(words, egui::Label::new(why).wrap());
         }
     });

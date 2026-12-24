@@ -687,11 +687,10 @@ fn commit_schema() -> Json {
 }
 
 fn add_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "id", "pos"],
         "properties": {"canvas": uuid(), "id": uuid(),
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "group": group_schema(), "name": name_schema(),
             "workflow": {"type": "object", "required": ["canvas", "id"], "additionalProperties": false, "properties": {"canvas": uuid(), "id": uuid()}}}})
 }

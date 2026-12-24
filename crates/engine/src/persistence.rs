@@ -17,6 +17,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
     mpsc,
 };
+use std::task::Poll;
 
 /// Edits after which the journal is worth compacting: some seconds of replay.
 const COMPACT_EDITS: u64 = 1000;
@@ -44,6 +45,7 @@ impl CheckpointState {
 pub(crate) enum Store {
     Local(Box<dyn ProjectStorage>),
     Sendable(Box<dyn ProjectStorage + Send>),
+    #[cfg(not(target_arch = "wasm32"))]
     /// Lent to a save that hasn't handed it back. Settled before any other storage call, so it
     /// stays only if the save's worker dropped it without running.
     Lent,
@@ -53,6 +55,7 @@ impl Store {
         match self {
             Self::Local(storage) => Ok(storage.as_mut()),
             Self::Sendable(storage) => Ok(storage.as_mut()),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Lent => Err(Error::new(ErrorKind::Internal, "project storage was lost when a save stopped; restart NodeCraft to recover your work")),
         }
     }
@@ -301,14 +304,9 @@ struct Pending {
     kind: FileOperationKind,
     control: Control,
 }
-/// How [`Persistence::save`] or [`Persistence::open`] went: finished, or still running on the
-/// runner, for [`Persistence::settle`] to finish.
-pub(crate) enum Started<T> {
-    Done(T),
-    Started,
-}
 /// What [`Persistence::settle`] finished: a save (`true` when recovery is ready), an open or a
-/// recovery.
+/// recovery. [`Persistence::save`] and the others that start one say `Poll::Pending` while it is
+/// still running on the runner.
 pub(crate) enum Settled {
     Saved(bool),
     Opened(Box<OpenedDocument>),
@@ -514,7 +512,7 @@ impl Persistence {
         Ok(())
     }
     /// Saves at `state`. With a `runner` and a `Send` storage, the file work runs there and this
-    /// returns [`Saving::Started`]; [`Self::settle`] finishes it. Otherwise it runs inline.
+    /// returns `Poll::Pending`; [`Self::settle`] finishes it. Otherwise it runs inline.
     pub fn save(
         &mut self,
         document: &Project,
@@ -523,7 +521,7 @@ impl Persistence {
         state: u64,
         target: SaveTarget,
         runner: Option<&dyn SaveRunner>,
-    ) -> Result<Started<bool>, Error> {
+    ) -> Result<Poll<bool>, Error> {
         let SaveTarget { location, overwrite } = target;
         self.idle()?;
         self.stop_compacting();
@@ -551,9 +549,9 @@ impl Persistence {
             }
         };
         match self.run(FileOperationKind::Save, control, runner, work)? {
-            Started::Started => Ok(Started::Started),
-            Started::Done(Settled::Saved(ready)) => Ok(Started::Done(ready)),
-            Started::Done(Settled::Opened(_) | Settled::Recovered(_)) => Err(Error::new(ErrorKind::Internal, "a save finished as an open")),
+            Poll::Pending => Ok(Poll::Pending),
+            Poll::Ready(Settled::Saved(ready)) => Ok(Poll::Ready(ready)),
+            Poll::Ready(Settled::Opened(_) | Settled::Recovered(_)) => Err(Error::new(ErrorKind::Internal, "a save finished as an open")),
         }
     }
     /// The advisory disk-space check before a save (#367): refuses only when the platform
@@ -644,10 +642,10 @@ impl Persistence {
     }
     /// Runs `work` on `runner` when there is one and the storage is `Send`, else inline. Either
     /// way its outcome goes through [`Self::finish`], so both paths publish the same state.
-    fn run(&mut self, kind: FileOperationKind, control: Control, runner: Option<&dyn SaveRunner>, work: impl Work) -> Result<Started<Settled>, Error> {
+    fn run(&mut self, kind: FileOperationKind, control: Control, runner: Option<&dyn SaveRunner>, work: impl Work) -> Result<Poll<Settled>, Error> {
         // Browser asset sources aren't `Send`; the web host has no runner and works inline.
         #[cfg(target_arch = "wasm32")]
-        let _ = runner;
+        let _ = (runner, kind);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runner) = runner {
             match std::mem::replace(&mut self.store, Store::Lent) {
@@ -660,15 +658,15 @@ impl Persistence {
                     });
                     let refused = runner.spawn(job).err();
                     self.pending = Some(Pending { done, kind, control });
-                    let Some(job) = refused else { return Ok(Started::Started) };
+                    let Some(job) = refused else { return Ok(Poll::Pending) };
                     job.run();
-                    return self.settle(true).unwrap_or_else(|| Err(Error::new(ErrorKind::Internal, "the file operation did not finish"))).map(Started::Done);
+                    return self.settle(true).unwrap_or_else(|| Err(Error::new(ErrorKind::Internal, "the file operation did not finish"))).map(Poll::Ready);
                 }
                 other => self.store = other,
             }
         }
         let outcome = work(self.store.get()?);
-        self.finish(outcome, &control).map(Started::Done)
+        self.finish(outcome, &control).map(Poll::Ready)
     }
     /// Asks the pending operation to stop; `false` when there is none.
     pub fn cancel(&self) -> bool {
@@ -797,9 +795,9 @@ impl Persistence {
         opened.document
     }
     /// Opens `location` as the document at `state`. With a `runner` and a `Send` storage, the
-    /// file work runs there and this returns [`Started::Started`]; [`Self::settle`] finishes
+    /// file work runs there and this returns [`Poll::Pending`]; [`Self::settle`] finishes
     /// it. Otherwise it runs inline.
-    pub fn open(&mut self, location: StorageLocation, state: u64, runner: Option<&dyn SaveRunner>) -> Result<Started<OpenedDocument>, Error> {
+    pub fn open(&mut self, location: StorageLocation, state: u64, runner: Option<&dyn SaveRunner>) -> Result<Poll<OpenedDocument>, Error> {
         self.idle()?;
         self.stop_compacting();
         self.preflight_open(&location)?;
@@ -813,15 +811,15 @@ impl Persistence {
             }
         };
         match self.run(FileOperationKind::Open, control, runner, work)? {
-            Started::Started => Ok(Started::Started),
-            Started::Done(Settled::Opened(snapshot)) => Ok(Started::Done(*snapshot)),
-            Started::Done(Settled::Saved(_) | Settled::Recovered(_)) => Err(Error::new(ErrorKind::Internal, "an open finished as a save")),
+            Poll::Pending => Ok(Poll::Pending),
+            Poll::Ready(Settled::Opened(snapshot)) => Ok(Poll::Ready(*snapshot)),
+            Poll::Ready(Settled::Saved(_) | Settled::Recovered(_)) => Err(Error::new(ErrorKind::Internal, "an open finished as a save")),
         }
     }
     /// Adopts `snapshot` (work recovered from an earlier session's journal) as the session's new
     /// checkpoint, at `location` (the file the earlier session had, if any) and unsaved (#408,
     /// #367). Its media are copied into `context` (this session's workspace) first. With a
-    /// `runner` and a `Send` storage the work runs there and this returns [`Started::Started`];
+    /// `runner` and a `Send` storage the work runs there and this returns [`Poll::Pending`];
     /// [`Self::settle`] finishes it. Otherwise it runs inline. Either way nothing is adopted
     /// until the checkpoint is published, so a failure or a cancel before that keeps the
     /// current project and its journal. The file's baseline is what the earlier session last saw
@@ -832,7 +830,7 @@ impl Persistence {
         origin: Option<(StorageLocation, Option<FileBaseline>)>,
         context: nodecraft_format::AssetContext,
         runner: Option<&dyn SaveRunner>,
-    ) -> Result<Started<OpenedDocument>, Error> {
+    ) -> Result<Poll<OpenedDocument>, Error> {
         let (location, baseline) = origin.map_or((None, None), |(location, baseline)| (Some(location), baseline));
         self.idle()?;
         self.stop_compacting();
@@ -853,9 +851,9 @@ impl Persistence {
             }
         };
         match self.run(FileOperationKind::Recover, control, runner, work)? {
-            Started::Started => Ok(Started::Started),
-            Started::Done(Settled::Recovered(document)) => Ok(Started::Done(*document)),
-            Started::Done(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a recovery finished as another operation")),
+            Poll::Pending => Ok(Poll::Pending),
+            Poll::Ready(Settled::Recovered(document)) => Ok(Poll::Ready(*document)),
+            Poll::Ready(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a recovery finished as another operation")),
         }
     }
     /// Whether the journal has grown enough that replacing its frames with a checkpoint is worth
@@ -1022,7 +1020,7 @@ impl Persistence {
         from: CopyFrom,
         context: nodecraft_format::AssetContext,
         runner: Option<&dyn SaveRunner>,
-    ) -> Result<Started<Box<OpenedDocument>>, Error> {
+    ) -> Result<Poll<Box<OpenedDocument>>, Error> {
         self.idle()?;
         self.stop_compacting();
         // An earlier save or a recovery copy is read, and its room checked, with the rest of the work.
@@ -1046,9 +1044,9 @@ impl Persistence {
             }
         };
         match self.run(FileOperationKind::Open, control, runner, work)? {
-            Started::Started => Ok(Started::Started),
-            Started::Done(Settled::Recovered(document)) => Ok(Started::Done(document)),
-            Started::Done(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a copy opened as another operation")),
+            Poll::Pending => Ok(Poll::Pending),
+            Poll::Ready(Settled::Recovered(document)) => Ok(Poll::Ready(document)),
+            Poll::Ready(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a copy opened as another operation")),
         }
     }
     /// [`Self::preflight_save`] for a recovery: the media copied into this workspace and the new

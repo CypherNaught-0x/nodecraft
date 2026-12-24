@@ -198,7 +198,7 @@ impl NodeCraftApp {
         for index in 0..hashes.len() {
             let id = ids::node_id(self.session.document(), ("library-saved", self.session.revision(), index))
                 .filter(|id| !fresh.contains(id))
-                .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate node ids; try again."))?;
+                .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make IDs for the new cards; try again."))?;
             fresh.push(id);
         }
         let step = t.card_width + t.card_padding * 4.0;

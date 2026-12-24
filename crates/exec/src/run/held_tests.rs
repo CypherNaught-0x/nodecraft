@@ -86,7 +86,7 @@ fn a_result_past_the_held_byte_limit_fails_its_step_and_saying_so() {
         assert!(progress.finished.is_empty());
         assert_eq!(progress.failed.iter().map(|f| f.node).collect::<Vec<_>>(), vec![id(2), id(3)]);
         assert!(progress.failed[0].reason.contains(&format!("past {cap} bytes of results")), "{}", progress.failed[0].reason);
-        assert!(progress.failed[0].reason.contains("run fewer nodes together"), "the reason says what to do");
+        assert!(progress.failed[0].reason.contains("run fewer cards together"), "the reason says what to do");
         // Not dropped: the failed step's own results are the host's to hold, as for any failure.
         assert!(progress.dropped.is_empty());
         assert_eq!(run.held_bytes, 0);
@@ -134,7 +134,7 @@ fn local_outputs_waiting_to_be_taken_are_bounded() {
     outputs.put(JobId(2), value(100)).unwrap();
     assert_eq!(outputs.held_bytes(), 2 * one);
     let refused = outputs.put(JobId(3), value(100)).unwrap_err();
-    assert!(refused.contains("run fewer nodes together"), "{refused}");
+    assert!(refused.contains("run fewer cards together"), "{refused}");
     // Replacing a job's outputs counts only the new ones.
     outputs.put(JobId(2), value(100)).unwrap();
     assert_eq!(outputs.held_bytes(), 2 * one);

@@ -139,6 +139,8 @@ fn a_run_stops_at_the_amount_typed_and_goes_on_with_a_higher_one() {
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.state.is_final()).count() == 2));
     assert_eq!(provider.mock.billed(), 1, "a second one would have made it 0.08 USD");
     assert_eq!((made(h.state(), N), made(h.state(), SECOND)), (1, 0));
+    let unfinished = h.state().notice.clone().unwrap();
+    assert!(unfinished.contains("“Second card” isn't finished"), "{unfinished}");
     open_queue(&mut h);
     h.get_by_label("Failed: the run reached its limit");
     h.run();
@@ -158,9 +160,49 @@ fn a_run_stops_at_the_amount_typed_and_goes_on_with_a_higher_one() {
     h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
     h.run();
     pictured(&mut h, "continue-with-a-higher-limit");
+    // An error of another kind stays, whatever runs.
+    let other = "“Second card” failed: it may have been charged";
+    let app = h.state_mut();
+    app.notice = app.notices.failure(NoticeKind::Error, other, [((C, SECOND), super::super::notices::Work::Run)], None);
+    assert!(app.notices.kind_of(&unfinished).is_some(), "asking runs nothing");
     click(&mut h, "Continue now");
+    assert!(h.state().run_confirm.is_none() && h.state().notices.kind_of(&unfinished).is_none(), "it goes on");
+    assert!(h.state().notices.kind_of(other).is_some());
     frames_until(&mut h, |app| idle(app) && made(app, SECOND) == 1);
     assert_eq!((provider.mock.billed(), made(h.state(), N)), (2, 1), "the finished card wasn't charged again");
+}
+
+/// What a run left of several cards is told until all of them go on.
+#[test]
+fn several_cards_that_stopped_at_the_limit_are_told_until_they_all_go_on() {
+    const THIRD: NodeId = NodeId::from_bytes([96; 16]);
+    let (mut h, provider) = two_on("mock-metered", 0);
+    let session = &mut h.state_mut().session;
+    let mut card = session.document().canvases()[&C].nodes()[&SECOND].clone();
+    (card.id, card.title, card.pos.y) = (THIRD, "Third card".into(), 700.0);
+    session.dispatch("node.add", &json!({"canvas": C, "node": card})).unwrap();
+    ask(&mut h, &[N, SECOND, THIRD]);
+    type_amount(&mut h, "0.05");
+    h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+    h.run();
+    click(&mut h, "Generate now");
+    let left = |app: &NodeCraftApp| [SECOND, THIRD].iter().all(|card| app.runs.as_ref().unwrap().failure(C, *card).is_some());
+    frames_until(&mut h, |app| idle(app) && left(app));
+    assert_eq!(provider.mock.billed(), 1);
+    let said = h.state().notice.clone().unwrap();
+    assert!(said.contains("isn't finished") && said.ends_with("(and 1 more)"), "{said}");
+    // It names one of them. Going on with that one leaves the other, which it only counts.
+    let (named, counted) = if said.contains("Third card") { (THIRD, SECOND) } else { (SECOND, THIRD) };
+    for (card, stays) in [(named, true), (counted, false)] {
+        h.state_mut().request_runs(vec![card], RunKind::Further).unwrap();
+        asked(&mut h);
+        h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+        h.run();
+        click(&mut h, "Continue now");
+        assert_eq!(h.state().notices.kind_of(&said).is_some(), stays);
+        frames_until(&mut h, |app| idle(app) && made(app, card) == 1);
+    }
+    assert_eq!(provider.mock.billed(), 3);
 }
 
 /// A price that is whole asks for no amount: it is the most the run can cost already.

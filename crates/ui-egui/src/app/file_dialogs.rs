@@ -509,6 +509,8 @@ impl NodeCraftApp {
     pub(super) fn open_another(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.ready_to_leave(ctx, "opening a project") {
             self.choose_open(path, Stamp::capture(self));
+        } else {
+            self.hold_open(super::held_open::Wanted::File(path));
         }
     }
     fn choose_open(&mut self, path: PathBuf, stamp: Stamp) {
@@ -560,6 +562,7 @@ impl NodeCraftApp {
             return;
         }
         if !self.ready_to_leave(ctx, "opening a copy") {
+            self.hold_open(super::held_open::Wanted::Copy(kept));
             return;
         }
         self.files.own_frame(ctx);

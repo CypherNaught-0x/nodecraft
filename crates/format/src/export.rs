@@ -86,7 +86,7 @@ pub mod reasons {
     pub const ITEM_OUT_OF_RANGE: &str = "this output has no item with that index";
     /// The name the template asked for could not be formed for this result.
     pub const NAME_FAILED: &str =
-        "no safe file name could be formed; remove path separators and '..' from the node title or output, or choose a simpler template";
+        "no safe file name could be formed; remove path separators and '..' from the card's title or output, or choose a simpler template";
     /// The stored asset is not in the project's asset store.
     pub const READING_ASSET: &str = "the project no longer holds this result's bytes";
     /// The `numbered` policy ran out of suffixes.
@@ -411,7 +411,7 @@ impl Template {
         // Names derived from a document are untrusted too. Refuse path syntax before any
         // sanitization, rather than silently turning a traversal-like name into a file.
         if [fields.kind, fields.title, fields.output].iter().any(|value| value.contains(['/', '\\']) || value.contains("..")) {
-            return Err(invalid("a result name contains a path separator or '..'; rename the node or output before exporting"));
+            return Err(invalid("a result name contains a path separator or '..'; rename the card or output before exporting"));
         }
         let mut out = String::new();
         for part in &self.0 {

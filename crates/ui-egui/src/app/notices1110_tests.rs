@@ -1,5 +1,5 @@
 //! Typed, stacked, dismissible and announced notices (#1110).
-use super::notices::{DISMISS, NoticeKind, TIMEOUT_SECS, VISIBLE};
+use super::notices::{DISMISS, NoticeKind, Sent, TIMEOUT_SECS, Target, VISIBLE, Work};
 use super::*;
 use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -202,7 +202,7 @@ fn a_blocked_paste_is_a_warning_and_a_damaged_one_an_error() {
     // A NodeCraft copy that can't be read is a fault.
     h.event(egui::Event::Paste(format!("{{\"format\":\"{}\", damaged", crate::clipboard::FORMAT)));
     h.run();
-    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.starts_with("Can't paste these nodes")), "{:?}", h.state().notice);
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.starts_with("Can't paste these cards")), "{:?}", h.state().notice);
     assert_eq!(latest_kind(&h), Some(NoticeKind::Error));
 }
 
@@ -315,6 +315,29 @@ fn a_message_added_beside_another_shows_each_once() {
     assert!(h.query_by_label("Plain note.").is_none(), "folded into one entry");
 }
 
+/// Beside as many errors as are kept, a failure that would go by itself takes none of their places, and an
+/// offer, which stays, takes the oldest one's. Neither is mistaken for the error that is last.
+#[test]
+fn a_full_stack_keeps_its_errors_apart_from_what_comes_after() {
+    let mut h = super::tests::harness();
+    let app = h.state_mut();
+    let card = (app.canvas, NodeId::from_bytes([1; 16]));
+    let error = |n: usize| format!("Error {n}.");
+    for n in 0..8 {
+        app.notice = app.notices.error(error(n));
+    }
+    app.notice = app.notices.failure(NoticeKind::Warning, "It can't be split.", [(card, Work::Live)], None);
+    app.notices.told((card, Work::Live), &mut app.notice);
+    app.notices.settled(&[card], &mut app.notice);
+    for n in 0..8 {
+        assert_eq!(app.notices.kind_of(&error(n)), Some(NoticeKind::Error), "{n}");
+    }
+    app.notice = app.notices.offer("It can be opened now.", "Open the project", Target::HeldOpen);
+    h.run_steps(past_timeout());
+    let kind = |text: &str| h.state().notices.kind_of(text);
+    assert_eq!((kind("It can be opened now."), kind(&error(0)), kind(&error(1))), (Some(NoticeKind::Info), None, Some(NoticeKind::Error)));
+}
+
 /// A notice never lies on an open panel's controls: it stays left of the panel, or in a window too
 /// narrow for that below it, a few lines tall, with the panel giving way.
 #[test]
@@ -403,6 +426,46 @@ fn a_notice_lies_on_nothing_of_the_window() {
                     assert!((notice.center().x - app.viewport.center().x).abs() < 14.0, "{what}: {notice:?} is off the middle");
                 }
             }
+        }
+    }
+}
+
+/// A notice about a card stands beside it, not on the end of the card where it says the same and
+/// offers what to do. Any other notice, or one with no room beside the card, stays in the middle.
+#[test]
+fn a_notice_about_a_card_leaves_that_card_in_sight() {
+    let node = NodeId::from_bytes([42; 16]);
+    for (size, room) in [(Vec2::new(1200.0, 800.0), true), (Vec2::new(500.0, 640.0), false)] {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let canvas = app.canvas;
+        app.session.dispatch("node.create", &json!({"canvas": canvas, "id": node, "kind": "text.split", "pos": {"x": 900, "y": 0}})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.run();
+        let card = |h: &egui_kittest::Harness<'static, NodeCraftApp>| {
+            h.state().view.rect_to_screen(h.state().viewport.min, h.state().navigation.geometry.rects[&node])
+        };
+        // Its lower end where a notice stands.
+        let foot = h.state().viewport.center_bottom() - Vec2::new(0.0, 30.0);
+        let at = card(&h).center_bottom();
+        h.state_mut().view.pan_by(foot - at);
+        h.run();
+        let mut plain = None;
+        for about in [None, Some("failed"), Some("comes next")] {
+            let app = h.state_mut();
+            app.notice = match about {
+                None => app.notices.error(ERROR),
+                Some("failed") => app.notices.failure(NoticeKind::Error, ERROR, [((canvas, node), Work::Run)], None),
+                Some(_) => app.notices.sent_on(NoticeKind::Success, ERROR, Some(Sent { canvas, on: node, into: vec![node] }), None, false),
+            };
+            let about = about.is_some();
+            h.run_steps(8);
+            let close = h.get_by_role_and_label(Role::Button, DISMISS).rect();
+            let notice = h.get_by_label(ERROR).rect().union(close);
+            assert!(h.state().viewport.contains_rect(notice), "{size:?}: {notice:?}");
+            assert_eq!(notice.intersects(card(&h)), !(about && room), "{size:?}, {about}: {notice:?} and {:?}", card(&h));
+            assert_eq!(notice == *plain.get_or_insert(notice), !(about && room), "{size:?}, {about}: {notice:?}");
+            h.get_by_role_and_label(Role::Button, DISMISS).click();
+            h.run_steps(4);
         }
     }
 }

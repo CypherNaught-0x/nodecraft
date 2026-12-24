@@ -101,7 +101,7 @@ pub(in crate::app) fn everything() -> NodeCraftApp {
         Some(Act::Details),
     );
     app.card_states.posed = [
-        (id(4), Status { marks: vec![mark(Kind::Running(Some(0.42)), "42 %", None)], note: Some("About 0:40 left".into()), going, message: None }),
+        (id(4), Status { marks: vec![mark(Kind::Running(Some(0.42)), "42 %", None)], note: Some("About 0:40 left".into()), going, ..Status::default() }),
         (id(7), Status { marks: vec![stale_badges::stale_mark()], note: Some("The prompt changed".into()), ..Status::default() }),
         (id(10), Status { marks: vec![mark(Kind::Failed, "Failed", Some(Act::Details))], message: Some(failed), ..Status::default() }),
     ]

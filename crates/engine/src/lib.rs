@@ -31,6 +31,7 @@ mod command_schemas;
 pub mod command_summary;
 pub mod commands;
 pub mod comment_cmds;
+pub mod continue_cmds;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod convert_cmds;
 pub mod copy_cmds;
@@ -116,6 +117,7 @@ mod save_copy_cmds;
 pub mod search_cmds;
 pub mod share_cmds;
 pub mod soul_ids;
+mod source_grid;
 pub mod spending;
 pub mod starter;
 pub mod storage_window_cmds;
@@ -171,6 +173,7 @@ pub mod provider_setup;
 pub mod shell_view_cmds;
 pub mod variation_cmds;
 pub mod version_cmds;
+mod wired_media;
 pub mod zip_export;
 
 /// Shipped versioned starter projects and commands (#952).

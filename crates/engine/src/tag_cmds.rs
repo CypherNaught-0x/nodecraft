@@ -168,7 +168,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             id: "node.tag_set",
-            label: "Set node tags",
+            label: "Set card tags",
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: || schema("set"),

@@ -97,7 +97,9 @@ fn a_failing_action_is_reported_once_and_not_retried_until_an_edit() {
         .unwrap();
     let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     settle(&mut h, |app| app.live.failed.contains_key(&split));
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("separator")));
+    let said = h.state().notice.clone().unwrap();
+    assert!(said.contains("separator"));
+    assert!(said.starts_with(char::is_uppercase), "it is a sentence: {said}");
     let revision = h.state().session.revision();
     for _ in 0..20 {
         h.step();

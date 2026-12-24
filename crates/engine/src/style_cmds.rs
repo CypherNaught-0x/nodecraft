@@ -408,8 +408,7 @@ fn use_schema() -> Json {
 }
 
 fn card_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    let pos = json!({"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}});
+    let pos = crate::command_schemas::position();
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["canvas", "style", "id", "edge", "pos"],
         "properties": {"canvas": uuid(), "style": uuid(), "id": uuid(), "edge": uuid(), "pos": pos, "model": {"type": "string", "maxLength": 256}}})
 }

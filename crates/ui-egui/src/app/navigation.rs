@@ -4,7 +4,7 @@ use nodecraft_engine::navigation_cmds::NavigationContext;
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
 
-const FIT_CLAMP_NOTICE: &str = "Nodes are too spread out to fit at minimum zoom; the view is centered at 10%.";
+const FIT_CLAMP_NOTICE: &str = "Cards are too spread out to fit at minimum zoom; the view is centered at 10%.";
 
 /// Where the browser keeps whether the map is open.
 #[cfg(target_arch = "wasm32")]
@@ -209,12 +209,12 @@ impl NodeCraftApp {
                 } else {
                     self.fit_all_bounds()
                 };
-                let bounds = bounds.ok_or_else(|| Error::new(ErrorKind::Conflict, "node geometry is unavailable"))?;
+                let bounds = bounds.ok_or_else(|| Error::new(ErrorKind::Conflict, "a card can't be measured"))?;
                 let area = self.fit_area(t);
                 clamped = self
                     .view
                     .fit(self.viewport.min, area, bounds, fit_padding(t))
-                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "canvas is too small to fit nodes"))?
+                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "canvas is too small to fit the cards"))?
                     .clamped;
             }
             Some("minimap_toggle") => {
@@ -657,7 +657,7 @@ mod tests {
     }
     #[test]
     fn fit_contains_the_entire_painted_unknown_kind_placeholder() {
-        let mut document = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([41; 16]), "Unknown node").unwrap();
+        let mut document = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([41; 16]), "Unknown card").unwrap();
         let canvas = nodecraft_types::CanvasId::from_bytes([42; 16]);
         Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(canvas, "Canvas") }.apply(&mut document).unwrap();
         let node = nodecraft_graph::Node::new(NodeId::from_bytes([43; 16]), "missing.plugin");

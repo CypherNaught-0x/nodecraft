@@ -353,7 +353,7 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
             {
                 intents.push(Intent::Model);
             }
-            say(ui, "This node kind or its controls are unavailable. Check its schema and view cache budget.".into());
+            say(ui, "This kind of card or its controls are unavailable. Check its schema and view cache budget.".into());
         }
         Some(_) if settings.holds_folder() => {
             // With no picture to show, the slot says what it holds.

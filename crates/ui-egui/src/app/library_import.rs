@@ -421,8 +421,8 @@ impl NodeCraftApp {
             }
         }
         if !allocated {
-            self.library.browsers.report = Some(failed_all(read, "couldn't allocate node ids; retry"));
-            self.notice = self.notices.error("Couldn't allocate node ids; nothing was added. Retry the import.");
+            self.library.browsers.report = Some(failed_all(read, "couldn't make IDs for the new cards; retry"));
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; nothing was added. Retry the import.");
             return;
         }
         let incoming: Vec<Incoming<'_>> =

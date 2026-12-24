@@ -234,3 +234,31 @@ fn a_list_opened_from_a_question_lies_over_it() {
     assert!(h.ctx.layer_id_at(row).is_some_and(|layer| layer != question), "the list is on top a second time");
     assert_eq!(h.ctx.layer_id_at(answer), Some(question), "and the question over the rest");
 }
+
+/// A panel that fits what it shows to its room comes to rest beside another. Its header was measured
+/// from where the panel had been: stepping below the other one's header left it less room, narrower it
+/// no longer covered that header and went back up, and so on without end.
+#[test]
+fn a_panel_that_steps_below_another_comes_to_rest() {
+    let mut h = window(Vec2::new(900.0, 600.0), 0, |ctx, t, frame: &mut i32| {
+        let area = Rect::from_min_max(Pos2::new(0.0, 52.0), ctx.content_rect().max);
+        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height(), window: area.height(), corner: None });
+        panel(ctx, "Library", Id::new("library"), Home::RightTop, t).default_width(300.0).show(ctx, |ui| drop(ui.label("Rows")));
+        let room = body_room(ctx, Id::new("image"), t);
+        *frame += 1;
+        // What it shows comes in over a few frames, and as a picture does it gets wider with its height.
+        let height = room * 0.75 - (4 - *frame).max(0) as f32 * 4.0;
+        panel(ctx, "Image", Id::new("image"), Home::CenterTop, t).show(ctx, |ui| {
+            ui.allocate_space(Vec2::new(if room > area.height() - 90.0 { 500.0 } else { 200.0 }, height));
+        });
+    });
+    let place = |h: &Harness<'static, i32>| egui::AreaState::load(&h.ctx, Id::new("image")).unwrap().rect();
+    h.run_steps(10);
+    let rest = place(&h);
+    let library = egui::AreaState::load(&h.ctx, Id::new("library")).unwrap().rect();
+    assert!(rest.right() > library.left() && rest.top() > library.top(), "{rest:?} has stepped below the header of {library:?}");
+    for _ in 0..8 {
+        h.step();
+        assert_eq!(place(&h), rest);
+    }
+}

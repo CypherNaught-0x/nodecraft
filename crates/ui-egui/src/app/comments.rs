@@ -164,7 +164,7 @@ impl NodeCraftApp {
                 let pos: Position = serde_json::from_value(request.get("pos").cloned().unwrap_or(Json::Null))
                     .map_err(|_| Error::new(ErrorKind::InvalidInput, "pin position is unavailable"))?;
                 let node: Option<NodeId> = serde_json::from_value(request.get("node").cloned().unwrap_or(Json::Null))
-                    .map_err(|_| Error::new(ErrorKind::InvalidInput, "pin node is unavailable"))?;
+                    .map_err(|_| Error::new(ErrorKind::InvalidInput, "the card of this pin is unavailable"))?;
                 let id = self.comments.allocate_comment(self.session.document())?;
                 self.begin_draft(ctx, Target::Create(id), Some((node, pos)))?;
             }
@@ -176,7 +176,7 @@ impl NodeCraftApp {
     pub(super) fn compose_on_node(&mut self, ctx: &egui::Context, node: NodeId, owner: Option<egui::Id>) {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
         let Some(rect) = self.navigation.geometry.rects.get(&node) else {
-            self.notice = self.notices.warning("Node geometry is unavailable; use a canvas pin instead.");
+            self.notice = self.notices.warning("This card can't be measured; use a canvas pin instead.");
             return;
         };
         let t = self.theme.tokens();
@@ -416,7 +416,7 @@ impl NodeCraftApp {
                         let root = scene.comments().get(&id).ok_or_else(|| Error::new(ErrorKind::NotFound, "discussion unavailable"))?;
                         let world = root.world_position(scene)?;
                         let (node, pos) = if let Action::Attach(node) = action {
-                            let n = scene.nodes().get(&node).ok_or_else(|| Error::new(ErrorKind::NotFound, "node unavailable"))?;
+                            let n = scene.nodes().get(&node).ok_or_else(|| Error::new(ErrorKind::NotFound, "card unavailable"))?;
                             (Some(node), Position { x: world.x - n.pos.x, y: world.y - n.pos.y })
                         } else {
                             (None, world)
@@ -740,7 +740,7 @@ impl NodeCraftApp {
                                         action = Some(Action::Compose(None));
                                     }
                                     if self.selection.len() == 1
-                                        && small("Pin on selected node").show(ui, t).clicked()
+                                        && small("Pin on selected card").show(ui, t).clicked()
                                         && let Some(id) = self.selection.nodes().iter().next()
                                     {
                                         action = Some(Action::Compose(Some(*id)));
@@ -794,7 +794,7 @@ impl NodeCraftApp {
                                     });
                                 }
                                 if let Some(root) = self.comments.active.and_then(|id| scene.comments().get(&id)) {
-                                    controls::section_head(ui, t, if root.node.is_some() { "Pinned to node" } else { "Pinned to canvas" }, "");
+                                    controls::section_head(ui, t, if root.node.is_some() { "Pinned to card" } else { "Pinned to canvas" }, "");
                                     said(ui, &root.text, root.author.as_deref(), t);
                                     ui.horizontal_wrapped(|ui| {
                                         let words = if root.resolved { "Reopen" } else { "Resolve" };
@@ -811,7 +811,7 @@ impl NodeCraftApp {
                                             action = Some(Action::Detach);
                                         }
                                         if self.selection.len() == 1
-                                            && quiet("Attach to selected node").show(ui, t).clicked()
+                                            && quiet("Attach to selected card").show(ui, t).clicked()
                                             && let Some(id) = self.selection.nodes().iter().next()
                                         {
                                             action = Some(Action::Attach(*id));
@@ -1404,7 +1404,7 @@ mod more_tests {
         let node = NodeId::from_bytes([3; 16]);
         let point = h.get_by_role_and_label(Role::Button, "Node A quiet forest at dawn, soft light through the trees.").rect().min + Vec2::splat(6.0);
         click_secondary(&mut h, point);
-        h.get_by_role_and_label(Role::Button, "Comment on this node").click();
+        h.get_by_role_and_label(Role::Button, "Comment on this card").click();
         h.run();
         h.event(egui::Event::Text("Node discussion".into()));
         h.run();

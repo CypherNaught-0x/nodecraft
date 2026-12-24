@@ -22,6 +22,7 @@ pub const LAYOUT: &str = "v1";
 pub const MAX_FILES: usize = 2 * 128 + 2;
 /// Largest index record (`<blake3>.json`) read back.
 pub const MAX_RECORD_BYTES: usize = 4 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 /// Largest index signature read back.
 const MAX_SIGNATURE_BYTES: usize = 128;
 /// Most cache problems kept for `templates.status`.

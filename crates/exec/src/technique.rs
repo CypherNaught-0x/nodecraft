@@ -140,7 +140,7 @@ pub fn expand<'a>(canvases: &BTreeMap<CanvasId, Canvas>, canvas: &'a Canvas, kin
         }
         let nodes_after = added.len().saturating_add(version.nodes().len());
         if nodes_after > MAX_INLINED_NODES || nodes_after.saturating_add(canvas.nodes().len()) > nodecraft_graph::MAX_NODES {
-            block(&mut blocked, owner, "its techniques hold too many nodes to run");
+            block(&mut blocked, owner, "its techniques hold too many cards to run");
             continue;
         }
         // Publishing refuses this; a file could still hold it.

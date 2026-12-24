@@ -3425,7 +3425,6 @@ version = "0.6.0"
 dependencies = [
  "flate2",
  "harfrust 0.13.3",
- "nodecraft-graph",
  "nodecraft-media",
  "proptest",
  "rayon",
@@ -3470,7 +3469,6 @@ name = "nodecraft-catalog"
 version = "0.6.0"
 dependencies = [
  "flate2",
- "nodecraft-graph",
  "nodecraft-types",
  "proptest",
  "serde",
@@ -3514,7 +3512,6 @@ dependencies = [
 name = "nodecraft-comfy"
 version = "0.6.0"
 dependencies = [
- "nodecraft-types",
  "serde",
  "serde_json",
  "url",
@@ -3576,7 +3573,6 @@ dependencies = [
  "blake3",
  "futures",
  "log",
- "nodecraft-actions",
  "nodecraft-catalog",
  "nodecraft-graph",
  "nodecraft-nodes",

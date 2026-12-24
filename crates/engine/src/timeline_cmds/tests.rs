@@ -239,7 +239,10 @@ fn enormous_nested_result_stops_before_materializing_the_inner_list() {
     // before the outer take(129). Measure allocation so the old implementation fails
     // deterministically instead of depending on a machine's memory or timing.
     let mut result = Vec::new();
-    let allocation = allocation_counter::measure(|| result = shown(&source, "out", Input::Clips));
+    let (canvas, kinds) = (nodecraft_graph::Canvas::new(CANVAS, "Canvas"), nodecraft_nodes::Registry::builtins().unwrap());
+    let allocation = allocation_counter::measure(|| {
+        result = crate::wired_media::given(&canvas, &kinds, &source, "out", MAX_INPUTS + 1, &|value| media(value, Input::Clips)).unwrap();
+    });
     assert_eq!(result.len(), MAX_INPUTS + 1);
     assert!(allocation.count_total > 0, "allocation counter must observe the output vector");
     assert!(allocation.bytes_total <= 32 * 1024, "nested input allocation exceeded its bound: {allocation:?}");

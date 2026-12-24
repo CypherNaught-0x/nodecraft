@@ -193,11 +193,31 @@ pub(crate) struct Status {
     pub note: Option<Cow<'static, str>>,
     pub going: Option<Going>,
     pub message: Option<Message>,
+    /// Which failure `message` tells, if it was made from one: it may be about something else.
+    pub tells: Option<Work>,
+}
+
+/// What failed on a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Work {
+    /// A run somebody asked for.
+    Run,
+    /// Such a run, which stopped at the most it may cost.
+    Limit,
+    /// Its recompute after an edit.
+    Live,
+}
+
+impl Work {
+    /// Of a run that failed for `reason`.
+    pub(crate) fn of_run(reason: &str) -> Self {
+        if nodecraft_engine::run_jobs::is_limit_stop(reason) { Self::Limit } else { Self::Run }
+    }
 }
 
 /// What an idle card says: nothing.
 #[cfg(test)]
-pub(crate) static IDLE: Status = Status { marks: Vec::new(), note: None, going: None, message: None };
+pub(crate) static IDLE: Status = Status { marks: Vec::new(), note: None, going: None, message: None, tells: None };
 
 /// Between the marks of a title row.
 const APART: f32 = 6.0;

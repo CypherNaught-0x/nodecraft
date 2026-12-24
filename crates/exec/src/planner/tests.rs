@@ -482,7 +482,7 @@ fn unknown_upstream_kinds_still_lend_their_results() {
     assert_eq!(blockers, vec![Blocker { node: id(4), port: None, upstream: None, reason: Reason::UnknownKind }]);
     assert_eq!(blockers.first().unwrap().message(canvas), "Can't run Relay: its plugin isn't installed, granted or enabled here.");
     let named = Blocker { node: id(5), port: Some("in".into()), upstream: Some(id(4)), reason: Reason::UnknownKind };
-    assert_eq!(named.message(canvas), "Can't run Relay: the node kind of Relay isn't available.");
+    assert_eq!(named.message(canvas), "Can't run Relay: Relay is of a kind that isn't available.");
 }
 
 #[test]
@@ -833,7 +833,7 @@ fn batch_plans_that_cant_run_say_why() {
         &wired(vec![text(4, "a"), single(1), batch(2, "b", "cross"), single(3)], &[(4, "out", 1, "in"), (1, "out", 2, "in"), (2, "item", 3, "in")]),
         &[1, 3],
     ));
-    assert!(message.contains("run the nodes feeding it first"), "{message}");
+    assert!(message.contains("run the cards feeding it first"), "{message}");
 
     // The fan-out is bounded before anything is built.
     let many: String = (0..nodecraft_nodes::batch::MAX_ITEMS).map(|n| format!("{n}\n")).collect();
@@ -936,7 +936,7 @@ fn nested_batches_are_bounded_before_anything_runs() {
         &[(4, "out", 1, "in"), (1, "out", 2, "in"), (2, "item", 5, "in"), (5, "item", 3, "in")],
     );
     let message = blocked(plan_of(&p, &[1, 3]));
-    assert!(message.contains("run the nodes feeding it first"), "{message}");
+    assert!(message.contains("run the cards feeding it first"), "{message}");
     // And its problems block the collecting batch, naming the batch they are about.
     let mut styles = batch(1, "a", "bogus");
     styles.title = "Styles".into();
@@ -1123,6 +1123,30 @@ fn a_list_per_item_into_a_fanning_input_is_still_refused() {
         &[(1, "item", 2, "in"), (2, "items", 4, "in")],
     );
     assert!(blocked(plan_of(&p, &[2, 4])).contains("isn't supported yet"));
+}
+
+/// A batch of one prompt makes one list, which an input that runs per item takes as it always has
+/// (#1248).
+#[test]
+fn the_list_of_an_only_item_reaches_a_fanning_input() {
+    let nodes = |split: Node| vec![batch(1, "a", "cross"), split, of_kind(4, "test.fanning", None)];
+    let wires = [(1, "item", 2, "in"), (2, "items", 4, "in")];
+    let p = wired(nodes(of_kind(2, "test.split", None)), &wires);
+    let plan = ready(plan_of(&p, &[2, 4]));
+    let last = plan.steps.iter().find(|s| s.node == id(4)).unwrap();
+    assert!(last.fanout.is_none());
+    assert_eq!(last.inputs.first().unwrap().from, vec![InputSource::Item { node: id(2), port: "items".into(), index: 0, list: true }]);
+
+    let items = plan.steps.iter().find(|s| s.node == id(2)).unwrap().fanout.as_ref().unwrap().items.clone();
+    let mut node = p.canvases().get(&C).unwrap().nodes().get(&id(2)).unwrap().clone();
+    let generation = GenerationId::from_bytes([2; 16]);
+    let mut made = Generation::new(generation, vec![Value::List(vec![Value::List(texts(&["a1", "a2"]))])]);
+    made.items = items;
+    node.history.push(made);
+    node.active = Some(generation);
+    let plan = ready(plan_of(&wired(nodes(node), &wires), &[4]));
+    let values: Vec<_> = texts(&["a1", "a2"]).into_iter().map(InputSource::Value).collect();
+    assert_eq!(plan.steps.first().unwrap().inputs.first().unwrap().from, values);
 }
 
 // Folders: their looping outputs fan out like a batch's item; their list outputs give every file.

@@ -423,9 +423,10 @@ enum Spare {
 #[derive(Clone, Copy)]
 enum For {
     Entry(u64),
-    Spare(SpareKey, Room),
+    Spare(SpareKey, #[cfg(not(target_arch = "wasm32"))] Room),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl For {
     fn room(self) -> Room {
         match self {
@@ -579,7 +580,11 @@ fn write_later(held: &Mutex<Held>, what: For, result: Arc<HeldResult>) -> bool {
 /// the step ends doesn't lose it. Never listed; [`Held::drop_spares`] lets it go.
 pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, mut result: HeldResult, room: Room) {
     result.say_what_is_missing();
-    let what = For::Spare(key, room);
+    let what = For::Spare(
+        key,
+        #[cfg(not(target_arch = "wasm32"))]
+        room,
+    );
     {
         let mut held = lock(held);
         if held.spares.contains_key(&key) {
@@ -592,7 +597,7 @@ pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, mut result: HeldResult, r
         return;
     }
     #[cfg(target_arch = "wasm32")]
-    drop(result);
+    let _ = (result, room);
     lock(held).unsaved(what);
 }
 
@@ -788,7 +793,7 @@ impl Held {
     fn wants(&self, what: For) -> bool {
         match what {
             For::Entry(id) => self.entries.iter().any(|entry| entry.id == id),
-            For::Spare(key, _) => self.spares.contains_key(&key),
+            For::Spare(key, ..) => self.spares.contains_key(&key),
         }
     }
 
@@ -799,7 +804,7 @@ impl Held {
                 // The record it was to replace is still there.
                 entry.stale |= !entry.saved.is_empty();
             }),
-            For::Spare(key, _) => {
+            For::Spare(key, ..) => {
                 if let Some(spare) = self.spares.get_mut(&key) {
                     *spare = Spare::Unsaved;
                 }
@@ -990,7 +995,7 @@ impl Held {
                 self.freed |= entry.stale;
                 std::mem::take(&mut entry.spares)
             }),
-            For::Spare(key, _) => self.spares.get_mut(&key).map(|spare| {
+            For::Spare(key, ..) => self.spares.get_mut(&key).map(|spare| {
                 *spare = Spare::Saved(saved);
                 Vec::new()
             }),

@@ -104,7 +104,7 @@ pub(in crate::app) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::R
 /// The menus' entry for the window that saves many results at once, which says where they can go here (#1224).
 pub(in crate::app) fn results_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     menu_item(ui, Some(Icon::Download), RESULTS, None, None, t)
-        .on_hover_text(format!("Save all history for selected nodes, or all nodes when none are selected, {}", super::super::zip_places()))
+        .on_hover_text(format!("Save all history for the selected cards, or all cards when none are selected, {}", super::super::zip_places()))
 }
 
 /// What the menus call the window of workflow results; the palette leaves the ellipsis out.

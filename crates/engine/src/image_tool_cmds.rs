@@ -322,13 +322,12 @@ fn tools_schema() -> Json {
 
 fn tool_schema() -> Json {
     let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "tool", "from", "id", "edges", "pos"],
         "properties": {"canvas": uuid, "id": uuid, "editor": uuid, "from": endpoint_schema(),
             "tool": {"enum": ["remove_background", "upscale", "split_layers", "grade", "to_3d"]},
             "edges": {"type": "array", "minItems": 1, "maxItems": 2, "items": uuid},
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "model": {"type": "string", "maxLength": 128}}})
 }
 

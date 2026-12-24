@@ -194,15 +194,37 @@ impl NodeCraftApp {
         // On the card, which leaves no room round it: under the title and the ports.
         let under = screen.top() + crate::noodle::rows_bottom(rows) * self.view.zoom + t.space_xs;
         let on = Pos2::new(x, under.clamp(room.top(), (room.bottom() - size.y).max(room.top())));
-        // At the same height, but next to what is in the way.
-        let past = |corner: Pos2| {
-            let beside = move |taken: Rect| [taken.left() - t.toolbar_gap - size.x, taken.right() + t.toolbar_gap].map(|x| Pos2::new(x, corner.y));
-            taken.into_iter().flatten().flat_map(beside)
-        };
         let place = |corner: Pos2| Rect::from_min_size(corner, size);
         let free = |place: &Rect| room.expand(0.5).contains_rect(*place) && !taken.iter().flatten().any(|taken| place.intersects(*taken));
-        let round = [over, below].into_iter().chain(sides).chain(past(over)).chain(past(below));
-        round.chain([on]).chain(past(on)).map(place).find(free).unwrap_or_else(|| place(on))
+        // At the same height, but next to what floats there and is in the way. Where nothing is, that would only
+        // be far from the card.
+        let past = |corner: Pos2, places: &mut Vec<Rect>| {
+            if taken.iter().flatten().any(|taken| place(corner).intersects(*taken)) {
+                for taken in taken.iter().flatten() {
+                    for x in [taken.left() - t.toolbar_gap - size.x, taken.right() + t.toolbar_gap] {
+                        places.push(place(Pos2::new(x, corner.y)));
+                    }
+                }
+            }
+        };
+        if free(&place(over)) {
+            return place(over);
+        }
+        // Where it can't be over the card, it goes where it lies on no other one, if there is such a place.
+        let clear = |place: &&Rect| {
+            let mut cards = self.painted.values().map(|card| self.view.rect_to_screen(self.viewport.min, *card));
+            !cards.any(|card| card != screen && card.intersects(**place))
+        };
+        let mut round = vec![place(below), place(sides[0]), place(sides[1])];
+        past(over, &mut round);
+        past(below, &mut round);
+        round.retain(free);
+        if let Some(place) = round.iter().find(clear).or(round.first()) {
+            return *place;
+        }
+        let mut onto = vec![place(on)];
+        past(on, &mut onto);
+        onto.into_iter().find(free).unwrap_or(place(on))
     }
 
     /// ⌘D and the toolbar's copy.

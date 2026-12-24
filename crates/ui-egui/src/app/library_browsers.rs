@@ -17,9 +17,11 @@
 //! places or removes its entries (`library.place_saved`, `library.unsave_assets`).
 use super::*;
 use crate::controls::{self, Chip, Look, Size, Tile};
+use crate::history::choose::ABOUT;
 use crate::icons::Icon;
 use crate::preview::Preview;
 use crate::type_roles::Role;
+use nodecraft_engine::continue_cmds::Chosen;
 use nodecraft_engine::library_attach_cmds::MAX_ITEMS;
 use nodecraft_engine::library_browse_cmds::{MAX_QUERY_BYTES, kind_of};
 use nodecraft_engine::result_settings::Recorded;
@@ -233,10 +235,21 @@ pub(super) struct Browsers {
     picked_for: Option<(ProjectId, CanvasId)>,
     /// The document revision the ticks were last checked against.
     picked_revision: Option<u64>,
+    /// What was last asked about the ticked results going on.
+    onward: Option<Onward>,
     /// The last library import's report.
     pub(super) report: Option<ImportReport>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) import: super::library_import::LibraryImport,
+}
+
+/// Why the ticked results can't go on, if they can't.
+struct Onward {
+    /// The document revision, how many files are there, and whether the role edits: asked again when
+    /// one of them changes.
+    asked: (u64, usize, bool),
+    values: Vec<Chosen>,
+    why_not: Option<String>,
 }
 
 /// One ticked entry: what `library.attach` takes to place it, and what the workflow-result save
@@ -375,6 +388,8 @@ pub(super) enum Browse {
         target: NodeId,
     },
     OpenCanvas(CanvasId),
+    /// Go on with the ticked results: `history.continue`.
+    Continue(Vec<Chosen>),
     /// Every ticked entry as a source card on the open canvas, in one undo step.
     Attach(Vec<serde_json::Value>),
     /// Save the ticked results to a folder a person picks.
@@ -421,6 +436,9 @@ pub(super) struct Ticked {
     /// They are My library's.
     mine: bool,
     can_save: bool,
+    /// What going on with ticked results goes on with, and why it can't.
+    values: Vec<Chosen>,
+    why_not: Option<String>,
     /// What was asked for.
     pub(super) action: Option<Browse>,
     pub(super) clear: bool,
@@ -435,7 +453,18 @@ impl Browsers {
         }
         let picks: Vec<Pick> = self.picks().cloned().collect();
         let can_save = session.enabled("library.saved", &json!({})).is_ok();
-        (!picks.is_empty()).then(|| Ticked { picks, mine: self.mine(), can_save, action: None, clear: false })
+        if picks.is_empty() {
+            return None;
+        }
+        let results: Vec<_> = picks.iter().filter(|_| self.tab == Tab::History).filter_map(|pick| pick.result).collect();
+        let values = session.document().canvases().get(&canvas).map_or_else(Vec::new, |open| super::chosen::values_of_all(open, &results));
+        let asked = (session.revision(), session.assets().len(), session.access().role.edits());
+        if self.onward.as_ref().is_none_or(|onward| onward.asked != asked || onward.values != values) {
+            let why_not = super::chosen::why_not(session, canvas, &values);
+            self.onward = Some(Onward { asked, values: values.clone(), why_not });
+        }
+        let why_not = self.onward.as_ref().and_then(|onward| onward.why_not.clone());
+        Some(Ticked { picks, mine: self.mine(), can_save, values, why_not, action: None, clear: false })
     }
 }
 
@@ -471,7 +500,22 @@ impl Ticked {
             {
                 self.action = Some(Browse::Attach(places));
             }
-            more(ui, t, |ui| self.save_rows(ui, (!fits).then_some(TOO_MANY)));
+            // Beside the main button while there is room for all of the row, else with the rest.
+            let words = format!("Continue with {}", self.values.len());
+            let onward = controls::button(&words).enabled(self.why_not.as_deref());
+            let count = controls::width_of(ui, &format!("{} ticked", self.picks.len()), Role::Name.weight(500.0));
+            let rest = t.control_height + controls::button("Clear ticks").width(ui, t) + count + t.space_s * 4.0;
+            let fits_all = !self.values.is_empty() && onward.width(ui, t) + rest <= ui.available_width();
+            let mut go_on = fits_all && onward.show(ui, t).on_hover_text(ABOUT).clicked();
+            more(ui, t, |ui| {
+                if !fits_all && !self.values.is_empty() {
+                    go_on |= ui.menu_row(Icon::Right, &words, self.why_not.as_deref()).on_hover_text(ABOUT).clicked();
+                }
+                self.save_rows(ui, (!fits).then_some(TOO_MANY));
+            });
+            if go_on {
+                self.action = Some(Browse::Continue(std::mem::take(&mut self.values)));
+            }
         }
         self.clear = controls::button("Clear ticks").look(Look::Quiet).show(ui, t).clicked();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1100,6 +1144,12 @@ impl NodeCraftApp {
                 self.open_canvas(canvas);
                 Ok(())
             }
+            Browse::Continue(results) => {
+                if self.continue_with(&results, t) {
+                    self.library.browsers.clear_picks();
+                }
+                return;
+            }
             Browse::Attach(items) => self.browse_attach(t, items),
             Browse::Export(targets) => {
                 self.start_results_save(Some(targets));
@@ -1169,7 +1219,7 @@ impl NodeCraftApp {
         for index in 0..items.len() {
             let id = ids::node_id(self.session.document(), ("library-attach", self.session.revision(), index))
                 .filter(|id| !fresh.contains(id))
-                .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate node ids; try again."))?;
+                .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make IDs for the new cards; try again."))?;
             fresh.push(id);
         }
         let step = t.card_width + t.card_padding * 4.0;
@@ -1197,7 +1247,7 @@ impl NodeCraftApp {
     /// A source card holding `asset`, centred in the view and selected, with `node.add`.
     fn browse_insert_asset(&mut self, t: &Tokens, asset: AssetRef, kind: &str, param: &str) -> Result<(), Error> {
         let id = ids::node_id(self.session.document(), ("library-asset", self.session.revision(), asset.hash))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let supplied: nodecraft_types::ParamValues = [(param.to_owned(), Value::Media(asset))].into_iter().collect();
         let mut node = self.session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
         let size = payload_rect(&self.session, self.canvas, &node, t).size();
@@ -1213,7 +1263,7 @@ impl NodeCraftApp {
     fn browse_extract(&mut self, t: &Tokens, node: NodeId, generation: GenerationId, port: String, item: Option<usize>) -> Result<(), Error> {
         let centre = self.browse_centre(t)?;
         let id = ids::node_id(self.session.document(), ("library-extract", self.session.revision(), node, generation))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let mut params = json!({"canvas": self.canvas, "id": node, "generation": generation, "port": port, "node": id, "pos": {"x": centre.x, "y": centre.y}});
         if let Some(item) = item {
             params["item"] = json!(item);

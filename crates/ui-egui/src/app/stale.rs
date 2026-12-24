@@ -104,7 +104,7 @@ fn summary(report: &serde_json::Value, total: usize) -> Result<String, &'static 
         let reason = diagnostic.get("reason").and_then(serde_json::Value::as_str).filter(|s| s.len() <= MAX_REASON).ok_or(MALFORMED)?;
         append(&mut text, "\nFirst invalid checked result: ")?;
         append(&mut text, node)?;
-        append(&mut text, ". Failing input node: ")?;
+        append(&mut text, ". Failing input card: ")?;
         append(&mut text, cause)?;
         append(&mut text, ". ")?;
         append(&mut text, category)?;
@@ -262,7 +262,7 @@ impl NodeCraftApp {
             .editors
             .values()
             .any(|editor| editor.hidden_dirty)
-            .then_some("Unsaved draft in a hidden node or field. Zoom or pan back to edit it, or discard drafts.");
+            .then_some("Unsaved draft in a hidden card or field. Zoom or pan back to edit it, or discard drafts.");
         let ground = self.notice_ground(ui.ctx());
         // A pending drop shows its own progress here.
         if (offer || !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some()) && !self.drop_pending() {

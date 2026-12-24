@@ -69,7 +69,7 @@ impl<'a> IntoInputs<'a> {
     pub(super) fn accepts(&self, node: &Node, input: &nodecraft_graph::Port) -> Result<(), String> {
         let wiring = self.wiring;
         if node.id == wiring.anchor.node {
-            Err("A node can't connect to itself.".into())
+            Err("A card can't connect to itself.".into())
         } else if !noodle::compatible(wiring.port_type, input.port_type) {
             Err(if wiring.port_type.modality == input.port_type.modality {
                 "A list output needs a list input.".into()
@@ -114,7 +114,7 @@ impl<'a, 'k> FromOutputs<'a, 'k> {
         let from = Endpoint { node: node.id, port: output.name.clone() };
         let output_type = self.routing.output_type(&from).map_err(|error| error.message)?;
         if node.id == self.target {
-            Err("A node can't connect to itself.".into())
+            Err("A card can't connect to itself.".into())
         } else if !noodle::compatible(output_type, self.input_type) {
             Err(if output_type.modality == self.input_type.modality {
                 "A list output needs a list input.".into()

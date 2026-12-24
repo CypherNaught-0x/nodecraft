@@ -403,7 +403,7 @@ impl NodeCraftApp {
                             }
                         }
                     });
-                    if ui.menu_row(Icon::Trash, "Remove field (keep nodes)", None).clicked() {
+                    if ui.menu_row(Icon::Trash, "Remove field (keep cards)", None).clicked() {
                         action = Some(("field.remove", json!({"canvas": self.canvas, "field": field.id})));
                         ui.close();
                     }

@@ -2,7 +2,7 @@
 use super::restore::What;
 use super::{Recorded, read, restore};
 use crate::commands::{CommandSpec, Context, Effect, params};
-use crate::library_attach_cmds::{MAX_COORDINATE, within};
+use crate::library_attach_cmds::within;
 use nodecraft_graph::Position;
 use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, NodeId};
 use serde::Deserialize;
@@ -95,13 +95,12 @@ fn compare_schema() -> Json {
 }
 
 fn restore_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     // Names a result the same way.
     let mut schema = settings_schema();
     if let Some(properties) = schema.get_mut("properties").and_then(Json::as_object_mut) {
         properties.insert("what".into(), json!({"type": "string", "enum": ["settings", "seed", "both"]}));
         properties.insert("node".into(), uuid());
-        let pos = json!({"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}});
+        let pos = crate::command_schemas::position();
         properties.insert("pos".into(), pos);
     }
     schema

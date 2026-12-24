@@ -276,7 +276,7 @@ impl CardMenu<'_> {
             }
         }
         ui.add_enabled_ui(self.allowed.comment, |ui| {
-            if ui.menu_row(Icon::Comments, "Comment on this node", None).clicked() {
+            if ui.menu_row(Icon::Comments, "Comment on this card", None).clicked() {
                 action = Some(Action::Comment(self.node.id, self.owner));
             }
         });
@@ -314,7 +314,7 @@ impl CardMenu<'_> {
                 action = Some(Action::Select(query));
             }
         }
-        if ui.menu_row(Icon::Queue, &format!("Select all {} nodes", self.label), None).clicked() {
+        if ui.menu_row(Icon::Queue, &format!("Select all {} cards", self.label), None).clicked() {
             action = Some(Action::Select(SelectQuery::Kind(self.node.kind.clone())));
         }
         action

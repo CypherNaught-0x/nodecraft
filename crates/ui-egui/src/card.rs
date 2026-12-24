@@ -80,6 +80,8 @@ pub struct EditorState {
     draft_limit: Option<usize>,
     focus_request: Option<egui::Id>,
     text_ids: BTreeMap<String, egui::Id>,
+    /// The results ticked on the canvas, for the strip of this card's.
+    pub(crate) choosing: std::sync::Arc<crate::history::Choosing>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditTarget {
@@ -628,7 +630,7 @@ pub fn show(
         if let Some(at) = chip {
             let below = Rect::from_x_y_ranges(rect.shrink(layout::MARGIN).x_range(), egui::Rangef::point(at.y).expand(states::CHIP / 2.0));
             let corner = Pos2::new(at.x, below.bottom());
-            intents.extend(results::chip(&mut ui, corner, (below, rect), false, node, response.has_focus(), t).map(Intent::History));
+            intents.extend(results::chip(&mut ui, (corner, below, rect), false, node, response.has_focus(), &editor.choosing, t).map(Intent::History));
         }
         // The rows of what opens from here on are menu rows, not lines of text.
         ui.spacing_mut().interact_size.y = t.icon_button_height;
@@ -682,10 +684,11 @@ pub fn show(
                     // Words have no bar at their foot.
                     let bar = if words && drawn.is_none() { 0.0 } else { states::bar_room(status, t) };
                     let corner = floor.right_bottom() - Vec2::new(t.space_s, t.space_s + bar);
-                    intents.extend(results::chip(&mut ui, corner, (area, rect), on_picture, node, response.has_focus(), t).map(Intent::History));
+                    intents
+                        .extend(results::chip(&mut ui, (corner, area, rect), on_picture, node, response.has_focus(), &editor.choosing, t).map(Intent::History));
                 } else if chips == layout::Chips::Beside {
                     let corner = slot::chip_corner(area, t);
-                    intents.extend(results::chip(&mut ui, corner, (area, rect), false, node, response.has_focus(), t).map(Intent::History));
+                    intents.extend(results::chip(&mut ui, (corner, area, rect), false, node, response.has_focus(), &editor.choosing, t).map(Intent::History));
                 }
             }
             ui.set_opacity(opacity);

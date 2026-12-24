@@ -677,11 +677,10 @@ fn layer_update_schema() -> Json {
 }
 
 fn create_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     object(
         &["pos"],
         json!({
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "title": {"type": "string", "maxLength": layers::MAX_NAME_BYTES},
             "nodes": {"type": "array", "maxItems": deck::MAX_SLIDES, "items": uuid()},
             "fields": {"type": "array", "maxItems": deck::MAX_SLIDES, "items": uuid()},

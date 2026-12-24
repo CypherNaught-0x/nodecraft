@@ -11,11 +11,14 @@ impl Session {
         let crate::templates::PreparedTemplate { entry, snapshot } = template;
         let canvases = snapshot.project.canvases();
         // A canvas published under a node kind's id gets the title the list shows.
-        let retitled = canvases.values().filter_map(|canvas| {
+        let mut added: Vec<_> = canvases.values().cloned().map(|canvas| Change::AddCanvas { canvas }).collect();
+        for canvas in canvases.values() {
             let title = crate::templates::shown_title(canvas.title());
-            (title != canvas.title()).then(|| Change::SetCanvasTitle { canvas: canvas.id(), title: title.to_owned() })
-        });
-        let added = canvases.values().cloned().map(|canvas| Change::AddCanvas { canvas }).chain(retitled).collect();
+            if title != canvas.title() {
+                added.push(Change::SetCanvasTitle { canvas: canvas.id(), title: title.to_owned() });
+            }
+            added.append(&mut crate::templates::arrange::changes(self, canvas));
+        }
         let changes = crate::canvas_cmds::with_room(&self.context(crate::commands::Phase::Dispatch), added)?;
         let edit = Effect::Edit { changes, result: json!({"canvas":entry.canvas,"template":entry.id,"version":entry.version}), gesture: None };
         let sources = snapshot

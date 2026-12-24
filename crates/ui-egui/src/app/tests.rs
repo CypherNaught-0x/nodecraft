@@ -971,7 +971,7 @@ fn context_menu_selects_chains_and_kinds() {
     h.run();
     assert_eq!(h.state().selection.nodes(), &ids(&[2, 3]));
     press_card(&mut h, 4, egui::PointerButton::Secondary, egui::Modifiers::NONE);
-    h.get_by_label("Select all Text nodes").click();
+    h.get_by_label("Select all Text cards").click();
     h.run();
     assert_eq!(h.state().selection.nodes(), &ids(&[1, 4]));
 }
@@ -1176,7 +1176,7 @@ fn invalid_drops_leave_the_document_alone_and_explain_why() {
     h.run();
     let before = h.state().session.document().clone();
     for (a, b, message) in
-        [(5, 3, "An image output can't connect to a text input."), (3, 2, "That connection would create a loop."), (3, 3, "A node can't connect to itself.")]
+        [(5, 3, "An image output can't connect to a text input."), (3, 2, "That connection would create a loop."), (3, 3, "A card can't connect to itself.")]
     {
         let (from, to) = (port_point(&h, a, noodle::Side::Output), port_point(&h, b, noodle::Side::Input));
         wire_drag(&mut h, from, to);
@@ -2020,7 +2020,7 @@ fn paste_lands_centred_duplicate_offsets_and_unreadable_copies_explain() {
     h.event(egui::Event::Paste(text.replace("\"version\":1", "\"version\":9")));
     h.run();
     assert_eq!(h.state().session.document(), &before);
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("Can't paste these nodes")));
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("Can't paste these cards")));
 }
 
 #[test]
@@ -3620,7 +3620,7 @@ fn bulk71_blurred_invalid_shared_draft_blocks_pointer_and_programmatic_model_app
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text("invalid".into()));
         h.run();
-        let summary = h.get_by_role_and_label(Role::Window, "Shared parameters").get_by_label("2 selected nodes").rect().center();
+        let summary = h.get_by_role_and_label(Role::Window, "Shared parameters").get_by_label("2 selected cards").rect().center();
         bulk71_model_click(&mut h, summary);
         assert_eq!(h.state().session.document(), &before);
         assert_eq!(h.state().session.revision(), 0);

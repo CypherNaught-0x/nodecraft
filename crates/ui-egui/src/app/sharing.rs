@@ -39,6 +39,7 @@ use nodecraft_engine::live_cmds::LIVE_SERVICE;
 use nodecraft_engine::secrets::{Account, Secret, SecretStore};
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_sync::{AccessToken, Agreed, Role};
+#[cfg(not(target_arch = "wasm32"))]
 use nodecraft_types::Blake3;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -175,9 +176,12 @@ struct Live {
     entered: bool,
     /// Links were changed while the relay was away, which hears of it on the next connection.
     links_unsaid: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     /// Its room is kept for after a restart too, once it was entered.
     keeps: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     room_kept: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     /// The session revision whose document was last kept with the room, and the file it was
     /// saved as.
     kept: Option<(u64, Blake3)>,
@@ -303,6 +307,7 @@ impl Sharing {
         large: bool,
     ) -> Result<(), Error> {
         let Entering { joining, again, links, keeper } = entering;
+        #[cfg(not(target_arch = "wasm32"))]
         let keeps = keeper.is_some();
         let wake = ctx.clone();
         let mut desk = self.desk.try_borrow_mut().map_err(|_| Error::new(ErrorKind::Conflict, "live sharing is busy"))?;
@@ -340,8 +345,11 @@ impl Sharing {
             from_here: !joining,
             entered: again,
             links_unsaid: false,
+            #[cfg(not(target_arch = "wasm32"))]
             keeps,
+            #[cfg(not(target_arch = "wasm32"))]
             room_kept: false,
+            #[cfg(not(target_arch = "wasm32"))]
             kept: None,
             agreed: None,
             #[cfg(test)]
