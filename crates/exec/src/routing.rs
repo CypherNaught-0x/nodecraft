@@ -462,7 +462,9 @@ pub fn onward<'a>(canvas: &'a Canvas, kinds: &Registry, mut open: Vec<(NodeId, &
         wired.insert((edge.to.node, edge.to.port.as_str()));
     }
     let mut seen = BTreeSet::new();
-    let mut passages: BTreeMap<NodeId, Vec<bypass::Passage<'_>>> = BTreeMap::new();
+    // From which input to which output each bypassed card passes on, once for all of its inputs. As wires, whose
+    // map the browser module has already.
+    let mut passages: BTreeMap<NodeId, Vec<Feed<'_>>> = BTreeMap::new();
     while let Some((id, port)) = open.pop() {
         let Some(node) = canvas.nodes().get(&id) else { continue };
         let all = node.kind == router::ID || (batches && node.kind == nodecraft_nodes::batch::ID);
@@ -475,9 +477,12 @@ pub fn onward<'a>(canvas: &'a Canvas, kinds: &Registry, mut open: Vec<(NodeId, &
         if !seen.insert((id, if all { "" } else { port })) {
             continue;
         }
-        // Worked out once for all of a card's inputs.
-        let passages = passages.entry(id).or_insert_with(|| if all { Vec::new() } else { bypass::passages(node, |input| wired.contains(&(id, input))) });
-        let gives = |output: &str| all || passages.iter().any(|passage| passage.output.name == output && passage.input.is_some_and(|input| input.name == port));
+        if !all && !passages.contains_key(&id) {
+            let passes = bypass::passages(node, |input| wired.contains(&(id, input)));
+            passages.insert(id, passes.iter().filter_map(|passage| Some((passage.input?.name.as_str(), 0, id, passage.output.name.as_str()))).collect());
+        }
+        let passes = passages.get(&id);
+        let gives = |output: &str| all || passes.into_iter().flatten().any(|passage| (passage.0, passage.3) == (port, output));
         open.extend(out.get(&id).into_iter().flatten().filter(|wire| gives(wire.0)).map(|wire| (wire.2, wire.3)));
     }
     found
