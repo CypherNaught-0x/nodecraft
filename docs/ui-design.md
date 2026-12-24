@@ -1628,7 +1628,8 @@ the same header, body and footer, its place and size from the shell, and is take
   that can't be given says why on hover. A question taller than the window scrolls, answers included.
 - **Money** in the window is written by `cost::format_money`: two decimals, or as many as the amount needs up to six
   ("0.10 USD", "0.0025 USD"). Only the exported CSV leaves out zeros at the end.
-- What a run costs is a list in the box: each card and its model at the left, its price at the right,
+- What a run costs is a list in the box: each card and its model at the left (by the name its card and the
+  model picker show, by its id only where the catalog has no name), its price at the right,
   and the total below when there are several. More than six cards, or a quote that doesn't list every
   step, is one line with the number of them and the whole price.
   Above it **Runs 3 cards: …** names what runs, in order, whenever that is more than one card: a card

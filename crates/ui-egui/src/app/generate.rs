@@ -199,7 +199,7 @@ impl RunConfirm {
 
     pub(super) fn set_quote(&mut self, value: &Json) {
         self.quote = Quote::read(value).expect("test quote must be readable");
-        self.stop_at = StopAt::read(value);
+        self.stop_at = StopAt::read(value, &str::to_owned);
     }
 }
 
@@ -322,10 +322,13 @@ impl CardCost {
         cards
     }
 
-    /// Its models, after how many jobs it runs when they are several.
-    fn work(&self) -> String {
+    /// Its models by `name`, after how many jobs it runs when they are several.
+    fn work(&self, name: &dyn Fn(&str) -> String) -> String {
         let jobs = self.jobs.filter(|jobs| *jobs > 1).map(|jobs| format!("{jobs} jobs"));
-        jobs.into_iter().chain((!self.models.is_empty()).then(|| self.models.join(", "))).collect::<Vec<_>>().join(" · ")
+        jobs.into_iter()
+            .chain((!self.models.is_empty()).then(|| self.models.iter().map(|id| name(id)).collect::<Vec<_>>().join(", ")))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     fn price(&self) -> String {
@@ -677,7 +680,7 @@ impl NodeCraftApp {
             quote,
             drafts,
             partial: false,
-            stop_at: StopAt::read(&value),
+            stop_at: StopAt::read(&value, &model_names(&self.session)),
             error: None,
             estimating,
             estimate_note: None,
@@ -760,7 +763,9 @@ impl NodeCraftApp {
             return;
         }
         let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between);
-        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?.leaving(&confirm.later), StopAt::read(&value)))) {
+        let names = model_names(&self.session);
+        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?.leaving(&confirm.later), StopAt::read(&value, &names))))
+        {
             Some((quote, stop_at)) => {
                 confirm.quote = quote;
                 // Consent was to the price shown before.
@@ -1075,11 +1080,12 @@ impl NodeCraftApp {
                 .map(|node| line(&card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor()))))
                 .unwrap_or_else(|| "A card that is gone".to_owned())
         };
+        let names = model_names(&self.session);
         if quote.listed && (2..=NAMED).contains(&quote.cards.len()) {
-            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.work(), price: card.price() }).collect();
+            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.work(&names), price: card.price() }).collect();
         }
         let (name, model) = match (quote.cards.as_slice(), asked) {
-            ([card], _) if quote.listed => (named(&card.node), card.work()),
+            ([card], _) if quote.listed => (named(&card.node), card.work(&names)),
             ([], [card]) => (named(card), String::new()),
             (_, _) if !quote.listed => (format!("{} steps", quote.steps_total), String::new()),
             (cards, _) => (format!("{} cards", cards.len().max(asked.len())), String::new()),
@@ -1137,6 +1143,13 @@ impl NodeCraftApp {
             Err(error) => self.notice = self.notices.error(error.message),
         }
     }
+}
+
+/// What a model is called on its card and in the model picker, by the id a quote names it with; the id
+/// itself where the catalog has no such model.
+pub(super) fn model_names(session: &Session) -> impl Fn(&str) -> String + use<> {
+    let catalog = session.generation_catalog().ok().map(|snapshot| snapshot.run_catalog());
+    move |id| catalog.as_ref().and_then(|catalog| catalog.catalog().get(id)).map_or_else(|| line(id), |model| line(&model.label))
 }
 
 /// Whether Improve prompt can act on `node`, or why not, cheaply enough for every frame; the

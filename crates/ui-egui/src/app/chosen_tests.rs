@@ -300,7 +300,7 @@ fn ticked_results_go_on_in_one_step_and_say_how_many_jobs_and_what_they_cost() {
     press(&mut h, Access::Button, "Review and run");
     let question: Vec<String> = h.query_all_by(|_| true).flat_map(|node| [node.accesskit_node().label(), node.accesskit_node().value()]).flatten().collect();
     let question = question.join(" | ");
-    assert!(question.contains("3 jobs · mock-turn") && question.contains("0.75 USD"), "{question}");
+    assert!(question.contains("3 jobs · Mock turnaround") && question.contains("0.75 USD"), "{question}");
     assert!(runs.lock().unwrap().is_empty(), "asking runs nothing");
     let accept = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap();
     assert!(accept.contains("0.75 USD"), "{accept}");

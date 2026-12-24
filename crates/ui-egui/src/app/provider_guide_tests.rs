@@ -279,6 +279,23 @@ fn a_run_without_its_key_leads_to_the_key_and_back_to_the_run_with_a_new_price()
 }
 
 #[test]
+fn the_question_calls_a_model_what_its_card_calls_it() {
+    let (mut h, _) = at(RUNWAY, &["bfl", "runway"], 0, WINDOW);
+    let named = |h: &Harness<'static, NodeCraftApp>, name: &str| h.query_all_by_label(name).count();
+    let before = [named(&h, "Runway Gen-4.5"), named(&h, "FLUX.2 pro (BFL)")];
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(named(&h, "Runway Gen-4.5"), before[0] + 1);
+    h.state_mut().run_confirm = None;
+    ask(&mut h, vec![N, FOX]);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!([named(&h, "Runway Gen-4.5"), named(&h, "FLUX.2 pro (BFL)")], before.map(|count| count + 1), "in a list of several as well");
+    assert!(!says(&h, RUNWAY) && !says(&h, FLUX));
+    let names = crate::app::generate::model_names(&h.state().session);
+    assert_eq!((names(FLUX), names("bfl.gone")), ("FLUX.2 pro (BFL)".into(), "bfl.gone".into()), "the id where no name is known");
+}
+
+#[test]
 fn a_key_for_another_provider_doesnt_ask_and_a_second_key_that_is_missing_comes_next() {
     let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
     ask(&mut h, vec![N, FOX]);
