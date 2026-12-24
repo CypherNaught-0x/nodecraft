@@ -461,6 +461,10 @@ fn template(id: &str) -> (Session, Value) {
         }));
         session.register_host_service(nodecraft_engine::tag_filter_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
     }
+    if id == "canvas.remove" {
+        // The last canvas is refused, so the one to go needs company.
+        session.dispatch("canvas.create", &json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])})).unwrap();
+    }
     // A Batch Generate sheet with two rows and a text source to wire into them.
     let sheet = nodecraft_types::CanvasId::from_bytes([0x51; 16]);
     let sheet_rows: Vec<Value> = if id.starts_with("sheet.") && id != "sheet.create" {
@@ -644,6 +648,10 @@ fn template(id: &str) -> (Session, Value) {
         // The fixture's inputs take one noodle each, so this is refused; the hunt checks it never panics.
         "edge.reorder" => json!({"canvas":canvas(),"to":{"node":node_id(2),"port":"in"},"edges":[edge().id]}),
         "canvas.stale" => json!({"canvas":canvas()}),
+        "canvas.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x51; 16]),"title":"Second"}),
+        "canvas.rename" => json!({"canvas":canvas(),"title":"Renamed"}),
+        "canvas.duplicate" => json!({"canvas":canvas(),"copy":nodecraft_types::CanvasId::from_bytes([0x52; 16]),"title":"Copy"}),
+        "canvas.remove" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])}),
         "sheet.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x50; 16]),"title":"Sheet"}),
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
@@ -887,6 +895,7 @@ fn template(id: &str) -> (Session, Value) {
         // The keys service isn't registered here: dispatch must fail cleanly, never panic.
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
+        "file.new" => json!({"discard_dirty":true}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
         "file.save" => json!({"background":false,"overwrite":true}),
         "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
@@ -1226,6 +1235,12 @@ fn typed_template_panic_hunt() {
                     if id == "canvas.paste" {
                         assert_ne!(after, before, "a successful paste is a document edit");
                         assert_eq!(session.revision(), revision + 1);
+                    }
+                    if id == "file.new" {
+                        // The one that puts another project in this one's place, with nothing to undo.
+                        assert_ne!(after.id(), before.id());
+                        assert!(!session.can_undo() && !session.can_redo());
+                        continue;
                     }
                     if id.starts_with("file.") || id.starts_with("export.") {
                         // File and export commands write outside the project; neither edits it.

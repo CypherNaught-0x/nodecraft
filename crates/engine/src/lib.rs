@@ -19,6 +19,7 @@ pub mod bulk_cmds;
 pub mod cache;
 pub mod cache_cmds;
 pub mod calendar;
+pub mod canvas_cmds;
 pub mod clipboard_cmds;
 pub mod collab;
 pub mod comfy_models;
@@ -110,6 +111,7 @@ mod save_copy_cmds;
 pub mod search_cmds;
 pub mod share_cmds;
 pub mod soul_ids;
+pub mod starter;
 pub mod storage_window_cmds;
 pub mod style_cmds;
 

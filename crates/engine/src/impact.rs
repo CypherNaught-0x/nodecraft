@@ -210,7 +210,8 @@ impl Impact {
                 })
             }
             // A batch export is the same kind of host effect as `history.export`.
-            Effect::Open { .. }
+            Effect::New { .. }
+            | Effect::Open { .. }
             | Effect::Version { .. }
             | Effect::EarlierSave { .. }
             | Effect::KeptCopy { .. }
@@ -247,6 +248,12 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
         nodecraft_format::StorageLocation::Key(key) => clip(key, MAX_PATH_CHARS),
     };
     match effect {
+        Effect::New { discard_dirty } => {
+            said.line("Starts a new project in place of this one".into(), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
         Effect::Open { location, discard_dirty, .. } => {
             said.line(format!("Opens {} in place of this project", place(location)), false);
             if *discard_dirty {

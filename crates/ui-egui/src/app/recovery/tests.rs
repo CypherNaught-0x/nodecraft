@@ -1646,7 +1646,8 @@ fn recover_then_open_another(name: &str, answer: &str, changed: bool, inline: bo
     if changed {
         std::fs::write(dir.project(), b"another program's").unwrap();
     }
-    h.state_mut().open_restored(other.clone());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_another(other.clone(), &ctx);
     h.run();
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before opening?");
     h.get_by_role_and_label(egui::accesskit::Role::Button, answer).click();

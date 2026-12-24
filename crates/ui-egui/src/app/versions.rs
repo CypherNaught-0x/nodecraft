@@ -253,7 +253,7 @@ impl NodeCraftApp {
     }
 
     fn versions_asked(&mut self, ctx: &egui::Context, asked: Asked) {
-        let fields = self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending();
+        let fields = self.fields_uncommitted();
         if fields && matches!(asked, Asked::Save | Asked::Restore(_)) {
             self.versions.error = Some("Finish or discard the current field edits first.".into());
             return;
@@ -299,7 +299,10 @@ impl NodeCraftApp {
         self.open_kept(kept, ctx);
     }
     #[cfg(target_arch = "wasm32")]
-    fn open_kept_here(&mut self, _ctx: &egui::Context, kept: Kept) {
+    fn open_kept_here(&mut self, ctx: &egui::Context, kept: Kept) {
+        if !self.ready_to_leave(ctx, "opening a copy") {
+            return;
+        }
         if self.web_unsaved() {
             self.versions.asking = Some(kept);
         } else {

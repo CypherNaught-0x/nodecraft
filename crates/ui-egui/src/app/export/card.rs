@@ -13,6 +13,7 @@ use crate::type_roles::Role;
 use nodecraft_engine::{
     export_job::ExportResult,
     local_export::{ExportHost, dispatch_with_host},
+    session::DocumentLineage,
 };
 use nodecraft_types::{CanvasId, NodeId};
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 /// The folders people chose for cards in this window, for the project they were chosen in.
 #[derive(Default)]
 pub(in crate::app) struct Grants {
-    session: Option<Arc<()>>,
+    document: Option<DocumentLineage>,
     hosts: BTreeMap<(CanvasId, NodeId), ExportHost>,
 }
 
@@ -50,7 +51,7 @@ thread_local! {
 impl NodeCraftApp {
     fn grant(&self, canvas: CanvasId, id: NodeId) -> Option<&ExportHost> {
         let grants = &self.exports.grants;
-        grants.session.as_ref().filter(|session| Arc::ptr_eq(session, &self.session.view_identity()))?;
+        grants.document.as_ref().filter(|document| self.session.is_current_document(document))?;
         grants.hosts.get(&(canvas, id))
     }
 
@@ -71,12 +72,11 @@ impl NodeCraftApp {
     pub(super) fn card_folder_chosen(&mut self, canvas: CanvasId, id: NodeId, path: PathBuf) {
         match ExportHost::authorize(&path) {
             Ok(host) => {
-                let identity = self.session.view_identity();
                 let grants = &mut self.exports.grants;
-                if !grants.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &identity)) {
+                if !grants.document.as_ref().is_some_and(|document| self.session.is_current_document(document)) {
                     // Another project: grants for the last one's cards go with it.
                     grants.hosts.clear();
-                    grants.session = Some(identity);
+                    grants.document = Some(self.session.document_lineage());
                 }
                 if grants.hosts.len() >= MAX_GRANTS {
                     // Cards that were deleted give their grants back first.
@@ -112,7 +112,7 @@ impl NodeCraftApp {
         let replacing = preview["on_collision"] == "overwrite";
         match preview["existing"].as_u64() {
             Some(0) => self.write_card(id, host),
-            Some(count) if replacing => self.exports.confirm = Some((self.session.view_identity(), self.canvas, id, count)),
+            Some(count) if replacing => self.exports.confirm = Some((self.session.document_lineage(), self.canvas, id, count)),
             Some(_) => self.write_card(id, host),
             // Unknown: never replace without knowing what would be replaced.
             None if replacing => self.notice = self.notices.warning("Can't check which files would be replaced; choose Keep or Number on the card."),
@@ -220,7 +220,7 @@ impl NodeCraftApp {
 impl NodeCraftApp {
     /// Asks before a card export replaces files already in its folder.
     fn confirm_overlay(&mut self, ctx: &egui::Context) {
-        let Some((session, canvas, id, count)) = self.exports.confirm.clone() else {
+        let Some((document, canvas, id, count)) = self.exports.confirm.clone() else {
             return;
         };
         let folder = self.grant(canvas, id).map(ExportHost::label);
@@ -240,7 +240,7 @@ impl NodeCraftApp {
         } else if replace {
             self.exports.confirm = None;
             // The project or the grant may have gone while the question was open.
-            if !Arc::ptr_eq(&session, &self.session.view_identity()) || canvas != self.canvas {
+            if !self.session.is_current_document(&document) || canvas != self.canvas {
                 self.notice = self.notices.warning("The project changed; nothing was exported.");
             } else if let Some(host) = self.export_ready(id) {
                 self.write_card(id, host);

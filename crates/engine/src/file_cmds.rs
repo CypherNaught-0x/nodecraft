@@ -129,6 +129,23 @@ fn open(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     replaceable(c, p.discard_dirty)?;
     Ok(Effect::Open { location: StorageLocation::from_command(p.location)?, discard_dirty: p.discard_dirty, background: p.background })
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct New {
+    #[serde(default)]
+    discard_dirty: bool,
+}
+fn new(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+    let p: New = params(value)?;
+    available(c)?;
+    if c.file.dirty && !p.discard_dirty {
+        return Err(Error::new(ErrorKind::Conflict, "save your changes or explicitly set discard_dirty before starting a new project"));
+    }
+    Ok(Effect::New { discard_dirty: p.discard_dirty })
+}
+fn enabled_new(c: &Context<'_>, v: &Value) -> Result<(), Error> {
+    new(c, v).map(|_| ())
+}
 fn cancel(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if !value.is_null() {
         params::<Empty>(value)?;
@@ -200,6 +217,16 @@ fn enabled_save_as(c: &Context<'_>, v: &Value) -> Result<(), Error> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
+            id: "file.new",
+            alternate_shortcuts: &[],
+            input_schema: new_schema,
+            label: "New project",
+            shortcut: Some("Command+N"),
+            params_doc: "{discard_dirty?: bool} -> {created: true, canvas}. Puts a new, unsaved project with one canvas in place of the open one, as a new window starts with. It has an identity of its own: the budget, saved jobs and held results of the project before stay with that project, and a job still running goes on. Refused with a conflict while the open project has unsaved changes, unless discard_dirty is true; no undo brings them back. Never opens a dialog.",
+            enabled: enabled_new,
+            run: new,
+        },
+        CommandSpec {
             id: "file.open",
             alternate_shortcuts: &[],
             input_schema: open_schema,
@@ -258,6 +285,10 @@ fn location_schema() -> Value {
 fn open_schema() -> Value {
     serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["location"],"properties":{
     "location":location_schema(),"discard_dirty":{"type":"boolean","default":false},"background":flag_schema()},"additionalProperties":false})
+}
+fn new_schema() -> Value {
+    serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object","required":[],
+        "properties":{"discard_dirty":flag_schema()},"additionalProperties":false})
 }
 fn cancel_schema() -> Value {
     serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema", "anyOf":[{"type":"null"},

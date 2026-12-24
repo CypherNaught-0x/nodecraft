@@ -9,7 +9,6 @@
 //! still asks first, since recovery is a safety net, not a save.
 use super::NodeCraftApp;
 use super::web_journal::{Journal, WebRecovery};
-use crate::card::EditorState;
 use crate::controls::{self, Look};
 use nodecraft_format::{AssetStore, MAX_ARCHIVE_BYTES, ProjectStorage, Snapshot, StorageLocation};
 use nodecraft_types::{Error, ErrorKind};
@@ -163,6 +162,8 @@ enum Phase {
     Opening(PickFuture<Option<Picked>>),
     /// The picked project waits while the person decides about unsaved changes.
     Confirm(Picked),
+    /// A new project waits while the person decides, asked at this revision.
+    ConfirmNew(u64),
     Naming(PickFuture<Option<Named>>),
     Writing {
         future: PickFuture<()>,
@@ -287,19 +288,23 @@ impl NodeCraftApp {
         Ok(app)
     }
 
-    /// Open, save or save as in the browser: `file.open`, `file.save` or `file.save_as`. Whether
-    /// it started: a running save or open, or uncommitted edits, refuse it.
+    /// A new project, open, save or save as in the browser: `file.new`, `file.open`, `file.save` or
+    /// `file.save_as`. Whether it started: a running save or open, or uncommitted edits, refuse it.
     pub(super) fn web_file(&mut self, id: &str, ctx: &egui::Context) -> bool {
         if self.web_files.blocking() {
             self.notice = self.notices.warning("Wait for the current save or open to finish.");
             return false;
         }
-        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
+        if self.fields_uncommitted() {
+            self.notice = self.notices.warning(if id == "file.new" {
+                "Finish or discard the current field edits before starting a new project."
+            } else {
+                "Finish or discard the current field edits before saving or opening a project."
+            });
             return false;
         }
         // A save goes ahead without them, and says so: a shader may not compile yet.
-        if id == "file.open" && !self.shaders_applied() {
+        if matches!(id, "file.new" | "file.open") && !self.panels_applied() {
             return false;
         }
         if !self.commit_mesh_views(ctx, true) {
@@ -308,6 +313,13 @@ impl NodeCraftApp {
         let status = self.session.file_status();
         let current = status.location.as_ref().and_then(|location| key(location).ok()).map(str::to_owned);
         match id {
+            "file.new" => {
+                if self.before_new(self.web_unsaved()).asks() {
+                    self.web_files.phase = Some(Phase::ConfirmNew(self.session.revision()));
+                } else {
+                    self.web_new();
+                }
+            }
             "file.open" => self.web_files.phase = Some(Phase::Opening(self.web_files.port.open(MAX_ARCHIVE_BYTES as u64))),
             "file.save" if !status.read_only && current.as_ref().is_some_and(|key| self.web_files.targets.contains_key(key)) => {
                 if let Some(key) = current {
@@ -330,6 +342,8 @@ impl NodeCraftApp {
         match self.web_files.phase.take() {
             Some(Phase::Opening(mut future)) => match poll(&mut future, ctx) {
                 Poll::Pending => self.web_files.phase = Some(Phase::Opening(future)),
+                // Something typed here since a file was asked for comes first; it can be picked again.
+                Poll::Ready(Ok(Some(_))) if !self.ready_to_leave(ctx, "opening a project") => {}
                 Poll::Ready(Ok(Some(picked))) if self.web_unsaved() => self.web_files.phase = Some(Phase::Confirm(picked)),
                 // Nothing here would be lost.
                 Poll::Ready(Ok(Some(picked))) => self.web_open(picked, true),
@@ -363,7 +377,7 @@ impl NodeCraftApp {
                     self.notice = self.notices.error(format!("{name} wasn't saved: {error} The project is still open here; save it again."));
                 }
             },
-            Some(Phase::Confirm(picked)) => self.web_files.phase = Some(Phase::Confirm(picked)),
+            Some(asking @ (Phase::Confirm(_) | Phase::ConfirmNew(_))) => self.web_files.phase = Some(asking),
             None => {
                 // A save made some other way than the File menu still reaches the file.
                 let left = self.web_files.staged.try_borrow_mut().ok().and_then(|mut staged| staged.written.take());
@@ -373,7 +387,7 @@ impl NodeCraftApp {
                 }
             }
         }
-        let asking = self.web_confirm(ctx);
+        let asking = self.web_confirm(ctx) || self.web_confirm_new(ctx);
         let unsaved = self.web_unsaved();
         self.web_files.unsaved.set(unsaved);
         asking
@@ -401,8 +415,9 @@ impl NodeCraftApp {
             return false;
         }
         let was_open = super::shell::project_menu::begin_file_menu(ui.ctx(), &mut self.web_files.menu_open, &mut self.web_files.menu_was_open);
-        let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
+        let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(super::shown_shortcut);
         let entries = [
+            ("file.new", "New project", shortcut("file.new"), Some(crate::icons::Icon::File)),
             ("file.open", "Open…", shortcut("file.open"), Some(crate::icons::Icon::Open)),
             ("file.save", "Save", shortcut("file.save"), Some(crate::icons::Icon::Save)),
             ("file.save_as", "Save as…", shortcut("file.save_as"), None),
@@ -415,7 +430,7 @@ impl NodeCraftApp {
         let mut open = self.web_files.menu_open;
         super::shell::project_menu::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
             for (at, (id, label, key, icon)) in entries.into_iter().enumerate() {
-                if at == 1 {
+                if at == 2 {
                     ui.separator();
                 }
                 if super::shell::project_menu::menu_item(ui, icon, label, key, None, t).clicked() {
@@ -494,6 +509,28 @@ impl NodeCraftApp {
             ctx.request_repaint();
         }
         true
+    }
+
+    /// Asks before a new project replaces this one's unsaved changes, or ends live sharing.
+    fn web_confirm_new(&mut self, ctx: &egui::Context) -> bool {
+        let Some(Phase::ConfirmNew(asked)) = self.web_files.phase else { return false };
+        let before = self.before_new(self.web_unsaved());
+        let answer = self.ask_before_new(ctx, &before, false, asked != self.session.revision());
+        if let Some(answer) = answer {
+            self.web_files.phase = None;
+            if answer == super::new_project::Answer::Go {
+                self.web_new();
+            }
+            ctx.request_repaint();
+        }
+        true
+    }
+
+    /// Puts a new project in place of the one in this page, which the person has agreed may go.
+    fn web_new(&mut self) {
+        if self.start_new_project(true) {
+            self.web_files.unwritten = false;
+        }
     }
 
     /// The answer to the unsaved-changes question: open the picked project, or keep this one.

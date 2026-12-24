@@ -18,7 +18,9 @@ use nodecraft_engine::{
     Session,
     settings::{CanvasSettings, NodeCraftSettings, Theme},
 };
-use nodecraft_graph::{Canvas, Change, Endpoint, Node, Project};
+#[cfg(test)]
+use nodecraft_graph::Change;
+use nodecraft_graph::{Canvas, Endpoint, Node, Project};
 use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, FieldId, Modality, NodeId, PortType, ProjectId, Value};
 use serde_json::json;
 use std::{
@@ -359,6 +361,7 @@ mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
+mod canvases;
 #[cfg(test)]
 mod card_controls1114_tests;
 mod card_menu;
@@ -422,6 +425,7 @@ mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod new_project;
 mod notice_actions;
 mod notices;
 mod price_cache;
@@ -740,6 +744,8 @@ pub struct NodeCraftApp {
     /// View-only draft of an existing workflow card's field selection (#947).
     comfy_mapping: Option<comfy_mapping::Editor>,
     publishing: Option<publish_technique::Publishing>,
+    /// What was being filled in for canvases that are gone now.
+    publishing_aside: Vec<publish_technique::Publishing>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -760,7 +766,7 @@ pub struct NodeCraftApp {
     /// The quarantined-charge review, when open (#362).
     #[cfg(not(target_arch = "wasm32"))]
     ownership: Option<ownership_panel::OwnershipReview>,
-    /// The sheets panel and the open sheet's table (#163).
+    /// The Canvases panel (#1226) and the open sheet's table (#163).
     sheet: sheet_view::SheetView,
     /// The Techniques panel (#96).
     library: library_view::LibraryView,
@@ -1240,23 +1246,41 @@ impl NodeCraftApp {
         Self::from_session(session, canvas)
     }
 
-    /// ⌘S, ⇧⌘S and ⌘O in the browser (#118).
-    #[cfg(target_arch = "wasm32")]
-    fn file_shortcut(&mut self, ctx: &egui::Context, save: bool, save_as: bool) -> Option<String> {
-        let id = if save_as {
-            "file.save_as"
-        } else if save {
-            "file.save"
-        } else {
-            "file.open"
-        };
-        self.notice = None;
-        self.web_file(id, ctx);
+    /// The file command whose key was pressed: ⌘S, ⇧⌘S, ⌘O, and ⌘N outside the browser, which opens
+    /// a window with it before the page hears of it.
+    fn take_file_key(ui: &mut egui::Ui) -> Option<&'static str> {
+        const KEYS: [(&str, &str); 4] =
+            [("Command+Shift+S", "file.save_as"), ("Command+S", "file.save"), ("Command+O", "file.open"), ("Command+N", "file.new")];
+        ui.input_mut(|input| {
+            let mut pressed = None;
+            for (key, id) in KEYS {
+                if (id != "file.new" || cfg!(not(target_arch = "wasm32"))) && consume_shortcut(input, key) {
+                    pressed = pressed.or(Some(id));
+                }
+            }
+            pressed
+        })
+    }
+
+    /// Runs the file command `id` from its key; what to say about it.
+    fn file_shortcut(&mut self, ctx: &egui::Context, id: &'static str) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_file(id, ctx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.notice = None;
+            self.web_file(id, ctx);
+        }
         self.notice.take()
     }
 
     /// After a project replaced the document: its first canvas, nothing selected or edited.
     fn after_file_open(&mut self) {
+        // It is the person's own, whatever a link let them do with the shared project before it.
+        // While that is still shared, the sharing says what may be done until it has ended.
+        if self.shared_from_here().is_none() {
+            self.session.set_access(nodecraft_engine::access::Access::owner());
+        }
         if let Some(canvas) = sheet_view::home_canvas(self.session.document()) {
             self.canvas = canvas;
         }
@@ -1264,9 +1288,31 @@ impl NodeCraftApp {
         self.editors.clear();
         self.mesh_views.clear();
         self.centred = false;
+        self.sheet.project_replaced();
+        self.close_editors();
         if let Some(runs) = &self.runs {
             runs.project_opened(&mut self.session);
         }
+    }
+
+    /// Lets go of what was open on a card or about to be done to one, when its project is gone. A
+    /// shader's unapplied changes stay with that project ([`Self::shaders_applied`]).
+    fn close_editors(&mut self) {
+        self.palette = None;
+        self.turn_into = None;
+        self.menu_at = None;
+        self.model_choice = None;
+        self.run_confirm = None;
+        self.viewer = None;
+        self.reader = None;
+        self.mask_editor = None;
+        self.layer_editor = None;
+        self.presenter = None;
+        self.deck_editor = None;
+        self.timeline_editor = None;
+        self.app_mode = None;
+        self.comfy_mapping = None;
+        self.batch_review = None;
     }
 
     /// A kept state took the project's place, as a copy no file holds.
@@ -1277,15 +1323,7 @@ impl NodeCraftApp {
 
     /// The project a new window starts with: one canvas holding a sample Text node.
     fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
-        let canvas = CanvasId::from_bytes([1; 16]);
-        let mut document = Project::new(ProjectId::from_bytes(starter_id()), "Untitled")?;
-        Change::AddCanvas { canvas: Canvas::roomy(canvas, "Canvas") }.apply(&mut document)?;
-        let mut values = BTreeMap::new();
-        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
-        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
-        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
-        Change::AddNode { canvas, node }.apply(&mut document)?;
-        Ok((document, canvas))
+        nodecraft_engine::starter::project(kinds, ProjectId::from_bytes(starter_id()))
     }
     pub fn from_session(mut session: Session, canvas: CanvasId) -> Result<Self, Error> {
         if !session.document().canvases().contains_key(&canvas) {
@@ -1498,6 +1536,7 @@ impl NodeCraftApp {
             comfy_nodes: None,
             comfy_mapping: None,
             publishing: None,
+            publishing_aside: Vec::new(),
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -1565,6 +1604,7 @@ impl NodeCraftApp {
     fn show_frame(&mut self, ui: &mut egui::Ui) {
         self.look_frame(ui);
         self.keep_canvas();
+        self.keep_publishing();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
         // Escape on a focused notice is the notice's alone (#1110).
@@ -1757,14 +1797,14 @@ impl NodeCraftApp {
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
-        // Save and open (#406) work from a text field too (no field uses them); not while the palette
+        // New, save and open (#406) work from a text field too (no field uses them); not while the palette
         // or "Turn into" is open. Without a file yet, saving needs a location: say how to give one.
-        if !model_blocks && self.palette.is_none() && self.turn_into.is_none() {
-            let (save_as, save, open) =
-                ui.input_mut(|i| (consume_shortcut(i, "Command+Shift+S"), consume_shortcut(i, "Command+S"), consume_shortcut(i, "Command+O")));
-            if save || save_as || open {
-                self.notice = self.file_shortcut(ui.ctx(), save, save_as);
-            }
+        if !model_blocks
+            && self.palette.is_none()
+            && self.turn_into.is_none()
+            && let Some(id) = Self::take_file_key(ui)
+        {
+            self.notice = self.file_shortcut(ui.ctx(), id);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.files.owns_input() {
@@ -1817,7 +1857,7 @@ impl NodeCraftApp {
                 })
             };
             if let Some(command) = command {
-                if let Err(error) = self.session.dispatch(command, &json!({})) {
+                if let Err(error) = self.step_history(command) {
                     self.notice = self.notices.error(error.message);
                 } else {
                     self.notice = None;
@@ -2902,8 +2942,8 @@ impl NodeCraftApp {
                     palette::remember(ui.ctx(), &palette::Target::Command("export.results_zip"));
                 }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
-                    // A file command runs once its file is picked; choosing it opens the picker.
-                    let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
+                    // These ask first, for a file or about unsaved changes, as their menu entries do.
+                    let ran = if matches!(id, "file.new" | "file.open" | "file.save" | "file.save_as") {
                         #[cfg(not(target_arch = "wasm32"))]
                         let started = self.begin_file(id, ui.ctx());
                         #[cfg(target_arch = "wasm32")]
@@ -2977,7 +3017,7 @@ impl NodeCraftApp {
         self.share_panel(ctx, t);
         #[cfg(not(target_arch = "wasm32"))]
         self.ownership_panel(ctx, t);
-        self.sheets_panel(ctx, t);
+        self.canvases_panel(ctx, t);
         self.techniques_panel(ctx, t);
         self.elements_panel(ctx, t);
         self.shortcuts_panel(ctx, t);
@@ -3639,10 +3679,11 @@ impl NodeCraftApp {
             if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
             }
-            // They pick their file when chosen.
-            if matches!(spec.id, "file.open" | "file.save" | "file.save_as") {
+            // They ask for the rest when chosen.
+            if matches!(spec.id, "file.new" | "file.open" | "file.save" | "file.save_as") {
                 if self.session.file_status().available {
-                    entries.push(palette::Entry::command(spec, None));
+                    let entry = palette::Entry::command(spec, None);
+                    entries.push(palette::Entry { shortcut: shown_shortcut(spec).map(str::to_owned), ..entry });
                 }
                 continue;
             }
@@ -3770,6 +3811,11 @@ fn tag_world_clip(view: &CanvasView, viewport: Rect, parent_clip: Rect) -> Rect 
     let screen = viewport.intersect(parent_clip);
     Rect::from_min_max(view.to_world(viewport.min, screen.min), view.to_world(viewport.min, screen.max))
 }
+/// The key to show for a command: none for one the browser keeps to itself, as it does Ctrl+N.
+fn shown_shortcut(spec: &nodecraft_engine::commands::CommandSpec) -> Option<&'static str> {
+    spec.shortcut.filter(|_| cfg!(not(target_arch = "wasm32")) || spec.id != "file.new")
+}
+
 fn consume_shortcut(input: &mut egui::InputState, shortcut: &str) -> bool {
     consume_shortcut_with_policy(input, shortcut, false)
 }
@@ -3812,6 +3858,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
             "K" => key = Some(egui::Key::K),
+            "N" => key = Some(egui::Key::N),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,

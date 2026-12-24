@@ -57,7 +57,7 @@ fn a_panel_stands_beside_the_canvas_and_gives_the_room_back() {
         let mut h = harness(size.x, size.y);
         let t = ThemeKind::Dark.tokens();
         let (free, before) = (h.state().shell_frame().content, h.state().usable_canvas(t));
-        for (name, panel) in [("Budgets", Dockable::Budgets), ("Comments", Dockable::Comments), ("Sheets", Dockable::Sheets)] {
+        for (name, panel) in [("Budgets", Dockable::Budgets), ("Comments", Dockable::Comments), ("Canvases", Dockable::Sheets)] {
             open(&mut h, name);
             let (app, viewport) = (h.state(), h.state().viewport);
             let frame = app.shell_frame();
