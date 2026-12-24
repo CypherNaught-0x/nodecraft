@@ -1095,11 +1095,13 @@ filter go last. So a wider window never shows less. A new tool is one more `Tool
 its name, its hint and its reason for being off in one place for both.
 
 **The rows** (`sheet_view/table.rs`). What picks a row, moves it and runs it stands at the left and stays there when the rest is
-scrolled sideways, so the buttons are never behind an edge or the rail. The prompt takes what the other columns leave; in a
+scrolled sideways, so the buttons are never behind an edge or the rail. What the columns leave goes to the status, a third of it until
+a held row fits on one line, and to the prompt; in a
 narrow table the result loses its picture before anything has to scroll. A prompt shows two lines and an ellipsis, and all of itself, to scroll,
-while it is typed in. Model and aspect are `Quiet` until the pointer or the keyboard is on them, so a table of them doesn't read as
+while it is typed in. It stands on `card_fill` with an edge in `button_stroke`, as a result still to come does, so that both show on a light canvas. Model and aspect are `Quiet` until the pointer or the keyboard is on them, so a table of them doesn't read as
 a wall of boxes. A selected row has `control_fill_hover` and a bar in `accent` at its left edge. How a row went is a sign and
-two short lines; the sentence is the tooltip.
+two short lines; the sentence is the tooltip. In the grid, a row that was run more than once has the way to its other results on
+the picture, so that every tile has its number and prompt below.
 
 **Row settings** opens at the right, below the tools; the table ends beside it where that leaves it six columns, and otherwise
 goes under it. **Rows from a template** opens between the tools and the rows, and has the sheet to itself in a window too low for

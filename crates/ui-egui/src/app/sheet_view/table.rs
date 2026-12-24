@@ -5,9 +5,11 @@ use crate::controls::{Look, MenuRow, Tile};
 use crate::type_roles::Role;
 use egui::{Align2, UiBuilder};
 
-/// The columns that scroll sideways and how wide each is, in parts of `sheet_column_width`. The prompt
-/// takes what the others leave, and at least its own.
+/// The columns that scroll sideways and how wide each is, in parts of `sheet_column_width`. What is left
+/// goes to the status, up to [`STATUS`], and then to the prompt.
 const COLUMNS: [(&str, f32); 6] = [("Prompt", 1.5), ("Model", 1.1), ("Aspect", 0.75), ("References", 0.85), ("Result", 1.3), ("Status", 1.3)];
+/// The most the status grows to: its longest line without a reason, what to do about a held row, fits on one.
+const STATUS: f32 = 2.4;
 /// How much of a prompt is shown while it isn't typed in.
 const PROMPT_LINES: usize = 2;
 /// The result without its picture, where the prompt needs the room more.
@@ -29,10 +31,16 @@ impl Columns {
         let sum = |pictures: bool| COLUMNS.iter().enumerate().map(|(n, column)| Self::share(n, column.1, pictures)).sum::<f32>() * t.sheet_column_width;
         let pictures = room - lead >= sum(true);
         let spare = (room - lead - sum(pictures)).max(0.0);
+        let status = (spare / 3.0).min((STATUS - COLUMNS.last().map_or(0.0, |column| column.1)) * t.sheet_column_width);
         let mut left = lead;
         let mut at = [egui::Rangef::NOTHING; 6];
         for (n, ((_, share), at)) in COLUMNS.iter().zip(&mut at).enumerate() {
-            let wide = Self::share(n, *share, pictures) * t.sheet_column_width + if n == 0 { spare } else { 0.0 };
+            let more = match n {
+                0 => spare - status,
+                5 => status,
+                _ => 0.0,
+            };
+            let wide = Self::share(n, *share, pictures) * t.sheet_column_width + more;
             *at = egui::Rangef::new(left, left + wide);
             left += wide;
         }
@@ -238,7 +246,7 @@ impl NodeCraftApp {
         let id = egui::Id::new(("sheet_prompt", row.id));
         let typing = ui.memory(|memory| memory.has_focus(id));
         let over = ui.is_enabled() && ui.rect_contains_pointer(place);
-        ui.painter().rect_filled(place, t.control_radius, t.prompt_fill);
+        ui.painter().rect_filled(place, t.control_radius, t.card_fill);
         // All of the ground takes the press, not only the lines on it.
         if ui.interact(place, id.with("ground"), Sense::click()).clicked() {
             ui.memory_mut(|memory| memory.request_focus(id));
@@ -274,10 +282,10 @@ impl NodeCraftApp {
             )
         });
         let field = out.inner;
-        let stroke = if typing { Some(ui.visuals().selection.stroke) } else { over.then(|| egui::Stroke::new(t.stroke_hairline, t.control_stroke)) };
-        if let Some(stroke) = stroke {
-            ui.painter().rect_stroke(place, t.control_radius, stroke, egui::StrokeKind::Inside);
-        }
+        // Its edge says that it is a field: in the light theme its ground alone hardly would.
+        let stroke =
+            if typing { ui.visuals().selection.stroke } else { egui::Stroke::new(t.stroke_hairline, if over { t.control_stroke } else { t.button_stroke }) };
+        ui.painter().rect_stroke(place, t.control_radius, stroke, egui::StrokeKind::Inside);
         if field.gained_focus() {
             show_beside(ui, lead, place);
         }
@@ -314,7 +322,7 @@ impl NodeCraftApp {
             Preview::Text(_) => Tile::Kind(Icon::Text, t.wire(Modality::Text)).paint(ui, place, false, t),
             Preview::Nothing if row.generation.is_some() => Tile::Kind(Icon::File, t.text_muted).paint(ui, place, false, t),
             Preview::Nothing => {
-                ui.painter().rect_stroke(place, t.control_radius, egui::Stroke::new(t.stroke_hairline, t.hairline), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(place, t.control_radius, egui::Stroke::new(t.stroke_hairline, t.button_stroke), egui::StrokeKind::Inside);
             }
         }
     }
@@ -328,7 +336,7 @@ impl NodeCraftApp {
         }
         let card = runs.card(self.canvas, id);
         if card.held {
-            return says(Icon::Wallet, t.stale, "Held: place or discard it in the queue".to_owned());
+            return says(Icon::Wallet, t.stale, "Held: place or discard in Queue".to_owned());
         }
         if let Some(reason) = runs.failure(self.canvas, id) {
             let words = if card.maybe_charged { format!("{} (may already have been charged)", line(reason)) } else { line(reason) };
@@ -443,6 +451,9 @@ mod tests {
             assert!(columns.at.windows(2).all(|pair| pair[0].max == pair[1].min), "at {room}");
             assert!(columns.at[0].span() >= t.sheet_column_width * 1.5 - 0.01, "at {room}");
             assert!(columns.width <= room + 0.01 || !columns.pictures, "at {room}");
+            let status = columns.at[5].span();
+            assert!((t.sheet_column_width * 1.3 - 0.01..=t.sheet_column_width * STATUS + 0.01).contains(&status), "at {room}: {status}");
+            assert!(room < 1356.0 || status >= t.sheet_column_width * 2.0, "at {room} a reason has room: {status}");
         }
     }
 }

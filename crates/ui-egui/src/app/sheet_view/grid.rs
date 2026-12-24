@@ -1,6 +1,6 @@
 //! The sheet as a grid of its rows' results, to look through them.
 use super::*;
-use crate::controls::{Look, Size};
+use crate::controls::Look;
 use crate::type_roles::Role;
 
 impl NodeCraftApp {
@@ -99,13 +99,23 @@ impl NodeCraftApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(foot).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = t.space_xs;
             ui.label(Role::Hint.text(number.to_string(), t.text_muted));
-            let Some(position) = row.position.filter(|_| row.results > 1) else {
-                ui.add(egui::Label::new(Role::Hint.text(line(&row.prompt), t.text)).truncate().selectable(false));
-                return;
-            };
-            let place = format!("{position} of {}", row.results);
-            let wide = Size::Card.side(t) * 2.0 + t.space_xs * 2.0 + controls::width_of(ui, &place, Role::Hint.weight(400.0));
-            ui.add_space((ui.available_width() - wide).max(0.0));
+            ui.add(egui::Label::new(Role::Hint.text(line(&row.prompt), t.text)).truncate().selectable(false));
+        });
+        self.sheet_steps(ui, t, number, rect, row, actions);
+    }
+
+    /// On the picture of a row that was run more than once: which result it is, and the ones before and after.
+    fn sheet_steps(&self, ui: &mut egui::Ui, t: &Tokens, number: usize, picture: Rect, row: &Row, actions: &mut Vec<Action>) {
+        let Some(position) = row.position.filter(|_| row.results > 1) else { return };
+        let place = format!("{position} of {}", row.results);
+        let wide = t.min_target * 2.0 + t.space_xs * 2.0 + controls::width_of(ui, &place, Role::Hint.weight(400.0)).ceil();
+        let chip = Rect::from_min_max(picture.max - Vec2::splat(t.space_s) - Vec2::new(wide, t.min_target), picture.max - Vec2::splat(t.space_s));
+        // The picture under it doesn't take what misses its buttons.
+        ui.interact(chip, ui.id().with("steps"), Sense::click());
+        ui.painter().rect_filled(chip, t.tile_radius, t.panel_fill);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(chip).layout(layout), |ui| {
+            ui.spacing_mut().item_spacing.x = t.space_xs;
             let mut turn = |ui: &mut egui::Ui, icon, name: &str, about: &str, why_not: Option<&str>, newer| {
                 if controls::small_tool(ui, t, icon, name, why_not).on_hover_text(about).clicked() {
                     actions.push(Action::Step(row.id, newer));
