@@ -456,7 +456,8 @@ frames when `NODECRAFT_REVIEW_EVIDENCE` names an output folder and
 
 Use **File** for New project, Open, Save, Save As and recent projects, or Cmd/Ctrl+N, Cmd/Ctrl+O,
 Cmd/Ctrl+S and Cmd/Ctrl+Shift+S. The same four actions are in the quick-add palette. An untitled or read-only
-project uses Save As. Cancelling a picker changes nothing. Opening or starting a project over unsaved work asks whether
+project uses Save As. A project that can only be read says why when it opens, and in the project bar and its
+menu for as long as it is so. Cancelling a picker changes nothing. Opening or starting a project over unsaved work asks whether
 to Save, Discard or Cancel; a failed or cancelled Save keeps the current project open. Finish or
 discard uncommitted card-field drafts before file actions.
 

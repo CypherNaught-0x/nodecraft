@@ -890,7 +890,8 @@ impl NodeCraftApp {
                 for line in &confirm.makes {
                     ui.label(line);
                 }
-                if quote.waiting > 0 {
+                // A run that makes nothing has no results to wait for.
+                if quote.waiting > 0 && !quote.cached_only {
                     ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter"), confirm.kind.whole()));
                 }
                 if busy > 0 {

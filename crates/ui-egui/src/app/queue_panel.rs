@@ -667,14 +667,27 @@ pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
     )
 }
 
+/// What stopping everything can't take back, and what is then never sent, in whole sentences; and
+/// whether any of it may be billed. `behind` is [`super::runs::Runs::behind`].
+pub(super) fn cancel_note(jobs: &[JobView], (waiting, more): (usize, bool)) -> (String, bool) {
+    let (billed, may_be) = may_be_billed(jobs);
+    let unsent = match waiting {
+        0 if more => "Their next steps won't be sent".to_owned(),
+        0 => String::new(),
+        1 => "1 waiting card won't be sent".to_owned(),
+        cards => format!("{cards} waiting cards won't be sent"),
+    };
+    let said: Vec<_> = [billed, unsent].into_iter().filter(|text| !text.is_empty()).map(|text| text + ".").collect();
+    (said.join(" "), may_be)
+}
+
 /// The heading of the running jobs, with the button that stops every one and what waits behind them,
 /// over what it can't take back. No button when there is one job and nothing behind it: its own row
 /// does the same. `behind` is [`super::runs::Runs::behind`].
 fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), first: bool, t: &Tokens, action: &mut Option<Action>) {
     let head = |ui: &mut egui::Ui| if first { controls::first_head(ui, t, "Now") } else { controls::section_head(ui, t, "Now", "") };
     let count = stoppable(jobs).count();
-    let (waiting, more) = behind;
-    if count < 2 && !more {
+    if count < 2 && !behind.1 {
         head(ui);
         return;
     }
@@ -694,14 +707,7 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), first: bool, 
     if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
         *action = Some(Action::CancelAll);
     }
-    let (billed, may_be) = may_be_billed(jobs);
-    let unsent = match waiting {
-        0 if more => "Their next steps won't be sent".to_owned(),
-        0 => String::new(),
-        1 => "1 waiting card won't be sent".to_owned(),
-        cards => format!("{cards} waiting cards won't be sent"),
-    };
-    let text = [billed, unsent].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ");
+    let (text, may_be) = cancel_note(jobs, behind);
     if may_be {
         ui.scope(|ui| {
             ui.style_mut().override_text_style = Some(egui::TextStyle::Small);

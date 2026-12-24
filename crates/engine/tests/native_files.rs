@@ -130,7 +130,8 @@ fn readonly_source_status_disables_save_but_local_edit_and_save_as_remain_availa
     let restore = Restore(readonly.clone(), std::fs::metadata(&readonly).unwrap().permissions());
     std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o555)).unwrap();
     let (mut session, _storage) = setup(dir.path());
-    assert_eq!(session.dispatch("file.open", &params(&source)).unwrap(), json!({"opened":true,"read_only":true}));
+    let opened = session.dispatch("file.open", &params(&source)).unwrap();
+    assert_eq!((&opened["read_only"], &opened["read_only_reason"]["code"]), (&json!(true), &json!("folder_marked")));
     assert!(session.file_status().read_only);
     assert!(!session.file_status().dirty);
     assert!(session.enabled("file.save", &json!({})).is_err());

@@ -677,7 +677,7 @@ impl Session {
                 if let Some(PendingFile::Save(pending)) = pending {
                     self.saved(pending);
                 }
-                Ok(serde_json::json!({"saved":true,"recovery_ready":ready,"read_only":self.file_status().read_only}))
+                Ok(self.file_status().tell_access(serde_json::json!({"saved":true,"recovery_ready":ready})))
             }
             (crate::persistence::Settled::Opened(snapshot), Some(PendingFile::Open(pending))) => Ok(self.install(*snapshot, pending)),
             (crate::persistence::Settled::Recovered(document), Some(PendingFile::Recover(pending))) => Ok(self.restored(*document, pending)),
@@ -741,7 +741,7 @@ impl Session {
         // Adoption, not dispatch, replaces the lineage: a background open may still fail.
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.open", pending.next, pending.identity);
-        let mut result = serde_json::json!({"opened":true,"read_only":self.file_status().read_only});
+        let mut result = self.file_status().tell_access(serde_json::json!({"opened":true}));
         if let Some(receipt) = receipt {
             result["identity_migrated"] = receipt;
         }
@@ -1690,15 +1690,15 @@ impl Session {
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
                 let saving = storage.save(&self.document, &self.assets, &roots, self.state, target, runner.as_deref())?;
                 let pending = PendingSave { roots, next };
-                let read_only = self.file_status().read_only;
+                let status = self.file_status();
                 return Ok(match saving {
                     std::task::Poll::Ready(ready) => {
                         self.saved(pending);
-                        serde_json::json!({"saved":true,"recovery_ready":ready,"read_only":read_only})
+                        status.tell_access(serde_json::json!({"saved":true,"recovery_ready":ready}))
                     }
                     std::task::Poll::Pending => {
                         self.pending = Some(PendingFile::Save(pending));
-                        serde_json::json!({"saved":false,"saving":true,"recovery_ready":false,"read_only":read_only})
+                        status.tell_access(serde_json::json!({"saved":false,"saving":true,"recovery_ready":false}))
                     }
                 });
             }

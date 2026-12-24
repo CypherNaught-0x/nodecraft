@@ -123,7 +123,8 @@ command, and any command that would change the project, is refused as `busy` nam
 `file.cancel`; reads still answer. `file.status` (read-only) says whether a save, open or
 recovery is still running (`operation`: kind, phase, whether a cancel was asked) and how the last
 one ended (`last`: kind, `ok`, and the error when it failed, such as a full disk or a file that
-can't be read), plus `dirty`, `titled`, `read_only` and `recovery_required`. It names no path.
+can't be read), plus `dirty`, `titled`, `read_only` with its `read_only_reason` (`{code, message, …}` or null), and
+`recovery_required`. It names no path.
 Poll it after a save or open, or stop the operation with `file.cancel`. The same holds for MCP
 through the bridge. `file.save` (and `file.save_as` to the project's own file) fails with
 `conflict`, writing nothing, when something else changed that file since NodeCraft last read or

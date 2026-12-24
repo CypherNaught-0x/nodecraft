@@ -463,6 +463,9 @@ mod plugin_cards;
 #[cfg(test)]
 mod ports638_tests;
 mod queue_panel;
+mod read_only;
+#[cfg(test)]
+mod read_only_tests;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
@@ -571,6 +574,8 @@ pub struct NodeCraftApp {
     pub notice: Option<String>,
     /// What the canvas shows for `notice` and the typed notices beside it (#1110); view state.
     notices: notices::Notices,
+    /// The project last said to be read-only.
+    read_only: Option<read_only::Told>,
     /// The *Include recipe* choice, its preview, and offers to rebuild dropped images.
     recipes: recipe::Recipes,
     stale_snapshot: Option<stale::StaleSnapshot>,
@@ -1469,6 +1474,7 @@ impl NodeCraftApp {
             viewport: Rect::NOTHING,
             notice: None,
             notices: notices::Notices::default(),
+            read_only: None,
             recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,

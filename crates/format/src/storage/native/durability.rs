@@ -604,7 +604,7 @@ mod tests {
             let (entered_tx, entered) = mpsc::channel();
             let (release, release_rx) = mpsc::channel();
             let lock_path = dir.path().join("recovery.lock");
-            let lock_file = lock_file(&lock_path, "test lock").unwrap();
+            let lock_file = lock_file(&lock_path, "test lock", &crate::project_locks::Native).unwrap();
             let workspace = crate::NativeAssetWorkspace::new(dir.path(), DiskQuota::default()).unwrap();
             let journal = Arc::new(
                 SharedJournal::with_syncer(
