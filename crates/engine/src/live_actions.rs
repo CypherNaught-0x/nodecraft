@@ -225,7 +225,9 @@ fn plan(
     }
     let skip: BTreeSet<NodeId> =
         failed.iter().filter(|(id, hash)| nodecraft_exec::staleness::input_hash(live, kinds, **id).is_ok_and(|now| now == **hash)).map(|(id, _)| *id).collect();
-    let stale = nodecraft_exec::staleness::stale(live, kinds)?;
+    // Only what a round can bring up to date: anything else would still be pending after it, and
+    // recomputed without end.
+    let stale = nodecraft_exec::staleness::refreshable(live, kinds)?;
     // A technique node runs its version's nodes, inlined. One whose version can't be inlined, or
     // holds a model call, never refreshes live: not even from the cache, where its result would
     // be a model's.

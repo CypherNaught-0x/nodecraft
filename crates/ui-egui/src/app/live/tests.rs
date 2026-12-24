@@ -730,3 +730,89 @@ fn an_edit_cancels_a_round_taken_in_the_frame() {
     let node = app.session.document().canvases().get(&canvas).unwrap().nodes().get(&REPLACE).unwrap().clone();
     assert_eq!(node.history.len(), 1, "only the round from the edited document recorded");
 }
+
+/// Runs frames until live recompute has looked at the document as it is and has nothing running,
+/// then a few more: how many results `node` gained meanwhile. A canvas that never settles makes
+/// one more each round, so this stops at the first few rather than waiting [`PATIENCE`] out.
+fn results_until_settled(h: &mut Harness<'static, NodeCraftApp>, node: NodeId) -> usize {
+    let made = |app: &NodeCraftApp| app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&node).unwrap().history.len();
+    let at_rest = |app: &NodeCraftApp| app.live.running.is_none() && app.live.checked == Some((app.canvas, app.session.revision()));
+    let before = made(h.state());
+    assert!(until(h, |app| at_rest(app) || made(app) > before + 4), "live recompute didn't settle");
+    let gained = made(h.state()) - before;
+    assert!(at_rest(h.state()), "still recomputing after {gained} results");
+    let revision = h.state().session.revision();
+    h.run_steps(10);
+    assert_eq!(h.state().session.revision(), revision, "a settled document stays as it is");
+    gained
+}
+
+/// The two ways a round is taken: on a worker, and in the frame as the browser does.
+fn both_ways(app: impl Fn() -> NodeCraftApp, check: impl Fn(&mut Harness<'static, NodeCraftApp>)) {
+    for in_frame in [false, true] {
+        let mut app = app();
+        app.live.in_frame = in_frame;
+        let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        check(&mut h);
+    }
+}
+
+fn set_text(h: &mut Harness<'static, NodeCraftApp>, node: NodeId, name: &str, value: &str) {
+    let canvas = h.state().canvas;
+    h.state_mut().session.dispatch("node.param_set", &json!({"canvas": canvas, "id": node, "name": name, "value": Value::Text(value.into())})).unwrap();
+}
+
+/// A run that included the text card left it a result of its own. Editing that text used to leave
+/// the cards after it out of date for good: they were recomputed without end, and since every round
+/// is a new revision, a run was never still the one that was quoted.
+#[test]
+fn cards_on_an_edited_source_that_ran_before_settle() {
+    both_ways(app, |h| {
+        settle(h, |app| output(app).is_some());
+        let canvas = h.state().canvas;
+        let graph = h.state().session.document().canvases().get(&canvas).unwrap();
+        let source = graph.nodes().values().find(|node| node.kind == "source.text").unwrap().id;
+        let hash = nodecraft_exec::staleness::input_hash(graph, h.state().session.kinds(), source).unwrap();
+        let generation = json!({"id": nodecraft_types::GenerationId::from_bytes([79; 16]), "input_hash": hash, "outputs": [Value::Text("as it ran".into())]});
+        h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": source, "generation": generation}]})).unwrap();
+        results_until_settled(h, REPLACE);
+        set_text(h, source, "text", "a forest in the rain");
+        assert_eq!(results_until_settled(h, REPLACE), 1, "one edit, one new result");
+        assert_eq!(output(h.state()).unwrap(), "a sea in the rain");
+        assert!(h.state().live.settled(), "and the app knows it: later frames don't look again");
+    });
+}
+
+/// A batch hands on the results that exist; it never runs what feeds it. A card behind one waits
+/// for the card before it, here one that fails, instead of making the same result again.
+#[test]
+fn a_card_behind_a_batch_settles_while_the_card_before_it_fails() {
+    const SPLIT: NodeId = NodeId::from_bytes([80; 16]);
+    const BATCH: NodeId = NodeId::from_bytes([81; 16]);
+    let app = || {
+        let mut app = app();
+        let canvas = app.canvas;
+        let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().iter().find(|(_, node)| node.kind == "source.text").unwrap().0;
+        for (id, kind) in [(SPLIT, "text.split"), (BATCH, nodecraft_nodes::batch::ID)] {
+            app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": {"x": 420, "y": 400}})).unwrap();
+        }
+        app.session.dispatch("edge.disconnect", &json!({"canvas": canvas, "id": nodecraft_types::EdgeId::from_bytes([78; 16])})).unwrap();
+        for (n, from, out, to, port) in [(82u8, source, "out", SPLIT, "text"), (83, SPLIT, "out", BATCH, "in"), (84, BATCH, "item", REPLACE, "text")] {
+            let edge =
+                json!({"id": nodecraft_types::EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": out}, "to": {"node": to, "port": port}, "order": 0});
+            app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+        }
+        app
+    };
+    both_ways(app, |h| {
+        results_until_settled(h, REPLACE);
+        set_text(h, SPLIT, "separator", "");
+        assert_eq!(results_until_settled(h, REPLACE), 0, "nothing it reads changed");
+        // The next edit, whatever it is, has the canvas looked at again.
+        let canvas = h.state().canvas;
+        h.state_mut().session.dispatch("node.move", &json!({"canvas": canvas, "id": SPLIT, "pos": {"x": 420, "y": 440}})).unwrap();
+        assert_eq!(results_until_settled(h, REPLACE), 0, "and still nothing did");
+        set_text(h, SPLIT, "separator", " ");
+        assert_eq!(results_until_settled(h, REPLACE), 1, "the split works again, and it follows");
+    });
+}

@@ -824,6 +824,17 @@ pub fn stale(canvas: &Canvas, kinds: &Registry) -> Result<BTreeSet<NodeId>, Erro
     stale_within(canvas, kinds, MAX_QUERY_BYTES).map(|(stale, _)| stale)
 }
 
+/// The [`stale`] nodes a run with upstream can bring up to date, for a caller that recomputes
+/// until there are none (live recompute): a node behind a batch only counts when its own inputs
+/// changed. A batch collects the results that exist and never runs what feeds it (#92), so
+/// recomputing such a node while a node before the batch waits (for a paid run, or because it
+/// failed) makes the same result again and leaves it just as stale. Once that node has its new
+/// result, the inputs of what is behind the batch differ and it counts.
+pub fn refreshable(canvas: &Canvas, kinds: &Registry) -> Result<BTreeSet<NodeId>, Error> {
+    let runs = |node: &Node| node.kind != nodecraft_nodes::batch::ID;
+    query(canvas, kinds, MAX_QUERY_BYTES, false, &runs).map(|(report, _)| report.nodes)
+}
+
 /// [`stale`] with one bounded diagnostic and a count of locally invalid checked results.
 /// Uses the same hasher/cache and never repeats hooks to recover a reason. One 576-byte output
 /// is reserved before routing or hashing, even without an unknown result. Formatting consumes it
@@ -838,6 +849,12 @@ fn stale_within(canvas: &Canvas, kinds: &Registry, budget: usize) -> Result<(BTr
 }
 
 fn query_stale(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool) -> Result<(StaleReport, usize), Error> {
+    query(canvas, kinds, budget, details, &|_| true)
+}
+
+/// The nodes whose own inputs changed (or whose result is partial), and those after them:
+/// staleness goes on past a node only when `passes` says so, and never past a source.
+fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes: &dyn Fn(&Node) -> bool) -> Result<(StaleReport, usize), Error> {
     let has_result = |node: &Node| node.active.is_some_and(|active| node.history.iter().any(|g| g.id == active));
     let mut query = if details { InputHasher::for_report(canvas, kinds, budget)? } else { InputHasher::new(canvas, kinds, budget)? };
     let none = BTreeMap::new();
@@ -864,7 +881,7 @@ fn query_stale(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool) 
             }
         }
     }
-    // Downstream of a stale node, every result is stale too, up to a source (seen-set
+    // Downstream of a stale node, every result is stale too, up to where the walk stops (seen-set
     // walk; graphs are acyclic but the walk doesn't rely on it).
     let mut downstream: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for edge in canvas.edges().values() {
@@ -873,7 +890,7 @@ fn query_stale(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool) 
     let mut seen: BTreeSet<NodeId> = stale.clone();
     let mut queue: Vec<NodeId> = stale.iter().copied().collect();
     while let Some(id) = queue.pop() {
-        if canvas.nodes().get(&id).is_some_and(|node| is_source(kinds, node)) {
+        if canvas.nodes().get(&id).is_some_and(|node| is_source(kinds, node) || !passes(node)) {
             continue;
         }
         for next in downstream.get(&id).into_iter().flatten() {
