@@ -846,9 +846,12 @@ pub fn question(ctx: &Context, id: Id, title: &str, t: &Tokens) -> egui::Modal {
         }
     });
     // Asked at start-up it is drawn before the bar and the map are for the first time, and egui
-    // puts what is new on top. What the question itself opens, a menu or a list, stays above it.
-    if !egui::Popup::is_any_open(ctx) {
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
+    // puts what is new on top. What the question itself opens, a menu or a list, stays above it. Raised
+    // only while it isn't on top: a menu opened again in the same frame would stay below otherwise.
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    let on_top = ctx.memory(|memory| memory.areas().top_layer_id(layer.order)) == Some(layer);
+    if !on_top && !egui::Popup::is_any_open(ctx) {
+        ctx.move_to_top(layer);
     }
     let screen = ctx.content_rect();
     let room = Vec2::new(screen.width() - t.navigation_margin * 2.0, screen.height() - t.navigation_margin * 2.0).max(Vec2::splat(t.navigation_margin));
