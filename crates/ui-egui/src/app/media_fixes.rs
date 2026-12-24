@@ -1,17 +1,36 @@
 //! What a card offers when the media it holds can't be worked on as it is: the menu rows, and the
 //! command each one runs.
-use super::NodeCraftApp;
+use super::card_states::sentence;
+use super::{NodeCraftApp, ids};
+use crate::card::states::{Act, Message};
 use crate::icons::Icon;
 use crate::stock::StockUi as _;
-use nodecraft_engine::media_cmds;
+use egui::Vec2;
+use nodecraft_engine::{Session, action_exec, media_cmds};
 use nodecraft_graph::Node;
-use nodecraft_types::{ColorProfile, NodeId, Value};
+use nodecraft_types::{CanvasId, ColorProfile, Error, ErrorKind, NodeId, Value};
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fix {
     /// Read an image's colours with the profile it embeds, or as sRGB again.
     Profile(NodeId, bool),
+    /// Put a Resize card between a photo and the card it is too large for.
+    Reduce(NodeId),
+}
+
+/// What `node`'s card says instead of `reason`, why its work failed, when a press puts that right.
+pub(super) fn message(session: &Session, canvas: CanvasId, node: NodeId, reason: &str) -> Option<Message> {
+    if !action_exec::is_too_large(reason) {
+        return None;
+    }
+    media_cmds::large_photo(session.document().canvases().get(&canvas)?, session.kinds(), node)?;
+    Some(Message {
+        title: "This photo is too large".into(),
+        about: sentence(reason),
+        main: Some(("Reduce to 16 MP", "Adds a Resize card between the photo and this card", Act::Reduce, None)),
+        more: None,
+    })
 }
 
 /// The rows of `node`'s menu for its media.
@@ -35,16 +54,30 @@ impl NodeCraftApp {
     pub(super) fn media_fix(&mut self, fix: Fix) {
         let done = match fix {
             Fix::Profile(node, apply) => self.session.dispatch("image.use_profile", &json!({"canvas": self.canvas, "id": node, "apply": apply})),
+            Fix::Reduce(node) => self.reduce_photo(node),
         };
         self.notice = match done {
             Ok(_) => None,
-            Err(error) => self.notices.error(crate::app::media_fixes::sentence(&error.message)),
+            Err(error) => self.notices.error(sentence(&error.message)),
         };
     }
-}
 
-/// `text` as a sentence.
-pub(super) fn sentence(text: &str) -> String {
-    let mut chars = text.trim_end_matches('.').chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).chain(['.']).collect()).unwrap_or_default()
+    fn reduce_photo(&mut self, node: NodeId) -> Result<serde_json::Value, Error> {
+        let t = self.theme.tokens();
+        let missing = || Error::new(ErrorKind::NotFound, "that card isn't on this canvas any more");
+        let document = self.session.document();
+        let at = document.canvases().get(&self.canvas).and_then(|canvas| canvas.nodes().get(&node)).ok_or_else(missing)?.pos;
+        let seed = ("reduce-photo", node, self.session.revision());
+        let (Some(resize), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
+            return Err(Error::new(ErrorKind::Internal, "couldn't make ids for the new card; try again"));
+        };
+        // Below the photo, left of the card that needs it, or the nearest free spot to that.
+        let size = Vec2::new(t.card_width, t.card_width);
+        let wanted = egui::Pos2::new(at.x - size.x * 0.5 - t.layout_gap, at.y + size.y * 1.5);
+        let pos = self.free_spot(wanted, size) - size * 0.5;
+        let params = json!({"canvas": self.canvas, "id": node, "resize": resize, "edge": edge, "pos": {"x": pos.x, "y": pos.y}});
+        let done = self.session.dispatch("image.reduce", &params)?;
+        self.bring_into_view(&[resize]);
+        Ok(done)
+    }
 }

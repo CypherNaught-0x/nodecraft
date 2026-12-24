@@ -249,7 +249,7 @@ pub(crate) fn render(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn png(page: &nodecraft_media::PageImage) -> Result<Vec<u8>, Error> {
-    nodecraft_media::encode_png(page.width, page.height, &page.rgba, &crate::action_exec::decode_limits())
+    nodecraft_media::encode_png(page.width, page.height, &page.rgba, &crate::action_exec::decode_limits(nodecraft_actions::image::ImageLimits::default()))
         .map_err(|e| Error::new(ErrorKind::Internal, format!("the slide can't be encoded: {e}")))
 }
 
@@ -501,7 +501,7 @@ fn raster(
         None
     };
     let bytes = native.as_deref().or_else(|| assets.get(&asset.hash)).ok_or_else(unreadable)?;
-    let decode = crate::action_exec::decode_limits();
+    let decode = crate::action_exec::decode_limits(nodecraft_actions::image::ImageLimits::default());
     let meta = nodecraft_media::probe_image(bytes, &decode).map_err(|_| unreadable())?;
     if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > limits.pixels {
         return Err(Error::new(ErrorKind::InvalidInput, format!("an image on a slide is larger than {} megapixels", limits.pixels / 1_000_000)));

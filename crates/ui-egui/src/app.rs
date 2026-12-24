@@ -2325,6 +2325,8 @@ impl NodeCraftApp {
                     states: &self.card_states,
                     stale: self.stale_badges.as_ref(),
                     masks: self.mask_badges.as_ref(),
+                    session: &self.session,
+                    live: &self.live,
                 };
                 let status = facts.of(self.canvas, node.id, t);
                 let mut sketch = self.runs.as_ref().and_then(|runs| runs.picture(self.canvas, node.id)).map(|picture| {

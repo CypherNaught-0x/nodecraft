@@ -1,8 +1,10 @@
 //! Image metadata and decoding behind size caps.
 
 mod color;
+mod encode;
 mod profile;
 mod reader;
+pub use encode::{Encoded, encode_png, encode_within};
 pub use profile::RgbProfile;
 /// A one-colour PNG with an embedded Display P3 profile, for other crates' tests.
 #[cfg(any(test, feature = "fixtures"))]
@@ -44,23 +46,6 @@ impl Limits {
         l.max_alloc = Some(self.max_alloc);
         l
     }
-}
-
-/// Encodes 8-bit RGBA pixels (`width × height × 4` bytes, row-major) as PNG. The pixel buffer
-/// must match the size exactly, and the image is held to `limits`' width and height.
-pub fn encode_png(width: u32, height: u32, rgba: &[u8], limits: &Limits) -> Result<Vec<u8>, MediaError> {
-    if width == 0 || height == 0 || width > limits.max_width || height > limits.max_height {
-        return Err(MediaError::LimitExceeded(format!("{width}×{height} is outside {}×{}", limits.max_width, limits.max_height)));
-    }
-    let expected = u64::from(width).checked_mul(u64::from(height)).and_then(|n| n.checked_mul(4));
-    if expected != Some(rgba.len() as u64) {
-        return Err(MediaError::InvalidParameter("the pixel buffer doesn't match the image size"));
-    }
-    let buffer =
-        image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or(MediaError::InvalidParameter("the pixel buffer doesn't match the image size"))?;
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(buffer).write_to(&mut out, ImageFormat::Png).map_err(|e| MediaError::Decode(format!("can't encode PNG: {e}")))?;
-    Ok(out.into_inner())
 }
 
 /// The channel layout of an image.

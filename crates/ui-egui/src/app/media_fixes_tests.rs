@@ -42,6 +42,39 @@ fn profile(h: &Harness<'static, NodeCraftApp>) -> Option<nodecraft_types::ColorP
     }
 }
 
+/// Waits until `done`, for work on other threads.
+fn until(h: &mut Harness<'static, NodeCraftApp>, what: &str, mut done: impl FnMut(&Harness<'static, NodeCraftApp>) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    h.step();
+    while !done(h) {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.run();
+}
+
+#[test]
+fn a_card_that_refuses_a_large_photo_offers_to_reduce_it_and_then_works() {
+    let pixels = [90, 120, 150, 255].repeat(4200 * 4100);
+    let png = nodecraft_media::encode_png(4200, 4100, &pixels, &Default::default()).unwrap();
+    let mut h = app_with(&[("photo.png", &png)]);
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(2), "kind": "image.blur", "pos": {"x": 320, "y": 0}})).unwrap();
+    let edge =
+        json!({"id": nodecraft_types::EdgeId::from_bytes([3; 16]), "from": {"node": id(1), "port": "out"}, "to": {"node": id(2), "port": "image"}, "order": 0});
+    session.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": edge})).unwrap();
+    until(&mut h, "the blur refuses", |h| h.state().live.failure(CANVAS, id(2)).is_some());
+    assert!(h.query_by_label_contains("This photo is too large").is_some());
+    h.get_by_label("Reduce to 16 MP").click();
+    until(&mut h, "the smaller photo is blurred", |h| {
+        h.state().session.document().canvases().get(&CANVAS).unwrap().nodes().get(&id(2)).unwrap().active.is_some()
+    });
+    pictures(&mut h);
+    assert!(h.query_by_label("Reduce to 16 MP").is_none());
+    assert_eq!(h.state().session.document().canvases().get(&CANVAS).unwrap().nodes().len(), 3);
+}
+
 #[test]
 fn a_card_offers_to_use_or_ignore_the_profile_its_image_embeds() {
     let png = nodecraft_media::display_p3_png(64, 64, [200, 100, 50]).unwrap();

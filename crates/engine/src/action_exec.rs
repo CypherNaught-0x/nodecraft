@@ -262,14 +262,21 @@ impl LocalActions {
         self.raster_scaled(value).map(|(raster, _)| raster)
     }
 
+    /// [`Self::raster`] of a photo of up to 50 megapixels, for what makes it smaller first.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn large_raster(&self, value: Option<&Value>) -> Result<Raster, String> {
+        self.raster_within(value, None, ImageLimits::large()).map(|(raster, _)| raster)
+    }
+
     /// The image `value` names, and how many of its pixels stand for one of the full-size image:
     /// 1, or less in a drag preview that works on a smaller copy. Settings counted in pixels are
     /// multiplied by it, so the preview shows what the recorded result will.
     fn raster_scaled(&self, value: Option<&Value>) -> Result<(Raster, f64), String> {
-        self.raster_with_svg(value, None)
+        self.raster_within(value, None, ImageLimits::default())
     }
 
-    fn raster_with_svg(&self, value: Option<&Value>, svg_edge: Option<u32>) -> Result<(Raster, f64), String> {
+    /// The image `value` names within `actions`, or the SVG it names drawn `svg_edge` across.
+    fn raster_within(&self, value: Option<&Value>, svg_edge: Option<u32>, actions: ImageLimits) -> Result<(Raster, f64), String> {
         self.check_work()?;
         let Some(Value::Media(source)) = value else { return Err("connect an image first".into()) };
         if svg_edge.is_some() && source.mime.essence() != nodecraft_media::svg::MIME {
@@ -304,8 +311,7 @@ impl LocalActions {
         if staged.is_none() && native.is_none() {
             self.charge_work(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
         }
-        let actions = ImageLimits::default();
-        let limits = decode_limits();
+        let limits = decode_limits(actions);
         if let Some(edge) = svg_edge {
             let svg = nodecraft_media::svg::render(bytes, edge, &limits).map_err(|e| format!("the SVG can't be rasterized: {e}"))?;
             self.check_work()?;
@@ -314,7 +320,7 @@ impl LocalActions {
         }
         let meta = nodecraft_media::probe_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
         if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > actions.pixels {
-            return Err(format!("the input image is larger than {} megapixels", actions.pixels / 1_000_000));
+            return Err(too_large(meta.width, meta.height, actions));
         }
         let (_, decoded) = nodecraft_format::decode_image(&source.meta, bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
         let scale = self.scales.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash).copied().unwrap_or(1.0);
@@ -330,17 +336,17 @@ impl LocalActions {
         Ok((raster, scale))
     }
 
-    /// Encodes `out` as PNG into staging; its reference.
+    /// Encodes `out` into staging; its reference. It is a PNG, or a JPEG where that would be
+    /// larger than a project keeps and nothing in the image is transparent: a large photo.
     fn stage(&self, out: &Raster) -> Result<Value, String> {
         self.charge_work(u64::from(out.width()).saturating_mul(u64::from(out.height())))?;
-        let png =
-            nodecraft_media::encode_png(out.width(), out.height(), out.pixels(), &decode_limits()).map_err(|e| format!("the result can't be encoded: {e}"))?;
-        if png.len() > nodecraft_format::MAX_ASSET_BYTES {
-            return Err(format!("the result is larger than {} MiB; make it smaller first (Resize)", nodecraft_format::MAX_ASSET_BYTES / (1024 * 1024)));
-        }
+        let most = nodecraft_format::MAX_ASSET_BYTES;
+        let file = nodecraft_media::encode_within(out.width(), out.height(), out.pixels(), &decode_limits(ImageLimits::large()), most)
+            .map_err(|e| format!("the result can't be encoded: {e}"))?
+            .ok_or_else(|| format!("the result is larger than {} MiB; {SMALLER_FIRST} (Resize)", most / (1024 * 1024)))?;
         self.check_work()?;
-        let hash = self.staged.lock().unwrap_or_else(PoisonError::into_inner).insert(&png).map_err(|e| e.message)?;
-        let mime = "image/png".parse().map_err(|_| "image/png isn't a media type".to_owned())?;
+        let hash = self.staged.lock().unwrap_or_else(PoisonError::into_inner).insert(&file.bytes).map_err(|e| e.message)?;
+        let mime = file.mime.parse().map_err(|_| format!("{} isn't a media type", file.mime))?;
         Ok(Value::Media(AssetRef { hash, mime, meta: MediaMeta { width: Some(out.width()), height: Some(out.height()), ..MediaMeta::default() } }))
     }
 
@@ -365,17 +371,21 @@ impl LocalActions {
             if params.len() != 1 || inputs.len() != 1 {
                 return Err("SVG rasterization requires one image and one edge setting".into());
             }
-            return self.stage(&self.raster_with_svg(inputs.first(), Some(edge))?.0);
+            return self.stage(&self.raster_within(inputs.first(), Some(edge), ImageLimits::default())?.0);
         }
-        let (source, scale) = self.raster_scaled(inputs.first())?;
+        // What an action takes doesn't depend on the scale of its input.
+        let most = if image_request(action, params, 1.0).is_ok_and(|request| request.takes_large()) { ImageLimits::large() } else { ImageLimits::default() };
+        let (source, scale) = self.raster_within(inputs.first(), None, most)?;
+        let limits = if ImageLimits::is_large(source.width(), source.height()) { most } else { ImageLimits::default() };
         let request = image_request(action, params, scale)?;
         let overlay = if action == "image.overlay" { Some(self.raster(inputs.get(1))?) } else { None };
         let inputs = nodecraft_actions::image::ImageInputs { source: &source, overlay: overlay.as_ref() };
+        // The GPU path keeps to the ordinary limits, so a larger photo goes to the CPU.
         let result = match self.image_on_gpu(&request, inputs)? {
             Some(result) => result,
             None => {
                 let mut executor = CpuExecutor::serial().with_work_check(self.work_check());
-                request.execute(inputs, &mut executor, ImageLimits::default()).map_err(|e| self.control_error(format!("{action} failed: {e}")))?
+                request.execute(inputs, &mut executor, limits).map_err(|e| self.control_error(format!("{action} failed: {e}")))?
             }
         };
         match result {
@@ -415,10 +425,24 @@ impl LocalActions {
     }
 }
 
-/// Decoding and encoding limits matching what the actions accept: their edge, and their pixel
+const REDUCE_FIRST: &str = "reduce it first";
+const SMALLER_FIRST: &str = "make it smaller first";
+
+/// Why an action refuses an image of this size, and what to do about it.
+fn too_large(width: u32, height: u32, limits: ImageLimits) -> String {
+    let has = u64::from(width).saturating_mul(u64::from(height)) as f64 / 1_000_000.0;
+    format!("the input image has {has:.1} megapixels, and this takes at most {}; {REDUCE_FIRST}", limits.pixels / 1_000_000)
+}
+
+/// Whether an action failed for `reason` because a photo is too large for it, which `image.reduce`
+/// puts right.
+pub fn is_too_large(reason: &str) -> bool {
+    reason.contains(REDUCE_FIRST) || reason.contains(SMALLER_FIRST)
+}
+
+/// Decoding and encoding limits matching what `actions` accept: their edge, and their pixel
 /// count at four bytes each plus the decoder's working copy.
-pub(crate) fn decode_limits() -> nodecraft_media::Limits {
-    let actions = ImageLimits::default();
+pub(crate) fn decode_limits(actions: ImageLimits) -> nodecraft_media::Limits {
     nodecraft_media::Limits {
         max_width: actions.edge,
         max_height: actions.edge,

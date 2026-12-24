@@ -108,6 +108,8 @@ pub enum Act {
     Queue,
     /// Record the held result with this number.
     Keep(u64),
+    /// Put a Resize card before the card, for a photo too large for it.
+    Reduce,
 }
 
 /// A state as the title row says it.

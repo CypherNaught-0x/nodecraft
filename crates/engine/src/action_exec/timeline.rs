@@ -313,7 +313,7 @@ pub(super) mod native {
         }
         let size = ResizeSize::Exact { width, height, fit: Fit::Stretch, anchor: Point::default() };
         let request = ImageRequest::Resize { options: Resize { size, resampling: Resampling::Area } };
-        match request.execute(ImageInputs::single(&picture), &mut CpuExecutor::serial(), ImageLimits::default()) {
+        match request.execute(ImageInputs::single(&picture), &mut CpuExecutor::serial(), ImageLimits::large()) {
             Ok(ImageResult::Image(small)) => Ok(small),
             Ok(_) => Err("a connected picture can't be made smaller".into()),
             Err(error) => Err(format!("a connected picture can't be made smaller: {error}")),
@@ -378,7 +378,7 @@ pub(super) mod native {
                     Source::Audio(staged(service.import_audio(bytes).map_err(|(error, _)| error), watch)?)
                 }
                 Input::Stills => {
-                    let picture = self.raster(value).map_err(|e| {
+                    let picture = self.large_raster(value).map_err(|e| {
                         e.replace("connect an image first", "connect a picture to the timeline's stills input first")
                             .replace("the input image", "a connected picture")
                             .replace("the image", "a connected picture")

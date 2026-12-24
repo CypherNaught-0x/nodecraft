@@ -27,8 +27,8 @@ pub use hash::ContentHash;
 #[cfg(any(test, feature = "fixtures"))]
 pub use image_io::display_p3_png;
 pub use image_io::{
-    ColorModel, ColorTag, ImageMeta, Limits, MAX_IMAGE_PROBE_BYTES, RgbProfile, decode_image, decode_image_in_srgb, encode_png, image_profile,
-    image_requires_orientation, is_undecoded_image, probe_image, probe_image_reader,
+    ColorModel, ColorTag, Encoded, ImageMeta, Limits, MAX_IMAGE_PROBE_BYTES, RgbProfile, decode_image, decode_image_in_srgb, encode_png, encode_within,
+    image_profile, image_requires_orientation, is_undecoded_image, probe_image, probe_image_reader,
 };
 pub use mesh::{Bounds, Mesh, MeshFormat, MeshInfo, MeshLimits, decode_mesh, decode_mesh_as, encode_glb, encode_obj, encode_stl, probe_mesh};
 pub use movie::{MovieInfo, probe_movie};

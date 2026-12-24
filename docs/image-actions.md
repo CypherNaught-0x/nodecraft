@@ -241,6 +241,24 @@ buffers and all row-ring/column scratch. Source owners not visible through a bor
 outside that extent-based bound; separate executors/caller-retained outputs need host admission.
 This is not an allocator-exact or global process-memory guarantee.
 
+### Photos of up to 50 megapixels
+
+Resize, Crop, crop to Aspect, Grade, Filter, Tint, Key, Replace color and Flip also take the
+ceilings of `ImageLimits::large()`: 50,331,648 pixels, 192 MiB each for the photo and the result,
+400 MiB of working storage and 3,000,000,000 visits. They need no room besides the photo and its
+result, so there is nothing to cut into tiles. A request that needs more room (blurs, Rotate, Pad,
+Overlay, Duplicate) is refused with those ceilings (`InvalidLimits`).
+
+In the app, on the CPU, that comes to at most about 1 GiB for a moment: the decoded file (up to
+384 MiB for 16-bit RGBA), the photo, the result and the encoder. A Timeline's pictures are read
+within the same bounds, as they are scaled to the frame first. The other tools keep to 16 megapixels.
+A card that refuses a larger photo says so and offers **Reduce to 16 MP** (`image.reduce`), which
+puts a Resize card between the photo and itself.
+
+A result is stored as a PNG. One of more than 16 MiB, which a project doesn't keep, is stored as a
+JPEG instead when nothing in it is transparent, at the best quality of 95, 90, 85 and 80 that fits
+([decision](decisions/2026-12-24-large-photos.md)). A transparent one is refused.
+
 Work is capped at 1,000,000,000 sample/neighbor visits, counting bilinear's four taps, separable
 passes and compound stages. Preflight precedes output allocation. Gaussian and box use bounded
 row rings rather than full-frame float copies; box uses running sums. Worker callbacks allocate no

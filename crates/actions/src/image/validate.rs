@@ -161,7 +161,7 @@ pub(super) fn mul(a: u64, b: u64) -> Result<u64, E> {
     a.checked_mul(b).ok_or(E::WorkLimit)
 }
 pub(super) fn plan(req: &ImageRequest, inputs: ImageInputs<'_>, limits: ImageLimits) -> Result<Plan, E> {
-    limits.validate()?;
+    limits.for_request(req)?;
     parameters(req)?;
     if matches!(req, ImageRequest::Overlay { .. }) != inputs.overlay.is_some() {
         return Err(E::InputRoles);

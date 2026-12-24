@@ -94,3 +94,52 @@ fn an_image_without_a_usable_profile_says_so() {
     assert!(s.dispatch("image.use_profile", &json!({"canvas": C, "id": id(2)})).is_err());
     assert!(s.dispatch("image.use_profile", &json!({"canvas": C, "id": id(9)})).is_err());
 }
+
+/// An image that is `width` by `height` as far as its reference says; its bytes are never read.
+fn photo(s: &mut Session, node: u8, width: u32, height: u32) {
+    let meta = nodecraft_types::MediaMeta { width: Some(width), height: Some(height), ..Default::default() };
+    let value = Value::Media(AssetRef { hash: nodecraft_types::Blake3::from_bytes([node; 32]), mime: "image/jpeg".parse().unwrap(), meta });
+    s.dispatch("node.create", &json!({"canvas": C, "id": id(node), "kind": "source.image", "pos": {"x": 0, "y": 0}})).unwrap();
+    s.dispatch("node.param_set", &json!({"canvas": C, "id": id(node), "name": ASSET, "value": value})).unwrap();
+}
+
+fn connect(s: &mut Session, edge: u8, from: u8, to: (u8, &str)) {
+    let edge = json!({"id": EdgeId::from_bytes([edge; 16]), "from": {"node": id(from), "port": "out"}, "to": {"node": id(to.0), "port": to.1}, "order": 0});
+    s.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+}
+
+#[test]
+fn reducing_puts_a_resize_card_between_the_photo_and_the_card_that_refuses_it() {
+    let mut s = session(&[]);
+    photo(&mut s, 1, 8064, 6048);
+    s.dispatch("node.create", &json!({"canvas": C, "id": id(2), "kind": "image.blur", "pos": {"x": 600, "y": 0}})).unwrap();
+    let ask = json!({"canvas": C, "id": id(2), "resize": id(9), "edge": EdgeId::from_bytes([9; 16]), "pos": {"x": 300, "y": 0}});
+    assert!(s.dispatch("image.reduce", &ask).is_err(), "nothing is connected");
+    connect(&mut s, 3, 1, (2, "image"));
+    let found = large_photo(s.document().canvases().get(&C).unwrap(), s.kinds(), id(2)).unwrap();
+    assert_eq!(found, LargePhoto { edge: EdgeId::from_bytes([3; 16]), percent: 58 });
+    let before = s.document().clone();
+    s.enabled("image.reduce", &ask).unwrap();
+    s.dispatch("image.reduce", &ask).unwrap();
+    let canvas = s.document().canvases().get(&C).unwrap();
+    let mut wires: Vec<_> = canvas.edges().values().map(|e| (e.from.node, e.to.node)).collect();
+    wires.sort();
+    assert_eq!(wires, [(id(1), id(9)), (id(9), id(2))]);
+    assert!(canvas.edges().contains_key(&EdgeId::from_bytes([3; 16])), "the card keeps its connection, so its order and settings hold");
+    assert_eq!(canvas.nodes().get(&id(9)).unwrap().params.get("factor"), Some(&Value::Number(Number::new(0.58).unwrap())));
+    assert!(large_photo(canvas, s.kinds(), id(2)).is_none(), "the resized photo isn't there yet, and isn't large");
+    assert!(s.dispatch("image.reduce", &ask).is_err(), "nothing left to reduce");
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.document(), &before, "one undo step");
+}
+
+#[test]
+fn a_photo_is_reduced_no_further_than_it_has_to_be() {
+    for (width, height) in [(4097, 4096), (6000, 4000), (8064, 6048), (16384, 16384), (16384, 1025)] {
+        let percent = reducing(width, height).unwrap();
+        let area = |percent: u32| (f64::from(width) * f64::from(percent) / 100.0).round() * (f64::from(height) * f64::from(percent) / 100.0).round();
+        assert!(area(percent) <= 16_777_216.0 && area(percent + 1) > 16_777_216.0, "{width}x{height}: {percent}");
+    }
+    assert_eq!(reducing(4096, 4096), None);
+    assert_eq!(reducing(u32::MAX, u32::MAX), None, "no scale this card has is enough");
+}
