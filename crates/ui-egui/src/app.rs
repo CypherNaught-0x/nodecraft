@@ -1768,7 +1768,8 @@ impl NodeCraftApp {
         if !self.centred {
             let home = self.home();
             self.view.reset(viewport, home);
-            self.centred = true;
+            // The first frame is laid out before the interface size counts: again once it does.
+            self.centred = self.at_interface_size(ui.ctx());
         }
         let mut model_blocks = self.model_overlay(ui);
         // Questions own the keyboard before any canvas handler reads it (#1116).
