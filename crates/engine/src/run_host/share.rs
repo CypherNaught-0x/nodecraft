@@ -105,6 +105,11 @@ impl RunHost {
         news
     }
 
+    /// The log changed outside a run: the next pump tells the others.
+    pub(super) fn share_changed(&self) {
+        lock(&self.shown).changed = true;
+    }
+
     /// Tells the others the last of it, when the host shuts down.
     pub(super) fn share_last(&mut self) {
         lock(&self.shown).changed = true;

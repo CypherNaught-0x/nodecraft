@@ -626,6 +626,19 @@ impl Runs {
         self.host.spent(Some(session.document().id()))
     }
 
+    pub(super) fn agent_chat_refusal(&self, project: nodecraft_types::ProjectId) -> Option<String> {
+        self.host.agent_chat_refusal(project)
+    }
+
+    pub(super) fn charge_agent_chat(
+        &mut self,
+        session: &mut Session,
+        chat: &nodecraft_engine::run_host::AgentChat,
+        end: nodecraft_engine::run_host::ChatEnd<'_>,
+    ) -> Result<(), Error> {
+        self.host.charge_agent_chat(session, chat, end)
+    }
+
     /// What waits for `project`, if another took its place.
     pub(super) fn left_for(&self, project: nodecraft_types::ProjectId) -> nodecraft_engine::run_host::LeftFor {
         self.host.left_for(project)

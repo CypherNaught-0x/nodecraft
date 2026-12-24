@@ -5,7 +5,7 @@ use super::calendar::Calendar;
 use nodecraft_catalog::{Catalog, Date};
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::usage_summary_cmds::notable_drift;
-use nodecraft_exec::cost::{Group, GroupBy, Part, Period, SummaryRow, Tally, UsageLog, format_money};
+use nodecraft_exec::cost::{Group, GroupBy, Part, Period, Summary, SummaryRow, Tally, UsageLog, agent_chat, format_money};
 use nodecraft_types::{Currency, Money, ProjectId};
 
 /// Most bars of the chart; a longer time has more days in each.
@@ -173,6 +173,10 @@ pub fn jobs(count: u64) -> String {
     if count == 1 { "1 job".to_owned() } else { format!("{count} jobs") }
 }
 
+fn requests(count: u64) -> String {
+    if count == 1 { "1 request".to_owned() } else { format!("{count} requests") }
+}
+
 /// The jobs an amount is made of: how many of `all` there are where some aren't in it, because they
 /// were charged in another currency or have no known price. Older ones have no number any more.
 fn behind(priced: u64, all: u64, older: bool) -> String {
@@ -316,6 +320,9 @@ impl Figures {
             rows.push(rest);
         }
 
+        let mut agent = Sum::default();
+        let by_model = || log.summary(period, GroupBy::Model, usize::MAX, &day_of);
+        agent.add(&grouped.as_ref().filter(|_| ask.by == GroupBy::Model).map_or_else(|| by_model().agent_chat(), Summary::agent_chat), currency);
         let (bars, days_per_bar) = bars(&daily.rows, first, today, currency);
         let drift = notable_drift(&daily, names.catalog).iter().map(|drift| drifted(drift, names)).collect();
         Self {
@@ -328,7 +335,7 @@ impl Figures {
             jobs: daily.total.jobs(),
             any: log.entries().next().is_some() || log.unpriced().len() > 0 || !daily.total.is_empty() || !currencies.is_empty() || daily.unlisted_unpriced > 0,
             currencies,
-            lines: lines(&all, older, daily.unlisted_unpriced, ask.span, currency),
+            lines: lines(&all, &agent, older, daily.unlisted_unpriced, ask.span, currency),
             bars,
             days_per_bar,
             rows,
@@ -347,7 +354,13 @@ fn called(group: &Group, log: &UsageLog, names: &Names<'_>, today: i64) -> (Stri
     match group {
         Group::Day(day) => (if *day == today { "Today".to_owned() } else { day_words(*day, today) }, String::new()),
         Group::Provider(provider) => (provider_name(provider).to_owned(), String::new()),
-        Group::Model { provider, model } => (label(names, model), provider_name(provider).to_owned()),
+        Group::Model { provider, model } => match agent_chat(model) {
+            Some(asked) => {
+                let known = names.catalog.and_then(|catalog| catalog.models().find(|known| known.provider == *provider && known.provider_model == asked));
+                (format!("Agent chat: {}", known.map_or(asked, |known| known.label.as_str())), provider_name(provider).to_owned())
+            }
+            None => (label(names, model), provider_name(provider).to_owned()),
+        },
         Group::Project(None) => ("No project noted".to_owned(), "charged before NodeCraft noted it".to_owned()),
         Group::Project(Some(id)) => {
             let open = if *id == names.project { "open now" } else { "" };
@@ -378,7 +391,7 @@ fn drifted(drift: &nodecraft_exec::cost::Drift, names: &Names<'_>) -> String {
     )
 }
 
-fn lines(all: &Sum, older: u64, older_unpriced: u64, span: Span, currency: Currency) -> Vec<Line> {
+fn lines(all: &Sum, agent: &Sum, older: u64, older_unpriced: u64, span: Span, currency: Currency) -> Vec<Line> {
     let amount = |micros: u64| format_money(Money::new(currency, micros));
     let mut lines = Vec::new();
     for kind in Kind::STACK {
@@ -393,6 +406,11 @@ fn lines(all: &Sum, older: u64, older_unpriced: u64, span: Span, currency: Curre
             lines.push(Line { kind, name, hint, amount: amount(part.micros), jobs: jobs(part.jobs), open: kind == Kind::Unresolved });
         }
     }
+    let chats = agent.tally.total();
+    if chats.jobs > 0 {
+        let hint = "What the agent's own chat model cost, by the tokens it used; part of the amounts above";
+        lines.push(Line { kind: Kind::Apart, name: "Of that, agent chat", hint, amount: amount(chats.micros), jobs: requests(chats.jobs), open: false });
+    }
     let mut apart = |name, hint, amount: String, count: u64| lines.push(Line { kind: Kind::Apart, name, hint, amount, jobs: jobs(count), open: false });
     if all.unpriced > 0 {
         apart("No known price", "Finished; not in the amounts here", String::new(), all.unpriced);
@@ -400,8 +418,21 @@ fn lines(all: &Sum, older: u64, older_unpriced: u64, span: Span, currency: Curre
     if all.unpriced_unresolved > 0 {
         apart("No known price, may have been billed", "Not in the amounts here; check the provider's own records", String::new(), all.unpriced_unresolved);
     }
+    let unknown = agent.unpriced.saturating_add(agent.unpriced_unresolved);
+    if unknown > 0 {
+        let hint = "What the agent's own chat model cost isn't known: it is in no budget either";
+        let name = "Of those without a price, agent chat";
+        lines.push(Line { kind: Kind::Apart, name, hint, amount: String::new(), jobs: requests(unknown), open: false });
+    }
     if older_unpriced > 0 {
-        apart("Older jobs without a known price", "Their days are no longer kept", String::new(), older_unpriced);
+        lines.push(Line {
+            kind: Kind::Apart,
+            name: "Older jobs without a known price",
+            hint: "Their days are no longer kept",
+            amount: String::new(),
+            jobs: jobs(older_unpriced),
+            open: false,
+        });
     }
     if older > 0 {
         let hint = if span == Span::All { "Their days and models are no longer kept" } else { "Not in the amount above; their days are no longer kept" };
@@ -535,6 +566,57 @@ mod tests {
         assert_eq!((all.behind, week.behind.clone()), (format!("{kept} jobs and older charges"), format!("{kept} jobs")));
         assert_eq!(older(&week), ("Not in the amount above; their days are no longer kept", "2.00 USD".to_owned()));
         assert_eq!(older(&read(&log, Span::All, GroupBy::Provider)).1, "2.00 USD");
+    }
+
+    /// The agent's own model has its lines and rows, apart from a card's jobs of the same model (#1264).
+    #[test]
+    fn what_the_agents_chat_cost_is_told_apart() {
+        use nodecraft_exec::cost::{UnpricedOutcome, UsageMetadata, agent_chat_model};
+        let mut log = UsageLog::default();
+        let mut ask = |key: &str, model: &str, micros: Option<u64>, outcome| {
+            let asked = UsageMetadata {
+                at_ms: at(TODAY),
+                session: "now",
+                project: None,
+                node: NodeId::from_bytes([0; 16]),
+                provider: "anthropic",
+                instance: None,
+                model,
+                idempotency_key: key,
+            };
+            let mut permit = log.reserve_metadata(asked).unwrap();
+            match micros {
+                Some(micros) => {
+                    log.finalize_metadata_as(&mut permit, Money::new(Currency::USD, micros), Some(nodecraft_exec::cost::Basis::Measured)).map(|_| ()).unwrap()
+                }
+                None => assert!(log.note_unpriced(&permit, outcome)),
+            }
+        };
+        let chat = agent_chat_model("claude-opus-5-5");
+        for (key, model, micros, outcome) in [
+            ("a", "claude-opus-5-5", Some(300_000), UnpricedOutcome::Finished),
+            ("b", chat.as_str(), Some(20_000), UnpricedOutcome::Finished),
+            ("c", chat.as_str(), Some(10_000), UnpricedOutcome::Finished),
+            ("d", chat.as_str(), None, UnpricedOutcome::Finished),
+            ("e", chat.as_str(), None, UnpricedOutcome::Unknown),
+        ] {
+            ask(key, model, micros, outcome);
+        }
+        let catalog = Catalog::builtin().unwrap();
+        let names = Names { catalog: Some(&catalog), project: ProjectId::from_bytes([1; 16]) };
+        for by in [GroupBy::Model, GroupBy::Day, GroupBy::Provider] {
+            let figures = Figures::read(&log, Ask { span: Span::Week, by, currency: None }, TODAY, &Calendar::of(jiff::tz::TimeZone::UTC), &names);
+            assert_eq!(figures.total, "0.33 USD", "{by:?}");
+            let line = |name: &str| figures.lines.iter().find(|line| line.name == name).map(|line| (line.amount.as_str(), line.jobs.as_str()));
+            assert_eq!(line("Of that, agent chat"), Some(("0.03 USD", "2 requests")), "{by:?}");
+            assert_eq!(line("Of those without a price, agent chat"), Some(("", "2 requests")), "{by:?}");
+            if by == GroupBy::Model {
+                let rows: Vec<_> = figures.rows.iter().map(|row| (row.name.as_str(), row.amount.as_str())).collect();
+                assert_eq!(rows, [("claude-opus-5-5", "0.30 USD"), ("Agent chat: Claude Opus 5.5", "0.03 USD")]);
+            }
+        }
+        let figures = read(&self::log([(at(TODAY), 1)]), Span::Week, GroupBy::Model);
+        assert!(!figures.lines.iter().any(|line| line.name.contains("gent chat")), "nothing is said of a chat there was none of");
     }
 
     #[test]

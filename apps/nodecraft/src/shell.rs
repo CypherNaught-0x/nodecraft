@@ -82,6 +82,7 @@ impl eframe::App for Shell {
             sweep.stop();
             log::debug!("app-data sweep: {:?}", sweep.report());
         }
+        self.agent.leave(&mut self.app);
         self.app.on_exit();
         if let Some(channel) = &self.channel {
             channel.close();

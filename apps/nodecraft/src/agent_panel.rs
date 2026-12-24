@@ -8,7 +8,8 @@
 //!
 //! The panel holds the [`Agent`] and its worker thread; the shell draws it and passes the app in,
 //! so it never holds the app across frames.
-use nodecraft_agent::{Agent, Config, Effects, Focus, FocusNode, Impact, Mode, Next, Status, Step, StepKind, ToolStatus, ToolStep};
+use nodecraft_agent::{Agent, Config, Effects, Focus, FocusNode, Impact, Mode, Next, Status, Step, StepKind, Ticket, ToolStatus, ToolStep};
+use nodecraft_engine::run_host::{AgentChat, ChatEnd};
 use nodecraft_engine::settings::{AgentEndpoint, AgentMode, AgentSettings};
 use nodecraft_types::{Currency, NodeId};
 use nodecraft_ui_egui::NodeCraftApp;
@@ -117,6 +118,8 @@ pub struct AgentPanel {
     worker: Result<Worker, String>,
     /// The settings the last request was sent with; the worker reads the endpoint from them.
     settings: AgentSettings,
+    /// The requests that are out and cost money.
+    out: Vec<(Ticket, AgentChat)>,
     pub input: String,
     mentions: Vec<NodeId>,
     /// A problem outside the conversation (no model chosen, the worker is busy).
@@ -148,6 +151,7 @@ impl AgentPanel {
             agent: Agent::new(config),
             worker,
             settings,
+            out: Vec::new(),
             input: String::new(),
             mentions: Vec::new(),
             notice: None,
@@ -219,9 +223,12 @@ impl AgentPanel {
                 replies.push(reply);
             }
             for (ticket, reply) in replies {
+                // Also of one that nobody waits for any more: it was paid for all the same.
+                self.charge(ticket, reply.as_ref(), app);
+                let Some(reply) = reply.map(|reply| reply.map_err(|failure| failure.error)) else { continue };
                 let mut tools = LiveTools { commands: crate::control::LiveCommands { app: &mut *app, ctx, roots: None }, new_id: &mut *self.new_id };
                 let next = self.agent.on_reply(ticket, reply, &mut tools);
-                self.follow(next);
+                self.follow(next, app);
             }
         }
         self.forget_unwanted();
@@ -261,7 +268,7 @@ impl AgentPanel {
                         Intent::ApproveNext => self.agent.approve_next(&mut tools),
                         _ => self.agent.decline(&mut tools),
                     };
-                    self.follow(next);
+                    self.follow(next, app);
                 }
                 Intent::Mode(mode) => {
                     self.agent.set_mode(mode);
@@ -336,7 +343,7 @@ impl AgentPanel {
                 self.input.clear();
                 self.mentions.clear();
                 self.notice = None;
-                self.follow(next);
+                self.follow(next, app);
             }
             Err(e) => self.notice = Some(e.message),
         }
@@ -344,19 +351,48 @@ impl AgentPanel {
 
     /// Sends the request the agent asked for. If it can't be sent, the agent stops, so it never
     /// waits for a reply that won't come.
-    fn follow(&mut self, next: Next) {
+    fn follow(&mut self, next: Next, app: &NodeCraftApp) {
         if matches!(next, Next::Approval) {
             // A step waiting for approval is never hidden.
             self.open = true;
         }
         let Next::Send(ticket, request) = next else { return };
+        let chat = chat(&self.settings, &request.model, app);
+        // A budget that is used up holds for the agent's own model as well.
+        let refused = chat.as_ref().and_then(|_| app.agent_chat_refusal());
         let sent = match &self.worker {
+            _ if refused.is_some() => Err(refused.unwrap_or_default()),
             Ok(worker) => worker.send(ticket, &self.settings, request).map_err(|e| e.message),
             Err(e) => Err(e.clone()),
         };
-        if let Err(e) = sent {
-            self.agent.cancel();
-            self.notice = Some(e);
+        match sent {
+            Ok(()) => self.out.extend(chat.map(|chat| (ticket, chat))),
+            Err(e) => {
+                self.agent.cancel();
+                self.notice = Some(e);
+            }
+        }
+    }
+
+    /// Puts what came of the request `ticket` into Spending.
+    fn charge(&mut self, ticket: Ticket, reply: Option<&Result<nodecraft_providers::llm::ChatResponse, worker::Failure>>, app: &mut NodeCraftApp) {
+        let Some(at) = self.out.iter().position(|(out, _)| *out == ticket) else { return };
+        let (_, chat) = self.out.swap_remove(at);
+        match reply {
+            Some(Ok(reply)) => app.charge_agent_chat(&chat, ChatEnd::Answered(&reply.usage)),
+            Some(Err(failure)) => app.charge_agent_chat(&chat, ChatEnd::Failed { kind: failure.error.kind, unsent: failure.unsent }),
+            None => {}
+        }
+    }
+
+    /// The window closes: what is still out may be charged, and nobody will hear of it.
+    pub fn leave(&mut self, app: &mut NodeCraftApp) {
+        let done: Vec<_> = self.worker.iter().flat_map(|worker| std::iter::from_fn(|| worker.poll())).collect();
+        for (ticket, reply) in done {
+            self.charge(ticket, reply.as_ref(), app);
+        }
+        for (_, chat) in std::mem::take(&mut self.out) {
+            app.charge_agent_chat(&chat, ChatEnd::Failed { kind: nodecraft_providers::ErrorKind::Cancelled, unsent: false });
         }
     }
 
@@ -382,7 +418,7 @@ impl AgentPanel {
             let short = ui.available_height() < t.agent_roomy_height;
             self.title(ui, status, &mut intents, t);
             if !short {
-                self.head(ui, status, &mut intents, t);
+                self.head(ui, app, status, &mut intents, t);
             }
             nodecraft_ui_egui::floating::rule(ui, t);
             egui::Panel::bottom("nodecraft-agent-input").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
@@ -410,7 +446,7 @@ impl AgentPanel {
             list.stick_to_bottom(any && !settings && !turn && first.is_none()).show(ui, |ui| {
                 if short {
                     ui.add_space(t.space_s);
-                    self.head(ui, status, &mut intents, t);
+                    self.head(ui, app, status, &mut intents, t);
                 }
                 if !settings {
                     for step in self.agent.timeline() {
@@ -489,18 +525,23 @@ impl AgentPanel {
     }
 
     /// What the mode means, who is asked and at what cost; a problem, and the settings while open.
-    fn head(&mut self, ui: &mut egui::Ui, status: Status, intents: &mut Vec<Intent>, t: &Tokens) {
+    fn head(&mut self, ui: &mut egui::Ui, app: &NodeCraftApp, status: Status, intents: &mut Vec<Intent>, t: &Tokens) {
         let mode = match self.agent.config().mode {
             Mode::Assist => "Changes and runs wait for your approval",
             Mode::Auto => "Changes happen as the agent makes them; runs start while they fit the budget",
         };
         let model = if self.agent.config().model.is_empty() { "no model chosen".to_owned() } else { self.agent.config().model.clone() };
+        let uncounted = endpoint_account(&self.settings)
+            .is_some_and(|account| !self.agent.config().model.is_empty() && !app.agent_chat_has_price(account, &self.agent.config().model));
         let spent = self.agent.accepted().get(&Currency::USD).copied().unwrap_or(0);
         let limit = self.agent.config().budget.get(&Currency::USD).copied().unwrap_or(0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             controls::note(ui, t, mode);
             controls::note(ui, t, &format!("{model} · runs accepted {} of {} budget", usd(spent), usd(limit)));
+            if uncounted {
+                controls::note(ui, t, "This model's price isn't known: what the chat costs isn't in Spending");
+            }
         });
         if let Some(notice) = &self.notice {
             feedback::inline_error(ui, t, notice);
@@ -624,6 +665,19 @@ impl AgentPanel {
             intents.push(Intent::Decline);
         }
     }
+}
+
+/// The account that pays for the agent's model; a server on this computer costs nothing.
+fn endpoint_account(settings: &AgentSettings) -> Option<&'static str> {
+    settings.endpoint.account()
+}
+
+/// What a request to `model` is written down as, if it costs money.
+fn chat(settings: &AgentSettings, model: &str, app: &NodeCraftApp) -> Option<AgentChat> {
+    let provider = endpoint_account(settings)?;
+    // An address that can't be used is refused before anything is sent.
+    let base = nodecraft_engine::custom_endpoints::base_url(&app.loaded_provider_settings(), provider);
+    Some(AgentChat { provider: provider.into(), model: model.into(), project: app.session.document().id(), custom_endpoint: !matches!(base, Ok(None)) })
 }
 
 fn all_of(steps: usize) -> String {

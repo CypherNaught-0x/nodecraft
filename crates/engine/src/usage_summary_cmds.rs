@@ -183,6 +183,8 @@ fn named(log: &UsageLog, group: &Group, of: &SummaryRow) -> Value {
 
 fn answer(log: &UsageLog, request: &Request, catalog: Option<&Catalog>, limit: usize) -> Value {
     let summary = log.summary(request.period, request.by, limit, &|at_ms| day_of(at_ms, request.offset_ms));
+    // A part of `total`, whatever the rows stand for.
+    let agent = log.summary(request.period, GroupBy::Model, usize::MAX, &|at_ms| day_of(at_ms, request.offset_ms)).agent_chat();
     let by = match request.by {
         GroupBy::Day => "day",
         GroupBy::Provider => "provider",
@@ -201,6 +203,7 @@ fn answer(log: &UsageLog, request: &Request, catalog: Option<&Catalog>, limit: u
         "more_rows": summary.more,
         "rest": (summary.more > 0).then(|| row(&summary.rest)),
         "total": row(&summary.total),
+        "agent_chat": (!agent.is_empty()).then(|| row(&agent)),
         "unlisted": summary.unlisted.values().take(MAX_CURRENCIES).map(|amount| money(*amount)).collect::<Vec<_>>(),
         "unlisted_unpriced_jobs": summary.unlisted_unpriced,
         "price_drift": drift,
@@ -252,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{by?: day|provider|model|project (model), days? (≤ 3660) or from_ms? and to_ms?, utc_offset_minutes?, limit? (≤ 500)} -> {by, from_ms, to_ms, rows: [{day | provider | provider, model | project, project_name, jobs, amounts: [{currency, total, charged?, estimated?, running?, unresolved?}], unpriced_jobs?, unpriced_unresolved_jobs?}], more_rows, rest, total, unlisted, unlisted_unpriced_jobs, price_drift}. What was spent, from the usage log. Each amount is {micros, text, jobs}, and currencies are never added together: charged is what the provider said or a person confirmed, estimated is NodeCraft's own figure for finished jobs, running is held for jobs still going, unresolved may have been billed. Unpriced jobs have no known price and no amount. rest adds up the rows past the limit, unlisted is older spending the log no longer lists one by one (in total, not in total's rows), and price_drift names models whose provider repeatedly charged something else than was quoted. Read-only.",
+        params_doc: "{by?: day|provider|model|project (model), days? (≤ 3660) or from_ms? and to_ms?, utc_offset_minutes?, limit? (≤ 500)} -> {by, from_ms, to_ms, rows: [{day | provider | provider, model | project, project_name, jobs, amounts: [{currency, total, charged?, estimated?, running?, unresolved?}], unpriced_jobs?, unpriced_unresolved_jobs?}], more_rows, rest, total, agent_chat, unlisted, unlisted_unpriced_jobs, price_drift}. What was spent, from the usage log. Each amount is {micros, text, jobs}, and currencies are never added together: charged is what the provider said or a person confirmed, estimated is NodeCraft's own figure for finished jobs, running is held for jobs still going, unresolved may have been billed. Unpriced jobs have no known price and no amount. agent_chat is the part of total that the in-canvas agent's own chat model has, null without any; by model its rows are named agent-chat/<model>. rest adds up the rows past the limit, unlisted is older spending the log no longer lists one by one (in total, not in total's rows), and price_drift names models whose provider repeatedly charged something else than was quoted. Read-only.",
         enabled,
         run,
     }]

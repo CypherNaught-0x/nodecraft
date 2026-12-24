@@ -351,6 +351,7 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
 }
 pub(crate) mod admission;
 
+mod agent_chat;
 mod app_mode;
 mod appearance;
 mod arrivals;

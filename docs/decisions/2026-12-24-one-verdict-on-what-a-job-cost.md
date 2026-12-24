@@ -78,3 +78,16 @@ charged" of a charge a person had released while the card still said "It may sti
   its idempotency key means nothing, and it would be bought twice. A later run has the new key alone. If the key
   was replaced in this session, `run.quote` counts such a request in `may_pay_again`, since nobody here knows
   whether both keys are of one account. After a restart that is no longer known.
+- **The agent's own chat model is in Spending, as a kind of its own.** It is asked outside of any run, so
+  nothing wrote down what it cost. Each answer is now charged as the provider reports it, else by its tokens at
+  the catalog's rates, under `agent-chat/<model>`: the log keeps its format, older versions read it, and the
+  usual price of a card isn't mixed up with that of a conversation. Without a price the sidebar and Spending
+  say that it isn't counted. An answer that nobody waits for any more is charged like any other, and a request
+  without one is noted as possibly billed. Servers on this computer cost nothing.
+- **The caps count it.** It is money from the same account, and a cap on what a session, a project or everything
+  may cost would otherwise be wrong by what the person never sees. Once one is used up nothing more is asked.
+  What an answer costs is known only afterwards and nothing is reserved for it, so the one that uses a cap up
+  is still paid, and can go past it by what it cost. A model without a known price goes on: a cap can't
+  hold what nobody can count, and stopping it would leave the agent without most models; it is said instead. The
+  most one job may cost isn't meant for a conversation, and what auto mode may accept stays about runs only.
+- **What is out when NodeCraft crashes isn't noted,** only what is out when it is closed.

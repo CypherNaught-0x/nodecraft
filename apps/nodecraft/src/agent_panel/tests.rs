@@ -37,7 +37,7 @@ fn panel(settings: AgentSettings) -> (AgentPanel, Script) {
     let log = sent.clone();
     let send: SendFn = Box::new(move |settings, request, _still| {
         log.lock().unwrap().push((settings.clone(), request.clone()));
-        replies.recv().unwrap_or_else(|_| Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "script ended")))
+        replies.recv().unwrap_or_else(|_| Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "script ended"))).map_err(Into::into)
     });
     let worker = Worker::spawn(send, Arc::new(|| {})).unwrap();
     let mut panel = AgentPanel::new(Ok(worker), settings);
@@ -977,3 +977,6 @@ fn pictures_of_the_agent() {
         }
     }
 }
+
+#[path = "tests/spending.rs"]
+mod spending;

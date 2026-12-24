@@ -226,6 +226,22 @@ adds the log up by `day`, `provider`, `model` or `project`, for the last `days` 
 - `price_drift` names models whose provider repeatedly charged more than 10 % more or less than
   quoted. Their catalog price is probably out of date.
 
+## The agent's own chat model
+
+The in-canvas agent asks its model outside of any run, so the host that sends the request says what came
+of it (`RunHost::charge_agent_chat`, #1264). It goes into the same log, as a kind of its own:
+
+- Its model is written as `agent-chat/<model>` and it belongs to no card. What a card's jobs of the same
+  model usually cost isn't mixed up with a conversation. `usage.summary` gives the part of `total` that
+  is the chat's as `agent_chat`.
+- The amount is what the provider reports, else the tokens it counted at the catalog's rates. Without
+  either it is a job without a known price, and the sidebar says before anything is asked that what the
+  chat costs isn't in Spending.
+- A request that got no answer, was cancelled on its way or was still out when the window closed is noted as
+  one that may have been billed. One that was refused, or provably never left, isn't.
+- It counts in the session, project and total caps. Nothing more is asked once one of them is used up.
+- A server on this computer (Ollama, LM Studio) costs nothing and isn't written down.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,

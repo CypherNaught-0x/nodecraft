@@ -61,6 +61,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+mod agent_chat;
 mod assets;
 mod bought_again;
 mod charges;
@@ -82,6 +83,7 @@ mod share;
 mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
+pub use agent_chat::{AgentChat, ChatEnd, agent_chat_has_price};
 pub(crate) use bought_again::MayPayAgain;
 pub use held::{HeldAction, HeldOutputs, HeldView};
 pub use left::{VariationsLeft, made_as_it_is};
@@ -449,6 +451,8 @@ pub struct RunHost {
     parked: Vec<Submitted>,
     /// Whose keys were replaced since the start ([`Self::keys_replaced`]).
     replaced_keys: crate::provider_keys::Replaced,
+    /// How many requests of the agent's own were written down.
+    agent_chats: u64,
     /// Those that can't be followed any more, and why, until the next pump tells it.
     given_up: Vec<(Submitted, String)>,
     /// Finished jobs of steps that aren't done, whose results aren't on disk (yet): still
@@ -601,6 +605,7 @@ impl RunHost {
             journal: Arc::default(),
             parked: Vec::new(),
             replaced_keys: Default::default(),
+            agent_chats: 0,
             given_up: Vec::new(),
             finished: BTreeMap::new(),
             resumes: resume::Resumes::default(),

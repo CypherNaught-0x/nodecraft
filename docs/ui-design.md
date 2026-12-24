@@ -895,7 +895,8 @@ the canvas takes the rest of the window. Its left edge drags it between `agent_m
 points) and `agent_max_fraction` (half) of the window, so a small window keeps half its width for
 the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist or
 Auto, `segmented`) and icons for Settings and Clear, then says what that mode does, the model, and
-what auto mode has accepted of its budget; notices are inline errors. What the person asked stands in
+what auto mode has accepted of its budget; notices are inline errors. Where the model's price isn't known a line
+says that what the chat costs isn't in Spending (#1264). What the person asked stands in
 a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
 bottom; in a sidebar lower than `agent_roomy_height` (560) only the message does, one line high, and the
 rest scrolls: down to the question, or to the start of the settings while they are open. While steps wait for a yes
@@ -1749,6 +1750,9 @@ the time shown.
 - **Nothing needs a hover.** The scale and the days are written out, and so is every bar's amount
   where all have the room, else the highest one's. The table by day has every value, and each bar has
   a name for a screen reader; pointing at it shows the same.
+- **What the agent's chat cost** is part of the total and said below it in a line of its own ("Of that,
+  agent chat"), as are its requests without a known price ("Of those without a price, agent chat"). The table by model
+  has it as "Agent chat: Claude Opus 5.5", apart from the cards' jobs of that model.
 - **Jobs without a known price** and charges whose day is no longer kept have lines of their own,
   outside the chart. The second are in the total only when all is shown.
 - Past 92 days a bar stands for whole weeks, and a line says how many days.

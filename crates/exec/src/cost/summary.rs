@@ -100,7 +100,7 @@ pub struct SummaryRow {
 }
 
 impl SummaryRow {
-    fn add(&mut self, other: &Self) {
+    pub(super) fn add(&mut self, other: &Self) {
         for (currency, tally) in &other.amounts {
             self.amounts.entry(*currency).or_default().add(tally);
         }

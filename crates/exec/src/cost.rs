@@ -22,6 +22,8 @@ pub use metadata::{LedgerIdentity, MAX_METADATA_SHELLS, MetadataFinalizeError, M
 mod ownership;
 use ownership::Ownership;
 pub use ownership::{ChargeOwnership, LegacyGroupEvidence, QuarantineLocation, QuarantinedCharge};
+mod agent_chat;
+pub use agent_chat::{agent_chat, agent_chat_model};
 mod billing;
 mod csv;
 mod notes;

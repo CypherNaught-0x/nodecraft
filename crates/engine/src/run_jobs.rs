@@ -392,7 +392,7 @@ pub(crate) fn costs(estimate: Option<Money>) -> bool {
 
 /// A cause that, as the answer to a create, means the provider refused the job before running it,
 /// so it wasn't charged. It says nothing about a job the provider already took.
-fn refusal(cause: Option<Cause>) -> bool {
+pub(crate) fn refusal(cause: Option<Cause>) -> bool {
     matches!(cause, Some(Cause::BlockedContent | Cause::UnsupportedInput | Cause::Busy | Cause::RateLimited | Cause::Budget | Cause::Auth))
 }
 
