@@ -96,31 +96,51 @@ pub struct LargePhoto {
     pub percent: u32,
 }
 
+/// Whether no card takes an image of this size, a Resize card included.
+fn beyond_reducing(width: u32, height: u32) -> bool {
+    u64::from(width).saturating_mul(u64::from(height)) > ImageLimits::large().pixels
+}
+
 /// The largest whole percentage that brings `width` by `height` within the ordinary limits.
 fn reducing(width: u32, height: u32) -> Option<u32> {
-    if !ImageLimits::is_large(width, height) {
+    if !ImageLimits::is_large(width, height) || beyond_reducing(width, height) {
         return None;
     }
     let side = |v: u32, percent: u32| (f64::from(v) * f64::from(percent) / 100.0).round() as u32;
     (2..100).rev().find(|percent| !ImageLimits::is_large(side(width, *percent), side(height, *percent)))
 }
 
-fn large(value: &Value) -> Option<u32> {
+/// The size of each image in `value`, as far as its reference says.
+fn sizes(value: &Value, out: &mut Vec<(u32, u32)>) {
     match value {
-        Value::Media(asset) if asset.mime.essence().starts_with("image/") => reducing(asset.meta.width?, asset.meta.height?),
-        // One scale serves all of a list: that of its largest image.
-        Value::List(items) => items.iter().filter_map(large).min(),
-        _ => None,
+        Value::Media(asset) if asset.mime.essence().starts_with("image/") => out.extend(asset.meta.width.zip(asset.meta.height)),
+        Value::List(items) => items.iter().for_each(|item| sizes(item, out)),
+        _ => {}
     }
 }
 
-/// The first connection of card `id` whose photo is too large for most tools, by what its reference
-/// says. Reads results that are there; nothing is run or decoded.
+/// The sizes of the images that edge `edge` brings to its card.
+fn brought(canvas: &Canvas, kinds: &Registry, edge: &Edge) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for source in nodecraft_exec::routing::output_sources(canvas, kinds, &edge.from).unwrap_or_default() {
+        if let Some(value) = nodecraft_exec::planner::value_without_running(kinds, source.node, &source.port.name) {
+            sizes(&value, &mut out);
+        }
+    }
+    out
+}
+
+/// The first connection of card `id` whose photo is too large for most tools but not for a Resize
+/// card, by what its reference says. Reads results that are there; nothing is run or decoded.
 pub fn large_photo(canvas: &Canvas, kinds: &Registry, id: NodeId) -> Option<LargePhoto> {
     let photo = |edge: &Edge| {
-        let sources = nodecraft_exec::routing::output_sources(canvas, kinds, &edge.from).ok()?;
-        let values = sources.iter().filter_map(|source| nodecraft_exec::planner::value_without_running(kinds, source.node, &source.port.name));
-        Some(LargePhoto { edge: edge.id, percent: values.filter_map(|value| large(&value)).min()? })
+        let sizes = brought(canvas, kinds, edge);
+        // One scale serves all of a list, that of its largest image; a list with one that Resize
+        // can't take isn't helped by it.
+        if sizes.iter().any(|(width, height)| beyond_reducing(*width, *height)) {
+            return None;
+        }
+        Some(LargePhoto { edge: edge.id, percent: sizes.iter().filter_map(|(width, height)| reducing(*width, *height)).min()? })
     };
     let photos = canvas.edges().values().filter(|edge| edge.to.node == id).filter_map(|edge| Some((edge, photo(edge)?)));
     photos.min_by(|(a, _), (b, _)| (&a.to.port, a.order, a.id).cmp(&(&b.to.port, b.order, b.id))).map(|(_, photo)| photo)
@@ -147,8 +167,18 @@ fn reduce(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if !canvas.nodes().contains_key(&p.id) {
         return Err(Error::new(ErrorKind::NotFound, "node does not exist"));
     }
-    let photo = large_photo(canvas, c.kinds, p.id)
-        .ok_or_else(|| Error::new(ErrorKind::Unsupported, "no photo of more than 16 megapixels is connected to this card"))?;
+    let photo = large_photo(canvas, c.kinds, p.id).ok_or_else(|| {
+        let mut wires = canvas.edges().values().filter(|edge| edge.to.node == p.id);
+        let beyond = wires.any(|edge| brought(canvas, c.kinds, edge).iter().any(|(width, height)| beyond_reducing(*width, *height)));
+        Error::new(
+            ErrorKind::Unsupported,
+            if beyond {
+                "a photo of more than 50 megapixels is too large for a Resize card as well; use a smaller copy made in another app"
+            } else {
+                "no photo of more than 16 megapixels is connected to this card"
+            },
+        )
+    })?;
     let wire = canvas.edges().get(&photo.edge).ok_or_else(|| Error::new(ErrorKind::NotFound, "the connection does not exist"))?;
     let factor = Number::new(f64::from(photo.percent) / 100.0)?;
     let supplied: ParamValues = [("factor".to_owned(), Value::Number(factor)), ("resampling".to_owned(), Value::Text("area".into()))].into();
@@ -198,7 +228,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: reduce_schema,
-            params_doc: "{canvas, id, resize, edge, pos} -> {id, scale}; for a card `id` that refuses a photo of more than 16 megapixels: adds a Resize card (id `resize`, at `pos`) between the photo and that card, scaled so the photo has at most 16 megapixels, connected by the new edge `edge`. Resize, Crop, Color grade, Filter, Tint, Key and Replace color take up to 50 megapixels themselves. Nothing runs, and the photo isn't changed. One undo step.",
+            params_doc: "{canvas, id, resize, edge, pos} -> {id, scale}; for a card `id` that refuses a photo of more than 16 megapixels: adds a Resize card (id `resize`, at `pos`) between the photo and that card, scaled so the photo has at most 16 megapixels, connected by the new edge `edge`. Resize, Crop, Color grade, Filter, Tint, Key and Replace color take up to 50 megapixels themselves; a larger photo is refused here too. Nothing runs, and the photo isn't changed. One undo step.",
             enabled: enabled_reduce,
             run: reduce,
         },

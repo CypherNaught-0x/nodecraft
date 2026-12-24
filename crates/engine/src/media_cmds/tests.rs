@@ -151,11 +151,28 @@ fn reducing_puts_a_resize_card_between_the_photo_and_the_card_that_refuses_it() 
 
 #[test]
 fn a_photo_is_reduced_no_further_than_it_has_to_be() {
-    for (width, height) in [(4097, 4096), (6000, 4000), (8064, 6048), (16384, 16384), (16384, 1025)] {
+    for (width, height) in [(4097, 4096), (6000, 4000), (8064, 6048), (8192, 6144), (16384, 1025)] {
         let percent = reducing(width, height).unwrap();
         let area = |percent: u32| (f64::from(width) * f64::from(percent) / 100.0).round() * (f64::from(height) * f64::from(percent) / 100.0).round();
         assert!(area(percent) <= 16_777_216.0 && area(percent + 1) > 16_777_216.0, "{width}x{height}: {percent}");
     }
     assert_eq!(reducing(4096, 4096), None);
-    assert_eq!(reducing(u32::MAX, u32::MAX), None, "no scale this card has is enough");
+    for (width, height) in [(8192, 6145), (12000, 9000), (16384, 16384), (u32::MAX, u32::MAX)] {
+        assert_eq!(reducing(width, height), None, "a Resize card doesn't take {width}x{height}");
+    }
+}
+
+#[test]
+fn a_photo_no_card_takes_is_not_reduced() {
+    let mut s = session(&[]);
+    photo(&mut s, 1, 12000, 9000);
+    for (n, kind) in [(2, "image.blur"), (3, "image.resize")] {
+        s.dispatch("node.create", &json!({"canvas": C, "id": id(n), "kind": kind, "pos": {"x": 600, "y": 0}})).unwrap();
+        connect(&mut s, n, 1, (n, "image"));
+        assert_eq!(large_photo(s.document().canvases().get(&C).unwrap(), s.kinds(), id(n)), None, "{kind}");
+        let ask = json!({"canvas": C, "id": id(n), "resize": id(9), "edge": EdgeId::from_bytes([9; 16]), "pos": {"x": 300, "y": 0}});
+        let error = s.dispatch("image.reduce", &ask).unwrap_err();
+        assert!(error.message.contains("more than 50 megapixels") && error.message.contains("another app"), "{error:?}");
+    }
+    assert_eq!(s.document().canvases().get(&C).unwrap().nodes().len(), 3);
 }

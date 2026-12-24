@@ -254,7 +254,9 @@ In the app, on the CPU, that comes to at most about 1 GiB for a moment: the deco
 384 MiB for 16-bit RGBA), the photo, the result and the encoder. A Timeline's pictures are read
 within the same bounds, as they are scaled to the frame first. The other tools keep to 16 megapixels.
 A card that refuses a larger photo says so and offers **Reduce to 16 MP** (`image.reduce`), which
-puts a Resize card between the photo and itself.
+puts a Resize card between the photo and itself. A photo of more than 50 megapixels is too large for
+that card as well, so there is no offer: the message asks for a smaller copy made in another app.
+Sizes are read from the header, before any memory is set aside for the pixels.
 
 A result is stored as a PNG. One of more than 16 MiB, which a project doesn't keep, is stored as a
 JPEG instead when nothing in it is transparent, at the best quality of 95, 90, 85 and 80 that fits

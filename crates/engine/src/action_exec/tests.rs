@@ -317,6 +317,49 @@ fn a_huge_image_is_refused_before_it_is_decoded() {
     }
 }
 
+/// An image of the store the actions work from.
+fn stored(bytes: &[u8]) -> (LocalActions, Value) {
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(bytes).unwrap();
+    (LocalActions::new(assets), Value::Media(AssetRef { hash, mime: "image/jpeg".parse().unwrap(), meta: MediaMeta::default() }))
+}
+
+/// Reading a phone's photo takes more memory than most actions may use, twice that for one held
+/// upright. What is said is how large it is, not that.
+#[test]
+fn a_large_photo_is_refused_by_its_size_whatever_its_memory() {
+    let kinds = Registry::builtins().unwrap();
+    let refused = |claimed, turned, action: &str| {
+        let (actions, image) = stored(&nodecraft_media::photo_jpeg((16, 16), claimed, turned).unwrap());
+        actions.execute(action, &defaults(&kinds, action), &[image]).unwrap_err()
+    };
+    for (claimed, turned, megapixels) in
+        [((5712, 4284), false, "24.5"), ((5712, 4284), true, "24.5"), ((8064, 6048), false, "48.8"), ((8064, 6048), true, "48.8")]
+    {
+        let error = refused(claimed, turned, "image.blur");
+        assert_eq!(error, format!("the input image has {megapixels} megapixels, and this takes at most 16; reduce it first"));
+        assert!(is_too_large(&error));
+    }
+    // Nothing here takes one this large, so there is nothing to reduce it with.
+    for action in ["image.blur", "image.resize"] {
+        for turned in [false, true] {
+            let error = refused((12000, 9000), turned, action);
+            assert_eq!(error, "the input image has 108.0 megapixels, and NodeCraft works on at most 50; use a smaller copy made in another app");
+            assert!(!is_too_large(&error) && is_too_large_to_reduce(&error));
+        }
+    }
+}
+
+#[test]
+fn a_large_photo_held_upright_can_be_made_smaller() {
+    let kinds = Registry::builtins().unwrap();
+    let (actions, image) = stored(&nodecraft_media::photo_jpeg((5712, 4284), (5712, 4284), true).unwrap());
+    let mut params = defaults(&kinds, "image.resize");
+    params.insert("factor".into(), Value::Number(nodecraft_types::Number::new(0.25).unwrap()));
+    let Value::Media(out) = actions.execute("image.resize", &params, &[image]).unwrap() else { panic!("no image") };
+    assert_eq!((out.meta.width, out.meta.height), (Some(1071), Some(1428)));
+}
+
 /// Pixels no encoder makes much smaller.
 fn noise(width: u32, height: u32) -> Vec<u8> {
     let mut state = 0x9e37_79b9_u32;

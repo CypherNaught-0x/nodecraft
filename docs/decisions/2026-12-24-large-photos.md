@@ -12,7 +12,8 @@ smaller first couldn't be followed inside NodeCraft.
   decoded photo and the result, which exist in full either way, so tiles would save nothing.
 - **Reduce is a card.** The error on a card offers "Reduce to 16 MP". It adds an ordinary Resize card
   in front of it, at the largest whole percentage that fits. The canvas shows what happened, and the
-  scale can be changed or the card taken out. Shrinking silently would hide a loss of detail.
+  scale can be changed or the card taken out. Shrinking silently would hide a loss of detail. A photo
+  of more than 50 megapixels gets no offer, as the Resize card would refuse it too.
 - **A JPEG where a PNG doesn't fit.** A project keeps no result of more than 16 MiB, and a graded 24
   megapixel photo is far larger as a PNG. Such a result used to be an error; now it is stored as a
   JPEG if nothing in it is transparent. Results that fit as a PNG are the same bytes as before, so no

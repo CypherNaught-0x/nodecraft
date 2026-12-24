@@ -318,7 +318,9 @@ impl LocalActions {
             let raster = Raster::new(svg.width, svg.height, svg.rgba, actions).map_err(|e| format!("the SVG can't be processed: {e}"))?;
             return Ok((raster, 1.0));
         }
-        let meta = nodecraft_media::probe_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
+        // The size first, from the header alone and within what an import takes: the memory this
+        // action may use would refuse a photo that is too large, or turned, without saying so.
+        let meta = nodecraft_media::probe_image(bytes, &Default::default()).map_err(|e| format!("the input image can't be read: {e}"))?;
         if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > actions.pixels {
             return Err(too_large(meta.width, meta.height, actions));
         }
@@ -427,10 +429,17 @@ impl LocalActions {
 
 const REDUCE_FIRST: &str = "reduce it first";
 const SMALLER_FIRST: &str = "make it smaller first";
+const SMALLER_ELSEWHERE: &str = "use a smaller copy made in another app";
 
 /// Why an action refuses an image of this size, and what to do about it.
 fn too_large(width: u32, height: u32, limits: ImageLimits) -> String {
-    let has = u64::from(width).saturating_mul(u64::from(height)) as f64 / 1_000_000.0;
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let has = pixels as f64 / 1_000_000.0;
+    let most = ImageLimits::large().pixels;
+    if pixels > most {
+        // No card takes it, the one that would reduce it included.
+        return format!("the input image has {has:.1} megapixels, and NodeCraft works on at most {}; {SMALLER_ELSEWHERE}", most / 1_000_000);
+    }
     format!("the input image has {has:.1} megapixels, and this takes at most {}; {REDUCE_FIRST}", limits.pixels / 1_000_000)
 }
 
@@ -438,6 +447,11 @@ fn too_large(width: u32, height: u32, limits: ImageLimits) -> String {
 /// puts right.
 pub fn is_too_large(reason: &str) -> bool {
     reason.contains(REDUCE_FIRST) || reason.contains(SMALLER_FIRST)
+}
+
+/// Whether an action failed for `reason` because a photo is too large for every card here.
+pub fn is_too_large_to_reduce(reason: &str) -> bool {
+    reason.contains(SMALLER_ELSEWHERE)
 }
 
 const CONVERT_FIRST: &str = "convert it for editing first";

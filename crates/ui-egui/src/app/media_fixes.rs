@@ -19,14 +19,19 @@ pub(super) enum Fix {
     Reduce(NodeId),
 }
 
-/// What `node`'s card says instead of `reason`, why its work failed, when a press puts that right.
+/// What `node`'s card says instead of `reason`, why its work failed, when that is the size of a
+/// photo. A press puts it right, unless no card takes the photo.
 pub(super) fn message(session: &Session, canvas: CanvasId, node: NodeId, reason: &str) -> Option<Message> {
+    let title = "This photo is too large".to_owned();
+    if action_exec::is_too_large_to_reduce(reason) {
+        return Some(Message { title, about: sentence(reason), main: None, more: None });
+    }
     if !action_exec::is_too_large(reason) {
         return None;
     }
     media_cmds::large_photo(session.document().canvases().get(&canvas)?, session.kinds(), node)?;
     Some(Message {
-        title: "This photo is too large".into(),
+        title,
         about: sentence(reason),
         main: Some(("Reduce to 16 MP", "Adds a Resize card between the photo and this card", Act::Reduce, None)),
         more: None,

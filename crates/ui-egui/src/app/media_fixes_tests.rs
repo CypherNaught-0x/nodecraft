@@ -54,20 +54,52 @@ fn until(h: &mut Harness<'static, NodeCraftApp>, what: &str, mut done: impl FnMu
     h.run();
 }
 
+/// An app with `photo` going into a `kind` card, which has refused it.
+fn refused(photo: &[u8], kind: &str) -> Harness<'static, NodeCraftApp> {
+    let mut h = app_with(&[("photo", photo)]);
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(2), "kind": kind, "pos": {"x": 320, "y": 0}})).unwrap();
+    let edge =
+        json!({"id": nodecraft_types::EdgeId::from_bytes([3; 16]), "from": {"node": id(1), "port": "out"}, "to": {"node": id(2), "port": "image"}, "order": 0});
+    session.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": edge})).unwrap();
+    until(&mut h, "the card refuses", |h| h.state().live.failure(CANVAS, id(2)).is_some());
+    h
+}
+
+/// The photos phones take: 24 megapixels held upright, and 48.
+#[test]
+fn a_phone_photo_that_is_too_large_is_offered_to_be_reduced() {
+    for (size, turned, says) in [((5712, 4284), true, "24.5 megapixels"), ((8064, 6048), false, "48.8 megapixels")] {
+        let h = refused(&nodecraft_media::photo_jpeg((16, 16), size, turned).unwrap(), "image.blur");
+        let why = h.state().live.failure(CANVAS, id(2)).unwrap();
+        assert!(why.contains(says), "{why}");
+        assert!(h.query_by_label("This photo is too large").is_some(), "{says}");
+        assert!(h.query_by_label("Reduce to 16 MP").is_some(), "{says}");
+    }
+}
+
+/// A Resize card couldn't take it either, so offering one would go on for ever.
+#[test]
+fn a_photo_no_card_takes_says_so_and_offers_nothing() {
+    let photo = nodecraft_media::photo_jpeg((16, 16), (12000, 9000), false).unwrap();
+    for kind in ["image.blur", "image.resize"] {
+        let h = refused(&photo, kind);
+        let why = h.state().live.failure(CANVAS, id(2)).unwrap();
+        assert!(why.contains("108.0 megapixels") && why.contains("another app"), "{kind}: {why}");
+        assert!(h.query_by_label("This photo is too large").is_some(), "{kind}");
+        assert!(h.query_by_label("Reduce to 16 MP").is_none(), "{kind}");
+    }
+}
+
 #[test]
 fn a_card_that_refuses_a_large_photo_offers_to_reduce_it_and_then_works() {
     let pixels = [90, 120, 150, 255].repeat(4200 * 4100);
     let png = nodecraft_media::encode_png(4200, 4100, &pixels, &Default::default()).unwrap();
-    let mut h = app_with(&[("photo.png", &png)]);
-    let session = &mut h.state_mut().session;
-    session.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(2), "kind": "image.blur", "pos": {"x": 320, "y": 0}})).unwrap();
-    let edge =
-        json!({"id": nodecraft_types::EdgeId::from_bytes([3; 16]), "from": {"node": id(1), "port": "out"}, "to": {"node": id(2), "port": "image"}, "order": 0});
-    session.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": edge})).unwrap();
-    until(&mut h, "the blur refuses", |h| h.state().live.failure(CANVAS, id(2)).is_some());
+    // The cheapest card that only takes 16 megapixels: what it does isn't what is tested.
+    let mut h = refused(&png, "image.duplicate");
     assert!(h.query_by_label_contains("This photo is too large").is_some());
     h.get_by_label("Reduce to 16 MP").click();
-    until(&mut h, "the smaller photo is blurred", |h| {
+    until(&mut h, "the smaller photo is taken", |h| {
         h.state().session.document().canvases().get(&CANVAS).unwrap().nodes().get(&id(2)).unwrap().active.is_some()
     });
     pictures(&mut h);
@@ -92,6 +124,7 @@ fn a_card_offers_to_use_or_ignore_the_profile_its_image_embeds() {
     pictures(&mut h);
     assert_eq!(profile(&h), Some(nodecraft_types::ColorProfile::DisplayP3));
 
+    // One without a profile, and one whose profile can't be used, have nothing to choose.
     let plain = nodecraft_media::encode_png(2, 2, &[9; 16], &Default::default()).unwrap();
     for png in [plain, nodecraft_media::unusable_profile_png().unwrap()] {
         let mut h = app_with(&[("plain.png", &png)]);
@@ -99,4 +132,3 @@ fn a_card_offers_to_use_or_ignore_the_profile_its_image_embeds() {
         assert!(h.query_by_label("Use embedded color profile").is_none() && h.query_by_label("Ignore embedded color profile").is_none());
     }
 }
-    // One without a profile, and one whose profile can't be used, have nothing to choose.
