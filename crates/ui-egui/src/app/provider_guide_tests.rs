@@ -533,3 +533,25 @@ fn every_run_started_in_the_window_asks_for_the_key_the_same_way() {
         assert!(h.state().runs.as_ref().unwrap().jobs().is_empty(), "{name}");
     }
 }
+
+/// The engine quotes a card on a ComfyUI of one's own at 0 USD, which is a price of nothing.
+#[test]
+fn a_card_on_your_own_comfyui_is_free_wherever_its_price_is() {
+    let (mut h, _) = at(LOCAL, &["bfl"], 0, WINDOW);
+    let dir = tempfile::tempdir().unwrap();
+    serve(&mut h, dir.path(), || Ok(()));
+    h.state_mut().add_comfy_server("This computer", nodecraft_engine::provider_guide::LOCAL_COMFY, "").unwrap();
+    checked(&mut h);
+    h.state_mut().selection.only(N);
+    until(&mut h, |app| app.prices.settled() && app.prices.shown(N) != crate::controls::Price::Pending);
+    assert_eq!(h.state().prices.shown(N), crate::controls::Price::Free);
+    assert_eq!(h.state().prices.changed().price(), Some("Free"), "the other card has its result");
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert!(h.query_all_by_label("Free").count() > 0 && !says(&h, "0.00 USD"));
+    h.get_by_role_and_label(Role::Button, "Generate now").click();
+    until(&mut h, |app| app.runs.as_ref().unwrap().jobs().iter().any(|job| job.state.is_final()));
+    h.state_mut().queue_open = true;
+    h.run_steps(4);
+    assert!(!says(&h, "0.00 USD est."), "nor in the queue");
+}

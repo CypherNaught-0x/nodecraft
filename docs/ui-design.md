@@ -569,6 +569,7 @@ Further out it is a poster. See the decisions on
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how
   sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
+  **Free** is said wherever a price is, in **Run changed**, the question and the queue as well, and only where the whole price is known to be nothing.
   While the card runs it is what that whole run was admitted at, in the same words. It comes from the local quote behind
   `run.quote`, for what the button would run and as if its provider were set up already, never from
   `run.estimate`, which sends inputs to a provider. Nothing stands there
@@ -1272,7 +1273,7 @@ window it takes its place.
   below the field it is about; an input or a setting none of the outputs is made from says so and is left
   out. A row whose card has to be put right has **Show the card** below what is wrong. A setting on a choice its
   provider switched off (#1221) is one of these: nothing is chosen for the person, here or on the card.
-  The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
+  The footer says what one use does and costs ("Each use: 2 jobs · Free"), or how many
   things there are to fix. With little room the number of jobs goes first, then **Cancel**, which the
   header's button does too; the price stays. It is only local work: nothing
   is sent to a provider.

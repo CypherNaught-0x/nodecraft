@@ -68,7 +68,7 @@ fn the_run_button_says_what_the_confirmation_will_ask_for() {
     for (catalog, key, asked) in [
         (MOCK_IMAGE, "0.04 USD est.", "0.04 USD"),
         (&bound, "up to 0.04 USD", "Up to 0.04 USD"),
-        (&free, "Free", "No charge"),
+        (&free, "Free", "Free"),
         (&unsure, "Price not known", "Unknown price"),
     ] {
         let (mut h, runs) = scene_in_catalog("mock-square", false, catalog);

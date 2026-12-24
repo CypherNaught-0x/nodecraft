@@ -748,7 +748,7 @@ fn each_use(check: &TechniqueCheck) -> [String; 2] {
         Some(n) => counted(n, "job", "jobs"),
     };
     let price = check.price.as_ref().map(|price| {
-        let totals: Vec<String> = price.totals.iter().map(|amount| nodecraft_exec::cost::format_money(*amount)).collect();
+        let totals = super::generate::amounts(price.totals.iter().copied(), price.complete);
         super::generate::price_words(&totals, price.complete, price.up_to)
     });
     match price {

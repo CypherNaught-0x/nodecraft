@@ -340,19 +340,21 @@ impl CardCost {
     }
 
     fn price(&self) -> String {
-        let totals: Vec<String> = self
-            .totals
-            .iter()
-            .map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency: *currency, micros: *micros }))
-            .collect();
-        price_words(&totals, !self.unknown, self.up_to)
+        let totals = self.totals.iter().map(|(currency, micros)| nodecraft_types::Money { currency: *currency, micros: *micros });
+        price_words(&amounts(totals, !self.unknown), !self.unknown, self.up_to)
     }
+}
+
+/// `totals` in words, for [`price_words`]. Nothing is no amount where it is known to be all of the price;
+/// where more may come it still says how much is known.
+pub(super) fn amounts(totals: impl Iterator<Item = nodecraft_types::Money>, complete: bool) -> Vec<String> {
+    totals.filter(|total| !complete || total.micros > 0).map(nodecraft_exec::cost::format_money).collect()
 }
 
 /// What amounts come to: all of the price when it is `complete`, and at most that when it is `up_to`.
 pub(super) fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
     match (totals.is_empty(), complete) {
-        (true, true) => "No charge".into(),
+        (true, true) => "Free".into(),
         (true, false) => "Unknown price".into(),
         (false, true) if up_to => format!("Up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),
@@ -448,7 +450,11 @@ impl Quote {
         let mut amounts = serde_json::Map::new();
         let mut totals = Vec::new();
         for (code, total) in value.get("totals")?.as_object()? {
-            amounts.insert(code.clone(), json!(total.get("micros")?.as_u64()?));
+            let micros = total.get("micros")?.as_u64()?;
+            amounts.insert(code.clone(), json!(micros));
+            if complete && micros == 0 {
+                continue;
+            }
             totals.push(line(total.get("text").and_then(Json::as_str).unwrap_or(code)));
         }
         let strings = |key: &str| value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(line);
@@ -1267,7 +1273,7 @@ mod tests {
         value["up_to"] = json!([node(1)]);
         let cards = Quote::read(&value).unwrap().cards;
         let read: Vec<_> = cards.iter().map(|card| (card.node, card.models.join(", "), card.price())).collect();
-        let expected = [(1, "a, c", "Up to 1.04 USD"), (2, "b", "0.01 USD so far"), (3, "d", "Unknown price"), (4, "e", "No charge")];
+        let expected = [(1, "a, c", "Up to 1.04 USD"), (2, "b", "0.01 USD so far"), (3, "d", "Unknown price"), (4, "e", "Free")];
         assert_eq!(read, expected.map(|(n, models, price)| (node(n), models.to_owned(), price.to_owned())));
         // A list that leaves something out, or an amount no one can add, would look like the whole price.
         for broken in [json!({"jobs": 1}), json!({"node": node(1), "price": {"micros": 5}}), step(1, "a", Some(u64::MAX), None)] {
@@ -1307,9 +1313,9 @@ mod tests {
             (1, "0.04 USD so far"),
             (2, "Up to 0.04 USD so far"),
             (3, "0.04 USD so far"),
-            (4, "No charge"),
+            (4, "Free"),
             (5, "0.04 USD"),
-            (6, "No charge"),
+            (6, "Free"),
             (7, "Unknown price"),
             (8, "0.04 USD so far"),
         ];
@@ -1339,6 +1345,25 @@ mod tests {
             assert_eq!(said.contains("uses"), reuse, "{said}");
             assert!(said.contains("may be charged again") && said.contains(if held == 1 { "A paid result waits" } else { "2 paid results wait" }), "{said}");
         }
+    }
+
+    /// The engine gives a card that runs on a ComfyUI of one's own a price of nothing.
+    #[test]
+    fn a_price_of_nothing_is_free_only_where_it_is_the_whole_price() {
+        let node = |n: u8| NodeId::from_bytes([n; 16]);
+        let nothing = json!({"currency": "USD", "micros": 0, "text": "0.00 USD"});
+        let step = |n: u8, unpriced: Json| json!({"node": node(n), "jobs": 1, "price": nothing, "unpriced": unpriced});
+        let read = |steps: Json, complete: bool| {
+            let mut value = quote(steps, complete);
+            value["totals"]["USD"] = nothing.clone();
+            Quote::read(&value).unwrap()
+        };
+        let free = read(json!([step(1, json!(null))]), true);
+        assert_eq!((free.price(), free.cards[0].price(), free.totals.len()), ("Free".into(), "Free".into(), 0));
+        assert_eq!(free.amounts["USD"], 0, "it is accepted as it was quoted");
+        let open = read(json!([step(1, json!(null)), step(2, json!("by usage"))]), false);
+        assert_eq!((open.price(), open.cards[0].price()), ("0.00 USD so far".into(), "Free".into()));
+        assert_eq!(open.cards[1].price(), "0.00 USD so far");
     }
 
     #[test]
