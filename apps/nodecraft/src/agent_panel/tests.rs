@@ -283,6 +283,14 @@ fn costs_show_rounded_up_to_the_cent() {
         effects: Effects::default(),
     });
     assert_eq!(impact_text(&run), "runs, up to $0.02, part of the price unknown");
+    // Each currency a run may charge is named: the amount to stop at may be in one no price is in.
+    let run = Impact::Run(nodecraft_agent::RunImpact {
+        ceiling: BTreeMap::from([(Currency::USD, 20_000), (Currency::EUR, 50_000_000)]),
+        partial: false,
+        unpriced_jobs: 0,
+        effects: Effects::default(),
+    });
+    assert_eq!(impact_text(&run), "runs, up to 50.00 EUR and $0.02");
 }
 
 fn shell(panel: AgentPanel) -> crate::shell::Shell {

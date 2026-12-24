@@ -671,9 +671,15 @@ impl PreparedRun {
     pub(crate) fn runs(&self, node: NodeId) -> bool {
         self.admitted.planned_nodes().any(|planned| planned == node)
     }
-    /// The accepted amounts per currency: the most the run may reserve.
+    /// The most the run may reserve per currency: the accepted amount, or the one to stop at where
+    /// that is higher.
     pub fn ceiling(&self) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
-        accepted_limits(&self.accept)
+        let mut most = accepted_limits(&self.accept)?;
+        for (currency, micros) in self.accept.stop_at.as_ref().map(limits).transpose()?.into_iter().flatten() {
+            let had = most.entry(currency).or_insert(0);
+            *had = (*had).max(micros);
+        }
+        Ok(most)
     }
     /// The caller accepted a price that is partly unknown.
     pub fn partial(&self) -> bool {
