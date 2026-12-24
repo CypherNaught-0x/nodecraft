@@ -109,7 +109,6 @@ all-adapters = [
 testkit = ["dep:blake3"]
 
 [dependencies]
-nodecraft-catalog = { workspace = true }
 nodecraft-comfy = { workspace = true }
 nodecraft-media = { workspace = true }
 nodecraft-types = { workspace = true }
@@ -159,6 +158,7 @@ js-sys = "0.3.106"
 web-sys = { version = "0.3.106", features = ["Window", "Performance"] }
 
 [dev-dependencies]
+nodecraft-catalog = { workspace = true }
 # The local cfg(test) mock also compiles without the opt-in testkit feature.
 blake3 = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
