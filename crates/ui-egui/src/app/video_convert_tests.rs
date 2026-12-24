@@ -103,6 +103,32 @@ fn converting_a_video_takes_back_what_was_said_about_it() {
     assert!(h.state().notices.kind_of(OTHER).is_some());
 }
 
+/// Where there isn't room for the video and the card that converts it, that card is the one shown.
+#[test]
+fn the_card_convert_adds_is_in_view_and_stays_so() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    for size in [Vec2::new(640.0, 400.0), Vec2::new(900.0, 640.0)] {
+        let mut h = app_with(&clip);
+        h.set_size(size);
+        let hash = crate::video::video_of(&canvas(&h).nodes()[&id(VIDEO)]).unwrap().hash;
+        h.state_mut().videos.test_foreign(hash, "10-bit HEVC in HDR (HLG)");
+        h.run_steps(3);
+        let t = h.state().theme.tokens();
+        let area = h.state().usable_canvas(t);
+        let press = h.get_by_label("Convert for editing").rect();
+        h.state_mut().view.pan_by(area.right_bottom() - press.right_bottom() - Vec2::splat(8.0));
+        h.run_steps(2);
+        h.get_by_label("Convert for editing").click();
+        until(&mut h, "the card is added", |h| conversion(h).is_some());
+        let card = conversion(&h).unwrap().id;
+        super::free_spot::assert_in_view(h.state(), card, &format!("{size:?}, added"));
+        let app_canvas = h.state().canvas;
+        until(&mut h, "the conversion ran", |h| h.state().runs.as_ref().unwrap().failure(app_canvas, card).is_some());
+        super::free_spot::assert_in_view(h.state(), card, &format!("{size:?}, done"));
+    }
+}
+
 #[test]
 fn a_card_that_was_given_such_a_video_offers_the_same() {
     let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();

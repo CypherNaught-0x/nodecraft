@@ -63,12 +63,23 @@ impl NodeCraftApp {
 
     /// Moves the view just enough to show the cards added at `added`, if any of them is outside it.
     pub(super) fn bring_into_view(&mut self, added: &[NodeId]) {
+        self.bring_into_view_with(added, 0.0);
+    }
+
+    /// The same for a card that is about to get its result, with the room under it that a picture takes.
+    pub(super) fn bring_into_view_before_its_result(&mut self, added: NodeId) {
+        // As tall as a phone holds one.
+        self.bring_into_view_with(&[added], self.theme.tokens().card_width * 4.0 / 3.0);
+    }
+
+    fn bring_into_view_with(&mut self, added: &[NodeId], below: f32) {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
         let t = self.theme.tokens();
         let rects = &self.navigation.geometry.rects;
         let Some(cards) = added.iter().filter_map(|id| rects.get(id)).map(|rect| crate::navigation::decorated(*rect, t)).reduce(|a, b| a.union(b)) else {
             return;
         };
+        let cards = Rect::from_min_max(cards.min, cards.max + Vec2::new(0.0, below));
         let area = self.usable_canvas(t);
         let shown = self.view.rect_to_screen(self.viewport.min, cards);
         if !canvas::valid_rect(area) || !canvas::valid_rect(shown) {
@@ -99,6 +110,18 @@ pub(super) fn assert_placed(app: &NodeCraftApp, card: &nodecraft_graph::Node, wa
     }
     let shown = app.view.rect_to_screen(app.viewport.min, rect);
     assert!(app.viewport.contains(shown.min), "in view: {shown:?} {:?}", app.viewport);
+}
+
+/// Checks that the card `added` is in view: all of it where it fits, else from its top-left corner.
+#[cfg(test)]
+pub(super) fn assert_in_view(app: &NodeCraftApp, added: NodeId, when: &str) {
+    let t = app.theme.tokens();
+    let card = &app.session.document().canvases().get(&app.canvas).unwrap().nodes()[&added];
+    let shown = app.view.rect_to_screen(app.viewport.min, crate::navigation::decorated(payload_rect(&app.session, app.canvas, card, t), t));
+    let area = app.usable_canvas(t).expand(0.5);
+    assert!(area.contains(shown.min), "{when}: {shown:?} starts outside {area:?}");
+    assert!(shown.width() > area.width() || shown.right() <= area.right(), "{when}: {shown:?} runs out of {area:?}");
+    assert!(shown.height() > area.height() || shown.bottom() <= area.bottom(), "{when}: {shown:?} runs out of {area:?}");
 }
 
 #[cfg(test)]

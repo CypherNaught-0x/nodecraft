@@ -223,7 +223,7 @@ edited as it is. Its card names it ("It is 10-bit HEVC in HDR (HLG), which can't
 edited as it is") and offers **Convert for editing**. So does a card that failed because it was given
 such a video. One press (the command `video.convert`, one undo step) puts a Convert for editing card
 beside the video, gives the converted video to the cards that edit the original (through the same connections,
-so a Timeline keeps its clips), and runs it. It uses the person's own FFmpeg and costs nothing. A
+so a Timeline keeps its clips), brings it into view and runs it. It uses the person's own FFmpeg and costs nothing. A
 connection to a model or to Export to folder keeps the original. The original file is never changed;
 the wire from it, and the card's history, say what the converted video was made from. A video that
 already goes into such a card gets no second one: the command moves the connections to the card there is.

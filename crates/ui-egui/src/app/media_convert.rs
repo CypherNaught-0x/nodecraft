@@ -85,7 +85,9 @@ impl NodeCraftApp {
         let wired = self.session.document().canvases().get(&self.canvas).into_iter().flat_map(|canvas| canvas.edges().values());
         let given: Vec<_> = wired.filter(|edge| edge.from.node == convert).map(|edge| (self.canvas, edge.to.node)).collect();
         self.notices.settled(&given, &mut self.notice);
+        // Both, and where there isn't room for both, the one that was added.
         self.bring_into_view(&[video, convert]);
+        self.bring_into_view_before_its_result(convert);
         Ok(if video == node { convert } else { node })
     }
 
