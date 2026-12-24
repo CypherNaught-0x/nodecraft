@@ -11,6 +11,8 @@ pub(super) const RUNWAY: &str = "runway.gen4-5";
 pub(super) const FLUX: &str = "bfl.flux-2-pro";
 pub(super) const LOCAL: &str = "comfyui.sdxl";
 const KEY: &str = "not-a-real-key-1261";
+const AWS_ID: &str = "bedrock:aws-access-key-id";
+const AWS_SECRET: &str = "bedrock:aws-secret-access-key";
 
 /// The keys a person stored, in memory.
 pub(super) type Keys = Arc<MemoryStore>;
@@ -31,10 +33,20 @@ pub(super) fn maker(keys: Keys, polls: u32) -> Make {
         if adapter == "comfyui" && settings.default_comfy().is_none() {
             return Err(Readiness::NotSetUp("add a ComfyUI server with the toolbar's ComfyUI button, or in settings ([[providers.comfyui]])".into()));
         }
+        let has = |account: &str| keys.get(&Account::new(account).unwrap()).unwrap().is_some();
         if let Some(account) = nodecraft_engine::provider_setup::key_account(adapter)
-            && keys.get(&Account::new(account).unwrap()).unwrap().is_none()
+            && !has(account)
         {
-            return Err(Readiness::NeedsKey { account: account.into() });
+            // Bedrock takes two AWS keys as well, and asks for the one that is missing.
+            let missing = match (account, has(AWS_ID), has(AWS_SECRET)) {
+                ("bedrock", true, true) => None,
+                ("bedrock", true, false) => Some(AWS_SECRET),
+                ("bedrock", false, true) => Some(AWS_ID),
+                _ => Some(account),
+            };
+            if let Some(account) = missing {
+                return Err(Readiness::NeedsKey { account: account.into() });
+            }
         }
         let models = catalog.models().filter(|model| model.provider == adapter);
         let model = |_: &nodecraft_catalog::ModelDescriptor| MockModel { polls, ..MockModel::new(MockOutput::Image) };
@@ -288,6 +300,28 @@ fn a_key_for_another_provider_doesnt_ask_and_a_second_key_that_is_missing_comes_
     type_key(&mut h);
     until(&mut h, |app| app.run_confirm.is_some());
     h.get_by_label_contains("Generate for 0.63 USD");
+}
+
+/// Bedrock takes a key of its own or AWS access keys, which are two more accounts.
+#[test]
+fn either_way_to_bedrock_leads_back_to_the_run() {
+    use crate::keys::goes_with;
+    assert!(goes_with("bedrock", "bedrock") && goes_with(AWS_ID, "bedrock") && goes_with("bedrock", AWS_SECRET));
+    assert!(!goes_with("bedrock-2", "bedrock") && !goes_with("openai", "bedrock") && !goes_with("plugin:a", "plugin:b"));
+
+    let model = nodecraft_catalog::Catalog::builtin().unwrap().models().find(|model| model.provider == "bedrock").unwrap().id.clone();
+    let (mut h, _) = at(&model, &[], 0, WINDOW);
+    ask(&mut h, vec![N]);
+    until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text.contains("API key")));
+    h.state_mut().keys.open_for(AWS_ID);
+    h.run_steps(4);
+    assert!(says(&h, "“Fox in the snow” waits for this key."));
+    type_key(&mut h);
+    until(&mut h, |app| app.keys.open && app.keys.typed_account() == AWS_SECRET);
+    assert!(h.state().run_confirm.is_none());
+    type_key(&mut h);
+    until(&mut h, |app| app.run_confirm.is_some());
+    assert!(!h.state().keys.open);
 }
 
 #[test]

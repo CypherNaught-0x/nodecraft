@@ -111,6 +111,13 @@ pub(crate) struct WaitingRun {
     pub says: String,
 }
 
+/// Whether a key saved for `saved` may be what a run that waits for `wanted` needs: the account itself, or
+/// another part of the same credentials, as `bedrock:aws-access-key-id` is where `bedrock` is missing.
+pub(crate) fn goes_with(saved: &str, wanted: &str) -> bool {
+    let part = |of: &str, whole: &str| of.strip_prefix(whole).is_some_and(|rest| rest.starts_with(':'));
+    saved == wanted || part(saved, wanted) || part(wanted, saved)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyStatus {
     /// Not read yet (reading can prompt, so it waits for "Check").
@@ -601,7 +608,9 @@ impl KeysPanel {
     fn about_the_key(&self, ui: &mut egui::Ui, session: &Session, t: &Tokens) {
         use nodecraft_engine::provider_guide;
         let account = self.account.trim();
-        if let Some(waiting) = self.waiting.as_ref().filter(|waiting| waiting.accounts.is_empty() || waiting.accounts.contains(account)) {
+        if let Some(waiting) =
+            self.waiting.as_ref().filter(|waiting| waiting.accounts.is_empty() || waiting.accounts.iter().any(|wanted| goes_with(account, wanted)))
+        {
             controls::standing(ui, t, Icon::Clock, t.text_muted, &waiting.says);
         }
         let models = session.generation_catalog().map_or(0, |snapshot| provider_guide::models_opened(snapshot.run_catalog().catalog(), account));

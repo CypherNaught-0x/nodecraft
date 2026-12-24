@@ -205,7 +205,8 @@ impl NodeCraftApp {
         for account in accounts {
             self.notices.withdraw(&Target::Keys(account.clone()), &mut self.notice);
         }
-        if self.guide.waiting.as_ref().is_some_and(|waiting| waiting.any || accounts.iter().any(|account| waiting.keys.contains(account))) {
+        let wanted = |waiting: &Waiting| accounts.iter().any(|saved| waiting.keys.iter().any(|key| crate::keys::goes_with(saved, key)));
+        if self.guide.waiting.as_ref().is_some_and(|waiting| waiting.any || wanted(waiting)) {
             self.keys.finished();
             self.ask_run_again();
         }
