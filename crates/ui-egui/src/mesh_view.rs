@@ -330,7 +330,7 @@ impl Meshes {
                 }))
                 .unwrap_or(Err(Failure::permanent("Can't read this 3D model")));
                 let _ = send.send((hash, result));
-                ctx.request_repaint();
+                crate::wake::wake(&ctx);
             });
             match spawned {
                 Ok(handle) => {

@@ -102,7 +102,7 @@ impl Watch {
                 if cancelled.check().is_err() || send.send(now).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                crate::wake::wake(&ctx);
             }
         });
         if let Err(error) = spawned {

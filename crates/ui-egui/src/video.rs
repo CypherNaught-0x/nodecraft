@@ -886,7 +886,7 @@ mod native {
                 Err(_) => Err("This video can't be read"),
             };
             let _ = send.send(result);
-            ctx.request_repaint();
+            crate::wake::wake(&ctx);
         });
         match spawned {
             Ok(_) => Source::Reading { done, cancel },

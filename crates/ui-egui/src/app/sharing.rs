@@ -315,7 +315,7 @@ impl Sharing {
         // The browser has no files to keep them in: it takes only what fits in memory.
         #[cfg(target_arch = "wasm32")]
         let _ = large;
-        let worker = Worker::spawn(link.relay().to_owned(), make, keeper, move || wake.request_repaint())?;
+        let worker = Worker::spawn(link.relay().to_owned(), make, keeper, move || crate::wake::wake(&wake))?;
         *desk = Desk { links, role: status.role, live: true };
         drop(desk);
         if !again {

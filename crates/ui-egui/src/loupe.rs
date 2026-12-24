@@ -744,7 +744,7 @@ mod worker {
                             if send.send(made).is_err() {
                                 break;
                             }
-                            ctx.request_repaint();
+                            crate::wake::wake(&ctx);
                         }
                     }
                 }
