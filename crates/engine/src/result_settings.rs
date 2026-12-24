@@ -43,6 +43,11 @@ impl crate::Session {
     pub fn result_settings(&self, at: Recorded) -> Result<Details, Error> {
         crate::session::guard(|| read::details(&self.context(crate::commands::Phase::Preview), at))
     }
+
+    /// What `history.compare_settings` answers for two results, as it is.
+    pub fn result_differences(&self, first: Recorded, second: Recorded) -> Result<Vec<Difference>, Error> {
+        crate::session::guard(|| differences(&self.context(crate::commands::Phase::Preview), first, second))
+    }
 }
 
 /// A result found in the document, with the call that is asked about.

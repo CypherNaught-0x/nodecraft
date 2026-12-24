@@ -25,6 +25,8 @@ pub(super) struct LibraryView {
     template_owner: Option<std::sync::Arc<()>>,
     template_stamp: Option<u64>,
     pub(super) template_query: String,
+    /// The starter templates are what the panel was opened for: it scrolls to them once it lists them.
+    to_templates: bool,
     /// The shader library's names and latest versions, read with the techniques.
     shaders: super::shader_editor::ShaderListing,
     /// The Assets, History and Styles tabs.
@@ -154,6 +156,16 @@ impl NodeCraftApp {
         self.library.open = !self.library.open;
         self.library.listed = None;
         self.library.confirm = None;
+        self.library.to_templates = false;
+    }
+
+    /// Opens the panel at the starter templates, below whatever is kept here.
+    pub(super) fn show_templates(&mut self) {
+        self.library.browsers.tab = super::library_browsers::Tab::Library;
+        if !self.library.open {
+            self.toggle_techniques();
+        }
+        self.library.to_templates = true;
     }
 
     /// Whether this window keeps a technique library.
@@ -397,7 +409,7 @@ impl NodeCraftApp {
                 }
                 _ => return,
             };
-            controls::section_head(ui, t, "Starter templates", "");
+            let templates = controls::section_head(ui, t, "Starter templates", "").rect;
             const BUSY: &str = "Templates are being updated, read or cleared; wait for it to finish";
             const CLEARS: &str = "Remove downloaded templates from this computer. Bundled templates and templates in your projects stay.";
             controls::note(
@@ -439,7 +451,12 @@ impl NodeCraftApp {
             }
             ui.add_space(t.space_xs);
             let room = ui.available_width();
-            controls::search_field(ui, t, &mut self.library.template_query, "Find a template", 200, room);
+            let find = controls::search_field(ui, t, &mut self.library.template_query, "Find a template", 200, room).rect;
+            if std::mem::take(&mut self.library.to_templates) {
+                // From their head on; in a low window from the search on, so that some of them are in sight.
+                let low = find.bottom() - templates.top() > ui.clip_rect().height() * 0.6;
+                ui.scroll_to_rect_animation(if low { find } else { templates }, Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
+            }
             ui.add_space(t.space_xs);
             let query = self.library.template_query.to_lowercase();
             for entry in listing.templates.iter().filter(|entry| {

@@ -36,7 +36,7 @@ fn app() -> NodeCraftApp {
 }
 
 /// A project without a canvas.
-fn bare() -> NodeCraftApp {
+pub(in crate::app) fn bare() -> NodeCraftApp {
     let project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([9; 16]), "Bare").unwrap();
     let mut app = NodeCraftApp::headless().unwrap();
     // As one that is joined comes in.
@@ -488,13 +488,17 @@ fn a_cards_menu_doesnt_open_after_another_canvas_or_project_was() {
     h.run_steps(4);
     assert!(!egui::Popup::is_any_open(&h.ctx));
 
-    assert!(h.state_mut().start_new_project(true));
-    h.run_steps(4);
-    let first = h.state().session.document().canvases()[&h.state().canvas].nodes().keys().next().copied().unwrap();
+    // A card of the next project can have the same id.
+    let first = NodeId::from_bytes([3; 16]);
+    let next_project = |h: &mut Harness<'static, NodeCraftApp>| {
+        assert!(h.state_mut().start_new_project(true));
+        let create = json!({"canvas": h.state().canvas, "id": first, "kind": "source.text", "pos": {"x": 0, "y": 0}});
+        h.state_mut().session.dispatch("node.create", &create).unwrap();
+        h.run_steps(4);
+    };
+    next_project(&mut h);
     h.state_mut().open_card_menu(&ctx, first, at);
-    assert!(h.state_mut().start_new_project(true));
-    h.run_steps(4);
-    assert!(h.state().session.document().canvases()[&h.state().canvas].nodes().contains_key(&first));
+    next_project(&mut h);
     assert!(!egui::Popup::is_any_open(&h.ctx));
     // Asked for again, it opens.
     h.state_mut().open_card_menu(&ctx, first, at);

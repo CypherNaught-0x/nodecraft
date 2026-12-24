@@ -125,7 +125,25 @@ fn prompts(app: &NodeCraftApp, canvas: CanvasId) -> Vec<String> {
         .collect()
 }
 
+/// Brings a tool of the sheet into view: through the sheet's own menu when its row has no room for it.
+fn reach(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    let there = |h: &Harness<'static, NodeCraftApp>| h.query_all_by_label(label).next().is_some();
+    if !there(h) && h.query_by_label(super::sheet_view::MORE).is_some() {
+        let more = h.get_by_label(super::sheet_view::MORE).rect().center();
+        click(h, more);
+        if there(h) {
+            // Off the menu, where nothing that comes by under the pointer opens beside it.
+            h.hover_at(Pos2::new(1.0, 1.0));
+            h.query_all_by_label(label).next().unwrap().scroll_to_me();
+            h.run_steps(30);
+        } else {
+            click(h, more);
+        }
+    }
+}
+
 fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
+    reach(h, label);
     crate::app::topbar_tests::reveal(h, label);
     settle(h);
     let pos = h.get_by_role_and_label(role, label).rect().center();
@@ -568,8 +586,7 @@ fn retype(h: &mut Harness<'static, NodeCraftApp>, label: &str, nth: usize, text:
 }
 
 fn open_template(h: &mut Harness<'static, NodeCraftApp>) {
-    let at = h.get_by_label("From template").rect().center();
-    click(h, at);
+    press(h, Role::Button, "From template");
     assert!(h.state().sheet.template.is_some(), "the template panel is open");
 }
 
@@ -680,6 +697,7 @@ fn history_of(app: &NodeCraftApp, row: NodeId) -> Vec<nodecraft_types::Generatio
 
 fn show_grid(h: &mut Harness<'static, NodeCraftApp>) {
     settle(h);
+    reach(h, "Grid");
     let at = h.get_by_label("Grid").rect().center();
     click(h, at);
     assert_eq!(h.state().sheet.mode, super::sheet_view::ViewMode::Grid);
@@ -766,6 +784,7 @@ fn export_asks_for_a_folder_and_saves_the_chosen_rows_active_results() {
     run_rows(&mut h, &rows);
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
+    reach(&mut h, "Export all");
     assert!(h.query_by_label("Export all").is_some(), "with nothing selected every result is offered");
     let first = h.query_all_by_role(Role::CheckBox).next().unwrap().rect().center();
     click(&mut h, first);
@@ -877,15 +896,7 @@ fn results_go_to_the_canvas_open_before_the_sheet_or_the_one_picked() {
     let on = |h: &Harness<'static, NodeCraftApp>, id: CanvasId| h.state().session.document().canvases().get(&id).unwrap().nodes().len();
     assert_eq!((on(&h, other), on(&h, C)), (1, 0));
     // The picker sends to another.
-    let picker = h
-        .query_all_by_role(Role::ComboBox)
-        .find(|node| {
-            node.value().is_some_and(|value| value.contains("Moodboard")) || node.accesskit_node().label().is_some_and(|label| label.contains("Moodboard"))
-        })
-        .unwrap()
-        .rect()
-        .center();
-    click(&mut h, picker);
+    press(&mut h, Role::Button, "to Moodboard");
     let canvas = h.get_by_label("Canvas").rect().center();
     click(&mut h, canvas);
     assert_eq!(h.state().place_target(), Some(C));
@@ -908,12 +919,16 @@ fn a_document_this_session_can_only_view_takes_no_results() {
 }
 
 pub(super) mod batch;
+#[cfg(not(target_arch = "wasm32"))]
+mod look;
+mod place;
 
 /// #1113: a disabled sheet control still says why when hovered, instead of losing its tooltip.
 #[test]
 fn disabled_run_selected_and_cancel_explain_themselves() {
     let mut h = on_sheet(&["a fox", "an owl"]);
     for (label, why) in [("Run selected", "Select at least one row to run"), ("Cancel", "No rows are queued or running")] {
+        reach(&mut h, label);
         let button = h.get_by_role_and_label(Role::Button, label);
         assert!(button.accesskit_node().is_disabled(), "{label} starts disabled");
         button.hover();
@@ -921,7 +936,7 @@ fn disabled_run_selected_and_cancel_explain_themselves() {
             h.step();
         }
         assert!(h.query_by_label(why).is_some(), "{label} explains: {why}");
-        h.hover_at(egui::Pos2::ZERO);
+        h.key_press(egui::Key::Escape);
         h.run();
     }
 }

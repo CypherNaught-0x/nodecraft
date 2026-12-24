@@ -5,17 +5,11 @@
 //! each is one undo step and the canvas shows the same graph.
 use super::NodeCraftApp;
 use crate::card::{EditTarget, EditorState};
-use crate::controls::{self, Look};
-use crate::stock::StockUi as _;
 use crate::theme::Tokens;
-use egui::{Rect, Sense, Vec2};
 use nodecraft_graph::Generation;
-use nodecraft_types::{CanvasId, GenerationId, Modality, NodeId, ParamControl, ParamSpec, PortType, Value};
+use nodecraft_types::{CanvasId, GenerationId, NodeId, ParamSpec, PortType, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-
-/// A text input's field: as large as a technique's text source takes.
-const TEXT: ParamControl = ParamControl::Text { multiline: true, max_bytes: 1024 * 1024 };
 
 pub(super) struct AppMode {
     canvas: CanvasId,
@@ -183,44 +177,11 @@ impl NodeCraftApp {
 
         let mut asks = Vec::new();
         let mut close = false;
-        let notice = self.notice.clone();
         let content = ctx.content_rect();
-        let gap = t.control_gap * 2.0;
-        let shell = egui::Frame::NONE.fill(t.panel_fill).inner_margin(gap);
+        let shell = egui::Frame::NONE.fill(t.panel_fill);
         egui::Modal::new(egui::Id::new("app_mode")).frame(shell).backdrop_color(t.canvas_bg).show(&ctx, |ui| {
-            let size = (content.size() - Vec2::splat(gap * 2.0)).max(Vec2::splat(1.0));
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            ui.horizontal(|ui| {
-                ui.title(&form.name);
-                ui.label(egui::RichText::new(format!("v{} · {}", form.version, node.title)).color(t.text_muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.button("Done").on_hover_text("Back to the canvas").clicked();
-                    if ui.button("Redo").clicked() {
-                        asks.push(Ask::Command("edit.redo", json!({}), None));
-                    }
-                    if ui.button("Undo").clicked() {
-                        asks.push(Ask::Command("edit.undo", json!({}), None));
-                    }
-                });
-            });
-            // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = &notice {
-                ui.label(egui::RichText::new(notice).color(t.danger));
-            }
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("app_form").auto_shrink([false, false]).show(ui, |ui| {
-                let width = t.app_form_width.min(ui.available_width());
-                let side = ((ui.available_width() - width) / 2.0).max(0.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        let view = View { app: &mut app, form: &form, thumbnails: &thumbnails, loading: loading.as_deref(), t: &t };
-                        view.show(ui, &node.history, node.active, status.as_ref(), &mut asks);
-                    });
-                });
-            });
+            let mut view = view::View { app: &mut app, form: &form, thumbnails: &thumbnails, loading: loading.as_deref(), status: status.as_ref(), t: &t };
+            close |= view.window(ui, content.size(), &node.title, (&node.history, node.active), &mut asks);
         });
         // The price dialog sits on top: its Escape and the editor's undo keys are its own.
         if self.run_confirm.is_none() {
@@ -368,7 +329,7 @@ fn fill(app: &AppMode, port: &str, values: Vec<Value>) -> Result<Json, String> {
 }
 
 /// The editor key of slot `n` of input `port`; never a parameter's name, which has no colon.
-fn input_key(port: &str, n: usize) -> String {
+fn fill_key(port: &str, n: usize) -> String {
     format!("input:{port}:{n}")
 }
 
@@ -414,252 +375,7 @@ fn keys(ui: &egui::Ui, typing: bool, asks: &mut Vec<Ask>) -> bool {
     })
 }
 
-struct View<'a> {
-    app: &'a mut AppMode,
-    form: &'a Form,
-    thumbnails: &'a std::collections::HashMap<nodecraft_types::Blake3, crate::preview::Preview>,
-    /// The input a file is being chosen or read for.
-    loading: Option<&'a str>,
-    t: &'a Tokens,
-}
-
-impl View<'_> {
-    fn show(
-        mut self,
-        ui: &mut egui::Ui,
-        history: &[Generation],
-        active: Option<GenerationId>,
-        status: Option<&super::queue_panel::CardStatus>,
-        asks: &mut Vec<Ask>,
-    ) {
-        let t = self.t;
-        if !self.form.description.is_empty() {
-            ui.label(&self.form.description);
-            ui.add_space(t.control_gap);
-        }
-        if !self.form.inputs.is_empty() {
-            ui.title("Inputs");
-            for input in &self.form.inputs {
-                ui.push_id(("input", &input.port), |ui| self.input(ui, input, asks));
-                ui.add_space(t.control_gap);
-            }
-        }
-        if !self.form.params.is_empty() {
-            ui.title("Settings");
-            for param in &self.form.params {
-                ui.push_id(("param", &param.spec.name), |ui| {
-                    let mut label = ui.label(&param.spec.label);
-                    if let Some(description) = &param.spec.description {
-                        label = label.on_hover_text(description);
-                    }
-                    ui.horizontal(|ui| {
-                        let value = param.value.as_ref();
-                        let width = (ui.available_width() - t.card_width / 3.0).max(t.card_width / 2.0);
-                        let intent = field(ui, width, t, |ui| {
-                            crate::card::control_with_mode(ui, &param.spec.control, value, &param.spec.name, &mut self.app.editor, label.id, t, false)
-                        });
-                        let reset = ui.low_button("Reset").on_hover_text("Back to the technique's own value").clicked();
-                        if let Some(value) = intent.or(reset.then_some(None)) {
-                            let params = json!({"canvas": self.app.canvas, "id": self.app.node, "name": param.spec.name, "value": value});
-                            asks.push(Ask::Command("node.param_set", params, Some(EditTarget::Parameter(param.spec.name.clone()))));
-                        }
-                    });
-                });
-                ui.add_space(t.control_gap);
-            }
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let missing = self.form.blocked.as_deref().unwrap_or("Fill in the inputs this form needs first");
-            let run = controls::button("Run").look(Look::Primary).at_least(t.app_thumbnail).enabled((!self.form.ready).then_some(missing)).show(ui, t);
-            if run.on_hover_text("Shows the price, then runs").clicked() {
-                asks.push(Ask::Run);
-            }
-            if let Some(price) = &self.form.price {
-                ui.label(egui::RichText::new(price).color(t.text_muted)).on_hover_text("What a run costs now; shown again before it starts");
-            }
-            if let Some(super::queue_panel::CardStatus { text: label, color: colour, why, .. }) = status {
-                let shown = ui.label(egui::RichText::new(label).color(*colour));
-                if let Some(why) = why {
-                    shown.on_hover_text(why);
-                }
-            }
-        });
-        if let Some(blocked) = &self.form.blocked {
-            ui.colored_label(t.danger, blocked);
-        }
-        for issue in &self.form.issues {
-            ui.colored_label(t.danger, issue);
-        }
-        if let Some(error) = self.app.editor.error() {
-            ui.colored_label(t.danger, error);
-        }
-        ui.add_space(t.control_gap);
-        ui.title(format!("Results ({})", history.len()));
-        if history.is_empty() {
-            ui.label(egui::RichText::new("Run it to see results here.").color(t.text_muted));
-        }
-        ui.horizontal_wrapped(|ui| {
-            for generation in history.iter().rev() {
-                ui.push_id(generation.id, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(t.app_thumbnail);
-                        let shown = first_output(generation);
-                        let response = self.thumbnail(ui, shown, active == Some(generation.id));
-                        if response.on_hover_text("Show this result on the node").clicked() {
-                            asks.push(Ask::History(generation.id, false));
-                        }
-                        if ui.low_button("Send to canvas").on_hover_text("Add this result to the canvas as its own node").clicked() {
-                            asks.push(Ask::History(generation.id, true));
-                        }
-                        match exportable(generation) {
-                            Ok(Some((item, name))) => {
-                                if ui.low_button("Export…").on_hover_text("Save this result to a file").clicked() {
-                                    asks.push(Ask::Export(generation.id, item, name));
-                                }
-                            }
-                            Err(error) => {
-                                ui.add_enabled(false, egui::Button::new("Export…")).on_disabled_hover_text(error.message);
-                            }
-                            Ok(None) => {}
-                        }
-                    });
-                });
-            }
-        });
-    }
-
-    fn input(&mut self, ui: &mut egui::Ui, input: &Input, asks: &mut Vec<Ask>) {
-        let t = self.t;
-        let label = ui.label(crate::type_roles::Role::Name.text(&input.name, t.text));
-        if !input.description.is_empty() {
-            controls::note(ui, t, &input.description);
-        }
-        if input.feed == "wired" {
-            label.on_hover_text("Remove its wires on the canvas to fill it here");
-            ui.label(egui::RichText::new("Wired on the canvas").color(t.text_muted));
-            return;
-        }
-        if !input.fillable {
-            ui.label(egui::RichText::new("Can't be filled here yet; wire it on the canvas").color(t.text_muted));
-            return;
-        }
-        let example = input.feed != "form";
-        if example {
-            ui.label(egui::RichText::new("The technique's example, until you change it").color(t.text_muted));
-        }
-        // What the form filled it with; an example is replaced, not added to.
-        let filled = if example { Vec::new() } else { input.values.clone() };
-        let without = |n: usize| filled.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, v)| v.clone()).collect::<Vec<_>>();
-        let shown = input.shown();
-        let many = input.port_type.many;
-        if input.port_type.modality == Modality::Text {
-            let empty = Value::Text(String::new());
-            for (n, value) in shown.iter().enumerate().chain(shown.is_empty().then_some((0, &empty))) {
-                ui.push_id(n, |ui| {
-                    ui.horizontal(|ui| {
-                        let width = (ui.available_width() - t.card_width / 3.0).max(t.card_width / 2.0);
-                        let key = input_key(&input.port, n);
-                        let edited =
-                            field(ui, width, t, |ui| crate::card::control_with_mode(ui, &TEXT, Some(value), &key, &mut self.app.editor, label.id, t, false));
-                        if let Some(Some(edited)) = edited {
-                            asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, Some(n), edited), Some(key)));
-                        }
-                        if many && !example && ui.low_button("Remove").clicked() {
-                            asks.push(Ask::Fill(input.port.clone(), without(n), None));
-                        }
-                    });
-                });
-            }
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                for (n, value) in shown.iter().enumerate() {
-                    ui.push_id(n, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(t.app_thumbnail);
-                            self.thumbnail(ui, Some(value), false);
-                            if !example && ui.low_button("Remove").clicked() {
-                                asks.push(Ask::Fill(input.port.clone(), without(n), None));
-                            }
-                        });
-                    });
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            if input.port_type.modality != Modality::Text {
-                if self.loading == Some(input.port.as_str()) {
-                    ui.spinner();
-                    ui.label("Reading the file…");
-                } else {
-                    let choose = ui.add_enabled(self.loading.is_none(), egui::Button::new(if many { "Add a file…" } else { "Choose a file…" }));
-                    if choose.clicked() {
-                        asks.push(Ask::Choose(input.port.clone(), None));
-                    }
-                }
-            } else if many && ui.low_button("Add another").clicked() {
-                asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, None, Value::Text(String::new())), None));
-            }
-            if !example && ui.low_button("Use the example").on_hover_text("Run with the technique's own value again").clicked() {
-                asks.push(Ask::Fill(input.port.clone(), Vec::new(), None));
-            }
-        });
-    }
-
-    /// A square showing `value`: an image, the start of a text, or what kind of media it is.
-    fn thumbnail(&self, ui: &mut egui::Ui, value: Option<&Value>, active: bool) -> egui::Response {
-        let t = self.t;
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(t.app_thumbnail), Sense::click());
-        let stroke = if active {
-            egui::Stroke::new(t.stroke_strong, t.accent)
-        } else {
-            // A hovered or pressed thumbnail answers the pointer (#1112).
-            match crate::theme::State::of(&response) {
-                crate::theme::State::Rest => egui::Stroke::new(t.stroke_hairline, t.panel_stroke),
-                crate::theme::State::Hovered => egui::Stroke::new(t.stroke_hairline, t.card_stroke_hover),
-                crate::theme::State::Pressed => egui::Stroke::new(t.stroke_strong, t.card_stroke_hover),
-            }
-        };
-        ui.painter().rect_filled(rect, f32::from(t.panel_radius) / 2.0, t.canvas_bg);
-        match value {
-            Some(Value::Media(asset)) => match self.thumbnails.get(&asset.hash) {
-                Some(preview) => crate::card::show_image(ui, rect.shrink(t.inset), preview, None, t),
-                None => caption(ui, rect, asset.mime.essence(), t),
-            },
-            Some(Value::Text(text)) => {
-                let start: String = text.chars().take(t.preview_chars).collect();
-                caption(ui, rect, &start, t);
-            }
-            Some(_) => caption(ui, rect, "Result", t),
-            None => caption(ui, rect, "Empty", t),
-        }
-        ui.painter().rect_stroke(rect, f32::from(t.panel_radius) / 2.0, stroke, egui::StrokeKind::Inside);
-        response
-    }
-}
-
-/// A framed field `width` wide holding a control, its text from the left.
-fn field<R>(ui: &mut egui::Ui, width: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(t.prompt_fill)
-        .stroke(egui::Stroke::new(t.stroke_hairline, t.control_stroke))
-        .corner_radius(t.control_radius)
-        .inner_margin(t.control_gap)
-        .show(ui, |ui| {
-            let inner = Vec2::new((width - 2.0 * t.control_gap).max(0.0), t.control_row_height);
-            ui.allocate_ui_with_layout(inner, egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(inner.x);
-                add(ui)
-            })
-            .inner
-        })
-        .inner
-}
-
-fn caption(ui: &mut egui::Ui, rect: Rect, text: &str, t: &Tokens) {
-    let inner = rect.shrink(t.control_gap);
-    ui.put(inner, egui::Label::new(egui::RichText::new(text).size(t.label_size).color(t.text_muted)).wrap().selectable(false));
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+mod view;
+pub(super) use view::{band, line, margins, notices};

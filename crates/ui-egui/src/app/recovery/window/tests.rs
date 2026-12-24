@@ -145,7 +145,11 @@ fn every_copy_is_listed_with_what_it_holds_and_opens_as_a_copy() {
     h.get_by_label_contains("work-2.ncraft is newer: saved ");
     h.get_by_label_contains("· 1 unsaved change");
     h.get_by_label("Never saved to a file.");
-    assert_eq!(h.query_all_by(|node| node.role() == Role::Image && node.label().is_some_and(|label| label.contains(" cards on "))).count(), 2);
+    assert_eq!(
+        h.query_all_by(|node| node.role() == Role::Image && node.label().is_some_and(|label| label.contains("1 card on ") || label.contains(" cards on ")))
+            .count(),
+        2
+    );
 
     // Nothing behind it reacts.
     h.key_press(egui::Key::Escape);

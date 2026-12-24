@@ -204,28 +204,29 @@ impl NodeCraftApp {
         }
     }
 
-    /// Starts reading a browser drop at `position`.
+    /// Starts reading files dropped or chosen in the browser, the first of which goes to `position`. A
+    /// name comes without its file where the browser has none.
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn start_web_drop(&mut self, ctx: &egui::Context, files: &[egui::DroppedFileHandle], position: Position, step: f32) {
+    pub(super) fn start_web_drop(&mut self, ctx: &egui::Context, files: Vec<(String, Option<web_sys::File>)>, position: Position, step: f32) {
         if self.web_drop.is_some() {
             self.notice = self.notices.warning("File reading is still finishing. Try again in a moment.");
             return;
         }
-        let admissions = admit(files.iter().take(MAX_FILES).map(|file| file.web_file().map(|f| f.size())));
+        let admissions = admit(files.iter().take(MAX_FILES).map(|(_, file)| file.as_ref().map(|file| file.size())));
         let mut skipped = Vec::new();
         let mut reads = Vec::new();
         let mut started = Vec::new();
-        for (file, admission) in files.iter().zip(admissions) {
-            let name = name(file.path());
+        let more = files.len() > MAX_FILES;
+        for ((name, file), admission) in files.into_iter().zip(admissions) {
             match admission {
                 Admission::Skip(why) => skipped.push((name, why)),
                 Admission::Read => {
-                    started.push((reads.len(), file.web_file().cloned()));
+                    started.push((reads.len(), file));
                     reads.push((name, None));
                 }
             }
         }
-        if files.len() > MAX_FILES {
+        if more {
             skipped.push(("More files".into(), format!("at most {MAX_FILES} files are added at once")));
         }
         let reads = Rc::new(RefCell::new(reads));
@@ -257,7 +258,7 @@ impl NodeCraftApp {
             deadline: ctx.input(|i| i.time) + READ_SECONDS,
             _readers: readers,
         });
-        self.notice = Some("Reading dropped files…".into());
+        self.notice = Some("Reading files…".into());
     }
 }
 

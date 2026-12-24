@@ -1,5 +1,5 @@
 //! Escape and the tool panels with something drawn over them: Workflow fields, Publish as Technique,
-//! Batch items and Keyboard shortcuts.
+//! Batch items, Keyboard shortcuts and the image viewer.
 use super::*;
 use egui_kittest::Harness;
 
@@ -7,7 +7,8 @@ type App = Harness<'static, NodeCraftApp>;
 
 const WIDE: Vec2 = Vec2::new(1400.0, 900.0);
 const SMALL: Vec2 = Vec2::new(640.0, 400.0);
-const TOOLS: [ToolEscape; 4] = [ToolEscape::Mapping, ToolEscape::Publishing, ToolEscape::Batch, ToolEscape::Shortcuts];
+const TOOLS: [ToolEscape; 5] = [ToolEscape::Mapping, ToolEscape::Publishing, ToolEscape::Batch, ToolEscape::Shortcuts, ToolEscape::Viewer];
+const LAKE: NodeId = viewer::tests::LAKE;
 
 fn open(app: &NodeCraftApp, tool: ToolEscape) -> bool {
     match tool {
@@ -15,6 +16,7 @@ fn open(app: &NodeCraftApp, tool: ToolEscape) -> bool {
         ToolEscape::Publishing => app.publishing.is_some(),
         ToolEscape::Batch => app.batch_review.is_some(),
         ToolEscape::Shortcuts => app.shortcuts_open,
+        ToolEscape::Viewer => app.viewer.is_some(),
     }
 }
 
@@ -24,7 +26,11 @@ fn with(tool: ToolEscape, size: Vec2) -> App {
         let (session, canvas) = batch_review_tests::project(&[(0, 0), (0, 1), (1, 0), (1, 1)], None);
         NodeCraftApp::from_session(session, canvas).unwrap()
     };
-    let app = if tool == ToolEscape::Mapping { comfy_workflow9_tests::app() } else { batch() };
+    let app = match tool {
+        ToolEscape::Mapping => comfy_workflow9_tests::app(),
+        ToolEscape::Viewer => viewer::tests::app(),
+        _ => batch(),
+    };
     let mut h = Harness::builder().with_size(size).with_max_steps(200).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
     let app = h.state_mut();
@@ -33,6 +39,7 @@ fn with(tool: ToolEscape, size: Vec2) -> App {
         ToolEscape::Publishing => assert!(app.publish_canvas(None), "{:?}", app.notice),
         ToolEscape::Batch => app.batch_review = Some(batch_review::BatchReview::new(batch_review_tests::CARD)),
         ToolEscape::Shortcuts => app.shortcuts_open = true,
+        ToolEscape::Viewer => app.view_picture(LAKE, None, None),
     }
     h.run();
     if tool == ToolEscape::Shortcuts {
@@ -108,11 +115,9 @@ fn escape_closes_a_tool_that_is_in_sight_whatever_is_docked() {
     assert!(!h.state().shortcuts_open);
 }
 
-/// Which tool Escape would close is worked out in every frame one is open. Asking egui something from
-/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between. Debug builds
-/// give up after ten seconds, which fails this test; one built for release would hang.
-#[test]
-fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
+/// Draws `frames` while other threads ask for one at every moment, as the workers do. Something asked of
+/// egui from inside one of its own closures waits for ever then.
+pub(in crate::app) fn while_workers_ask(h: &mut App, frames: usize) {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_> {
@@ -120,23 +125,30 @@ fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
             self.0.store(true, Ordering::Relaxed);
         }
     }
+    let (ctx, done) = (h.ctx.clone(), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        // Also when a frame below panics, or the workers would never end.
+        let _done = Done(&done);
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                    std::thread::yield_now();
+                }
+            });
+        }
+        h.run_steps(frames);
+    });
+}
+
+/// Which tool Escape would close is worked out in every frame one is open. Asking egui something from
+/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between. Debug builds
+/// give up after ten seconds, which fails this test; one built for release would hang.
+#[test]
+fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
     for tool in TOOLS {
         let mut h = with(tool, WIDE);
-        let ctx = h.ctx.clone();
-        let done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            // Also when a frame below panics, or the workers would never end.
-            let _done = Done(&done);
-            for _ in 0..2 {
-                scope.spawn(|| {
-                    while !done.load(Ordering::Relaxed) {
-                        ctx.request_repaint();
-                        std::thread::yield_now();
-                    }
-                });
-            }
-            h.run_steps(20);
-        });
+        while_workers_ask(&mut h, 20);
         assert!(open(h.state(), tool), "{tool:?}");
     }
 }

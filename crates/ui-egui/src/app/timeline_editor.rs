@@ -8,10 +8,13 @@
 //! length isn't known yet takes a stand-in width. Rendering is the card's run, as for any node.
 //! Captions (#574) are listed, edited and previewed in `captions`.
 use super::NodeCraftApp;
+use super::editor_frame::{self, Asked, Does, Head, Kept, Tool, choice, switch};
 use super::layer_editor::{colour_field, number, param_json};
 use super::layer_fonts::{FontFiles, HeldFont};
-use crate::stock::{StockChoice as _, StockUi as _};
+use crate::controls::{self, MenuRow, PartRow, PartTool, Size, note, part_head, section_head, standing};
+use crate::icons::Icon;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_nodes::timeline::{self, Caption, Clip, Input, TrackKind};
 use nodecraft_types::{AssetRef, CanvasId, NodeId, Value};
@@ -23,6 +26,8 @@ use std::collections::HashMap;
 const MIN_US: u64 = 100_000;
 /// The track's stand-in for a clip whose length isn't known yet.
 const UNKNOWN_US: u64 = 5_000_000;
+/// What the lanes' names take at their left, where there is room for them.
+const NAMES: f32 = 124.0;
 
 mod captions;
 
@@ -39,6 +44,8 @@ pub(super) struct TimelineEditor {
     pub(super) draft: Option<(String, String)>,
     /// A field had focus last frame (see the Layer Editor's `typing`).
     typing: bool,
+    /// A menu was open last frame, so an Escape now is the menu's.
+    menu: bool,
     /// Where the playhead is, in microseconds of output.
     pub(super) playhead_us: u64,
     /// Screen points per second of output, and where the track's time 0 is, as last drawn.
@@ -69,6 +76,7 @@ impl TimelineEditor {
             listing: None,
             draft: None,
             typing: false,
+            menu: false,
             playhead_us: 0,
             scale: 1.0,
             origin: Pos2::ZERO,
@@ -82,6 +90,16 @@ impl TimelineEditor {
             drawn: HashMap::new(),
         }
     }
+}
+
+/// What the row at the top does.
+#[derive(Clone, Copy)]
+enum Do {
+    Split,
+    /// A track for this.
+    Track(TrackKind),
+    Caption,
+    Export,
 }
 
 /// One listed clip and what the editor knows of its media.
@@ -468,67 +486,92 @@ impl NodeCraftApp {
         let mut commands: Commands = Vec::new();
         let mut close = false;
         let mut export = false;
-        let notice = self.notices.line(self.notice.as_ref());
-        let content = ctx.content_rect();
-        let gap = t.control_gap * 2.0;
-        let shell = egui::Frame::NONE.fill(t.panel_fill).inner_margin(gap);
-        egui::Modal::new(egui::Id::new("timeline_editor")).frame(shell).backdrop_color(t.canvas_bg).show(&ctx, |ui| {
-            let size = (content.size() - Vec2::splat(gap * 2.0)).max(Vec2::splat(1.0));
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            ui.horizontal(|ui| {
-                ui.title("Timeline");
-                ui.label(egui::RichText::new(&node.title).color(t.text_muted));
-                let unknown = placed.iter().any(|p| !p.known);
-                ui.label(egui::RichText::new(format!("{}{}", if unknown { "at least " } else { "" }, duration(total))).color(t.text_muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.button("Done").clicked();
-                    export |= ui
-                        .button("Export for another editor…")
-                        .on_hover_text("Save an FCPXML document and the media it plays as one archive, without rendering.")
-                        .clicked();
-                    let room = tracks.len() <= timeline::MAX_TRACKS;
-                    for (kind, label) in [("audio", "Add sound track"), ("video", "Add picture track")] {
-                        if ui.add_enabled(room, egui::Button::new(label)).clicked() {
-                            commands.push(("timeline.track_add", json!({"canvas": editor.canvas, "id": editor.node, "kind": kind})));
-                        }
+        editor_frame::window(&ctx, &t, "timeline_editor", |ui| {
+            let unknown = placed.iter().any(|p| !p.known);
+            let length = format!("{}{}", if unknown { "at least " } else { "" }, duration(total));
+            let cut = cut_at(&shown, &placed, editor.playhead_us, editor.selected.as_deref());
+            let full = (tracks.len() > timeline::MAX_TRACKS).then_some("The timeline has as many tracks as it can hold");
+            let act = |icon, name, about, why_not, does| Tool { icon, name, about, why_not, does: Does::Act(does) };
+            let make = vec![
+                vec![act(
+                    None,
+                    "Split at playhead",
+                    "Make two clips of the one the playhead is in",
+                    cut.is_none().then_some("Put the playhead inside a clip"),
+                    Do::Split,
+                )],
+                vec![
+                    act(Some(Icon::Video), "Add picture track", "Clips on it are drawn over the main track", full, Do::Track(TrackKind::Video)),
+                    act(Some(Icon::Audio), "Add sound track", "Sounds on it play under the main track", full, Do::Track(TrackKind::Audio)),
+                    act(Some(Icon::Text), "Add caption", "Put words over the picture at the playhead", captions::full(&shown_captions), Do::Caption),
+                ],
+            ];
+            let about = "Save an FCPXML document and the media it plays as one archive, without rendering.";
+            let give = vec![act(Some(Icon::Download), "Export for another editor…", about, None, Do::Export)];
+            match editor_frame::head(ui, &t, &Head { title: "Timeline", name: &node.title, note: &length, make, give, close: editor_frame::DONE }) {
+                Some(Asked::Undo) => commands.push(("edit.undo", json!({}))),
+                Some(Asked::Redo) => commands.push(("edit.redo", json!({}))),
+                Some(Asked::Done) => close = true,
+                Some(Asked::Tool(Do::Export)) => export = true,
+                Some(Asked::Tool(Do::Track(kind))) => {
+                    commands.push(("timeline.track_add", json!({"canvas": editor.canvas, "id": editor.node, "kind": kind})));
+                }
+                Some(Asked::Tool(Do::Caption)) => captions::add(&mut editor, &shown_captions, &mut commands),
+                Some(Asked::Tool(Do::Split)) => {
+                    if let Some((at, video_us)) = cut
+                        && let Some(s) = shown.get(at)
+                    {
+                        let mut params = on(&editor, &s.clip.id);
+                        params["at_us"] = json!(video_us);
+                        commands.push(("timeline.split", params));
                     }
-                    if ui.button("Redo").clicked() {
-                        commands.push(("edit.redo", json!({})));
-                    }
-                    if ui.button("Undo").clicked() {
-                        commands.push(("edit.undo", json!({})));
-                    }
-                });
-            });
-            // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = notice {
-                notice.show(ui, &t);
+                }
+                None => {}
             }
             if shown.iter().any(|s| s.trim_warning().is_some()) {
-                ui.label(egui::RichText::new("A clip extends beyond its current source. Adjust its trim before rendering.").color(t.danger));
+                editor_frame::say(ui, &t, |ui| {
+                    standing(ui, &t, Icon::Warning, t.danger, "A clip extends beyond its current source. Adjust its trim before rendering.");
+                });
             }
-            let body = ui.available_rect_before_wrap();
-            let side = t.layers_panel_width.min(body.width() / 4.0);
-            let left = Rect::from_min_size(body.min, Vec2::new(side, body.height()));
-            let right = Rect::from_min_max(Pos2::new(body.max.x - side, body.min.y), body.max);
-            let centre = Rect::from_min_max(Pos2::new(left.max.x + gap, body.min.y), Pos2::new(right.min.x - gap, body.max.y));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-                clips_panel(ui, &mut editor, &shown, &placed, &tracks, &titles, &shown_captions, &t, &mut commands)
+            let typing = editor.draft.is_some();
+            // Where the lanes leave the picture no room, it has a place of its own.
+            let (seen, list, stage, settings) = if leaves_a_picture(ui.available_size(), tracks.len(), &t) {
+                let panes = editor_frame::panes(ui, &t, ["Clips"], "Timeline", typing.then_some(1));
+                let [list] = panes.lists;
+                (None, list, panes.stage, panes.settings)
+            } else {
+                let panes = editor_frame::panes(ui, &t, ["Preview", "Clips"], "Timeline", typing.then_some(2));
+                let [seen, list] = panes.lists;
+                (Some(seen), list, panes.stage, panes.settings)
+            };
+            editor_frame::column(ui, &t, "clips", list, |ui| {
+                clips_panel(ui, &mut editor, &shown, &tracks, &titles, &shown_captions, &t, &mut commands);
             });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("timeline_properties")
-                    .show(ui, |ui| properties(ui, &mut editor, &shown, &node, &tracks, &titles, &shown_captions, &held, &t, &mut commands));
+            editor_frame::settings(ui, &t, "timeline_properties", settings, |ui| {
+                properties(ui, &mut editor, &shown, &node, &tracks, &titles, &shown_captions, &held, &t, &mut commands);
             });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(centre), |ui| {
-                track(ui, &mut editor, &shown, &placed, &tracks, total, &posters, &titles, &node, &t, &mut commands);
-                captions::preview(ui.painter(), &mut editor, frame_size(&node), &shown_captions, &held);
-            });
-            ui.allocate_rect(body, Sense::hover());
+            if let Some(Some(place)) = seen {
+                picture(ui, &mut editor, &shown, &placed, &posters, &node, place, &t);
+                let whole = ui.interact(place, ui.id().with("timeline_preview"), Sense::hover());
+                whole.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Picture at the playhead"));
+                captions::preview(&ui.painter_at(place), &mut editor, frame_size(&node), &shown_captions, &held);
+            }
+            if let Some(place) = stage {
+                let id = ui.id().with("stage");
+                let mut ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(place));
+                let above = seen.is_none();
+                track(&mut ui, &mut editor, &shown, &placed, &tracks, total, &posters, &titles, &node, above, &t, &mut commands);
+                if above {
+                    captions::preview(ui.painter(), &mut editor, frame_size(&node), &shown_captions, &held);
+                }
+            } else {
+                // A window that got narrow under a gesture ends it, as Escape does.
+                editor.drag = None;
+            }
         });
         close |= keys(ui, &mut editor, &mut commands);
         editor.typing = crate::canvas::text_input_focused(&ctx);
+        editor.menu = egui::Popup::is_any_open(&ctx);
         // Keep what the list said, not the drag's preview, for the next frame.
         if let Some(drag) = &editor.drag
             && let Some(s) = clips.iter_mut().find(|s| s.clip.id == drag.clip)
@@ -612,7 +655,7 @@ fn name(titles: &HashMap<String, String>, shown: &[Shown], s: &Shown) -> String 
 }
 
 /// Keys the editor answers while no field has focus: Delete removes the selected clip, Escape
-/// cancels a drag, then clears the selection, then closes; undo and redo work as on the canvas.
+/// closes a menu or cancels a drag, then clears the selection, then closes; undo and redo work as on the canvas.
 /// True to close.
 fn keys(ui: &egui::Ui, editor: &mut TimelineEditor, commands: &mut Commands) -> bool {
     use egui::{Key, Modifiers};
@@ -621,6 +664,9 @@ fn keys(ui: &egui::Ui, editor: &mut TimelineEditor, commands: &mut Commands) -> 
     }
     let mut close = false;
     ui.input_mut(|i| {
+        if editor.menu {
+            i.consume_key(Modifiers::NONE, Key::Escape);
+        }
         for (id, shortcut) in [("edit.redo", "Command+Shift+Z"), ("edit.redo", "Command+Y"), ("edit.undo", "Command+Z")] {
             if super::consume_shortcut(i, shortcut) {
                 commands.push((id, json!({})));
@@ -642,14 +688,13 @@ fn keys(ui: &egui::Ui, editor: &mut TimelineEditor, commands: &mut Commands) -> 
     close
 }
 
-/// The clips, the main track's in playing order, with buttons to reorder, split and delete, and
-/// the tracks with a button to remove each empty one.
+/// The clips, the main track's in playing order, with what reorders and deletes the picked one; the
+/// tracks, each empty one with a button to remove it; and the captions.
 #[allow(clippy::too_many_arguments)]
 fn clips_panel(
     ui: &mut egui::Ui,
     editor: &mut TimelineEditor,
     shown: &[Shown],
-    placed: &[Placed],
     tracks: &[TrackKind],
     titles: &HashMap<String, String>,
     captions: &[Caption],
@@ -659,94 +704,111 @@ fn clips_panel(
     // Earlier and Later reorder the main track; elsewhere a clip's start says where it plays.
     let main: Vec<&str> = shown.iter().filter(|s| s.clip.track == 0).map(|s| s.clip.id.as_str()).collect();
     let index = editor.selected.as_ref().and_then(|id| main.iter().position(|m| *m == id));
-    ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(index.is_some_and(|i| i > 0), egui::Button::new("Earlier")).clicked()
-            && let (Some(id), Some(i)) = (&editor.selected, index)
-        {
-            let mut params = on(editor, id);
-            params["index"] = json!(i.saturating_sub(1));
-            commands.push(("timeline.move", params));
+    let other = if editor.selected.is_some() { "Set when it plays at the right: only the main track has an order" } else { "Select a clip first" };
+    let tools = [
+        PartTool {
+            icon: Icon::Up,
+            name: "Earlier",
+            about: "Before the clip that plays before it",
+            why_not: index.map_or(Some(other), |i| (i == 0).then_some("This clip plays first")),
+        },
+        PartTool {
+            icon: Icon::Down,
+            name: "Later",
+            about: "After the clip that plays after it",
+            why_not: index.map_or(Some(other), |i| (i.saturating_add(1) >= main.len()).then_some("This clip plays last")),
+        },
+        PartTool { icon: Icon::Trash, name: "Delete", about: "Undo brings it back", why_not: editor.selected.is_none().then_some("Select a clip first") },
+    ];
+    match (part_head(ui, t, "Clips", &tools), index) {
+        (Some(n @ 0..=1), Some(i)) => {
+            if let Some(id) = &editor.selected {
+                let mut params = on(editor, id);
+                params["index"] = json!(if n == 0 { i.saturating_sub(1) } else { i.saturating_add(1) });
+                commands.push(("timeline.move", params));
+            }
         }
-        if ui.add_enabled(index.is_some_and(|i| i.saturating_add(1) < main.len()), egui::Button::new("Later")).clicked()
-            && let (Some(id), Some(i)) = (&editor.selected, index)
-        {
-            let mut params = on(editor, id);
-            params["index"] = json!(i.saturating_add(1));
-            commands.push(("timeline.move", params));
+        (Some(2), _) => {
+            if let Some(id) = editor.selected.take() {
+                commands.push(("timeline.remove", on(editor, &id)));
+            }
         }
-        let cut = cut_at(shown, placed, editor.playhead_us, editor.selected.as_deref());
-        let split = ui.add_enabled(cut.is_some(), egui::Button::new("Split at playhead"));
-        let split = if cut.is_some() { split } else { split.on_disabled_hover_text("Put the playhead inside a clip") };
-        if split.clicked()
-            && let Some((at, video_us)) = cut
-            && let Some(s) = shown.get(at)
-        {
-            let mut params = on(editor, &s.clip.id);
-            params["at_us"] = json!(video_us);
-            commands.push(("timeline.split", params));
-        }
-        if ui.add_enabled(editor.selected.is_some(), egui::Button::new("Delete")).clicked()
-            && let Some(id) = editor.selected.take()
-        {
-            commands.push(("timeline.remove", on(editor, &id)));
-        }
-    });
-    ui.separator();
-    egui::ScrollArea::vertical().id_salt("timeline_clips").show(ui, |ui| {
+        _ => {}
+    }
+    editor_frame::scrolled(ui, t, "timeline_clips", |ui| {
+        ui.spacing_mut().item_spacing.y = t.space_xs / 2.0;
         if shown.is_empty() {
-            ui.label(egui::RichText::new("Wire videos, sounds or pictures into the card's inputs.").color(t.text_muted));
+            note(ui, t, "Wire videos, sounds or pictures into the card's inputs.");
         }
         for s in shown {
             let label = name(titles, shown, s);
-            ui.horizontal(|ui| {
-                let mut enabled = s.clip.enabled;
-                let r = ui.check(&mut enabled, "").on_hover_text("Play in the output");
-                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, enabled, format!("Play {label}")));
-                if r.changed() {
-                    commands.push(update(editor, &s.clip.id, json!({"enabled": enabled})));
-                }
-                let mut text = egui::RichText::new(&label);
-                if !s.playing() {
-                    text = text.color(t.text_muted);
-                }
-                if ui.selectable_label(editor.selected.as_ref() == Some(&s.clip.id), text).clicked() {
-                    editor.selected = Some(s.clip.id.clone());
-                    editor.caption = None;
-                }
-                let note = if !s.wired {
-                    "not wired".to_owned()
-                } else {
-                    s.end_us().map_or_else(|| "length unknown".to_owned(), |end| duration(s.clip.played(end.saturating_sub(s.clip.in_us))))
-                };
-                let note = if s.clip.track == 0 { note } else { format!("{note} · {}", track_name(tracks, s.clip.track)) };
-                ui.label(egui::RichText::new(note).color(t.text_muted).small());
-                if let Some(warning) = s.trim_warning() {
-                    ui.label(egui::RichText::new("Trim exceeds source").color(t.danger).small()).on_hover_text(warning);
-                } else if s.source_changed() {
-                    ui.label(egui::RichText::new("Source changed").color(t.danger).small());
-                }
-            });
+            let length = if !s.wired {
+                "not wired".to_owned()
+            } else {
+                s.end_us().map_or_else(|| "length unknown".to_owned(), |end| duration(s.clip.played(end.saturating_sub(s.clip.in_us))))
+            };
+            let row = PartRow {
+                tick: (&format!("Play {label}"), "Play in the output", s.clip.enabled),
+                kind: sign(s.clip.input, t),
+                name: &label,
+                hint: &if s.clip.track == 0 { length } else { format!("{length} · {}", track_name(tracks, s.clip.track)) },
+                locked: false,
+                faint: !s.playing(),
+                picked: editor.selected.as_ref() == Some(&s.clip.id),
+            };
+            let press = ui.push_id(("clip", &s.clip.id), |ui| row.show(ui, t)).inner;
+            if let Some(enabled) = press.ticked {
+                commands.push(update(editor, &s.clip.id, json!({"enabled": enabled})));
+            }
+            if press.words.clicked() {
+                editor.selected = Some(s.clip.id.clone());
+                editor.caption = None;
+            }
+            let warning = s.trim_warning();
+            let wrong = if warning.is_some() { Some("Trim exceeds source") } else { s.source_changed().then_some("Source changed") };
+            if let Some(wrong) = wrong {
+                ui.horizontal(|ui| {
+                    // Under the clip's name.
+                    ui.add_space(t.check_size + t.space_s * 3.0 + t.min_target);
+                    ui.vertical(|ui| {
+                        let said = standing(ui, t, Icon::Warning, t.danger, wrong);
+                        if let Some(warning) = warning {
+                            said.on_hover_text(warning);
+                        }
+                    });
+                });
+            }
         }
-        ui.separator();
-        ui.label(egui::RichText::new("Tracks").color(t.text_muted));
+        section_head(ui, t, "Tracks", "");
         for track in (0..tracks.len()).filter_map(|k| u8::try_from(k).ok()) {
             let label = track_name(tracks, track);
-            ui.horizontal(|ui| {
-                ui.label(&label);
-                if track == 0 {
-                    return;
-                }
-                let empty = !shown.iter().any(|s| s.clip.track == track);
-                let remove = ui.add_enabled(empty, egui::Button::new("Remove").small());
-                let remove = if empty { remove } else { remove.on_disabled_hover_text("Move or delete its clips first") };
-                remove.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, empty, format!("Remove {label}")));
-                if remove.clicked() {
-                    commands.push(("timeline.track_remove", json!({"canvas": editor.canvas, "id": editor.node, "track": track})));
-                }
-            });
+            let remove = format!("Remove {label}");
+            let why_not = shown.iter().any(|s| s.clip.track == track).then_some("Move or delete its clips first");
+            let row = Kept {
+                icon: Some((track_icon(tracks, track), t.text_muted)),
+                name: &label,
+                remove: (track > 0).then_some((remove.as_str(), "Undo brings it back", why_not)),
+                ..Default::default()
+            };
+            if ui.push_id(("track", track), |ui| row.show(ui, t)).inner {
+                commands.push(("timeline.track_remove", json!({"canvas": editor.canvas, "id": editor.node, "track": track})));
+            }
         }
         captions::list(ui, editor, captions, t, commands);
     });
+}
+
+/// What a clip of `input` is shown with.
+fn sign(input: Input, t: &Tokens) -> (Icon, Color32) {
+    match input {
+        Input::Clips => (Icon::Video, t.wire_video),
+        Input::Audio => (Icon::Audio, t.wire_audio),
+        Input::Stills => (Icon::Image, t.wire_image),
+    }
+}
+
+fn track_icon(tracks: &[TrackKind], track: u8) -> Icon {
+    if tracks.get(usize::from(track)) == Some(&TrackKind::Audio) { Icon::Audio } else { Icon::Video }
 }
 
 /// The selected clip's fields, or (with none selected) the output frame's.
@@ -778,138 +840,124 @@ fn properties(
     };
     let clip = &s.clip;
     let key = |field: &str| format!("{}.{field}", clip.id);
-    ui.label(crate::type_roles::Role::Name.text(name(titles, shown, s), t.text));
+    ui.add(egui::Label::new(Role::Name.text(name(titles, shown, s), t.text)).truncate());
     if let Some(warning) = s.trim_warning() {
-        ui.label(egui::RichText::new(warning).color(t.danger));
+        standing(ui, t, Icon::Warning, t.danger, &warning);
     }
     if s.source_changed() {
-        ui.label(egui::RichText::new("Source changed since this clip was rendered.").color(t.danger));
+        standing(ui, t, Icon::Warning, t.danger, "Source changed since this clip was rendered.");
     }
     match s.rendered_sources.as_slice() {
         [] => {
-            ui.label(egui::RichText::new("No recorded source for this clip in the selected history.").color(t.text_muted).small());
+            note(ui, t, "No recorded source for this clip in the selected history.");
         }
         [source] => {
-            ui.label(egui::RichText::new("Last rendered source").color(t.text_muted).small()).on_hover_text(source.hash.to_string());
+            note(ui, t, "Last rendered source").on_hover_text(source.hash.to_string());
         }
         sources => {
-            ui.label(egui::RichText::new(format!("Last rendered sources: {} batch items", sources.len())).color(t.text_muted).small());
+            note(ui, t, &format!("Last rendered sources: {} batch items", sources.len()));
         }
     }
     if !s.wired {
-        ui.label(egui::RichText::new("Its media isn't wired in, so it doesn't play. Wire it in again, or delete the clip.").color(t.text_muted).small());
+        note(ui, t, "Its media isn't wired in, so it doesn't play. Wire it in again, or delete the clip.");
     }
+    ui.add_space(t.space_xs);
     let still = clip.input == Input::Stills;
     let end = s.end_us();
     let limit = seconds(s.media_us.unwrap_or(timeline::MAX_US));
-    egui::Grid::new("timeline_clip").num_columns(2).show(ui, |ui| {
-        ui.label("Track");
-        let current = track_name(tracks, clip.track);
-        egui::ComboBox::from_id_salt("timeline_clip_track").selected_text(&current).show_choice(ui, |ui| {
-            for track in (0..tracks.len()).filter_map(|k| u8::try_from(k).ok()).filter(|k| fits(tracks, *k, clip.input)) {
-                if ui.selectable_label(track == clip.track, track_name(tracks, track)).clicked() && track != clip.track {
-                    commands.push(update(editor, &clip.id, json!({"track": track})));
-                }
+    choice(ui, t, "Track", &track_name(tracks, clip.track), |ui| {
+        for track in (0..tracks.len()).filter_map(|k| u8::try_from(k).ok()).filter(|k| fits(tracks, *k, clip.input)) {
+            let now = track == clip.track;
+            if (MenuRow { name: &track_name(tracks, track), chosen: Some(now), ..Default::default() }).show(ui, t).clicked() && !now {
+                commands.push(update(editor, &clip.id, json!({"track": track})));
             }
-        });
-        ui.end_row();
-        if clip.track > 0 {
-            if let Some(v) = number(ui, &mut editor.draft, &key("at"), "Plays at (s)", seconds(clip.at_us), 0.0..=seconds(timeline::MAX_US), 0.05, 2) {
-                commands.push(update(editor, &clip.id, json!({"at_us": micros(v)})));
-            }
-            ui.end_row();
-        }
-        if still {
-            let shows = end.unwrap_or(timeline::DEFAULT_STILL_US);
-            if let Some(v) = number(ui, &mut editor.draft, &key("out"), "Shows for (s)", seconds(shows), seconds(MIN_US)..=limit, 0.05, 2) {
-                commands.push(update(editor, &clip.id, json!({"out_us": micros(v).max(MIN_US)})));
-            }
-            ui.end_row();
-        } else {
-            let top = end.map_or(limit, |e| seconds(e.saturating_sub(MIN_US))).min(seconds(s.media_us.unwrap_or(timeline::MAX_US).saturating_sub(MIN_US)));
-            if let Some(v) = number(ui, &mut editor.draft, &key("in"), "Start (s)", seconds(clip.in_us), 0.0..=top, 0.05, 2) {
-                commands.push(update(editor, &clip.id, json!({"in_us": micros(v)})));
-            }
-            ui.end_row();
-            match end {
-                Some(e) => {
-                    let bottom = seconds(clip.in_us.saturating_add(MIN_US));
-                    if let Some(v) = number(ui, &mut editor.draft, &key("out"), "End (s)", seconds(e), bottom..=limit.max(bottom), 0.05, 2) {
-                        let out = micros(v);
-                        commands.push(update(editor, &clip.id, json!({"out_us": (Some(out) != s.media_us).then_some(out)})));
-                    }
-                }
-                None => {
-                    ui.label("End");
-                    ui.label(egui::RichText::new("the media's end").color(t.text_muted));
-                }
-            }
-            ui.end_row();
-        }
-        // Fades and the crossing are output time: the media's length at the clip's speed.
-        let length = end.map_or(limit, |e| seconds(clip.played(e.saturating_sub(clip.in_us))));
-        for (field, label, value) in [("fade_in_us", "Fade in (s)", clip.fade_in_us), ("fade_out_us", "Fade out (s)", clip.fade_out_us)] {
-            if let Some(v) = number(ui, &mut editor.draft, &key(field), label, seconds(value), 0.0..=length, 0.05, 2) {
-                commands.push(update(editor, &clip.id, json!({field: micros(v)})));
-            }
-            ui.end_row();
-        }
-        // Only the main track crosses one clip into the next.
-        if clip.track == 0 {
-            if let Some(v) = number(ui, &mut editor.draft, &key("transition"), "Into next (s)", seconds(clip.transition_us), 0.0..=length, 0.05, 2) {
-                // Under the shortest transition is a cut.
-                let us = micros(v);
-                commands.push(update(editor, &clip.id, json!({"transition_us": if us < timeline::MIN_TRANSITION_US { 0 } else { us }})));
-            }
-            ui.end_row();
-        }
-        if !still {
-            let most = f64::from(timeline::MAX_VOLUME) / 10.0;
-            if let Some(v) = number(ui, &mut editor.draft, &key("volume"), "Volume (%)", f64::from(clip.volume) / 10.0, 0.0..=most, 1.0, 0) {
-                let volume = (v * 10.0).round().clamp(0.0, f64::from(timeline::MAX_VOLUME)) as u16;
-                commands.push(update(editor, &clip.id, json!({"volume": volume})));
-            }
-            ui.end_row();
-        }
-        if !still {
-            let (low, high) = (f64::from(timeline::MIN_SPEED) / 10.0, f64::from(timeline::MAX_SPEED) / 10.0);
-            if let Some(v) = number(ui, &mut editor.draft, &key("speed"), "Speed (%)", f64::from(clip.speed) / 10.0, low..=high, 1.0, 0) {
-                let speed = (v * 10.0).round().clamp(f64::from(timeline::MIN_SPEED), f64::from(timeline::MAX_SPEED)) as u16;
-                // Faster is shorter: fades and the crossing shrink to fit in the same change.
-                let mut change = json!({"speed": speed});
-                if let Some(e) = end {
-                    let length = timeline::played_us(e.saturating_sub(clip.in_us), speed);
-                    let (mut fade_in, mut fade_out) = (clip.fade_in_us, clip.fade_out_us);
-                    if fade_in.saturating_add(fade_out) > length {
-                        fade_in = fade_in.min(length / 2);
-                        fade_out = fade_out.min(length.saturating_sub(fade_in));
-                    }
-                    let transition = clip.transition_us.min(length);
-                    if (fade_in, fade_out, transition) != (clip.fade_in_us, clip.fade_out_us, clip.transition_us) {
-                        change = json!({"speed": speed, "fade_in_us": fade_in, "fade_out_us": fade_out, "transition_us": transition});
-                    }
-                }
-                commands.push(update(editor, &clip.id, change));
-            }
-            ui.end_row();
         }
     });
-    if clip.input.visual() {
-        placement(ui, editor, clip, t, commands);
+    if clip.track > 0
+        && let Some(v) = number(ui, t, &mut editor.draft, &key("at"), "Plays at (s)", seconds(clip.at_us), 0.0..=seconds(timeline::MAX_US), 0.05, 2)
+    {
+        commands.push(update(editor, &clip.id, json!({"at_us": micros(v)})));
     }
-    let mut muted = clip.muted;
-    if !still && ui.check(&mut muted, "Mute").changed() {
-        commands.push(update(editor, &clip.id, json!({"muted": muted})));
+    if still {
+        let shows = end.unwrap_or(timeline::DEFAULT_STILL_US);
+        if let Some(v) = number(ui, t, &mut editor.draft, &key("out"), "Shows for (s)", seconds(shows), seconds(MIN_US)..=limit, 0.05, 2) {
+            commands.push(update(editor, &clip.id, json!({"out_us": micros(v).max(MIN_US)})));
+        }
+    } else {
+        let top = end.map_or(limit, |e| seconds(e.saturating_sub(MIN_US))).min(seconds(s.media_us.unwrap_or(timeline::MAX_US).saturating_sub(MIN_US)));
+        if let Some(v) = number(ui, t, &mut editor.draft, &key("in"), "Start (s)", seconds(clip.in_us), 0.0..=top, 0.05, 2) {
+            commands.push(update(editor, &clip.id, json!({"in_us": micros(v)})));
+        }
+        if let Some(e) = end {
+            let bottom = seconds(clip.in_us.saturating_add(MIN_US));
+            if let Some(v) = number(ui, t, &mut editor.draft, &key("out"), "End (s)", seconds(e), bottom..=limit.max(bottom), 0.05, 2) {
+                let out = micros(v);
+                commands.push(update(editor, &clip.id, json!({"out_us": (Some(out) != s.media_us).then_some(out)})));
+            }
+            if clip.out_us.is_some() && controls::button("Play to the media's end").size(Size::Card).show(ui, t).clicked() {
+                commands.push(update(editor, &clip.id, json!({"out_us": null})));
+            }
+        } else {
+            note(ui, t, "It ends at the media's end.");
+        }
     }
-    if !still && end.is_some() && clip.out_us.is_some() && ui.button("Play to the media's end").clicked() {
-        commands.push(update(editor, &clip.id, json!({"out_us": null})));
+    // Fades and the crossing are output time: the media's length at the clip's speed.
+    let length = end.map_or(limit, |e| seconds(clip.played(e.saturating_sub(clip.in_us))));
+    for (field, label, value) in [("fade_in_us", "Fade in (s)", clip.fade_in_us), ("fade_out_us", "Fade out (s)", clip.fade_out_us)] {
+        if let Some(v) = number(ui, t, &mut editor.draft, &key(field), label, seconds(value), 0.0..=length, 0.05, 2) {
+            commands.push(update(editor, &clip.id, json!({field: micros(v)})));
+        }
+    }
+    // Only the main track crosses one clip into the next.
+    if clip.track == 0
+        && let Some(v) = number(ui, t, &mut editor.draft, &key("transition"), "Into next (s)", seconds(clip.transition_us), 0.0..=length, 0.05, 2)
+    {
+        // Under the shortest transition is a cut.
+        let us = micros(v);
+        commands.push(update(editor, &clip.id, json!({"transition_us": if us < timeline::MIN_TRANSITION_US { 0 } else { us }})));
+    }
+    if !still {
+        let (low, high) = (f64::from(timeline::MIN_SPEED) / 10.0, f64::from(timeline::MAX_SPEED) / 10.0);
+        if let Some(v) = number(ui, t, &mut editor.draft, &key("speed"), "Speed (%)", f64::from(clip.speed) / 10.0, low..=high, 1.0, 0) {
+            let speed = (v * 10.0).round().clamp(f64::from(timeline::MIN_SPEED), f64::from(timeline::MAX_SPEED)) as u16;
+            // Faster is shorter: fades and the crossing shrink to fit in the same change.
+            let mut change = json!({"speed": speed});
+            if let Some(e) = end {
+                let length = timeline::played_us(e.saturating_sub(clip.in_us), speed);
+                let (mut fade_in, mut fade_out) = (clip.fade_in_us, clip.fade_out_us);
+                if fade_in.saturating_add(fade_out) > length {
+                    fade_in = fade_in.min(length / 2);
+                    fade_out = fade_out.min(length.saturating_sub(fade_in));
+                }
+                let transition = clip.transition_us.min(length);
+                if (fade_in, fade_out, transition) != (clip.fade_in_us, clip.fade_out_us, clip.transition_us) {
+                    change = json!({"speed": speed, "fade_in_us": fade_in, "fade_out_us": fade_out, "transition_us": transition});
+                }
+            }
+            commands.push(update(editor, &clip.id, change));
+        }
     }
     let help = if clip.track == 0 {
         "Start and End are seconds into the clip's own media; fades are seconds of output. Into next cross-fades into the clip after it; the last clip's is ignored."
     } else {
         "Start and End are seconds into the clip's own media; fades are seconds of output. It plays from its start time over the main track."
     };
-    ui.label(egui::RichText::new(help).color(t.text_muted).small());
+    note(ui, t, help);
+    if !still {
+        section_head(ui, t, "Sound", "");
+        let most = f64::from(timeline::MAX_VOLUME) / 10.0;
+        if let Some(v) = number(ui, t, &mut editor.draft, &key("volume"), "Volume (%)", f64::from(clip.volume) / 10.0, 0.0..=most, 1.0, 0) {
+            let volume = (v * 10.0).round().clamp(0.0, f64::from(timeline::MAX_VOLUME)) as u16;
+            commands.push(update(editor, &clip.id, json!({"volume": volume})));
+        }
+        let mut muted = clip.muted;
+        if switch(ui, t, "Mute", &mut muted) {
+            commands.push(update(editor, &clip.id, json!({"muted": muted})));
+        }
+    }
+    if clip.input.visual() {
+        placement(ui, editor, clip, t, commands);
+    }
 }
 
 /// Where a picture sits in the frame: its centre, size, crop, turn and opacity, in percent and
@@ -919,51 +967,44 @@ fn placement(ui: &mut egui::Ui, editor: &mut TimelineEditor, clip: &Clip, t: &To
     let percent = |v: f64| v / 10.0;
     let thousandths = |v: f64, low: i64, high: i64| ((v * 10.0).round() as i64).clamp(low, high);
     let (low, high) = (i64::from(timeline::MIN_POS), i64::from(timeline::MAX_POS));
-    ui.separator();
-    ui.label(egui::RichText::new("In the frame").color(t.text_muted));
-    egui::Grid::new("timeline_clip_place").num_columns(2).show(ui, |ui| {
-        for (field, label, value) in [("pos_x", "Across (%)", clip.pos_x), ("pos_y", "Down (%)", clip.pos_y)] {
-            if let Some(v) = number(ui, &mut editor.draft, &key(field), label, percent(f64::from(value)), percent(low as f64)..=percent(high as f64), 0.5, 1) {
-                commands.push(update(editor, &clip.id, json!({field: thousandths(v, low, high)})));
-            }
-            ui.end_row();
-        }
-        let (small, large) = (i64::from(timeline::MIN_SCALE), i64::from(timeline::MAX_SCALE));
-        if let Some(v) =
-            number(ui, &mut editor.draft, &key("scale"), "Size (%)", percent(f64::from(clip.scale)), percent(small as f64)..=percent(large as f64), 0.5, 1)
-        {
-            commands.push(update(editor, &clip.id, json!({"scale": thousandths(v, small, large)})));
-        }
-        ui.end_row();
-        // Opposite crops leave at least a tenth of the picture.
-        let crops = [
-            ("crop_left", "Crop left (%)", clip.crop_left, clip.crop_right),
-            ("crop_right", "Crop right (%)", clip.crop_right, clip.crop_left),
-            ("crop_top", "Crop top (%)", clip.crop_top, clip.crop_bottom),
-            ("crop_bottom", "Crop bottom (%)", clip.crop_bottom, clip.crop_top),
-        ];
-        for (field, label, value, opposite) in crops {
-            let most = 899i64.saturating_sub(i64::from(opposite)).max(0);
-            if let Some(v) = number(ui, &mut editor.draft, &key(field), label, percent(f64::from(value)), 0.0..=percent(most as f64), 0.5, 1) {
-                commands.push(update(editor, &clip.id, json!({field: thousandths(v, 0, most)})));
-            }
-            ui.end_row();
-        }
-        if let Some(v) = number(ui, &mut editor.draft, &key("rotation"), "Turn (°)", f64::from(clip.rotation), -180.0..=180.0, 1.0, 0) {
-            commands.push(update(editor, &clip.id, json!({"rotation": v.round().clamp(-180.0, 180.0) as i16})));
-        }
-        ui.end_row();
-        let unit = i64::from(timeline::UNIT);
-        if let Some(v) = number(ui, &mut editor.draft, &key("opacity"), "Opacity (%)", percent(f64::from(clip.opacity)), 0.0..=percent(unit as f64), 1.0, 0) {
-            commands.push(update(editor, &clip.id, json!({"opacity": thousandths(v, 0, unit)})));
-        }
-        ui.end_row();
-    });
-    if clip.placement() != timeline::Placement::IDENTITY && ui.button("Fit to the frame").clicked() {
+    ui.add_space(t.space_s);
+    let fills = clip.placement() == timeline::Placement::IDENTITY;
+    let fit = PartTool { icon: Icon::Fit, name: "Fit to the frame", about: "Whole, in the middle and upright", why_not: None };
+    if part_head(ui, t, "In the frame", if fills { &[] } else { std::slice::from_ref(&fit) }).is_some() {
         let p = timeline::Placement::IDENTITY;
         let [left, top, right, bottom] = p.crop;
         let set = json!({"pos_x": p.pos_x, "pos_y": p.pos_y, "scale": p.scale, "crop_left": left, "crop_top": top, "crop_right": right, "crop_bottom": bottom, "rotation": p.rotation, "opacity": p.opacity});
         commands.push(update(editor, &clip.id, set));
+    }
+    for (field, label, value) in [("pos_x", "Across (%)", clip.pos_x), ("pos_y", "Down (%)", clip.pos_y)] {
+        if let Some(v) = number(ui, t, &mut editor.draft, &key(field), label, percent(f64::from(value)), percent(low as f64)..=percent(high as f64), 0.5, 1) {
+            commands.push(update(editor, &clip.id, json!({field: thousandths(v, low, high)})));
+        }
+    }
+    let (small, large) = (i64::from(timeline::MIN_SCALE), i64::from(timeline::MAX_SCALE));
+    let sizes = percent(small as f64)..=percent(large as f64);
+    if let Some(v) = number(ui, t, &mut editor.draft, &key("scale"), "Size (%)", percent(f64::from(clip.scale)), sizes, 0.5, 1) {
+        commands.push(update(editor, &clip.id, json!({"scale": thousandths(v, small, large)})));
+    }
+    // Opposite crops leave at least a tenth of the picture.
+    let crops = [
+        ("crop_left", "Crop left (%)", clip.crop_left, clip.crop_right),
+        ("crop_right", "Crop right (%)", clip.crop_right, clip.crop_left),
+        ("crop_top", "Crop top (%)", clip.crop_top, clip.crop_bottom),
+        ("crop_bottom", "Crop bottom (%)", clip.crop_bottom, clip.crop_top),
+    ];
+    for (field, label, value, opposite) in crops {
+        let most = 899i64.saturating_sub(i64::from(opposite)).max(0);
+        if let Some(v) = number(ui, t, &mut editor.draft, &key(field), label, percent(f64::from(value)), 0.0..=percent(most as f64), 0.5, 1) {
+            commands.push(update(editor, &clip.id, json!({field: thousandths(v, 0, most)})));
+        }
+    }
+    if let Some(v) = number(ui, t, &mut editor.draft, &key("rotation"), "Turn (°)", f64::from(clip.rotation), -180.0..=180.0, 1.0, 0) {
+        commands.push(update(editor, &clip.id, json!({"rotation": v.round().clamp(-180.0, 180.0) as i16})));
+    }
+    let unit = i64::from(timeline::UNIT);
+    if let Some(v) = number(ui, t, &mut editor.draft, &key("opacity"), "Opacity (%)", percent(f64::from(clip.opacity)), 0.0..=percent(unit as f64), 1.0, 0) {
+        commands.push(update(editor, &clip.id, json!({"opacity": thousandths(v, 0, unit)})));
     }
 }
 
@@ -979,64 +1020,49 @@ fn frame_size(node: &nodecraft_graph::Node) -> [f32; 2] {
 fn frame_properties(ui: &mut egui::Ui, editor: &mut TimelineEditor, node: &nodecraft_graph::Node, t: &Tokens, commands: &mut Commands) {
     let (canvas, id) = (editor.canvas, editor.node);
     let param = |name: &str, value: Value| ("node.param_set", json!({"canvas": canvas, "id": id, "name": name, "value": param_json(value)}));
-    ui.label(egui::RichText::new("Output frame").color(t.text_muted));
+    part_head(ui, t, "Output frame", &[]);
     let (min, max) = (timeline::MIN_FRAME as f64, timeline::MAX_FRAME as f64);
-    egui::Grid::new("timeline_frame").num_columns(2).show(ui, |ui| {
-        for (name, label, default) in [("width", "Width", timeline::DEFAULT_WIDTH), ("height", "Height", timeline::DEFAULT_HEIGHT)] {
-            let value = match node.params.get(name) {
-                Some(Value::Unsigned(n)) => n.0,
-                _ => default,
-            };
-            if let Some(v) = number(ui, &mut editor.draft, &format!("frame.{name}"), label, value as f64, min..=max, 4.0, 0) {
-                commands.push(param(name, Value::Unsigned(nodecraft_types::Unsigned(v.round() as u64))));
-            }
-            ui.end_row();
+    for (name, label, default) in [("width", "Width", timeline::DEFAULT_WIDTH), ("height", "Height", timeline::DEFAULT_HEIGHT)] {
+        let value = match node.params.get(name) {
+            Some(Value::Unsigned(n)) => n.0,
+            _ => default,
+        };
+        if let Some(v) = number(ui, t, &mut editor.draft, &format!("frame.{name}"), label, value as f64, min..=max, 4.0, 0) {
+            commands.push(param(name, Value::Unsigned(nodecraft_types::Unsigned(v.round() as u64))));
         }
-        let rate = match node.params.get("fps") {
-            Some(Value::Text(text)) => text.clone(),
-            _ => "30".into(),
-        };
-        ui.label("Frame rate");
-        egui::ComboBox::from_id_salt("timeline_fps").selected_text(format!("{rate} fps")).show_choice(ui, |ui| {
-            for option in timeline::RATES {
-                if ui.selectable_label(rate == option, format!("{option} fps")).clicked() && rate != option {
-                    commands.push(param("fps", Value::Text(option.into())));
-                }
-            }
-        });
-        ui.end_row();
-        let quality = match node.params.get("quality") {
-            Some(Value::Text(text)) => text.clone(),
-            _ => "standard".into(),
-        };
-        ui.label("Quality");
-        let named = |q: &str| match q {
-            "draft" => "Draft (smallest file)",
-            "high" => "High (largest file)",
-            _ => "Standard",
-        };
-        let chosen = egui::ComboBox::from_id_salt("timeline_quality").selected_text(named(&quality)).show_choice(ui, |ui| {
-            for option in timeline::QUALITIES {
-                if ui.selectable_label(quality == option, named(option)).clicked() && quality != option {
-                    commands.push(param("quality", Value::Text(option.into())));
-                }
-            }
-        });
-        chosen.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Render quality"));
-        ui.end_row();
-    });
-    let colour = match node.params.get("background") {
+    }
+    let text = |name: &str, default: &str| match node.params.get(name) {
         Some(Value::Text(text)) => text.clone(),
-        _ => "#000000".into(),
+        _ => default.to_owned(),
     };
-    if let Some(Some(v)) = colour_field(ui, &mut editor.draft, "frame.background", "Background", Some(&colour), t) {
+    let rate = text("fps", "30");
+    choice(ui, t, "Frame rate", &format!("{rate} fps"), |ui| {
+        for option in timeline::RATES {
+            let now = rate == option;
+            if (MenuRow { name: &format!("{option} fps"), chosen: Some(now), ..Default::default() }).show(ui, t).clicked() && !now {
+                commands.push(param("fps", Value::Text(option.into())));
+            }
+        }
+    });
+    let quality = text("quality", "standard");
+    let named = |q: &str| match q {
+        "draft" => "Draft (smallest file)",
+        "high" => "High (largest file)",
+        _ => "Standard",
+    };
+    let row = choice(ui, t, "Quality", named(&quality), |ui| {
+        for option in timeline::QUALITIES {
+            let now = quality == option;
+            if (MenuRow { name: named(option), chosen: Some(now), ..Default::default() }).show(ui, t).clicked() && !now {
+                commands.push(param("quality", Value::Text(option.into())));
+            }
+        }
+    });
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Render quality"));
+    if let Some(Some(v)) = colour_field(ui, &mut editor.draft, "frame.background", "Background", Some(&text("background", "#000000")), t) {
         commands.push(param("background", Value::Text(v)));
     }
-    ui.label(
-        egui::RichText::new("Pixels, 16 to 4096. A clip is fitted inside the frame unless it is placed; the background fills the rest.")
-            .color(t.text_muted)
-            .small(),
-    );
+    note(ui, t, "Pixels, 16 to 4096. A clip is fitted inside the frame unless it is placed; the background fills the rest.");
 }
 
 /// One frame of output at the card's frame rate.
@@ -1081,6 +1107,77 @@ fn tick_us(scale: f32, min: f32) -> u64 {
     STEPS.into_iter().find(|step| seconds(*step) as f32 * scale >= min).unwrap_or(600_000_000)
 }
 
+/// How high each of `count` lanes is in a stage `high`, and how much they take of it with the ruler: at most
+/// two thirds, each no more than the main track's.
+fn shelf(high: f32, count: usize, t: &Tokens) -> (f32, f32) {
+    let count = count.max(1) as f32;
+    let row = t.timeline_track_height.min(((high * 2.0 / 3.0 - t.timeline_ruler_height) / count).max(t.timeline_trim_grip * 4.0));
+    (row, t.timeline_ruler_height + row * count + t.space_s)
+}
+
+/// The least height in which a picture above the lanes shows anything.
+const PICTURE: f32 = 72.0;
+
+/// Whether the picture can be made out above `count` lanes, in what is left of the window.
+fn leaves_a_picture(room: Vec2, count: usize, t: &Tokens) -> bool {
+    room.y - shelf(room.y, count, t).1 >= PICTURE
+}
+
+/// The output's frame in `place`, with what the playhead is over and an outline round the selected picture.
+#[allow(clippy::too_many_arguments)]
+fn picture(
+    ui: &mut egui::Ui,
+    editor: &mut TimelineEditor,
+    shown: &[Shown],
+    placed: &[Placed],
+    posters: &HashMap<String, (egui::TextureId, [u32; 2])>,
+    node: &nodecraft_graph::Node,
+    place: Rect,
+    t: &Tokens,
+) {
+    let painter = ui.painter_at(place);
+    painter.rect_filled(place, 0.0, t.canvas_bg);
+    let preview = place.shrink(t.space_m.min(place.size().min_elem().max(0.0) / 8.0));
+    editor.preview = preview;
+    let size = frame_size(node);
+    let frame = fitted(preview, size);
+    // What the playhead is over on the main track: the clip's thumbnail, as a still.
+    let head_us = editor.playhead_us.max(1);
+    let under = placed.iter().rev().find(|p| p.track == 0 && inside(p, head_us)).or_else(|| placed.first()).map(|p| p.index);
+    // The frame has its own background, on which a caption's colour looks as it will.
+    let behind = match node.params.get("background") {
+        Some(Value::Text(text)) => nodecraft_actions::layers::parse_color(text).ok(),
+        _ => None,
+    };
+    let [r, g, b, _] = behind.unwrap_or([0, 0, 0, 255]);
+    painter.rect_filled(frame, 0.0, Color32::from_rgb(r, g, b));
+    if let Some((texture, size)) = under.and_then(|i| shown.get(i)).and_then(|s| posters.get(&s.clip.id)) {
+        let aspect = size[0] as f32 / size[1].max(1) as f32;
+        let fit = Vec2::new(frame.height() * aspect, frame.height());
+        let fit = if fit.x > frame.width() { Vec2::new(frame.width(), frame.width() / aspect.max(0.01)) } else { fit };
+        painter.image(*texture, Rect::from_center_size(frame.center(), fit), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else {
+        let light = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b) > 1275;
+        let ink = if light { Color32::BLACK } else { Color32::WHITE };
+        let why = if placed.is_empty() { "Nothing plays yet: wire media in and enable a clip." } else { "Run the card to render the timeline." };
+        let words = egui::text::LayoutJob::single_section(why.to_owned(), Role::Hint.format(ink));
+        let words =
+            egui::text::LayoutJob { halign: egui::Align::Center, wrap: egui::text::TextWrapping::wrap_at_width((frame.width() - t.space_s).max(1.0)), ..words };
+        let words = painter.layout_job(words);
+        if words.size().y <= frame.height() {
+            painter.galley(frame.center() - Vec2::new(0.0, words.size().y / 2.0), words, ink);
+        }
+    }
+    painter.rect_stroke(frame, 0.0, egui::Stroke::new(t.stroke_hairline, t.control_stroke), egui::StrokeKind::Outside);
+    // Where the selected picture sits in the frame, as an outline over the preview.
+    if let Some(s) = editor.selected.as_ref().and_then(|id| shown.iter().find(|s| &s.clip.id == id)).filter(|s| s.clip.input.visual()) {
+        let aspect = posters.get(&s.clip.id).map_or(size[0] / size[1].max(1.0), |(_, px)| px[0] as f32 / px[1].max(1) as f32);
+        if let Some(corners) = outline(preview, size, aspect, s.clip.placement()) {
+            editor_frame::traced(&painter, corners.to_vec(), true, t.stroke_medium, t);
+        }
+    }
+}
+
 /// The ruler with its playhead, and a lane per track with its playing clips laid along it: drag
 /// a clip to reorder it on the main track, to move it in time elsewhere or onto another lane
 /// that takes its media, its edges to trim it, and the ruler to move the playhead.
@@ -1095,44 +1192,30 @@ fn track(
     posters: &HashMap<String, (egui::TextureId, [u32; 2])>,
     titles: &HashMap<String, String>,
     node: &nodecraft_graph::Node,
+    above: bool,
     t: &Tokens,
     commands: &mut Commands,
 ) {
     let fps = fps(node);
     let area = ui.available_rect_before_wrap();
-    // Lanes share at most two thirds of the height, each no taller than the main track's.
     let count = tracks.len().max(1) as f32;
-    let row = (t.timeline_track_height).min(((area.height() * 2.0 / 3.0 - t.timeline_ruler_height) / count).max(t.timeline_trim_grip * 4.0));
-    let height = t.timeline_ruler_height + row * count;
-    let preview = Rect::from_min_max(area.min, Pos2::new(area.max.x, (area.max.y - height - t.control_gap * 2.0).max(area.min.y)));
-    let ruler = Rect::from_min_size(Pos2::new(area.min.x, preview.max.y + t.control_gap), Vec2::new(area.width(), t.timeline_ruler_height));
-    let lane_of = |track: u8| Rect::from_min_size(Pos2::new(area.min.x, ruler.max.y + row * f32::from(track)), Vec2::new(area.width(), row));
-    let lane = Rect::from_min_max(ruler.left_bottom(), Pos2::new(area.max.x, ruler.max.y + row * count));
+    // Without the picture above them the lanes have all the height.
+    let (row, height) = shelf(if above { area.height() } else { (area.height() - t.space_s) * 1.5 }, tracks.len(), t);
+    // Every lane starts with what it is called, or with its sign where there is no room for words.
+    let heads = if area.width() >= NAMES * 3.5 { NAMES } else { t.icon_size + t.space_s * 2.0 };
+    let [left, right] = [area.min.x + heads, (area.max.x - t.space_m).max(area.min.x + heads + 1.0)];
+    let shelf = Rect::from_min_max(Pos2::new(area.min.x, (area.max.y - height).max(area.min.y)), area.max);
+    let ruler = Rect::from_min_max(Pos2::new(left, shelf.min.y), Pos2::new(right, shelf.min.y + t.timeline_ruler_height));
+    let lane_of = |track: u8| Rect::from_min_size(Pos2::new(left, ruler.max.y + row * f32::from(track)), Vec2::new(right - left, row));
+    let lane = Rect::from_min_max(ruler.left_bottom(), Pos2::new(right, ruler.max.y + row * count));
     let painter = ui.painter_at(area);
-    editor.preview = preview;
-
-    // What the playhead is over on the main track: the clip's thumbnail, as a still.
-    let head_us = editor.playhead_us.max(1);
-    let under = placed.iter().rev().find(|p| p.track == 0 && inside(p, head_us)).or_else(|| placed.first()).map(|p| p.index);
-    if let Some((texture, size)) = under.and_then(|i| shown.get(i)).and_then(|s| posters.get(&s.clip.id)) {
-        let aspect = size[0] as f32 / size[1].max(1) as f32;
-        let fit = Vec2::new(preview.height() * aspect, preview.height());
-        let fit = if fit.x > preview.width() { Vec2::new(preview.width(), preview.width() / aspect.max(0.01)) } else { fit };
-        painter.image(*texture, Rect::from_center_size(preview.center(), fit), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    if above {
+        picture(ui, editor, shown, placed, posters, node, area.with_max_y(shelf.min.y), t);
     } else {
-        let why = if placed.is_empty() { "Nothing plays yet: wire media in and enable a clip." } else { "Run the card to render the timeline." };
-        painter.text(preview.center(), egui::Align2::CENTER_CENTER, why, egui::FontId::proportional(t.body_size), t.text_muted);
+        painter.rect_filled(area, 0.0, t.canvas_bg);
     }
-    // Where the selected picture sits in the frame, as an outline over the preview.
-    if let Some(s) = editor.selected.as_ref().and_then(|id| shown.iter().find(|s| &s.clip.id == id)).filter(|s| s.clip.input.visual()) {
-        let size = frame_size(node);
-        let aspect = posters.get(&s.clip.id).map_or(size[0] / size[1].max(1.0), |(_, px)| px[0] as f32 / px[1].max(1) as f32);
-        if let Some(corners) = outline(preview, size, aspect, s.clip.placement()) {
-            let frame = fitted(preview, size);
-            painter.with_clip_rect(preview).add(egui::Shape::closed_line(corners.to_vec(), egui::Stroke::new(t.stroke_medium, t.accent)));
-            painter.rect_stroke(frame, 0.0, egui::Stroke::new(t.stroke_hairline, t.panel_stroke), egui::StrokeKind::Outside);
-        }
-    }
+    painter.rect_filled(shelf, 0.0, t.panel_fill);
+    painter.hline(shelf.x_range(), shelf.min.y, egui::Stroke::new(t.stroke_hairline, t.hairline));
 
     let span = total.max(UNKNOWN_US);
     // Held while a drag lasts, so a trim that changes the total doesn't rescale under the pointer.
@@ -1144,39 +1227,61 @@ fn track(
     let time_at = |px: f32, scale: f32| micros(f64::from((px - lane.min.x) / scale));
 
     // The ruler: ticks with times, and a click or drag there moves the playhead.
-    let ruled = ui.interact(ruler, ui.id().with("timeline_ruler"), Sense::click_and_drag());
-    ruled.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Playhead"));
+    let mut ruled = ui.interact(ruler, ui.id().with("timeline_ruler"), Sense::click_and_drag());
     if (ruled.clicked() || ruled.dragged())
         && let Some(p) = ruled.interact_pointer_pos()
     {
         editor.playhead_us = time_at(p.x, editor.scale).min(total);
     }
+    // The arrow keys move it by one frame of the output.
+    let mut head = seconds(editor.playhead_us);
+    controls::slides(ui, &mut ruled, "Playhead", &mut head, 0.0..=seconds(total), 1.0 / fps as f64);
+    if head != seconds(editor.playhead_us) {
+        editor.playhead_us = micros(head).min(total);
+    }
+    let hint = Role::Hint.weight(400.0);
+    let quiet = egui::Stroke::new(t.stroke_hairline, t.control_stroke);
     let step = tick_us(editor.scale, 60.0);
     let mut tick = 0u64;
     while tick <= span {
         let at = x(tick);
-        painter.line_segment([Pos2::new(at, ruler.max.y - t.control_gap), Pos2::new(at, ruler.max.y)], egui::Stroke::new(t.stroke_hairline, t.panel_stroke));
-        painter.text(Pos2::new(at + 2.0, ruler.min.y), egui::Align2::LEFT_TOP, duration(tick), egui::FontId::proportional(t.label_size), t.text_muted);
+        painter.vline(at, ruler.max.y - t.space_s..=ruler.max.y, quiet);
+        let words = controls::cut(ui, &duration(tick), hint, f32::INFINITY);
+        // One that would be cut off by the edge is left out.
+        if at + t.space_xs + words.size().x <= area.max.x {
+            painter.galley(Pos2::new(at + t.space_xs, ruler.min.y + t.stroke_strong), words, t.text_muted);
+        }
         tick = tick.saturating_add(step);
     }
     for track in (0..tracks.len()).filter_map(|k| u8::try_from(k).ok()) {
-        let at = lane_of(track).shrink2(Vec2::new(0.0, 1.0));
-        painter.rect_filled(at, f32::from(t.card_radius) / 2.0, t.card_fill);
+        let at = lane_of(track).shrink2(Vec2::new(0.0, t.stroke_strong));
+        painter.rect_filled(at, t.key_radius, t.canvas_bg);
         let name = track_name(tracks, track);
-        painter.text(at.right_top() + Vec2::new(-t.control_gap, 2.0), egui::Align2::RIGHT_TOP, name, egui::FontId::proportional(t.label_size), t.text_muted);
+        let sign = Rect::from_center_size(Pos2::new(area.min.x + t.space_s + t.icon_size / 2.0, at.center().y), Vec2::splat(t.icon_size));
+        track_icon(tracks, track).paint(ui.ctx(), &painter, sign, t.text_muted, t);
+        let room = left - t.space_s - sign.max.x - t.space_xs;
+        if room > t.control_height {
+            let words = controls::cut(ui, &name, hint, room);
+            painter.galley(Pos2::new(sign.max.x + t.space_xs, at.center().y - words.size().y / 2.0), words, t.text_muted);
+        } else {
+            ui.interact(at.with_min_x(area.min.x).with_max_x(left), ui.id().with(("timeline_lane", track)), Sense::hover()).on_hover_text(name);
+        }
     }
 
     // The clips, with grips at their edges. The dragged one draws where it is now.
     let grip = t.timeline_trim_grip;
+    let mut crossings = Vec::new();
     for p in placed {
         let Some(s) = shown.get(p.index) else { continue };
         let (label, start_us) = (name(titles, shown, s), p.start_us);
         let row = lane_of(p.track);
-        let block = Rect::from_min_max(Pos2::new(x(p.start_us), row.min.y + 2.0), Pos2::new(x(p.start_us.saturating_add(p.length_us)), row.max.y - 2.0));
+        let row = row.shrink2(Vec2::new(0.0, t.space_xs));
+        let block = Rect::from_min_max(Pos2::new(x(p.start_us), row.min.y), Pos2::new(x(p.start_us.saturating_add(p.length_us)), row.max.y));
         let selected = editor.selected.as_ref() == Some(&s.clip.id);
         let id = ui.id().with(("timeline_clip", &s.clip.id));
         let r = ui.interact(block, id, Sense::click_and_drag());
         r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, format!("{label} on the track")));
+        let r_hovered = r.hovered();
         let mut grips = vec![(Grip::Move, r)];
         let edges = [(Grip::Start, block.min.x, "Trim start of"), (Grip::End, block.max.x, "Trim end of")];
         for (kind, at, what) in edges {
@@ -1217,33 +1322,51 @@ fn track(
             editor.caption = None;
         }
 
-        let colour = match s.clip.input {
-            Input::Clips => t.wire_video,
-            Input::Audio => t.wire_audio,
-            Input::Stills => t.wire_image,
-        };
-        let stroke = if selected { egui::Stroke::new(t.stroke_strong, t.card_stroke_selected) } else { egui::Stroke::new(t.stroke_hairline, colour) };
-        painter.rect_filled(block, f32::from(t.card_radius) / 3.0, t.panel_fill);
+        let (_, colour) = sign(s.clip.input, t);
+        let stroke = if selected { egui::Stroke::new(t.stroke_strong, t.accent) } else { egui::Stroke::new(t.stroke_hairline, colour) };
+        let radius = f32::from(t.key_radius);
+        painter.rect_filled(block, radius, t.panel_fill);
+        painter.rect_filled(block, radius, colour.gamma_multiply(if r_hovered { t.tile_tint * 1.5 } else { t.tile_tint }));
+        // Its name along the top, and its picture under it where the lane is high enough for both.
+        let words_high = Role::Hint.line_height() + t.space_xs;
+        let two_rows = block.height() >= words_high * 2.0;
+        let mut words_from = block.min.x + t.space_s;
         if let Some((texture, size)) = posters.get(&s.clip.id) {
             let aspect = size[0] as f32 / size[1].max(1) as f32;
-            let thumb = Rect::from_min_size(block.min, Vec2::new((block.height() * aspect).min(block.width()), block.height()));
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new((thumb.width() / (block.height() * aspect).max(1.0)).min(1.0), 1.0));
+            let place = block.with_min_y(block.min.y + if two_rows { words_high } else { 0.0 }).shrink(t.stroke_strong);
+            let thumb = Rect::from_min_size(place.min, Vec2::new((place.height() * aspect).min(place.width()).max(0.0), place.height()));
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new((thumb.width() / (place.height() * aspect).max(1.0)).min(1.0), 1.0));
             painter.image(*texture, thumb, uv, Color32::WHITE);
+            if !two_rows {
+                words_from = thumb.max.x + t.space_xs;
+            }
         }
-        // Fades as ramps over the top edge, the crossing into the next clip as a band.
-        let ramp = |from: u64, to: u64| [Pos2::new(x(from), block.max.y), Pos2::new(x(to), block.min.y)];
-        if s.clip.fade_in_us > 0 {
-            painter.line_segment(ramp(p.start_us, p.start_us.saturating_add(s.clip.fade_in_us)), egui::Stroke::new(t.stroke_hairline, t.accent));
-        }
+        // Fades as shaded corners, below the name.
         let end = p.start_us.saturating_add(p.length_us);
-        if s.clip.fade_out_us > 0 {
-            painter.line_segment(ramp(end, end.saturating_sub(s.clip.fade_out_us)), egui::Stroke::new(t.stroke_hairline, t.accent));
+        let faded = [(p.start_us, p.start_us.saturating_add(s.clip.fade_in_us)), (end, end.saturating_sub(s.clip.fade_out_us))];
+        for (from, to) in faded.into_iter().filter(|(from, to)| from != to) {
+            let from_y = if two_rows { block.min.y + words_high } else { block.min.y };
+            let [bottom, top] = [Pos2::new(x(from), block.max.y), Pos2::new(x(to), from_y)];
+            painter.add(egui::Shape::convex_polygon(vec![bottom, Pos2::new(bottom.x, top.y), top], t.canvas_bg.gamma_multiply(t.dim), egui::Stroke::NONE));
+            // Where the name has no row of its own, a line would go through it.
+            if two_rows {
+                painter.line_segment([bottom, top], egui::Stroke::new(t.stroke_hairline, t.text_muted));
+            }
         }
         if p.overlap_us > 0 {
-            let band = Rect::from_min_max(Pos2::new(x(end.saturating_sub(p.overlap_us)), block.min.y), Pos2::new(block.max.x, block.min.y + grip));
-            painter.rect_filled(band, 0.0, t.accent);
+            crossings.push(Rect::from_min_max(
+                Pos2::new(x(end.saturating_sub(p.overlap_us)), block.max.y - if two_rows { t.space_xs } else { t.stroke_strong }),
+                block.max,
+            ));
         }
-        painter.rect_stroke(block, f32::from(t.card_radius) / 3.0, stroke, egui::StrokeKind::Inside);
+        painter.rect_stroke(block, radius, stroke, egui::StrokeKind::Inside);
+        if selected && block.width() > grip * 6.0 {
+            for (kind, _) in grips.iter().filter(|(kind, _)| *kind != Grip::Move) {
+                let at = if *kind == Grip::Start { block.min.x + t.space_xs } else { block.max.x - t.space_xs };
+                let half = (block.height() / 6.0).min(t.space_s);
+                painter.vline(at, block.center().y - half..=block.center().y + half, egui::Stroke::new(t.stroke_strong, t.accent));
+            }
+        }
         let mut text = label;
         if s.clip.muted {
             text.push_str(" · muted");
@@ -1251,8 +1374,17 @@ fn track(
         if !p.known {
             text.push_str(" · length unknown");
         }
-        let text_at = Pos2::new(block.min.x + t.control_gap, block.max.y - t.control_gap);
-        painter.with_clip_rect(block).text(text_at, egui::Align2::LEFT_BOTTOM, text, egui::FontId::proportional(t.label_size), t.text);
+        let room = block.max.x - t.space_xs - words_from;
+        if room > t.space_m {
+            let words = controls::cut(ui, &text, Role::Hint.weight(500.0), room);
+            let top = if two_rows { block.min.y + t.stroke_strong } else { block.center().y - words.size().y / 2.0 };
+            painter.with_clip_rect(block).galley(Pos2::new(words_from, top), words, t.text);
+        }
+    }
+
+    // Where one clip crosses into the next, over both of them.
+    for band in crossings {
+        painter.rect_filled(band, t.stroke_strong, t.accent);
     }
 
     // The drag: follow the pointer, and on release apply it as one command.
@@ -1336,8 +1468,12 @@ fn track(
         }
     }
 
+    // The playhead, with a knob on the ruler to take hold of.
     let head = x(editor.playhead_us);
-    painter.line_segment([Pos2::new(head, ruler.min.y), Pos2::new(head, lane.max.y)], egui::Stroke::new(t.stroke_medium, t.danger));
+    painter.vline(head, ruler.min.y..=lane.max.y, egui::Stroke::new(t.stroke_strong, t.text));
+    let knob = Rect::from_center_size(Pos2::new(head, ruler.max.y - t.space_xs), Vec2::splat(t.space_s + t.stroke_strong));
+    painter.rect_filled(knob, t.key_radius, t.text);
+    controls::ring(ui, &ruled, ruler, f32::from(t.key_radius), t);
     ui.allocate_rect(area, Sense::hover());
 }
 

@@ -37,7 +37,9 @@ fn video(value: &Value) -> Option<&AssetRef> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum VideoView {
     /// A frame to show, and where playback is. `position_us` moves while playing.
-    Frame { texture: egui::TextureId, size: [u32; 2], position_us: u64, duration_us: u64, playing: bool },
+    /// `mean` is its average colour, clear where that isn't known, and `developed` how far it has come in
+    /// out of it: 1, but for a result that has just arrived.
+    Frame { texture: egui::TextureId, size: [u32; 2], position_us: u64, duration_us: u64, playing: bool, mean: egui::Color32, developed: f32 },
     /// Opening the tools or the video; nothing to show yet.
     Pending,
     /// Why there's no video: not set up, not supported here, or it can't be read.
@@ -170,6 +172,7 @@ mod native {
         Ready {
             texture: TextureHandle,
             size: [u32; 2],
+            mean: egui::Color32,
         },
         /// Failed for now; tried again when due.
         Waiting(Retry),
@@ -490,8 +493,9 @@ mod native {
                         Ok(Some(frame)) => {
                             entry.state = match texture_image(&frame) {
                                 Some(image) => {
+                                    let mean = crate::preview::mean(&image);
                                     let texture = ctx.load_texture(format!("video-poster-{hash:?}-{edge}"), image, TextureOptions::LINEAR);
-                                    Poster::Ready { texture, size: [frame.width, frame.height] }
+                                    Poster::Ready { texture, size: [frame.width, frame.height], mean }
                                 }
                                 None => Poster::Failed,
                             }
@@ -678,7 +682,13 @@ mod native {
             let duration_us = asset.metadata().duration_us;
             let poster = self.poster(hash, edge);
             match shown.or(poster) {
-                Some((texture, size)) => VideoView::Frame { texture, size, position_us, duration_us, playing },
+                Some((texture, size)) => {
+                    let mean = match self.posters.get(&(hash, edge)).map(|poster| &poster.state) {
+                        Some(Poster::Ready { mean, .. }) => *mean,
+                        _ => egui::Color32::TRANSPARENT,
+                    };
+                    VideoView::Frame { texture, size, position_us, duration_us, playing, mean, developed: 1.0 }
+                }
                 None if matches!(self.posters.get(&(hash, edge)).map(|p| &p.state), Some(Poster::Failed)) => VideoView::Unavailable("Can't play this video"),
                 None => VideoView::Pending,
             }
@@ -763,7 +773,7 @@ mod native {
             let (clock, now) = (self.clock, self.now);
             if let Some(entry) = self.posters.get_mut(&(hash, edge)) {
                 entry.used = clock;
-                if let Poster::Ready { texture, size } = &entry.state {
+                if let Poster::Ready { texture, size, .. } = &entry.state {
                     return Some((texture.id(), *size));
                 }
             }
@@ -787,7 +797,7 @@ mod native {
             }
             // While a sharper one is made, any other size of the same video will do.
             self.posters.iter_mut().find_map(|((h, _), entry)| match &entry.state {
-                Poster::Ready { texture, size } if *h == hash => {
+                Poster::Ready { texture, size, .. } if *h == hash => {
                     entry.used = clock;
                     Some((texture.id(), *size))
                 }

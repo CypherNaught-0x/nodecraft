@@ -13,7 +13,7 @@ const LONG: &str = "The second unit's dunes at dusk, take seven, with the haze a
 
 /// Long names, several wires into one port, wires back, up and down, a group open and one collapsed,
 /// comments, somebody else's ring, a bypassed card and one in each of some states.
-fn everything() -> NodeCraftApp {
+pub(in crate::app) fn everything() -> NodeCraftApp {
     let mut app = sharing::tests::shared();
     let canvas = app.canvas;
     let old: Vec<_> = app.session.document().canvases()[&canvas].nodes().keys().copied().collect();

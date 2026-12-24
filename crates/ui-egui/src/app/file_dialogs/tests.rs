@@ -54,6 +54,11 @@ fn add(app: &mut NodeCraftApp, n: u8) {
     let node = nodecraft_graph::Node::new(NodeId::from_bytes([n; 16]), "source.text");
     app.session.dispatch("node.add", &json!({"canvas":app.canvas,"node":node})).unwrap();
 }
+/// One made as a person makes it, so that its words can be typed in.
+fn add_text_card(app: &mut NodeCraftApp) {
+    let id = NodeId::from_bytes([45; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": id, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+}
 fn stub(app: &mut NodeCraftApp, outcomes: Vec<Option<PathBuf>>) -> Rc<Cell<usize>> {
     let calls = Rc::new(Cell::new(0));
     let count = calls.clone();
@@ -423,6 +428,8 @@ fn recovery_modal_owns_file_shortcuts_and_cannot_launch_a_picker() {
 fn uncommitted_text_draft_is_not_silently_saved_or_replaced() {
     let dir = Scratch::new("draft-owner");
     let mut app = dir.app("journal");
+    let card = json!({"canvas": app.canvas, "id": NodeId::from_bytes([3; 16]), "kind": "source.text", "pos": {"x": -160, "y": -110}});
+    app.session.dispatch("node.create", &card).unwrap();
     let calls = stub(&mut app, vec![]);
     let mut h = harness(app);
     settle(&mut h);
@@ -1430,6 +1437,38 @@ fn a_refused_open_from_the_palette_is_not_remembered_as_recent() {
     assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.open")]);
 }
 
+/// A project picked among files for the canvas waits for a save as the File menu does, and says so; it
+/// asks about unsaved work before it is opened.
+#[test]
+fn a_picked_project_neither_overtakes_a_save_nor_drops_unsaved_work() {
+    let dir = Scratch::new("picked-while-saving");
+    let target = saved(&dir, "target.ncraft", 71);
+    let mut app = dir.app("journal");
+    app.session.dispatch("file.save_as", &json!({"location": dir.file("source.ncraft").to_str().unwrap()})).unwrap();
+    add(&mut app, 72);
+    let runner = Arc::new(HeldSave::default());
+    app.session.set_save_runner(runner.clone());
+    let mut h = harness(app);
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.step();
+    assert!(h.state().session.file_status().saving);
+    let project = h.state().session.document().id();
+    assert!(h.state_mut().open_picked(&target, &ctx));
+    assert_eq!(h.state().notice.as_deref(), Some("Another project is being saved or opened. Choose the file again once that is done."));
+    runner.run();
+    settle(&mut h);
+    assert_eq!(h.state().session.document().id(), project);
+
+    add(h.state_mut(), 73);
+    h.run();
+    assert!(h.state_mut().open_picked(&target, &ctx));
+    h.run();
+    assert!(matches!(&h.state().files.pending, Some(Pending { phase: Phase::Confirm(Next::File(path)), .. }) if *path == target));
+    assert_eq!(h.state().session.document().id(), project);
+}
+
 /// A shader that isn't applied isn't in the project: opening another one must not leave it behind
 /// unsaid, and a save says that it isn't in the file.
 #[test]
@@ -1744,8 +1783,7 @@ fn render_changed_on_disk_evidence() {
 
 /// Whether the project is one a first start shows, with nothing to undo.
 fn is_new(app: &NodeCraftApp) -> bool {
-    let kinds = nodecraft_engine::generation_catalog::default_registry().unwrap().0;
-    let starter = nodecraft_engine::starter::project(&kinds, app.session.document().id()).unwrap().0;
+    let starter = nodecraft_engine::starter::project(app.session.document().id()).unwrap().0;
     app.session.document() == &starter
         && app.session.file_status().location.is_none()
         && !app.session.can_undo()
@@ -1931,10 +1969,7 @@ fn the_question_before_a_new_project_goes_on_about_the_project_as_it_is_now() {
 fn a_new_project_waits_for_field_edits_and_for_a_save_that_worked() {
     let dir = Scratch::new("new-held-back");
     let mut app = dir.app("journal");
-    // Below the card whose field is typed in.
-    let mut node = nodecraft_graph::Node::new(NodeId::from_bytes([45; 16]), "source.text");
-    node.pos.y = 600.0;
-    app.session.dispatch("node.add", &json!({"canvas": app.canvas, "node": node})).unwrap();
+    add_text_card(&mut app);
     stub(&mut app, vec![None]);
     let expected = app.session.document().clone();
     let mut h = harness(app);
@@ -1956,9 +1991,9 @@ fn a_new_project_waits_for_field_edits_and_for_a_save_that_worked() {
     assert_eq!(h.state().session.document(), &expected, "no place was picked, so nothing went");
 }
 
-/// The sample project nobody touched is nothing to ask about, and stays an ordinary start.
+/// A new window nobody touched is nothing to ask about, and stays an ordinary start.
 #[test]
-fn a_new_project_over_the_untouched_sample_asks_nothing() {
+fn a_new_project_over_an_untouched_one_asks_nothing() {
     let dir = Scratch::new("new-sample");
     let mut h = harness(dir.app("journal"));
     settle(&mut h);
@@ -1976,15 +2011,13 @@ fn pictures_of_a_new_project() {
     for (size, percent, at) in [(Vec2::new(1280.0, 800.0), 100, ""), (Vec2::new(640.0, 400.0), 100, "-small"), (Vec2::new(640.0, 400.0), 200, "-small-200")] {
         let dir = Scratch::new(&format!("new-pictures{at}"));
         let mut app = dir.app("journal");
-        let (canvas, id) = (app.canvas, NodeId::from_bytes([45; 16]));
-        let first = app.session.document().canvases()[&canvas].nodes().values().next().unwrap().pos;
-        app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": first.x + 380.0, "y": first.y}})).unwrap();
-        app.session
-            .dispatch(
-                "node.param_set",
-                &json!({"canvas": canvas, "id": id, "name": "text", "value": {"type": "text", "value": "A river below it, still and dark."}}),
-            )
-            .unwrap();
+        for (n, x, text) in [(45, -160.0, "A quiet forest at dawn, soft light through the trees."), (46, 220.0, "A river below it, still and dark.")] {
+            let (canvas, id) = (app.canvas, NodeId::from_bytes([n; 16]));
+            let create = json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": x, "y": -110.0}});
+            app.session.dispatch("node.create", &create).unwrap();
+            let words = json!({"canvas": canvas, "id": id, "name": "text", "value": {"type": "text", "value": text}});
+            app.session.dispatch("node.param_set", &words).unwrap();
+        }
         let mut h = shell(app, size, crate::theme::ThemeKind::Dark);
         h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
         h.run_steps(8);
@@ -2085,6 +2118,7 @@ fn a_draft_while_saving_leaves_the_save_to_say_how_it_went() {
         std::fs::create_dir(&parent).unwrap();
         let file = parent.join("source.ncraft");
         let mut app = dir.app("journal");
+        add_text_card(&mut app);
         let runner = Arc::new(HeldSave::default());
         app.session.set_save_runner(runner.clone());
         let mut h = harness(app);

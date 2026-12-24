@@ -135,18 +135,6 @@ impl Notice {
     }
 }
 
-/// A notice where the stack doesn't show.
-pub(crate) struct Line {
-    kind: NoticeKind,
-    text: String,
-}
-
-impl Line {
-    pub(crate) fn show(self, ui: &mut egui::Ui, t: &Tokens) {
-        crate::feedback::sign(ui, t, self.kind.icon(), self.kind.color(t), self.text);
-    }
-}
-
 /// Work going on, above the notices, and the button that stops it. `ratio` is how far it is, where
 /// that is known. Returns whether to stop.
 pub(super) fn working(ctx: &egui::Context, t: &Tokens, id: &str, words: String, ratio: Option<f32>, stop: &str) -> bool {
@@ -330,14 +318,6 @@ impl Notices {
         } else {
             self.push(kind, joined, None)
         }
-    }
-
-    /// What the slot says, as a line in an editor that covers the stack.
-    pub(crate) fn line(&self, slot: Option<&String>) -> Option<Line> {
-        let text = slot?;
-        // Two messages can be joined in the slot: the worse one counts.
-        let kinds = self.entries.iter().filter(|entry| !entry.text.is_empty() && text.contains(&entry.text)).map(|entry| entry.kind);
-        Some(Line { kind: kinds.max().unwrap_or(NoticeKind::Info), text: text.clone() })
     }
 
     /// Remove one notice; the slot is cleared too when it still holds that message.

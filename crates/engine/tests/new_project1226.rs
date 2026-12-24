@@ -28,8 +28,7 @@ impl ProjectStorage for Storage {
 const FILE: &str = "/projects/first.ncraft";
 
 fn session(storage: &Storage) -> Session {
-    let kinds = nodecraft_engine::generation_catalog::default_registry().unwrap().0;
-    let (project, _) = starter::project(&kinds, ProjectId::from_bytes([0x22; 16])).unwrap();
+    let (project, _) = starter::project(ProjectId::from_bytes([0x22; 16])).unwrap();
     Session::with_storage(Snapshot { project, assets: Default::default(), epoch: 0 }, Box::new(storage.clone())).unwrap()
 }
 
@@ -51,8 +50,8 @@ fn a_new_project_starts_as_a_new_window_does_with_an_identity_of_its_own() {
     let made = s.dispatch("file.new", &json!({})).unwrap();
     assert_eq!(made, json!({"created": true, "canvas": canvas}));
     assert_ne!(s.document().id(), first.id());
-    let kinds = nodecraft_engine::generation_catalog::default_registry().unwrap().0;
-    assert_eq!(s.document(), &starter::project(&kinds, s.document().id()).unwrap().0);
+    assert_eq!(s.document(), &starter::project(s.document().id()).unwrap().0);
+    assert!(s.document().canvases()[&canvas].nodes().is_empty(), "nothing is on its canvas");
     let status = s.file_status();
     assert_eq!((status.location, status.dirty, status.read_only), (None, true, false), "untitled, as a new window's is");
     assert!(s.untouched() && !s.can_undo() && !s.can_redo());

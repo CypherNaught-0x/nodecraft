@@ -119,7 +119,7 @@ fn the_first_frame_shows_the_keep_aside_and_frames_go_on_while_it_is_held() {
     assert!(h.state().recovery_deciding(), "nothing that could replace the document runs meanwhile");
     let canvas = h.state().canvas;
     let refused = h.state_mut().session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": nodecraft_graph::Node::new(ADDED, "source.text")}));
-    assert_eq!(refused.unwrap_err().kind, ErrorKind::Busy, "no surface changes the sample project meanwhile");
+    assert_eq!(refused.unwrap_err().kind, ErrorKind::Busy, "no surface changes the starter project meanwhile");
 
     held.release();
     settle(&mut h);

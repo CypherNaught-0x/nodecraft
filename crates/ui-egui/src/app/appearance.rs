@@ -167,7 +167,7 @@ fn system_motion() -> Motion {
 
 #[cfg(test)]
 #[path = "appearance_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "look_tests.rs"]

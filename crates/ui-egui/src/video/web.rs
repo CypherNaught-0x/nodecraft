@@ -148,6 +148,8 @@ impl Videos {
             position_us: micros(player.video.current_time()),
             duration_us: micros(player.video.duration()),
             playing: !player.video.paused() && !player.video.ended(),
+            mean: egui::Color32::TRANSPARENT,
+            developed: 1.0,
         }
     }
 

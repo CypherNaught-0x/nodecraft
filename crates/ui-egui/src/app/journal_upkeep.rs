@@ -62,7 +62,8 @@ mod tests {
         let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).with_step_dt(1.0).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
         h.run_steps(2);
         let canvas = h.state().canvas;
-        let id = *h.state().session.document().canvases()[&canvas].nodes().keys().next().unwrap();
+        let id = nodecraft_types::NodeId::from_bytes([3; 16]);
+        h.state_mut().session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": -1, "y": 0}})).unwrap();
         for x in 0..1000 {
             h.state_mut().session.dispatch("node.move", &json!({"canvas": canvas, "id": id, "pos": {"x": x, "y": 0}})).unwrap();
         }
@@ -76,13 +77,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
             h.step();
         }
-        assert!(std::fs::metadata(&journal).unwrap().len() < long / 5, "a checkpoint of the small sample project");
+        assert!(std::fs::metadata(&journal).unwrap().len() < long / 5, "a checkpoint of a project with one card");
         assert!(h.state().session.file_status().dirty && h.state().notice.is_none(), "nobody is told, and the project is as unsaved as it was");
         let expected = h.state().session.document().clone();
         drop(h);
         let offer = crate::app::recovery::RecoveryOffer::read(journal.clone());
         let found = offer.found.as_ref().unwrap();
-        assert_eq!((found.changes, &found.snapshot.project), (1000, &expected));
+        assert_eq!((found.changes, &found.snapshot.project), (1001, &expected));
         drop(offer);
         let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
         assert_eq!(storage::kept_journals(&journal), [kept.unwrap()], "the next launch keeps it to offer");

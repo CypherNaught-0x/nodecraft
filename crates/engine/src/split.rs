@@ -34,7 +34,7 @@ pub(crate) fn image(value: &Value) -> Option<&AssetRef> {
 
 /// Images that have a preview, including typed vector originals. This is deliberately separate
 /// from raster-only split/mask/layer admission.
-fn preview_image(value: &Value) -> Option<&AssetRef> {
+pub fn preview_image(value: &Value) -> Option<&AssetRef> {
     image(value).or_else(|| match value {
         Value::Media(asset) if asset.mime.essence() == nodecraft_media::svg::MIME => Some(asset),
         _ => None,
@@ -96,6 +96,11 @@ pub fn image_of(node: &Node) -> Option<&AssetRef> {
 /// First previewable image; SVG originals remain unavailable to raster-only tools.
 pub fn preview_image_of(node: &Node) -> Option<&AssetRef> {
     first_image(node, preview_image)
+}
+
+/// Whether a result has a picture that can be shown.
+pub fn pictured(result: &Generation) -> bool {
+    image_in(result, preview_image).is_some()
 }
 
 /// The image a job made, by the media its result holds ([`crate::run_jobs::Made`]): from the result

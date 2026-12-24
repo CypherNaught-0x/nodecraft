@@ -39,6 +39,13 @@ pub fn keyboard_focused(ui: &egui::Ui, response: &egui::Response) -> bool {
     response.has_focus() && !by_pointer
 }
 
+/// Gives the keyboard to widget `id` without a ring, for what a click opened or pressed: the ring comes
+/// with the first key that moves the focus.
+pub fn quietly(ctx: &egui::Context, id: egui::Id) {
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    ctx.data_mut(|data| data.insert_temp(pointer_focus_id(), Some(id)));
+}
+
 /// Paints the focus ring around `rect` (corner radius `radius`, in the painter's units). `scale`
 /// converts screen points to those units: `1 / zoom` for a painter in world space, `1` on screen.
 pub fn paint_ring(painter: &egui::Painter, rect: Rect, radius: f32, scale: f32, t: &Tokens) {

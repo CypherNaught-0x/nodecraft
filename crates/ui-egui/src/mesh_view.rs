@@ -14,6 +14,7 @@ use nodecraft_media::{MeshFormat, MeshLimits, decode_mesh};
 use nodecraft_types::{AssetRef, Blake3, Value};
 use std::{collections::HashMap, sync::Arc};
 
+use crate::controls::Chip;
 use crate::theme::Tokens;
 mod saved;
 
@@ -449,7 +450,7 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, zoom: f32, card: CardMesh<'_>,
             } else {
                 text(&format!("3D model · {triangles} triangles"));
             }
-            controls(ui, area, view, t);
+            tools(ui, area, view, t);
             if before != (view.orbit, view.style) {
                 view.changed(response.dragged());
                 ui.ctx().request_repaint();
@@ -469,48 +470,66 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, zoom: f32, card: CardMesh<'_>,
     response
 }
 
-/// The style toggle and reset over the preview's bottom-left corner, the capture buttons over
-/// its bottom-right.
-fn controls(ui: &mut egui::Ui, area: Rect, view: &mut MeshView, t: &Tokens) {
+/// The style toggle and reset at the preview's bottom left, the capture buttons at its bottom right; where
+/// they don't fit side by side, the first go above.
+fn tools(ui: &mut egui::Ui, area: Rect, view: &mut MeshView, t: &Tokens) {
     let style = match view.style {
         Style::Shaded => "Shaded",
         Style::Unlit => "Unlit",
         Style::Wireframe => "Wireframe",
     };
-    // Small enough to leave the model in view: a line of label text each.
-    let height = (t.label_size * 1.8).min(area.height() / 4.0);
-    let width = (t.label_size * 6.0).min(area.width() / 3.0);
-    let at = area.left_bottom() + Vec2::new(t.control_gap, -t.control_gap - height);
-    let style_rect = Rect::from_min_size(at, Vec2::new(width, height));
-    let reset_rect = Rect::from_min_size(at + Vec2::new(width + t.control_gap, 0.0), Vec2::new(width * 0.7, height));
-    let font = |text: &str| egui::RichText::new(text).size(t.label_size);
-    let style_button = ui.put(style_rect, egui::Button::new(font(style)).small()).on_hover_text("Change how the model is drawn");
-    if style_button.clicked() {
-        view.style = match view.style {
-            Style::Shaded => Style::Unlit,
-            Style::Unlit => Style::Wireframe,
-            Style::Wireframe => Style::Shaded,
-        };
-    }
-    if ui.put(reset_rect, egui::Button::new(font("Reset")).small()).on_hover_text("Back to the starting view").clicked() {
-        view.orbit = Orbit::default();
-    }
-    let capture_width = width * 0.8;
-    let views_rect =
-        Rect::from_min_size(area.right_bottom() + Vec2::new(-t.control_gap - capture_width, -t.control_gap - height), Vec2::new(capture_width, height));
-    let photo_rect = views_rect.translate(Vec2::new(-capture_width - t.control_gap, 0.0));
-    let turntable_rect = Rect::from_min_size(views_rect.right_top() + Vec2::new(-width * 1.2, -height - t.control_gap), Vec2::new(width * 1.2, height));
-    let buttons = [
-        (photo_rect, "Photo", "Add a 3D photo card that draws the model from this view", Capture::Photo),
-        (views_rect, "Views", "Add a 3D view sheet card: views round the model, starting from this one", Capture::Views),
-        (turntable_rect, "Turntable", "Add a 3D turntable video card starting from this view", Capture::Turntable),
+    let looks = [(style, "Change how the model is drawn"), ("Reset", "Back to the starting view")];
+    let captures = [
+        ("Photo", "Add a 3D photo card that draws the model from this view"),
+        ("Views", "Add a 3D view sheet card: views round the model, starting from this one"),
+        ("Turntable", "Add a 3D turntable video card starting from this view"),
     ];
-    for (rect, label, hover, capture) in buttons {
-        if ui.put(rect, egui::Button::new(font(label)).small()).on_hover_text(hover).clicked() {
-            view.capture = Some(capture);
-            ui.ctx().request_repaint();
+    let room = area.shrink(t.space_s);
+    let [left, right] = [strip_width(ui, &looks, t), strip_width(ui, &captures, t)];
+    let above = if left + right + t.space_xs > room.width() { STRIP + t.space_xs } else { 0.0 };
+    match strip(ui, Rect::from_min_size(room.left_bottom() - Vec2::new(0.0, STRIP + above), Vec2::new(left, STRIP)), "looks", &looks, t) {
+        Some(0) => {
+            view.style = match view.style {
+                Style::Shaded => Style::Unlit,
+                Style::Unlit => Style::Wireframe,
+                Style::Wireframe => Style::Shaded,
+            };
+        }
+        Some(_) => view.orbit = Orbit::default(),
+        None => {}
+    }
+    let at = Rect::from_min_size(room.right_bottom() - Vec2::new(right, STRIP), Vec2::new(right, STRIP));
+    if let Some(pressed) = strip(ui, at, "captures", &captures, t) {
+        view.capture = [Capture::Photo, Capture::Views, Capture::Turntable].get(pressed).copied();
+        ui.ctx().request_repaint();
+    }
+}
+
+/// How tall a strip of buttons on the preview is.
+const STRIP: f32 = crate::card::states::CHIP + 2.0 * STRIP_INSET;
+/// Round the buttons of a strip.
+const STRIP_INSET: f32 = 2.0;
+
+fn strip_width(ui: &egui::Ui, words: &[(&str, &str)], t: &Tokens) -> f32 {
+    words.iter().map(|(words, _)| Chip::Words(words).width(ui, t) + STRIP_INSET).sum::<f32>() + STRIP_INSET
+}
+
+/// Buttons side by side on one ground, which keeps them readable over the model: what each says and what
+/// it does. The one that was pressed.
+fn strip(ui: &mut egui::Ui, place: Rect, salt: &str, words: &[(&str, &str)], t: &Tokens) -> Option<usize> {
+    let edge = egui::Stroke::new(t.stroke_hairline, t.button_stroke);
+    ui.painter().with_clip_rect(ui.clip_rect()).rect(place, t.control_radius, t.panel_fill, edge, egui::StrokeKind::Inside);
+    let row = egui::UiBuilder::new().id_salt(salt).max_rect(place.shrink(STRIP_INSET)).layout(egui::Layout::left_to_right(egui::Align::Center));
+    let mut row = ui.new_child(row);
+    row.spacing_mut().item_spacing.x = STRIP_INSET;
+    row.spacing_mut().interact_size.y = crate::card::states::CHIP;
+    let mut pressed = None;
+    for (n, (words, about)) in words.iter().enumerate() {
+        if crate::controls::chip(&mut row, t, Chip::Words(words), words, false, false).on_hover_text(*about).clicked() {
+            pressed = Some(n);
         }
     }
+    pressed
 }
 
 /// The renderer and what it keeps between frames, stored in the egui renderer's callback
