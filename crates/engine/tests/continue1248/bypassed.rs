@@ -1,6 +1,7 @@
 //! Bypassed cards (#1258) with real jobs: what was paid for before, during and after the switch is used and
 //! bought once, and chosen results go on past a bypassed card as if it weren't there.
 use super::*;
+use nodecraft_engine::run_jobs::JobView;
 
 const TALE: NodeId = NodeId::from_bytes([0x31; 16]);
 /// Makes a wolf of the fox in the text.
@@ -156,6 +157,211 @@ fn the_part_of_a_batch_that_came_is_shown_and_only_the_rest_is_bought() {
     assert_eq!(f.has(FILM), [true, false, true]);
     assert_eq!((jobs(&quote(&mut f.s, &[FILM]), FILM), f.run(&[FILM], None)), (1, 1), "the refused one alone");
     assert_eq!((f.has(FILM), stale(&f, FILM), f.meter.billed()), (vec![true; 3], false, 4));
+}
+
+/// The same for a card that never ran before, and which is run without the card before it meanwhile: its first
+/// part is all there is of that side, and nothing says so but the card's results.
+#[test]
+fn the_part_of_a_first_batch_is_found_again_after_a_run_of_the_other_side() {
+    for while_bypassed in [false, true] {
+        let mut f = told_film();
+        go(&mut f.s, chosen(FOX, &[1, 2, 3]));
+        switch(&mut f, SWAP, while_bypassed);
+        *f.meter.fails.lock().unwrap() = Some("film 2".into());
+        *f.meter.slow.lock().unwrap() = true;
+        f.start(&[FILM], None);
+        while f.meter.billed() < 2 {
+            f.host.pump(&mut f.s);
+        }
+        switch(&mut f, SWAP, !while_bypassed);
+        *f.meter.slow.lock().unwrap() = false;
+        f.settle();
+        *f.meter.fails.lock().unwrap() = None;
+        assert_eq!(f.run(&[FILM], None), 3, "the other side, whole");
+        switch(&mut f, SWAP, while_bypassed);
+        assert_eq!(f.has(FILM), [true, false, true]);
+        assert_eq!((jobs(&quote(&mut f.s, &[FILM]), FILM), f.run(&[FILM], None)), (1, 1), "the refused one alone");
+        switch(&mut f, SWAP, !while_bypassed);
+        assert_eq!((f.has(FILM), stale(&f, FILM), f.meter.billed()), (vec![true; 3], false, 6));
+    }
+}
+
+/// What somebody does with the canvas while films are made on it.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The card that replaces the first or the second word is bypassed, or back.
+    Switch(bool),
+    /// Run changed, to its end; one of the pictures may be refused.
+    Run(Option<u8>),
+    /// The same, not waiting for the films, and what ends that.
+    Begin(Option<u8>),
+    Land,
+    /// The same with a switch before the films are there.
+    Across(Option<u8>, bool),
+    /// Anything but the working out of a text: that is a change of the text like any other when it is done
+    /// again, and a film made from the same words before is picked from the film's history.
+    Undo,
+    Redo,
+    /// A result of the film that isn't the one shown is thrown away.
+    Delete(u8),
+}
+
+fn steps() -> impl proptest::strategy::Strategy<Value = Vec<Step>> {
+    use proptest::prelude::*;
+    let refused = || prop_oneof![1 => Just(None), 2 => (1u8..4).prop_map(Some)];
+    // Mostly the same card, or a side is hardly ever come back to.
+    let second = || prop_oneof![4 => Just(false), 1 => Just(true)];
+    let step = prop_oneof![
+        6 => second().prop_map(Step::Switch),
+        3 => (refused(), second()).prop_map(|(refused, second)| Step::Across(refused, second)),
+        4 => refused().prop_map(Step::Run),
+        3 => refused().prop_map(Step::Begin),
+        2 => Just(Step::Land),
+        1 => Just(Step::Undo),
+        1 => Just(Step::Redo),
+        1 => (0u8..4).prop_map(Step::Delete),
+    ];
+    proptest::collection::vec(step, 1..14)
+}
+
+/// The film of three pictures, told by a text with two words replaced on the way, one card for each: every
+/// combination of those two is another film.
+struct Sides {
+    f: Limited,
+    /// Cards and wires, which undoing never takes away here.
+    laid: (usize, usize),
+    /// The films under way.
+    going: bool,
+}
+
+impl Sides {
+    const CARDS: [NodeId; 2] = [SWAP, SMALL];
+
+    fn new() -> Self {
+        let mut f = told_film();
+        unplug(&mut f, FILM, "prompt");
+        create(&mut f, SMALL, "text.replace", &[("find", text("snow")), ("replacement", text("rain"))]);
+        link(&mut f, SWAP, (SMALL, "text"));
+        let edge = json!({"id": EdgeId::from_bytes([0x5f; 16]), "from": {"node": SMALL, "port": "out"}, "to": {"node": FILM, "port": "prompt"}, "order": 0});
+        f.s.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        assert_eq!(f.run(&[SMALL], None), 0);
+        // Only the film is paid for here.
+        f.s.dispatch("node.remove", &json!({"canvas": C, "id": READER})).unwrap();
+        go(&mut f.s, chosen(FOX, &[1, 2, 3]));
+        let laid = (canvas(&f.s).nodes().len(), canvas(&f.s).edges().len());
+        Self { f, laid, going: false }
+    }
+    /// Which of the three films are not there, made from exactly what the card reads now.
+    fn missing(&self) -> Vec<u8> {
+        let now = nodecraft_exec::staleness::input_hash(canvas(&self.f.s), self.f.s.kinds(), FILM).unwrap();
+        let own = canvas(&self.f.s).nodes()[&FILM].history.iter().filter(|result| result.input_hash == Some(now));
+        let lacks = |result: &Generation, film: u8| result.incomplete.iter().any(|part| part.missing.iter().any(|gap| gap.item + 1 == u32::from(film)));
+        let own: Vec<_> = own.collect();
+        (1..=3).filter(|film| own.iter().all(|result| lacks(result, *film))).collect()
+    }
+    /// The texts are worked out for nothing; what is left of a Run changed is films.
+    fn quoted(&mut self) -> usize {
+        let free: Vec<NodeId> = Self::CARDS.into_iter().filter(|card| !canvas(&self.f.s).nodes()[card].bypass_switch() && stale(&self.f, *card)).collect();
+        if !free.is_empty() {
+            assert_eq!(self.f.run(&free, None), 0);
+        }
+        let quoted = self.f.s.dispatch("run.quote", &json!({"canvas": C, "mode": "pending", "nodes": []})).unwrap();
+        quoted["steps"].as_array().unwrap().iter().map(|step| step["jobs"].as_u64().unwrap() as usize).sum()
+    }
+    fn begin(&mut self, refused: Option<u8>) {
+        if self.going || self.quoted() == 0 {
+            return;
+        }
+        *self.f.meter.fails.lock().unwrap() = refused.map(|picture| format!("film {picture}"));
+        *self.f.meter.slow.lock().unwrap() = true;
+        let films = self.missing().len();
+        let last = self.f.host.jobs().iter().map(|job| job.key.run).max();
+        self.f.start_as("pending", &[], None);
+        self.going = true;
+        // Until every job is with the provider, but for one it refused.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let under_way = |job: &JobView| Some(job.key.run) > last && job.node == FILM && (job.sent || matches!(job.state, JobState::Failed { .. }));
+        while self.f.host.jobs().iter().filter(|job| under_way(job)).count() < films {
+            self.f.host.pump(&mut self.f.s);
+            assert!(Instant::now() < deadline, "{:?}", self.f.host.jobs());
+        }
+    }
+    fn land(&mut self) {
+        *self.f.meter.slow.lock().unwrap() = false;
+        self.f.settle();
+        self.going = false;
+    }
+    fn intact(&self) -> bool {
+        (canvas(&self.f.s).nodes().len(), canvas(&self.f.s).edges().len()) == self.laid && Self::CARDS.iter().all(|card| shown(&self.f, *card).is_some())
+    }
+    fn take(&mut self, step: Step) {
+        match step {
+            Step::Switch(second) => {
+                let card = Self::CARDS[usize::from(second)];
+                let on = canvas(&self.f.s).nodes()[&card].bypass_switch();
+                switch(&mut self.f, card, !on);
+            }
+            Step::Run(refused) => {
+                self.begin(refused);
+                self.land();
+            }
+            Step::Begin(refused) => self.begin(refused),
+            Step::Across(refused, second) => {
+                self.begin(refused);
+                self.take(Step::Switch(second));
+                self.land();
+            }
+            Step::Land => self.land(),
+            Step::Undo | Step::Redo => {
+                let (there, back) = if matches!(step, Step::Undo) { ("edit.undo", "edit.redo") } else { ("edit.redo", "edit.undo") };
+                let texts = |f: &Limited| Self::CARDS.map(|card| results(f, card).len());
+                let before = texts(&self.f);
+                let fewer = |f: &Limited| texts(f).iter().zip(before).any(|(now, before)| *now < before);
+                if self.f.s.dispatch(there, &json!({})).is_ok() && (!self.intact() || fewer(&self.f)) {
+                    self.f.s.dispatch(back, &json!({})).unwrap();
+                }
+            }
+            Step::Delete(nth) => {
+                if let Some(result) = results(&self.f, FILM).get(usize::from(nth)).filter(|result| Some(**result) != shown(&self.f, FILM)) {
+                    self.f.s.dispatch("history.delete", &json!({"canvas": C, "id": FILM, "generation": result})).unwrap();
+                }
+            }
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config { failure_persistence: None, ..proptest::test_runner::Config::with_cases(48) })]
+
+    /// Whatever is run, refused, switched, undone and thrown away: a film that is there, made from exactly
+    /// what the card reads now, is never in a price again.
+    #[test]
+    fn no_film_that_is_there_is_ever_quoted_again(steps in steps()) {
+        let mut sides = Sides::new();
+        for (nth, step) in steps.iter().enumerate() {
+            sides.take(*step);
+            if !sides.going {
+                let quoted = sides.quoted();
+                proptest::prop_assert_eq!(quoted, sides.missing().len(), "after {:?}", &steps[..=nth]);
+            }
+        }
+    }
+}
+
+/// Each side has its films, and one more run for the other side ends after the switch: it was made from
+/// something else than what the card reads by then, and the films that are right stay.
+#[test]
+fn films_of_the_other_side_dont_take_the_place_of_the_right_ones() {
+    let mut sides = Sides::new();
+    for step in [Step::Run(None), Step::Switch(false), Step::Begin(None), Step::Switch(false)] {
+        sides.take(step);
+    }
+    let right = shown(&sides.f, FILM);
+    sides.take(Step::Land);
+    assert_eq!((shown(&sides.f, FILM), sides.quoted(), results(&sides.f, FILM).len()), (right, 0, 2));
+    // They are there for their own side.
+    sides.take(Step::Switch(false));
+    assert_eq!((shown(&sides.f, FILM), sides.quoted()), (results(&sides.f, FILM).last().copied(), 0));
 }
 
 /// A job whose answer got lost is found again by its request, whatever was switched and bought meanwhile.

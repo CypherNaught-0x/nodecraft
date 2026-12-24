@@ -639,6 +639,47 @@ fn a_resumed_result_that_arrives_while_its_project_is_closed_is_held_and_recorde
     assert_eq!((mock.polls(), mock.requests().len()), (polls, 1), "the provider isn't asked again");
 }
 
+/// The source's text changed and back while a run made something of the other one, over a restart (#1258): what
+/// the writer shows is still exactly right, and the paid answer joins its history without taking that place.
+/// With the text changed for good it is shown as ever.
+#[test]
+fn an_answer_to_other_words_after_a_restart_doesnt_replace_the_right_one() {
+    for back in [true, false] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let say = |f: &mut Fixture, words: &str| {
+            let set = json!({"canvas": C, "id": SOURCE, "name": "text", "value": Value::Text(words.into())});
+            f.session.dispatch("node.param_set", &set).unwrap();
+        };
+        let (mut quick, opened) = launch(&mock, &journal, None, 0);
+        opened.unwrap();
+        start(&mut quick);
+        pump_until(&mut quick, "the first answer never came", |f| !f.host.is_busy());
+        let right = history(&quick.session).first().unwrap().id;
+        let (mut first, opened) = launch(&mock, &journal, Some(quick.session.document().clone()), 50);
+        opened.unwrap();
+        drop(quick);
+        say(&mut first, "Describe the hills");
+        start(&mut first);
+        pump_until(&mut first, "the job's handle was never saved", |_| journal.saved().is_some_and(|saved| !saved.submitted.is_empty()));
+        first.runtime.kill();
+        if back {
+            say(&mut first, "Describe the sea");
+        }
+        let project = first.session.document().clone();
+        drop(first);
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        let binding = second.binding.clone();
+        second.host.resume(&second.session, &binding);
+        pump_until(&mut second, "the resumed job never ended", |f| !f.host.is_busy());
+        assert_eq!((history(&second.session).len(), mock.billed()), (2, 2));
+        let came = history(&second.session).last().unwrap().id;
+        let active = second.session.document().canvases().get(&C).unwrap().nodes().get(&WRITER).unwrap().active;
+        assert_eq!(active, Some(if back { right } else { came }));
+    }
+}
+
 /// Three variations of the writer cut off by a kill and followed after a restart (#808): they
 /// land in any order, yet end up as an uninterrupted run leaves them.
 /// Returns the session and the variations' ids in variant order, read from the saved recipes.

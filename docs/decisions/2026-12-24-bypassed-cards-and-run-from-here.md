@@ -74,9 +74,18 @@ for again.
 **A run that is still going** when a card before it is bypassed records its result as any other, on the side it was
 started for. Switched back, a result that came since and was made from just what the card reads again is shown, also
 where the one shown before was out of date: it is paid for, and it is what the card would show without the switch. A
-part of a batch counts too, so only the rest is bought. Of several the newest is shown, unless another of them is in
-use. That is what the newest result of then is remembered for. Results kept aside and jobs whose answer was lost go by
-what was asked for, so either side finds its own again.
+part of a batch counts too, so only the rest is bought: also one of a card's very first run, which nothing remembers
+as it wasn't shown before the switch, and which is found in the card's history. A result that lacks less goes before
+one that lacks more; of those that are alike the newest is shown, unless another of them is in use. That is what the
+newest result of then is remembered for.
+
+A result that comes for the side that isn't on any more joins the card's history without being shown, when what the
+card shows was made from exactly what it reads now. Taking its place would only put the card out of date, and what is
+there already would be paid for again. The rule asks for nothing but that, so it also holds where somebody changed a text
+and changed it back while the run was going, and for a result that comes after a restart. In all other cases what
+comes is shown as ever.
+
+Results kept aside and jobs whose answer was lost go by what was asked for, so either side finds its own again.
 
 **Going on with chosen results** ([#1248](2026-12-24-continue-with-chosen-results.md)) looks through a bypassed card
 as it does through a router. The Batch is wired into the bypassed card, the jobs and the price are those of the cards

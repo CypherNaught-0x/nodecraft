@@ -212,9 +212,21 @@ pub fn note(shown: &mut Shown, node: NodeId, hash: Blake3, result: Option<[Gener
     shown.extend(result.map(|result| (node, hash, result)));
 }
 
-/// The results of `node` made from what `hash` stands for, the newest first.
+/// The whole results of `node` made from what `hash` stands for, the newest first.
 fn made_from(node: &Node, hash: Blake3) -> impl Iterator<Item = &Generation> {
     node.history.iter().rev().filter(move |g| g.input_hash == Some(hash) && !g.is_partial())
+}
+
+/// How many items of its batch a result lacks. What it holds is paid for, and the next run makes only the rest.
+fn lacks(made: &Generation) -> usize {
+    made.incomplete.as_ref().map_or(0, |incomplete| incomplete.missing.len())
+}
+
+/// The part of a batch that `node` has of what `hash` stands for: of several the one that lacks least, then
+/// the newest.
+fn part_from(node: &Node, hash: Blake3) -> Option<&Generation> {
+    // The first of those that are alike, which is the newest.
+    node.history.iter().rev().filter(|g| g.input_hash == Some(hash) && g.is_partial()).min_by_key(|g| lacks(g))
 }
 
 /// Notes in `shown` what each of `nodes` shows now, where [`own_again`] couldn't tell from its results
@@ -231,15 +243,41 @@ pub fn note_shown(canvas: &Canvas, kinds: &Registry, nodes: &BTreeSet<NodeId>, s
     Ok(())
 }
 
-/// What `node` shows once it reads what `now` stands for again, where it `showed` a result then that is still
-/// there: that one, unless a run that was still going ended since. What came of that is what the card would
-/// show now, however out of date the other one was, and is paid for.
-fn as_before(node: &Node, now: Blake3, [showed, newest]: [GenerationId; 2]) -> GenerationId {
-    // A part of a batch counts too: the rest of it is all that has to be paid for.
+/// Whether a result that a run made of `node` from something else than the card reads by now leaves the one
+/// it shows in place: that one was made from what the card reads now, and nothing before the card is out of
+/// date, so it goes on reading that. Taking its place would only put the card out of date, and what
+/// is there already would be paid for again. The person switched a bypass meanwhile, or changed something and
+/// back.
+pub(crate) fn stays(canvas: &Canvas, kinds: &Registry, node: NodeId, made: &Generation) -> bool {
+    let shown = canvas.nodes().get(&node).and_then(|node| node.history.iter().find(|g| Some(g.id) == node.active)).and_then(|g| g.input_hash);
+    // Another take of the same is what somebody asked for.
+    shown.is_some()
+        && made.input_hash.is_some()
+        && made.input_hash != shown
+        && nodecraft_exec::staleness::input_hash(canvas, kinds, node).is_ok_and(|now| Some(now) == shown)
+        && nodecraft_exec::staleness::stale(canvas, kinds).is_ok_and(|stale| {
+            // A source is read for what it holds, whatever a run left on it.
+            let source =
+                |id: &NodeId| canvas.nodes().get(id).and_then(|n| kinds.get(&n.kind).ok()).is_some_and(|k| k.descriptor().category == Category::Source);
+            let fresh = |before: &NodeId| *before == node || !stale.contains(before) || source(before);
+            Links::of(canvas, kinds).is_ok_and(|links| links.before(&[node].into()).iter().all(fresh))
+        })
+}
+
+/// What `node` shows once it reads what `now` stands for again, where it `showed` a result then, and `newest`
+/// was its last one: that one, unless a run that was still going ended since. What came of that is what the
+/// card would show now, however out of date the other one was, and is paid for. Nothing is shown in the place
+/// of a result that lacks less. `None` where this doesn't say: the one it showed is gone, or was out of date
+/// and nobody can tell any more what came after it.
+fn as_before(node: &Node, now: Blake3, [showed, newest]: [GenerationId; 2]) -> Option<GenerationId> {
     let own = |g: &&Generation| g.input_hash == Some(now);
-    let mut since = node.history.iter().rev().take_while(|g| g.id != newest).filter(own);
-    let came = since.next().filter(|_| node.history.iter().any(|g| g.id == newest));
-    node.history.iter().find(|g| Some(g.id) == node.active).filter(own).or(came).map_or(showed, |g| g.id)
+    let of = |id: GenerationId| node.history.iter().find(|g| g.id == id);
+    let told = of(newest).is_some();
+    let came = node.history.iter().rev().take_while(|g| told && g.id != newest).find(own);
+    let before = of(showed);
+    // The first of those that are alike: one that is in use was chosen, or came last.
+    let right = [node.active.and_then(of), came, before].into_iter().flatten().filter(own).min_by_key(|g| lacks(g));
+    right.or(before.filter(|_| told)).map(|g| g.id)
 }
 
 /// The results of their own that `nodes` could show again: each whose active result isn't the one it
@@ -268,10 +306,12 @@ pub fn own_again(
             let Some(node) = canvas.nodes().get(id) else { continue };
             let Some(now) = hasher.hash(canvas, kinds, *id, &BTreeMap::new())? else { continue };
             let before = shown.iter().find(|(of, made_from, _)| (*of, *made_from) == (*id, now)).map(|(.., before)| *before);
-            let again = match before.filter(|[showed, _]| node.history.iter().any(|g| g.id == *showed)) {
-                Some(before) => Some(as_before(node, now, before)),
-                None if node.history.iter().any(|g| Some(g.id) == node.active && g.input_hash == Some(now)) => None,
-                None => best_of(canvas, kinds, node, now, &wanted, &mut tries)?,
+            let again = match before.and_then(|before| as_before(node, now, before)) {
+                Some(again) => Some(again),
+                None if node.history.iter().any(|g| Some(g.id) == node.active && g.input_hash == Some(now) && !g.is_partial()) => None,
+                // Failing all else, what it showed then.
+                None => best_of(canvas, kinds, node, now, &wanted, &mut tries)?
+                    .or_else(|| before.map(|[showed, _]| showed).filter(|showed| node.history.iter().any(|g| g.id == *showed))),
             };
             if let Some(again) = again.filter(|again| Some(*again) != node.active) {
                 round.push((*id, again));
@@ -299,9 +339,10 @@ pub fn own_again(
 const MAX_TRIES: usize = 64;
 
 /// The result of `node` made from `now` that most of the cards reading it have one made from, so that
-/// as little as possible after it has to be made again; the newest of those that are alike in this.
+/// as little as possible after it has to be made again; the newest of those that are alike in this. Without a
+/// whole one, the part it has.
 fn best_of(canvas: &Canvas, kinds: &Registry, node: &Node, now: Blake3, wanted: &BTreeSet<NodeId>, tries: &mut usize) -> Result<Option<GenerationId>, Error> {
-    let newest = made_from(node, now).next().map(|g| g.id);
+    let newest = made_from(node, now).next().or_else(|| part_from(node, now)).map(|g| g.id);
     if made_from(node, now).nth(1).is_none() || *tries == 0 {
         return Ok(newest);
     }
@@ -317,7 +358,9 @@ fn best_of(canvas: &Canvas, kinds: &Registry, node: &Node, now: Blake3, wanted: 
         let mut fit = 0usize;
         for reader in &readers {
             let hash = hasher.hash(canvas, kinds, reader.id, &given)?;
-            fit = fit.saturating_add(usize::from(hash.is_some_and(|hash| made_from(reader, hash).next().is_some())));
+            // A part is worth something, a whole one more.
+            let worth = |hash| if made_from(reader, hash).next().is_some() { 2 } else { usize::from(part_from(reader, hash).is_some()) };
+            fit = fit.saturating_add(hash.map_or(0, worth));
         }
         if fit > best.0 {
             best = (fit, Some(made.id));

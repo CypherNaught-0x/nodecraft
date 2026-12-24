@@ -17,6 +17,7 @@ use crate::run_journal::{InTechnique, MAX_ANSWERS, Submitted};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
+use nodecraft_graph::Canvas;
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, ProviderJob, RunLimits, RunUpdate};
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
@@ -494,7 +495,10 @@ pub(super) fn record_prepared(
     }
     let card = crate::variation_cmds::card_id(recipe.generation);
     let on = session.document().canvases().get(&canvas);
-    let has = |id: NodeId| on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == recipe.generation));
+    let made = |on: Option<&Canvas>, id: NodeId, result: GenerationId| {
+        on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == result))
+    };
+    let has = |id: NodeId| made(on, id, recipe.generation);
     // Recorded before NodeCraft stopped, and saved until after it.
     if has(node) || has(card) {
         return Ok(recipe.generation);
@@ -502,9 +506,14 @@ pub(super) fn record_prepared(
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
     let generation = recipe.assemble(outputs, sent, completed.usage.billable_units, completed.usage.execution_ms)?;
     // A variation that isn't the last goes on its own card on a canvas that lays them out so (#808).
-    let as_cards = session.document().canvases().get(&canvas).is_some_and(nodecraft_graph::Canvas::variation_cards);
+    let on = session.document().canvases().get(&canvas);
+    let as_cards = on.is_some_and(Canvas::variation_cards);
     let entry = match as_cards && !recipe.later.is_empty() {
         true => json!({"node": node, "generation": generation, "card": card}),
+        // Before a later one it isn't shown either.
+        false if !recipe.later.iter().any(|later| made(on, node, *later)) && super::beside(session, canvas, node, &generation) => {
+            json!({"node": node, "generation": generation, "keep": true})
+        }
         false => json!({"node": node, "generation": generation, "later": recipe.later}),
     };
     let params = json!({"canvas": canvas, "results": [entry]});

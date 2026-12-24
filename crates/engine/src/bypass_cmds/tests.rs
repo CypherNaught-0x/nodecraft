@@ -1,7 +1,8 @@
 use crate::Session;
 use crate::live_actions::{apply, compute, pending};
+use nodecraft_graph::{Incomplete, ItemKey, Missing, MissingItem};
 use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
-use nodecraft_types::{AssetRef, Blake3, CanvasId, GenerationId, MediaMeta, NodeId, Number, Value};
+use nodecraft_types::{AssetRef, Blake3, CanvasId, GenerationId, ItemId, MediaMeta, NodeId, Number, Value};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
@@ -163,11 +164,21 @@ fn made_from(s: &Session, id: NodeId) -> Blake3 {
 }
 /// A result of `id` made from what `hash` stands for, as a run that started then records it.
 fn arrives(s: &mut Session, id: NodeId, seed: u8, hash: Blake3) -> GenerationId {
+    arrives_lacking(s, id, seed, hash, 0)
+}
+/// The same of a batch of three, of which this many failed.
+fn arrives_lacking(s: &mut Session, id: NodeId, seed: u8, hash: Blake3, failed: u32) -> GenerationId {
     let pixels = [seed, 1, 2, 255].repeat(16 * 12);
     let png = nodecraft_media::encode_png(16, 12, &pixels, &nodecraft_media::Limits::default()).unwrap();
     let asset = AssetRef { hash: s.import_asset(&png).unwrap(), mime: "image/png".parse().unwrap(), meta: MediaMeta::default() };
-    let mut made = nodecraft_graph::Generation::new(GenerationId::from_bytes([seed; 16]), vec![Value::Media(asset)]);
+    let mut made = nodecraft_graph::Generation::new(GenerationId::from_bytes([seed; 16]), vec![Value::Media(asset.clone())]);
     made.input_hash = Some(hash);
+    if failed > 0 {
+        let item = |n: u32| if n < failed { Value::List(vec![]) } else { Value::Media(asset.clone()) };
+        made.outputs = vec![Value::List((0..3).map(item).collect())];
+        made.items = (1..=3).map(|n| vec![ItemKey { batch: SOURCE, item: ItemId::from_bytes([n; 16]) }]).collect();
+        made.incomplete = Some(Incomplete { missing: (0..failed).map(|item| MissingItem::new(item, Missing::Cancelled)).collect() });
+    }
     let made_id = made.id;
     let changes = nodecraft_exec::run::record_changes(CANVAS, &node(s, id), made).unwrap();
     s.apply_remote(nodecraft_graph::Changeset::new(changes)).unwrap();
@@ -338,6 +349,76 @@ fn a_removed_result_leaves_what_was_shown() {
     s.apply_remote(nodecraft_graph::Changeset::new(vec![gone])).unwrap();
     set(&mut s, &[SOFT], false);
     assert_eq!(shown(&s, LAST), c1);
+}
+
+/// The project saved and opened again.
+fn reopened(s: &Session) -> Session {
+    let saved = nodecraft_format::Snapshot { project: s.document().clone(), assets: s.assets().clone(), epoch: 0 };
+    let opened = nodecraft_format::decode(&nodecraft_format::encode(&saved).unwrap()).unwrap();
+    let mut s = Session::new(opened.project).unwrap();
+    for hash in opened.assets.hashes() {
+        s.import_asset(opened.assets.get(hash).unwrap()).unwrap();
+    }
+    s
+}
+
+/// Which take was shown is in the project file, so a switch after opening it again goes back to the same one,
+/// also over a result that was removed meanwhile and with a second card bypassed.
+#[test]
+fn a_project_opened_again_goes_back_to_what_was_shown() {
+    let mut s = session();
+    settle(&mut s);
+    let (b1, c1) = (shown(&s, SOFTER), shown(&s, LAST));
+    another(&mut s, SOFTER, 101);
+    let c2 = another(&mut s, LAST, 102);
+    show(&mut s, SOFTER, b1);
+    show(&mut s, LAST, c1);
+    set(&mut s, &[SOFT], true);
+    settle(&mut s);
+    set(&mut s, &[SOFTER], true);
+    settle(&mut s);
+    let gone = nodecraft_graph::Change::RemoveGeneration { canvas: CANVAS, id: LAST, generation: c2 };
+    s.apply_remote(nodecraft_graph::Changeset::new(vec![gone])).unwrap();
+    let mut s = reopened(&s);
+    set(&mut s, &[SOFTER], false);
+    let mut s = reopened(&s);
+    set(&mut s, &[SOFT], false);
+    assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], [b1, c1]);
+    assert!(stale(&s).is_empty());
+}
+
+/// A part of a card's first batch is only in its history: nothing was shown before. It is found again whatever
+/// ran meanwhile, in the open project and in one that was saved; of two the one that lacks less, and a whole
+/// result before either.
+#[test]
+fn the_part_that_lacks_least_is_found_again_in_the_history() {
+    for reopen in [false, true] {
+        let mut s = session();
+        settle(&mut s);
+        let hash = made_from(&s, LAST);
+        let none = nodecraft_graph::Change::SetActiveGeneration { canvas: CANVAS, id: LAST, generation: None };
+        let gone = nodecraft_graph::Change::RemoveGeneration { canvas: CANVAS, id: LAST, generation: shown(&s, LAST) };
+        s.apply_remote(nodecraft_graph::Changeset::new(vec![none, gone])).unwrap();
+        set(&mut s, &[SOFT], true);
+        let two = arrives_lacking(&mut s, LAST, 101, hash, 2);
+        let one = arrives_lacking(&mut s, LAST, 102, hash, 1);
+        arrives_lacking(&mut s, LAST, 103, hash, 2);
+        settle(&mut s);
+        let without = shown(&s, LAST);
+        assert!(![one, two].contains(&without));
+        if reopen {
+            s = reopened(&s);
+        }
+        assert_eq!(set(&mut s, &[SOFT], false)["reselected"], json!([SOFTER, LAST]));
+        assert_eq!(shown(&s, LAST), one);
+        // Completed meanwhile, or bought whole.
+        set(&mut s, &[SOFT], true);
+        assert_eq!(shown(&s, LAST), without);
+        let whole = arrives(&mut s, LAST, 104, hash);
+        show(&mut s, LAST, without);
+        set(&mut s, &[SOFT], false);
+        assert_eq!((shown(&s, LAST), stale(&s)), (whole, vec![]));
+    }
 }
 
 /// Two bypassed cards switched off one after the other: what is remembered stays until the last one.
