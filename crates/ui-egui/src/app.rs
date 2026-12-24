@@ -392,6 +392,7 @@ mod floating_bounds;
 mod folder_import;
 mod free_spot;
 mod generate;
+mod held_open;
 mod host;
 mod image_tools;
 mod input_ports;
@@ -768,6 +769,8 @@ pub struct NodeCraftApp {
     publishing: Option<publish_technique::Publishing>,
     /// What was being filled in for canvases that are gone now.
     publishing_aside: Vec<publish_technique::Publishing>,
+    /// A project whose opening was held back by what is typed here.
+    held_open: Option<held_open::HeldOpen>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -1588,6 +1591,7 @@ impl NodeCraftApp {
             comfy_mapping: None,
             publishing: None,
             publishing_aside: Vec::new(),
+            held_open: None,
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -1662,6 +1666,7 @@ impl NodeCraftApp {
         self.look_frame(ui);
         self.keep_canvas();
         self.keep_publishing();
+        self.offer_held_open();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
         // Escape on a focused notice is the notice's alone (#1110).

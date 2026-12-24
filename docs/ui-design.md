@@ -1045,7 +1045,8 @@ says that they are among what Discard would lose. Without a question, a notice s
 afterwards. Unapplied field edits, an unapplied shader, a Technique being filled in and a file operation under way hold it
 back, as they do Open, Open recent, a kept version opened as a copy, **Open the project** after restoring a backup, and Reload; for the shader and
 the Technique the notice has a button that goes there. A Technique whose canvas was removed can't be shown: that notice has
-**Discard it**, and nothing is let go without it. In the browser this is looked at again when the chosen file arrives. Workflow results
+**Discard it**, and nothing is let go without it. A project opened from a file or as a copy that was held back is offered again
+once nothing holds it any more: that notice has **Open the project** (or **Open the copy**) and stays until it is taken or dismissed. In the browser this is looked at again when the chosen file arrives. Workflow results
 or a card's export being saved to a folder or a ZIP go on to the end; any other export stops and says so, as when a project is opened.
 
 ### Canvases panel

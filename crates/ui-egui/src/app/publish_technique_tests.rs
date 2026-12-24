@@ -1586,7 +1586,8 @@ fn what_was_set_aside_is_only_let_go_by_the_person() {
     new_project(&mut h);
     click(&mut h, "Discard it");
     assert!(h.state().publishing_aside.is_empty() && h.state().canvas == other);
-    assert_eq!(h.state().notice.as_deref(), Some("What you filled in is discarded."));
+    assert!(h.state().notices.kind_of("What you filled in is discarded.").is_some(), "{:?}", h.state().notice);
+    assert!(says(&h, "“other” can be opened now."), "what was asked for before is offered again");
     new_project(&mut h);
     assert_ne!(h.state().session.document().id(), project, "{:?}", h.state().notice);
 }

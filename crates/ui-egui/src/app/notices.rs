@@ -103,6 +103,8 @@ pub(crate) enum Target {
     DiscardPublishing(Vec<nodecraft_types::CanvasId>),
     /// Takes back what was last done to this canvas, unless something else came after it.
     UndoCanvas(nodecraft_types::CanvasId),
+    /// Open the project that was held back.
+    HeldOpen,
 }
 
 /// A card, and the canvas it is on.
@@ -249,6 +251,22 @@ impl Notices {
     /// Queue `text` with a button that goes to `target`.
     pub(crate) fn with_target(&mut self, kind: NoticeKind, text: impl Into<String>, label: &'static str, target: Target) -> Option<String> {
         self.push(kind, text.into(), Some(NoticeAction { label, target }))
+    }
+
+    /// Queue `text` with a button for something the person asked for before, until they take it or dismiss it.
+    pub(crate) fn offer(&mut self, text: impl Into<String>, label: &'static str, target: Target) -> Option<String> {
+        let said = self.with_target(NoticeKind::Info, text, label, target);
+        if let Some(entry) = self.entries.last_mut() {
+            entry.sticky = true;
+        }
+        said
+    }
+
+    /// Take back the notices whose button goes to `target`.
+    pub(crate) fn withdraw(&mut self, target: &Target, slot: &mut Option<String>) {
+        while let Some(id) = self.entries.iter().find(|entry| entry.action.as_ref().is_some_and(|action| action.target == *target)).map(|entry| entry.id) {
+            self.dismiss(id, slot);
+        }
     }
 
     /// Queue `text`, which tells that the work of `card` failed, with a button that does something about it. It

@@ -1216,20 +1216,31 @@ impl NodeCraftApp {
         }
     }
 
+    /// What is filled in here to publish from this project, in the panel or set aside with its canvas.
+    fn filled_in(&self) -> impl Iterator<Item = &Publishing> {
+        let open = self.publishing.iter().filter(|open| open.edited());
+        open.chain(&self.publishing_aside).filter(|kept| self.session.is_current_document(&kept.lineage))
+    }
+
+    /// Whether a Technique is being filled in here and not published.
+    pub(super) fn unpublished(&self) -> bool {
+        self.filled_in().next().is_some()
+    }
+
     /// Whether nothing filled in here to publish would be lost with this project, in the panel or set aside
     /// with its canvas. Else says so, and how to get back to it or let it go.
     fn published_or_cancelled(&mut self) -> bool {
-        let (session, canvases) = (&self.session, self.session.document().canvases());
-        let open = self.publishing.iter().filter(|open| open.edited());
-        let mut kept = open.chain(&self.publishing_aside).filter(|kept| session.is_current_document(&kept.lineage));
-        if let Some(there) = kept.clone().find(|kept| canvases.contains_key(&kept.canvas)) {
+        let canvases = self.session.document().canvases();
+        let gone: Vec<CanvasId> = self.filled_in().map(|kept| kept.canvas).collect();
+        if let Some(there) = gone.iter().copied().find(|canvas| canvases.contains_key(canvas)) {
             let text = "A Technique you are filling in isn't published yet. Publish or cancel it first.";
-            self.notice = self.notices.with_target(NoticeKind::Warning, text, "Show it", Target::Publishing(there.canvas));
+            self.notice = self.notices.with_target(NoticeKind::Warning, text, "Show it", Target::Publishing(there));
             return false;
         }
-        // What is left has no canvas to show it on.
-        let Some(first) = kept.next() else { return true };
-        let gone: Vec<CanvasId> = std::iter::once(first).chain(kept).map(|kept| kept.canvas).collect();
+        if gone.is_empty() {
+            return true;
+        }
+        // None of them has a canvas to show it on.
         let (text, label) = if gone.len() == 1 {
             let text =
                 "A Technique you are filling in isn't published yet, and its canvas was removed. Bring the canvas back, or discard what you filled in first.";
