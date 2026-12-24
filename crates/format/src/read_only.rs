@@ -96,6 +96,7 @@ impl Refusal {
         Self { cause: Cause::of(error.kind(), os_error, cfg!(windows)), os_error }
     }
     /// One that NodeCraft makes itself, about what it found.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn found(cause: Cause) -> Self {
         Self { cause, os_error: None }
     }
