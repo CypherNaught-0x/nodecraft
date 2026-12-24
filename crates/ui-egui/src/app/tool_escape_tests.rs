@@ -118,26 +118,37 @@ fn escape_closes_a_tool_that_is_in_sight_whatever_is_docked() {
 /// Draws `frames` while other threads ask for one at every moment, as the workers do. Something asked of
 /// egui from inside one of its own closures waits for ever then.
 pub(in crate::app) fn while_workers_ask(h: &mut App, frames: usize) {
-    let (ctx, over) = (h.ctx.clone(), std::sync::atomic::AtomicBool::new(false));
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let (ctx, done) = (h.ctx.clone(), AtomicBool::new(false));
     std::thread::scope(|scope| {
+        // Also when a frame below panics, or the workers would never end.
+        let _done = Done(&done);
         for _ in 0..2 {
             scope.spawn(|| {
-                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                while !done.load(Ordering::Relaxed) {
                     ctx.request_repaint();
                     std::thread::yield_now();
                 }
             });
         }
-        for _ in 0..frames {
-            h.step();
-        }
-        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        h.run_steps(frames);
     });
 }
 
+/// Which tool Escape would close is worked out in every frame one is open. Asking egui something from
+/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between. Debug builds
+/// give up after ten seconds, which fails this test; one built for release would hang.
 #[test]
-fn a_worker_that_asks_for_a_frame_never_stops_the_window() {
+fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
     for tool in TOOLS {
-        while_workers_ask(&mut with(tool, WIDE), 40);
+        let mut h = with(tool, WIDE);
+        while_workers_ask(&mut h, 20);
+        assert!(open(h.state(), tool), "{tool:?}");
     }
 }
