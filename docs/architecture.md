@@ -824,7 +824,8 @@ In the desktop shell (`ui-egui` `app/sheet_view.rs`), the "Sheets" panel switche
 project's canvases and creates sheets. When the open canvas is a sheet, the shell draws it as a
 table in place of the node graph. Each row has an editable prompt, which is committed with
 `node.param_set` when the field loses focus, plus its model, references, result, live run status,
-and buttons to move and run it. The toolbar adds, duplicates, removes and runs rows. Running
+and buttons to move and run it. One row of tools above it does the rest, with what has no room in a menu
+(`sheet_view/header.rs`; [how it gives way](ui-design.md#a-sheet)): it adds, duplicates, removes and runs rows. Running
 rows, whether selected, one or all, quotes them together in one price confirmation, the same one
 Generate uses (`request_runs`). A prompt still being typed is committed before the save and
 open keys act, and when a dialog takes the input; a project opens on its first plain canvas
@@ -840,14 +841,15 @@ badges; clicking a tile selects its row, and ‹/› step through a row's older 
 canvas" dispatches `sheet.place` to the plain canvas open before the sheet (a picker chooses
 another when there are several), and "Export N"/"Export all" (at most 256 rows)
 asks for a folder and opens the shared workflow-result save (#966) on those rows' active results,
-written off the UI thread; macOS and Linux only, like that save. A second toolbar selects every
-row, opens the model picker for the selected rows or every row (a row's model cell opens it for
-that row), opens Row settings (the bulk parameter panel, #473, for one or more selected rows, with
-Mixed values), wires and unwires the sheet's sources as references (files dropped onto a sheet
-become sources; the menu disables a source the row's model can't take), retries the failed rows
-it can without paying twice and cancels the running ones. Rows show Held for a paid result
+written off the UI thread; macOS and Linux only, like that save. The tools also open the model picker for the selected rows or every row (a row's model cell opens it for
+that row), open Row settings (the bulk parameter panel, #473, for one or more selected rows, with
+Mixed values), wire and unwire the sheet's sources as references (files dropped onto a sheet
+become sources; the menu disables a source the row's model can't take), retry the failed rows
+it can without paying twice and cancel the running ones. Rows show Held for a paid result
 waiting in the queue, and "No mode fits" when their references leave the model no mode. The Aspect column is the
-row contract's aspect parameter, or "Not offered". The header renames the sheet.
+row contract's aspect parameter, or "Not offered". The box over the first
+column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, and `tools`
+(what the tools work out: references, what to retry, row contracts).
 
 ## Official workflow templates (#953)
 

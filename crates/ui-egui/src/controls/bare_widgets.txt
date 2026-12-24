@@ -4,8 +4,6 @@
 16 crates/ui-egui/src/app/layer_editor.rs
 9 crates/ui-egui/src/app/mask_editor.rs
 10 crates/ui-egui/src/app/shader_editor.rs
-27 crates/ui-egui/src/app/sheet_view.rs
-8 crates/ui-egui/src/app/sheet_view/tools.rs
 16 crates/ui-egui/src/app/timeline_editor.rs
 8 crates/ui-egui/src/app/timeline_editor/captions.rs
 3 crates/ui-egui/src/stock.rs

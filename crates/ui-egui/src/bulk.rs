@@ -212,14 +212,16 @@ pub(crate) struct Place {
     pub noun: &'static str,
     /// The fewest targets it is shown for.
     pub min: usize,
-    /// How many control rows below the top of the window it starts, at the right edge; `None` is
-    /// where the other panels at the right open.
-    pub rows_down: Option<f32>,
+    /// How far below the top of the window it starts, at the right edge; `None` is where the other
+    /// panels at the right open.
+    pub top: Option<f32>,
 }
 impl Place {
-    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, rows_down: None };
-    /// Below a sheet's title and two toolbars, over the right of its table.
-    pub const SHEET: Self = Self { title: "Row settings", noun: "row", min: 1, rows_down: Some(5.0) };
+    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, top: None };
+    /// Below a sheet's tools, which end at `top`: beside its table, or over the right of it.
+    pub fn sheet(top: f32) -> Self {
+        Self { title: "Row settings", noun: "row", min: 1, top: Some(top) }
+    }
 }
 
 /// The line above a field: its name, and at the right whether the cards differ or none has set it, and
@@ -310,8 +312,8 @@ impl Panel {
         // Above the settings, which take all the room that is left.
         let said = self.problem().map(str::to_owned);
         // Pinned under the row; floating panels that open over it keep its header in view (#957).
-        let corner = match place.rows_down {
-            Some(rows) => ui.ctx().content_rect().right_top() + egui::vec2(-t.navigation_margin, t.control_row_height * rows + t.navigation_margin),
+        let corner = match place.top {
+            Some(top) => ui.ctx().content_rect().right_top() + egui::vec2(-t.navigation_margin, top),
             None => crate::floating::bounds(ui.ctx(), t).home,
         };
         let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), corner, t)

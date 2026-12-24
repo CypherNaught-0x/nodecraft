@@ -349,6 +349,8 @@ pub struct Tokens {
     pub sheet_column_width: f32,
     pub sheet_title_width: f32,
     pub sheet_thumbnail: f32,
+    /// How tall a row of a sheet's table is: two lines of its prompt.
+    pub sheet_row_height: f32,
     /// The Layer Editor (#101): the width of its layers and properties panels, how near (screen
     /// points) an edge or centre snaps to a guide, and how far above a layer its rotate handle sits.
     pub layers_panel_width: f32,
@@ -657,6 +659,7 @@ pub const DARK: Tokens = Tokens {
     sheet_column_width: 120.0,
     sheet_title_width: 250.0,
     sheet_thumbnail: 160.0,
+    sheet_row_height: 56.0,
     layers_panel_width: 250.0,
     layer_snap_distance: 6.0,
     layer_rotate_offset: 24.0,

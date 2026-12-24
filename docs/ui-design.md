@@ -133,16 +133,15 @@ as what to do ("Select at least one row to run"); a shared control takes it as `
 Labels and names (#1118): menus and buttons use sentence case ("Add note"). An ellipsis marks an
 item that opens a dialog or asks for more before acting ("Export…", "Save project as…"), never a
 submenu ("Export", "Save as", "Save to folder"). A glyph-only control ("…", "‹", "›") goes through
-`Icon::icon_button` or `history::named` so a screen reader hears its name ("More for fox", "Previous
+`controls::icon_button`, `controls::small_tool` or `Icon::icon_button` so a screen reader hears its name ("More for fox", "Previous
 result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rather than its colour alone.
 `a11y_check::unnamed_controls` finds any clickable AccessKit node whose name is empty or only
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
 Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
 label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, port dot radius 5 in a recess of 9 (`socket_radius`), the `+` of an output 10 (`handle_radius`). Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. How tall one is follows from what it shows ([How tall a card is](#how-tall-a-card-is)); `card_min_height`, `composer_body_height` and `card_preview_height` are what it used to be made of, and count only for the most a card on an older canvas may have. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. The title row is 36 high (`card_head_height`) and each row of ports 24 (`noodle::ROW`); a port takes the pointer on the whole height of its row, so adjacent ones stay apart at any zoom. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
-points across; the toolbar of a selected card is 36 high, 10 above it; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
-120-wide model, aspect, references, result, status and button columns, the prompt taking the
-rest but never less than 180; Row settings opens at the right edge five control rows down; its
+points across; the toolbar of a selected card is 36 high, 10 above it; the image viewer opens 720 wide. A sheet's rows are 56 high (`sheet_row_height`), and
+its columns are laid out from `sheet_index_width` and `sheet_column_width` ([A sheet](#a-sheet)); its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
 the top-left corner (`panel_fill` behind the status colour) and an `accent` outline when its row is
 selected; the Sheets panel has the new sheet's title and its button in one row, and below it the project's canvases and sheets as rows with how much each holds. The Layer Editor's layers and
@@ -184,6 +183,8 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `icon_button` | an action that is only an icon; its name and keys are the tooltip | 24, 28, 36 |
 | `segmented` | one of two to four short choices; each is a stop for Tab, and the arrow keys move between them | 32 |
 | `switch` / `checkbox` | a setting that acts at once / a choice that is sent or saved later | 32 × 20 / 18 |
+| `tick` / `tick_all` | the box alone, where a table says beside it what it picks / the one over a column of them, with a dash when some are picked. Both are named for a screen reader | the place they are given |
+| `small_tool` | an icon button in the row of a table, which says why it is off | 24 |
 | `stepper` | a small count between two buttons | 24 |
 | `key_cap` | keys, in Geist Mono | 18 |
 | `search_field` | what a list is searched by: the icon, the words, and a hint until something is typed | 32 |
@@ -1065,6 +1066,32 @@ go back with. The end of a joined session, and
 closing its window, ask in a centred question whether to keep a copy. See the
 [layout and ownership decision](decisions/2026-10-27-unified-top-bar.md) and the
 [small-window decision](decisions/2026-11-08-small-window-layout.md).
+
+### A sheet
+
+A sheet (`app/sheet_view.rs`) takes the frame's `content`, less the window's margin: beside the rail, below the bars, and never
+under either. At its top is one row, `control_height` high, and below it the rows.
+
+**One row of tools** (`sheet_view/header.rs`). From the left: the sheet's name, how many rows there are, and what can be
+done with the selected ones; at the right end the filters, **Table** or **Grid**, **Add row**, **More sheet tools** and the run. The run is the row's one
+`Primary`: **Run all**, or **Run 2 selected** while rows are selected; the other of the two is in the menu. Every tool is either
+in the row or in the menu, never in both and never cut off. `Plan::of` decides it from measured widths, in one order: with
+everything in words; else the tools as icons, where an icon says enough; else the least wanted go to the menu. **Add row** and the
+filter go last. So a wider window never shows less. A new tool is one more `Tool` with its place in `Now::wanted`, and has
+its name, its hint and its reason for being off in one place for both.
+
+**The rows** (`sheet_view/table.rs`). What picks a row, moves it and runs it stands at the left and stays there when the rest is
+scrolled sideways, so the buttons are never behind an edge or the rail. The prompt takes what the other columns leave; in a
+narrow table the result loses its picture before anything has to scroll. A prompt shows two lines and an ellipsis, and all of itself, to scroll,
+while it is typed in. Model and aspect are `Quiet` until the pointer or the keyboard is on them, so a table of them doesn't read as
+a wall of boxes. A selected row has `control_fill_hover` and a bar in `accent` at its left edge. How a row went is a sign and
+two short lines; the sentence is the tooltip.
+
+**Row settings** opens at the right, below the tools; the table ends beside it where that leaves it six columns, and otherwise
+goes under it. **Rows from a template** opens between the tools and the rows, and has the sheet to itself in a window too low for
+both. An empty sheet says so and offers **Add row** and **From template**.
+
+`sheet_tests/place.rs` checks all of this in windows from 1440 × 900 to 320 × 200 and at 200 %.
 
 ## Starter templates in the Techniques panel
 

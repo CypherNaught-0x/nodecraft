@@ -170,7 +170,7 @@ impl MenuRow<'_> {
         let column = pos2(inner.left() + t.icon_size / 2.0, rect.center().y);
         let dot = |at| ui.painter().circle_filled(at, t.tag_marker_width, self.dot.filter(|_| !off).unwrap_or(t.text_off));
         if let Some(on) = self.ticked {
-            super::tick_box(ui, &response, column, on, t);
+            super::tick_box(ui, &response, column, Some(on), t);
             if self.dot.is_some() {
                 dot(pos2(left + t.tag_marker_width, column.y));
                 left += t.tag_marker_width * 2.0 + t.space_s;

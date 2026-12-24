@@ -286,6 +286,12 @@ pub fn tool_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option
     })
 }
 
+/// A tool as small as those on a card, in a row that repeats it: the caller says what it does on hover. A
+/// reason switches it off.
+pub fn small_tool(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, why_not: Option<&str>) -> Response {
+    switched(ui, why_not, |ui| glyph(ui, t, icon, name, Size::Card, false, why_not.is_some()))
+}
+
 /// [`icon_button`] without its tooltip; `off` is painted as what can't be used now.
 fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, off: bool) -> Response {
     let (side, mark) = size.icon(t);
@@ -499,7 +505,7 @@ fn check(ui: &mut Ui, t: &Tokens, label: &str, words: Arc<Galley>, on: &mut bool
     if ui.is_rect_visible(rect) {
         // Beside the first line of what may be several.
         let first = rect.top() + (rect.height() - words.size().y) / 2.0 + Role::Body.line_height() / 2.0;
-        let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), *on, t);
+        let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), Some(*on), t);
         let ink = if ui.is_enabled() { t.text } else { t.text_off };
         ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, ink);
         ring(ui, &response, tick, f32::from(t.check_radius), t);
@@ -507,15 +513,45 @@ fn check(ui: &mut Ui, t: &Tokens, label: &str, words: Arc<Galley>, on: &mut bool
     response
 }
 
-/// The box of a checkbox round `middle`; where it stands.
-fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: bool, t: &Tokens) -> Rect {
+/// A checkbox without words, for a row that says what it is: `name` is what a screen reader hears. All
+/// of `size` takes the press.
+pub fn tick(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool, size: Vec2) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, name));
+    paint_tick(ui, t, &response, rect, Some(*on));
+    response
+}
+
+/// A button that looks like the checkbox of everything below it, `name` saying what a press does. `all`
+/// is `None` while only some of it is checked.
+pub fn tick_all(ui: &mut Ui, t: &Tokens, name: &str, all: Option<bool>, size: Vec2) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), name, None));
+    paint_tick(ui, t, &response, rect, all);
+    response
+}
+
+fn paint_tick(ui: &Ui, t: &Tokens, response: &Response, rect: Rect, on: Option<bool>) {
+    if ui.is_rect_visible(rect) {
+        let tick = tick_box(ui, response, rect.center(), on, t);
+        ring(ui, response, tick, f32::from(t.check_radius), t);
+    }
+}
+
+/// The box of a checkbox round `middle`, a dash in it when `on` is `None`; where it stands.
+pub(crate) fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: Option<bool>, t: &Tokens) -> Rect {
     let tick = Rect::from_center_size(middle, Vec2::splat(t.check_size));
-    if on {
-        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.accent, t.accent_hover, t.accent_pressed));
-        Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(middle, Vec2::splat(t.icon_small_size)), t.accent_ink, t);
-    } else {
+    if on == Some(false) {
         ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
         ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
+    } else {
+        let mark = if on.is_some() { Icon::Check } else { Icon::Minus };
+        ui.painter().rect_filled(tick, t.check_radius, fill(ui, response, t.accent, t.accent_hover, t.accent_pressed));
+        mark.paint(ui.ctx(), ui.painter(), Rect::from_center_size(middle, Vec2::splat(t.icon_small_size)), t.accent_ink, t);
     }
     tick
 }

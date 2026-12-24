@@ -87,11 +87,11 @@ output = "image"
 inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
 "#;
 
-fn models() -> String {
+pub(super) fn models() -> String {
     format!("{MOCK_IMAGE}{EXTRA}")
 }
 
-fn batch_making() -> Make {
+pub(super) fn batch_making() -> Make {
     let mut broken = MockModel::new(MockOutput::Image);
     broken.fail = Some(nodecraft_provider_testkit::mock::MockFailure::Submit(nodecraft_providers::ErrorKind::UnsupportedInput));
     let mut slow = MockModel::new(MockOutput::Image);
@@ -128,7 +128,7 @@ fn param(h: &Harness<'static, NodeCraftApp>, id: NodeId, name: &str) -> Option<V
     row(h, id).params.get(name).cloned()
 }
 
-fn set_model(h: &mut Harness<'static, NodeCraftApp>, rows: &[NodeId], model: &str) {
+pub(super) fn set_model(h: &mut Harness<'static, NodeCraftApp>, rows: &[NodeId], model: &str) {
     let session = &mut h.state_mut().session;
     let preview = session.dispatch("node.model_preview", &json!({"canvas": S, "nodes": rows, "model": model})).unwrap();
     let revision = session.revision();
@@ -220,7 +220,11 @@ fn settings_for_selected_rows_show_mixed_values_and_set_them_for_every_row() {
     let mut h = batch("mock-wide", &["a fox", "an owl", "a hare"]);
     let rows = rows_of(&h.state().session);
     h.state_mut().session.dispatch("node.param_set", &json!({"canvas": S, "id": rows[0], "name": "aspect", "value": Value::Text("16:9".into())})).unwrap();
+    h.run();
+    reach(&mut h, "Settings");
     assert!(h.get_by_role_and_label(Role::Button, "Settings").accesskit_node().is_disabled(), "settings need a selection");
+    h.key_press(egui::Key::Escape);
+    h.run();
     press(&mut h, Role::Button, "Select all");
     press(&mut h, Role::Button, "Settings");
     let window = h.get_by_role_and_label(Role::Window, "Row settings");
@@ -261,7 +265,7 @@ fn png() -> Vec<u8> {
 }
 
 /// Imports image files onto the sheet, left of the rows, as a drop would.
-fn images(h: &mut Harness<'static, NodeCraftApp>, first: u8, names: &[&str]) -> Vec<NodeId> {
+pub(super) fn images(h: &mut Harness<'static, NodeCraftApp>, first: u8, names: &[&str]) -> Vec<NodeId> {
     let bytes = png();
     let ids: Vec<NodeId> = (0..names.len()).map(|n| NodeId::from_bytes([first.wrapping_add(u8::try_from(n).unwrap()); 16])).collect();
     let files: Vec<nodecraft_engine::import::Incoming<'_>> = names.iter().map(|name| nodecraft_engine::import::Incoming { name, bytes: &bytes }).collect();
@@ -323,7 +327,10 @@ fn retry_failed_runs_only_the_failed_rows_and_cancel_stops_a_running_one() {
     let mut h = batch("mock-square", &["a fox", "an owl", "a hare"]);
     let rows = rows_of(&h.state().session);
     set_model(&mut h, &rows[1..2], "mock-broken");
+    reach(&mut h, "Retry failed");
     assert!(h.get_by_role_and_label(Role::Button, "Retry failed").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run();
     run_all(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.failure(S, rows[1]).is_some() && !runs.is_busy()));
     assert_eq!((history_of(h.state(), rows[0]).len(), history_of(h.state(), rows[2]).len()), (1, 1), "the others kept their results");
