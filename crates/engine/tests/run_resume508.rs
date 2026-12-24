@@ -12,7 +12,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_cmds::RunCatalog,
-    run_host::{RunHost, RunNotice},
+    run_host::{NewsKind, RunHost, RunNews, RunNotice},
     run_journal::{JOURNAL_VERSION, Journal, JournalStore, MemoryJournal},
 };
 use nodecraft_exec::{
@@ -241,6 +241,42 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
     assert_eq!(saved.usage, log);
+}
+
+/// The jobs of the last session are followed together, and are one piece of news when the last of
+/// them ends (#1233); one that was stopped is none.
+#[test]
+fn the_jobs_followed_after_a_restart_end_as_one() {
+    for stopped in [false, true] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let (mut first, opened) = launch(&mock, &journal, None, 50);
+        opened.unwrap();
+        start(&mut first);
+        start(&mut first);
+        pump_until(&mut first, "the jobs' handles were never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == 2));
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        let binding = second.binding.clone();
+        second.host.resume(&second.session, &binding);
+        if stopped {
+            second.host.cancel_all();
+        }
+        let mut news = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while second.host.is_busy() {
+            second.host.pump(&mut second.session);
+            news.extend_from_slice(second.host.news());
+            assert!(Instant::now() < deadline, "the followed jobs never ended: {news:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let kind = if stopped { NewsKind::Stopped } else { NewsKind::Ended };
+        assert_eq!(news, [RunNews { run: Some(0), kind, took_ms: None }]);
+        assert_eq!(history(&second.session).len(), if stopped { 0 } else { 2 });
+    }
 }
 
 #[test]
