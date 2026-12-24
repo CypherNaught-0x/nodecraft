@@ -8,6 +8,7 @@ use crate::feedback::{Tone, remark};
 use nodecraft_engine::run_host::VariationsLeft;
 use serde_json::Value as Json;
 
+mod reads;
 mod stop_at;
 use stop_at::StopAt;
 
@@ -33,6 +34,8 @@ pub(super) enum RunKind {
     Again,
     /// Refresh a stale result (#211): the card with whatever upstream is stale or has no result.
     Refresh,
+    /// Run from here (#1258): the cards, and everything after them that has to be made again.
+    FromHere,
     /// Run changed (#965, Command+Enter): every card on the canvas whose result is stale,
     /// part-made or missing, with the upstream it needs.
     Changed,
@@ -46,6 +49,7 @@ impl RunKind {
         match self {
             Self::Generate | Self::Continue | Self::Further | Self::Again => "selected",
             Self::Refresh => "with_upstream",
+            Self::FromHere => nodecraft_engine::run_cmds::FROM_HERE_MODE,
             Self::Changed => nodecraft_engine::run_cmds::CHANGED_MODE,
             Self::Workflow => nodecraft_engine::run_cmds::WORKFLOW_MODE,
         }
@@ -56,6 +60,7 @@ impl RunKind {
             Self::Continue => CONTINUE,
             Self::Further => "Continue",
             Self::Refresh => "Refresh",
+            Self::FromHere => bypass::FROM_HERE,
             Self::Changed => "Run changed",
             Self::Workflow => "Run workflow",
         }
@@ -66,6 +71,11 @@ impl RunKind {
         matches!(self, Self::Changed | Self::Workflow)
     }
 
+    /// Whether it finds more cards to run than the ones it names, which its question then lists.
+    fn finds_cards(self) -> bool {
+        self.whole() || self == Self::FromHere
+    }
+
     /// The command that quotes this run of `nodes` on `canvas`, and its parameters. A run of the
     /// whole canvas is quoted by its own command (`run.changed`, `run.workflow`), the one the
     /// palette and CLI run too.
@@ -73,6 +83,7 @@ impl RunKind {
         match self {
             Self::Changed => ("run.changed", json!({"canvas": canvas})),
             Self::Workflow => ("run.workflow", json!({"canvas": canvas})),
+            Self::FromHere => (bypass::RUN, json!({"canvas": canvas, "nodes": nodes})),
             Self::Generate | Self::Continue | Self::Further | Self::Again | Self::Refresh => ("run.quote", self.named(canvas, nodes, left)),
         }
     }
@@ -114,6 +125,8 @@ pub(super) type Left = std::collections::BTreeMap<NodeId, usize>;
 
 /// What Command+Enter and Run workflow say when the canvas has nothing to run (#965).
 pub(super) const NOTHING_TO_RUN: &str = "Nothing to run: every card's result is up to date.";
+/// What Run from here says when nothing it would run is out of date.
+pub(super) const NOTHING_FROM_HERE: &str = "Nothing to run from here: this has no run of its own, and what follows it is up to date.";
 /// The same for a canvas with no generation, action or technique cards at all.
 pub(super) const NO_WORKFLOW: &str = "Nothing to run: this canvas has no cards that generate or compute a result.";
 
@@ -204,6 +217,8 @@ pub(super) struct Quote {
     alike: usize,
     /// Nodes whose cached results are reused without a step or charge.
     reused: usize,
+    /// What it reads of cards it doesn't run, and can't or shouldn't be read unseen (#1258).
+    reads: Vec<reads::Read>,
     /// The nodes of the listed steps, in run order.
     steps: Vec<NodeId>,
     /// What each card of the listed steps costs, in run order: a technique's steps are its card's.
@@ -345,9 +360,10 @@ fn priced_while_running(jobs: u64) -> String {
     if jobs == 1 { "1 job is priced only while it runs.".into() } else { format!("{jobs} jobs are priced only while they run.") }
 }
 
-fn wait_for_batch(cards: usize, shortcut: &str) -> String {
+/// `again`: that shortcut asked for this run, too.
+fn wait_for_batch(cards: usize, shortcut: &str, again: bool) -> String {
     let who = if cards == 1 { "1 card after a batch waits".to_owned() } else { format!("{cards} cards after a batch wait") };
-    format!("{who} for this run's results: press {shortcut} (Run changed) again once it finishes.")
+    format!("{who} for this run's results: press {shortcut} (Run changed){} once it finishes.", if again { " again" } else { "" })
 }
 
 fn still_running(cards: usize) -> String {
@@ -383,8 +399,10 @@ impl Quote {
         let strings = |key: &str| value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(line);
         let room = value.get("no_room").and_then(Json::as_str).map(line);
         let no_room = room.is_some();
-        // First, so that a long list of others never drops it.
-        let reasons = room.into_iter().chain(strings("blocked")).chain(strings("blocks")).take(MAX_LINES).collect();
+        let reads = reads::Read::all(value);
+        // First, so that a long list of others never drops it. What a card can't read is said by name.
+        let blocked = strings("blocked").filter(|reason| !reads.iter().any(|read| read.is_said_by(reason)));
+        let reasons = room.into_iter().chain(blocked).chain(strings("blocks")).take(MAX_LINES).collect();
         let steps = value.get("steps")?.as_array()?;
         let listed = value.get("steps_total").and_then(Json::as_u64).is_none_or(|total| u64::try_from(steps.len()).is_ok_and(|n| n == total));
         let mut unpriced_jobs = 0u64;
@@ -422,6 +440,7 @@ impl Quote {
             up_to,
             alike,
             reused,
+            reads,
             steps,
             cards,
             steps_total,
@@ -499,6 +518,13 @@ impl NodeCraftApp {
         if self.run_confirm.is_some() {
             return Ok(());
         }
+        if !kind.finds_cards()
+            && let Some(canvas) = self.session.document().canvases().get(&self.canvas)
+            && let Some(node) = nodes.iter().filter_map(|id| canvas.nodes().get(id)).find(|node| nodecraft_nodes::bypass::is_on(self.session.kinds(), node))
+        {
+            let who = bypass::named(node, self.session.kinds());
+            return Err(Error::new(ErrorKind::Conflict, format!("“{who}” is bypassed. Switch bypass off to run it.")));
+        }
         if kind.whole() {
             // What the run starts from, for its providers; the engine plans the run itself.
             self.refresh_stale_badges();
@@ -530,13 +556,24 @@ impl NodeCraftApp {
                 }
             }
         }
-        let (left, makes) = self.part_made(&nodes, kind);
+        let (left, mut makes) = if kind == RunKind::FromHere { Default::default() } else { self.part_made(&nodes, kind) };
         let (command, request) = kind.quote_request(self.canvas, &nodes, &left);
         let value = self.session.dispatch(command, &request)?;
         let quote = Quote::read(&value).ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
-        if kind.whole() && quote.nothing() {
-            self.notice = self.notices.warning(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN });
+        if kind.finds_cards() && quote.nothing() {
+            self.notice = self.notices.warning(match kind {
+                RunKind::Workflow if nodes.is_empty() => NO_WORKFLOW,
+                RunKind::FromHere => NOTHING_FROM_HERE,
+                _ => NOTHING_TO_RUN,
+            });
             return Ok(());
+        }
+        if kind == RunKind::FromHere {
+            // Only its price says which cards it runs.
+            let mut runs = quote.steps.clone();
+            runs.sort();
+            runs.dedup();
+            (_, makes) = self.part_made(&runs, kind);
         }
         let request = kind.estimate_request(self.canvas, &nodes, &left);
         // Jobs priced only while they run may have a price their provider can give now (#663),
@@ -552,7 +589,7 @@ impl NodeCraftApp {
                 canvas.nodes().keys().any(|id| self.editors.get(id).is_some_and(EditorState::has_uncommitted) || self.sheet_draft_pending(*id))
             })
         } else {
-            nodes.iter().any(|id| self.editors.get(id).is_some_and(EditorState::has_uncommitted) || self.sheet_draft_pending(*id))
+            nodes.iter().chain(&quote.steps).any(|id| self.editors.get(id).is_some_and(EditorState::has_uncommitted) || self.sheet_draft_pending(*id))
         };
         self.run_confirm = Some(RunConfirm {
             session: self.session.view_identity(),
@@ -595,7 +632,7 @@ impl NodeCraftApp {
                 }
             }
         }
-        if kind.mode() != RunKind::Generate.mode() {
+        if kind.mode() != RunKind::Generate.mode() && kind != RunKind::FromHere {
             return (left, said);
         }
         let goes_on = if kind.goes_on() { runs.variations_left(&self.session, self.canvas, nodes) } else { Default::default() };
@@ -728,12 +765,13 @@ impl NodeCraftApp {
         let mut make_room = false;
         let costs = if stale { Vec::new() } else { self.cost_rows(&confirm.quote, &confirm.nodes) };
         // A run of the whole canvas names the cards it runs (#965); a card's own run is that card.
-        let runs = (confirm.kind.whole() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
+        let reads = if stale { Vec::new() } else { self.read_lines(&confirm.quote.reads) };
+        let runs = (confirm.kind.finds_cards() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
         // A card still running from an earlier run would be generated, and charged, twice: a
         // whole-canvas run waits until it finishes (#965). Only listed steps are checked; a quote
         // with more steps than are listed can't be started from here at all.
         let busy = match &self.runs {
-            Some(host) if confirm.kind.whole() => {
+            Some(host) if confirm.kind.finds_cards() => {
                 let mut cards: Vec<NodeId> = confirm.quote.steps.iter().copied().filter(|id| host.is_running(confirm.canvas, *id)).collect();
                 cards.sort();
                 cards.dedup();
@@ -757,6 +795,9 @@ impl NodeCraftApp {
                 ui.label("The canvas changed after this price was quoted. Nothing was started.");
             } else if !quote.allowed {
                 ui.label("This run can't start:");
+                for line in &reads {
+                    ui.label(line);
+                }
                 for reason in &quote.reasons {
                     ui.label(reason);
                 }
@@ -790,11 +831,14 @@ impl NodeCraftApp {
                         ui.label(priced_by_quote(quote.quoted));
                     }
                 });
+                for line in &reads {
+                    remark(ui, &t, Tone::Warning, line);
+                }
                 for line in &confirm.makes {
                     ui.label(line);
                 }
                 if quote.waiting > 0 {
-                    ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter")));
+                    ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter"), confirm.kind.whole()));
                 }
                 if busy > 0 {
                     remark(ui, &t, Tone::Error, still_running(busy));
@@ -837,7 +881,7 @@ impl NodeCraftApp {
                 }
             }
             if confirm.drafts {
-                ui.label(if confirm.kind.whole() {
+                ui.label(if confirm.kind.finds_cards() {
                     "Unsaved edits on cards are not part of this run."
                 } else {
                     "Unsaved edits on this card are not part of this run."
@@ -1157,10 +1201,10 @@ mod tests {
         assert_eq!(priced_by_quote(1), "1 step is priced by its provider's quote.");
         assert_eq!(priced_by_quote(3), "3 steps are priced by their provider's quote.");
         assert_eq!(
-            wait_for_batch(1, "Ctrl+Enter"),
+            wait_for_batch(1, "Ctrl+Enter", true),
             "1 card after a batch waits for this run's results: press Ctrl+Enter (Run changed) again once it finishes."
         );
-        assert!(wait_for_batch(2, "Ctrl+Enter").starts_with("2 cards after a batch wait for this run's results"));
+        assert!(wait_for_batch(2, "Ctrl+Enter", true).starts_with("2 cards after a batch wait for this run's results"));
         assert!(still_running(1).starts_with("1 card in this run is still running") && still_running(1).contains("so it isn't generated"));
         assert!(still_running(2).starts_with("2 cards in this run are still running") && still_running(2).contains("so they aren't generated"));
         for (held, reuse) in [(1, true), (1, false), (2, true), (2, false)] {

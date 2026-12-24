@@ -112,6 +112,8 @@ pub enum Act {
     Keep(u64),
     /// Put a Resize card before the card, for a photo too large for it.
     Reduce,
+    /// Switch the bypass of the card off.
+    Unbypass,
     /// Convert the video the card holds, or can't work on.
     #[cfg(not(target_arch = "wasm32"))]
     Convert,
@@ -121,7 +123,7 @@ impl Act {
     /// Whether what it does is seen on the canvas, or in a panel of it: App mode closes for it.
     pub fn on_canvas(self) -> bool {
         match self {
-            Self::Details | Self::Queue | Self::Mask | Self::Reduce => true,
+            Self::Details | Self::Queue | Self::Mask | Self::Reduce | Self::Unbypass => true,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Convert => true,
             // Their price is asked over the form, and what they do is told on it.

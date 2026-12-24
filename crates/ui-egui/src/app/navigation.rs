@@ -341,8 +341,12 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let nodes = self.session.document().canvases().get(&self.canvas).map(|canvas| canvas.nodes());
         let color = |id: NodeId| {
-            let output = nodes.and_then(|nodes| nodes.get(&id)).and_then(|node| node.outputs.first());
-            output.map_or(t.text_muted, |port| t.wire(port.port_type.modality))
+            let node = nodes.and_then(|nodes| nodes.get(&id));
+            if node.is_some_and(|node| nodecraft_nodes::bypass::is_on(self.session.kinds(), node)) {
+                return (t.text_muted, true);
+            }
+            let output = node.and_then(|node| node.outputs.first());
+            (output.map_or(t.text_muted, |port| t.wire(port.port_type.modality)), false)
         };
         let (blocked, actions) = self.navigation.show(
             ui,

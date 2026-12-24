@@ -63,8 +63,9 @@ pub(crate) fn pill(ui: &egui::Ui, layout: &Layout, open: bool, zoom: f32, button
 /// What the map shows of the canvas.
 pub(crate) struct Board<'a> {
     pub mapping: Option<Mapping>,
-    /// Every card and the header of every collapsed field, in its colour; `true` for a selected one.
-    pub shapes: &'a [(Rect, Color32, bool)],
+    /// Every card and the header of every collapsed field, in its colour; `true` beside that for only its
+    /// outline, and at the end for a selected one.
+    pub shapes: &'a [(Rect, (Color32, bool), bool)],
     /// The part of the canvas in the window.
     pub visible: Option<Rect>,
     /// Not every card's place is known.
@@ -87,9 +88,13 @@ pub(crate) fn map(ui: &egui::Ui, layout: &Layout, board: &Board<'_>, t: &Tokens)
         }
         let inside = painter.with_clip_rect(layout.map.shrink(t.space_xs));
         if let Some(mapping) = board.mapping {
-            for (body, color, selected) in board.shapes {
+            for (body, (color, outline), selected) in board.shapes {
                 let rect = decorated_min(mapping.rect(*body), t.minimap_node_min);
-                inside.rect_filled(rect, t.space_xs / 2.0, *color);
+                if *outline {
+                    inside.rect_stroke(rect, t.space_xs / 2.0, egui::Stroke::new(t.stroke_hairline, *color), egui::StrokeKind::Inside);
+                } else {
+                    inside.rect_filled(rect, t.space_xs / 2.0, *color);
+                }
                 if *selected {
                     let edge = egui::Stroke::new(t.handle_stroke, t.accent);
                     inside.rect_stroke(rect.expand(t.stroke_hairline), t.space_xs / 2.0, edge, egui::StrokeKind::Outside);

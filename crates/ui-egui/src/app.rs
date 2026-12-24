@@ -360,6 +360,7 @@ mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
+pub(crate) mod bypass;
 mod canvases;
 #[cfg(test)]
 mod card_controls1114_tests;
@@ -1943,8 +1944,12 @@ impl NodeCraftApp {
                 || self.keys.open
                 || self.browser_providers.as_ref().is_some_and(|providers| providers.open);
             if !blocked {
-                let whole = ui.input_mut(|input| {
-                    self.session.registry().specs().filter(|spec| matches!(spec.id, "run.changed" | "run.workflow")).find_map(|spec| {
+                // Keys are matched whatever else is held, so the one with Shift is asked for first.
+                let mut runs: Vec<_> =
+                    self.session.registry().specs().filter(|spec| matches!(spec.id, "run.changed" | "run.workflow" | bypass::RUN | bypass::SET)).collect();
+                runs.sort_by_key(|spec| std::cmp::Reverse(spec.shortcut.map_or(0, str::len)));
+                let pressed = ui.input_mut(|input| {
+                    runs.iter().find_map(|spec| {
                         spec.shortcut
                             .into_iter()
                             .chain(spec.alternate_shortcuts.iter().copied())
@@ -1952,7 +1957,9 @@ impl NodeCraftApp {
                             .then_some(spec.id)
                     })
                 });
-                if let Some(id) = whole {
+                if let Some(id) = pressed
+                    && self.selected_run_command(id).is_none()
+                {
                     self.run_whole_command(id);
                 }
                 self.palette_key(ui);
@@ -2321,7 +2328,7 @@ impl NodeCraftApp {
                 // The pictures wired into the other cards, on the rows of their ports.
                 let mut wired = Vec::new();
                 for port in node.inputs.iter().filter(|port| !overview && !reads && port.port_type.modality == Modality::Image) {
-                    let assets = card::connected::port_assets(canvas, kinds, wires.at(node.id, Side::Input, &port.name));
+                    let assets = card::connected::port_assets(canvas, kinds, node.id, &port.name, &wires);
                     if assets.is_empty() {
                         continue;
                     }
@@ -2367,6 +2374,7 @@ impl NodeCraftApp {
                     let (tiles, previews, zoom) = (&mut self.run_pictures, &mut self.previews, self.view.zoom);
                     move |ui: &egui::Ui, area: Rect| card_states::sketch(ui, tiles, previews, node.id, picture, area, zoom, t)
                 });
+                let bypassed = nodecraft_nodes::bypass::is_on(kinds, node);
                 let result = card::show(
                     card_ui,
                     &self.view,
@@ -2397,7 +2405,7 @@ impl NodeCraftApp {
                         audio,
                         mesh,
                         outdated,
-                        bypassed: self.card_states.bypassed(node.id),
+                        bypassed,
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, wires: &wires }),
@@ -2435,7 +2443,7 @@ impl NodeCraftApp {
                         ui.ctx().move_to_top(r.layer_id);
                     }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
-                    if result.runs && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
+                    if result.runs && !bypassed && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
                         priced.push(node.id);
                     }
                     if node.kind == nodecraft_nodes::deck::ID
@@ -2919,6 +2927,12 @@ impl NodeCraftApp {
                 Intent::State(_) => continue,
                 Intent::KeepPartial | Intent::DiscardPartial => {
                     self.partial_intent(id, matches!(intent, Intent::KeepPartial));
+                    continue;
+                }
+                Intent::FromHere => {
+                    if let Err(error) = self.request_run(id, generate::RunKind::FromHere) {
+                        self.notice = self.notices.error(error.message);
+                    }
                     continue;
                 }
                 // After this pass's edits above it, so a prompt submitted with Cmd+Enter is quoted.
@@ -3972,6 +3986,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "S" => key = Some(egui::Key::S),
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
+            "B" => key = Some(egui::Key::B),
             "K" => key = Some(egui::Key::K),
             "," => key = Some(egui::Key::Comma),
             "N" => key = Some(egui::Key::N),

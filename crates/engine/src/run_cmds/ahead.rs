@@ -11,7 +11,7 @@ use crate::settings::ProviderSettings;
 use nodecraft_providers::{BoxFuture, ErrorKind as Failure, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission};
 use nodecraft_types::{Error, ErrorKind, NodeId, Value as Param};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The response of `run.quote` for `request`, in mode `selected`, `from_here` or `pending` (what
@@ -45,6 +45,26 @@ pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &Provide
     })
 }
 
+/// The nodes a run from `nodes` on (#1258) would run on `canvas`, for setting up their providers: the
+/// steps of its price. Empty for a run that is blocked, which its quote then explains.
+pub fn from_here_steps(
+    session: &crate::Session,
+    canvas: nodecraft_types::CanvasId,
+    nodes: &[NodeId],
+    settings: &ProviderSettings,
+) -> Result<BTreeSet<NodeId>, Error> {
+    let quote = quote_ahead(session, &json!({"canvas": canvas, "mode": super::FROM_HERE_MODE, "nodes": nodes}), settings)?;
+    let steps = quote.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let mut runs: BTreeSet<NodeId> = steps.iter().filter_map(|step| serde_json::from_value(step.get("node")?.clone()).ok()).collect();
+    // Of a longer run than is listed, whatever follows.
+    let total = quote.get("steps_total").and_then(Value::as_u64);
+    if total.is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|listed| listed < total)) {
+        runs.extend(nodes);
+        runs.extend(nodecraft_exec::routing::after(run_canvas(session.document(), canvas)?, session.kinds(), &runs)?);
+    }
+    Ok(runs)
+}
+
 /// Routes for every node run for one that `runs`, unless each has one. A provider that can't be set
 /// up under these settings gets none, which blocks the quote as it blocks the run.
 pub(crate) fn assumed(
@@ -58,6 +78,9 @@ pub(crate) fn assumed(
     let mut routed = true;
     for (id, node) in expanded.canvas.nodes() {
         let Some(Param::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
+        if nodecraft_nodes::bypass::is_on(c.kinds, node) {
+            continue;
+        }
         let Some(model) = catalog.catalog().get(model).filter(|_| runs(expanded.owner(*id))) else { continue };
         routed &= c.routing.routing.targets().get(*id, &model.provider).is_some();
         slots.insert(*id, slot_for(&model.provider, node, settings));

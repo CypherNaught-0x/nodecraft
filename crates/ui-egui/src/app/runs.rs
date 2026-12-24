@@ -736,6 +736,8 @@ impl Runs {
         let mut reached: BTreeSet<NodeId> = match kind {
             RunKind::Generate | RunKind::Continue | RunKind::Further | RunKind::Again => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
+            // One that can't be priced asks for none; its quote then says why.
+            RunKind::FromHere => nodecraft_engine::run_cmds::from_here_steps(session, canvas, ids, settings).unwrap_or_else(|_| ids.iter().copied().collect()),
         };
         // A technique node runs the nodes inlined for it.
         reached.extend(inner.iter().filter(|(_, owner)| reached.contains(owner)).map(|(id, _)| *id).collect::<Vec<_>>());
@@ -1366,7 +1368,9 @@ pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, s
     };
     let category = |node: &nodecraft_graph::Node| session.kinds().get(&node.kind).map(|kind| kind.descriptor().category);
     let generative = |node: &nodecraft_graph::Node| node.kind == nodecraft_nodes::technique::ID || matches!(category(node), Ok(Category::Generation));
-    let has_work = |node: &nodecraft_graph::Node| generative(node) || matches!(category(node), Ok(Category::Action) | Err(_));
+    let has_work = |node: &nodecraft_graph::Node| {
+        (generative(node) || matches!(category(node), Ok(Category::Action) | Err(_))) && !nodecraft_nodes::bypass::is_on(session.kinds(), node)
+    };
     let roots: Vec<NodeId> = on
         .nodes()
         .values()
@@ -1413,10 +1417,7 @@ fn with_upstream(session: &Session, canvas: CanvasId, ids: &[NodeId], stale: &BT
     let Some(canvas) = session.document().canvases().get(&canvas) else {
         return seen;
     };
-    let mut inputs: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        inputs.entry(edge.to.node).or_default().push(edge.from.node);
-    }
+    let inputs = nodecraft_exec::routing::reads(canvas, session.kinds());
     // The graph may have cycles: the seen-set ends the walk.
     let mut next = ids.to_vec();
     while let Some(node) = next.pop() {
@@ -1452,6 +1453,7 @@ fn adapters_of(session: &Session, canvas: CanvasId, settings: &ProviderSettings)
         .canvas
         .nodes()
         .iter()
+        .filter(|(_, node)| !nodecraft_nodes::bypass::is_on(session.kinds(), node))
         .filter_map(|(id, node)| match node.params.get(nodecraft_nodes::generation::MODEL) {
             Some(nodecraft_types::Value::Text(model)) => {
                 catalog.catalog().get(model).map(|descriptor| (*id, provider_setup::slot_for(&descriptor.provider, node, settings)))

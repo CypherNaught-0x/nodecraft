@@ -96,7 +96,7 @@ fn enabled(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "node.bypass_set",
-        label: "Bypass cards",
+        label: "Bypass on or off",
         shortcut: Some("Command+B"),
         alternate_shortcuts: &[],
         input_schema: schema,

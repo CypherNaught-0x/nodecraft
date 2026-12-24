@@ -52,6 +52,19 @@ pub struct Incoming<'a> {
     pub mentioned_as: BTreeMap<(NodeId, u32), NodeId>,
 }
 
+/// The nodes each node reads: past routers and bypassed cards, or along its own wires on a canvas that
+/// can't be resolved.
+pub fn reads(canvas: &Canvas, kinds: &Registry) -> BTreeMap<NodeId, Vec<NodeId>> {
+    if let Ok(incoming) = incoming(canvas, kinds) {
+        return incoming.feeds.into_iter().map(|(to, feeds)| (to, feeds.into_iter().map(|feed| feed.2).collect())).collect();
+    }
+    let mut reads: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for edge in canvas.edges().values() {
+        reads.entry(edge.to.node).or_default().push(edge.from.node);
+    }
+    reads
+}
+
 /// Whether `id` is a router.
 pub fn is_router(canvas: &Canvas, id: NodeId) -> bool {
     canvas.nodes().get(&id).is_some_and(|node| node.kind == router::ID)

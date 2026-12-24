@@ -102,7 +102,10 @@ pub(super) fn wire_counts<'a>(
     let mut routing = nodecraft_exec::routing::OutputResolver::new(canvas, kinds);
     for edge in canvas.edges().values().filter(|edge| edge.to.node == node.id) {
         if contract.inputs.iter().any(|input| input.port == edge.to.port) {
-            for source in routing.sources(&edge.from)? {
+            let past = canvas.nodes().get(&edge.from.node).is_some_and(|up| nodecraft_nodes::bypass::is_on(kinds, up));
+            // What a bypassed card passes on (#1258), or itself while that is nothing.
+            let past = if past { nodecraft_exec::routing::value_sources(canvas, kinds, &edge.from)? } else { Vec::new() };
+            for source in if past.is_empty() { routing.sources(&edge.from)? } else { past } {
                 let items = held(source.node, &source.port.name).unwrap_or(1);
                 let count = counts.entry(edge.to.port.as_str()).or_default();
                 *count = count.saturating_add(items);

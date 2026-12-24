@@ -314,8 +314,8 @@ pub struct OverlayInput<'a> {
     /// Cards in collapsed fields, which the canvas doesn't draw, and those fields' header rects.
     pub hidden: &'a BTreeSet<NodeId>,
     pub collapsed: &'a [Rect],
-    /// What colour a card has on the map.
-    pub color: &'a dyn Fn(NodeId) -> egui::Color32,
+    /// What colour a card has on the map, and whether only its outline is drawn: it is bypassed.
+    pub color: &'a dyn Fn(NodeId) -> (egui::Color32, bool),
     pub canvas_gesture: bool,
     pub tokens: &'a Tokens,
 }
@@ -403,7 +403,7 @@ impl Navigation {
         let blocked = self.pointer_owned || (!canvas_gesture && pointer.is_some_and(|p| layout.contains(p)));
         if layout.map_shown {
             let shapes: Vec<_> =
-                shapes.iter().map(|(id, body)| (*body, id.map_or(t.panel_stroke, color), id.is_some_and(|id| selection.contains(id)))).collect();
+                shapes.iter().map(|(id, body)| (*body, id.map_or((t.panel_stroke, false), color), id.is_some_and(|id| selection.contains(id)))).collect();
             let visible = valid_rect(visible).then_some(visible);
             zoom_pill::map(ui, &layout, &zoom_pill::Board { mapping, shapes: &shapes, visible, partial: self.geometry.error, pan: pan_enabled }, t);
         }

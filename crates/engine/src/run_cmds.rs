@@ -1204,7 +1204,7 @@ mod storage;
 mod usual;
 mod whole;
 pub(crate) use ahead::assumed;
-pub use ahead::quote_ahead;
+pub use ahead::{from_here_steps, quote_ahead};
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};
 pub(crate) use media_room::of_job as media_of_job;
