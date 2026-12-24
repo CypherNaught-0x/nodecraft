@@ -321,3 +321,21 @@ fn a_mention_of_a_bypassed_card_gives_what_it_passes_on() {
     let p = project(vec![list, off(writer(2, "")), writer(3, &prompt)], &[(1, "item", 2, "prompt")]);
     assert!(blocked_because(&p, 3, &[3]).contains("@Style, which makes several texts"));
 }
+
+/// What lies between two cards of a run is found as a plan reads the canvas: through a prompt's
+/// mention, which is no wire, and past what has nothing to run.
+#[test]
+fn the_cards_between_two_others_are_found_through_mentions() {
+    let mentioning = writer(3, &format!("Shorten {}", token(2, "Second")));
+    let p = project(
+        vec![text_source(9, "a fox"), writer(1, ""), writer(2, ""), mentioning, writer(4, ""), writer(5, "")],
+        &[(9, "out", 1, "prompt"), (1, "text", 2, "prompt"), (3, "text", 4, "prompt"), (1, "text", 5, "prompt")],
+    );
+    let links = crate::planner::Links::of(&p.canvases()[&C], &kinds()).unwrap();
+    let ids = |of: &[u8]| of.iter().map(|n| id(*n)).collect::<BTreeSet<_>>();
+    assert_eq!(links.between(&ids(&[1, 4])), ids(&[2, 3]));
+    assert_eq!(links.between(&ids(&[1, 3, 5])), ids(&[2]));
+    assert_eq!(links.between(&ids(&[9, 2])), ids(&[1]));
+    assert_eq!(links.between(&ids(&[4])), ids(&[]));
+    assert_eq!((links.after(&ids(&[2])), links.before(&ids(&[2]))), (ids(&[3, 4]), ids(&[1, 9])));
+}

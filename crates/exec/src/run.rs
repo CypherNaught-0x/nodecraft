@@ -36,6 +36,8 @@ pub const MAX_STEP_JOBS: usize = MAX_LIST_ITEMS;
 pub const MAX_RUN_JOBS: usize = 100_000;
 /// The lane jobs that need no provider run on.
 pub const LOCAL_LANE: &str = "local";
+/// The lane of those that take media ([`local_lane`]).
+pub const LOCAL_MEDIA_LANE: &str = "local media";
 /// How the reason of every step that failed only because one before it did starts.
 pub const SKIPPED: &str = "skipped";
 
@@ -1761,10 +1763,25 @@ fn item_of_jobs(counts: &[usize], jobs: usize) -> Result<Vec<usize>, String> {
     Ok(items)
 }
 
-/// The lane a job runs on: local work shares one lane.
+/// The lane a job that needs no provider runs on. An action given media may have to wait for the
+/// project's storage (#1256), so those have a lane to themselves: the others go on meanwhile.
+pub fn local_lane(work: &JobSpec) -> &'static str {
+    let JobSpec::Action { params, inputs, .. } = work else { return LOCAL_LANE };
+    let mut values: Vec<&Value> = params.values().chain(inputs).collect();
+    while let Some(value) = values.pop() {
+        match value {
+            Value::Media(_) => return LOCAL_MEDIA_LANE,
+            Value::List(items) => values.extend(items),
+            _ => {}
+        }
+    }
+    LOCAL_LANE
+}
+
+/// The lane a job runs on.
 fn lane(work: &JobSpec) -> Result<Lane, Error> {
     match work {
-        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(Lane::new(LOCAL_LANE)),
+        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(Lane::new(local_lane(work))),
         // Every provider identity uses the canonical namespace, including defaults.
         JobSpec::Generate { provider, instance, .. } => Ok(Lane::new(nodecraft_types::ProviderTarget::new(provider, *instance)?.lane_name()?)),
     }
@@ -1900,8 +1917,9 @@ pub trait ActionExecutor: crate::driver::MaybeSendSync {
         self.execute_cancellable(action, params, inputs, watch.cancelled)
     }
 
-    /// Whether `action` can take minutes (a video render), so it gets a thread of its own rather
-    /// than holding one of the runtime's. Natively only: the browser runs every action in place.
+    /// Whether `action` can take minutes (a video render) or wait for something (a file in storage
+    /// that is in use), so it gets a thread of its own rather than holding one of the runtime's.
+    /// Natively only: the browser runs every action in place.
     fn long_running(&self, action: &str) -> bool {
         let _ = action;
         false

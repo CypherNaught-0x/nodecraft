@@ -35,6 +35,7 @@ pub const MAX_EVENTS: usize = 256;
 mod compaction;
 mod document_extract;
 mod imports;
+mod run_media;
 mod starters;
 mod versions;
 pub use imports::PreparedImports;
@@ -237,6 +238,8 @@ pub struct Session {
     exports: crate::export_job::Exports,
     /// A background save, open or recovery still running: what to finish once it has.
     pending: Option<PendingFile>,
+    /// Media outside the document and its history was kept for a run that was going.
+    run_media: bool,
     /// Set for the length of [`Self::dispatch_without_waiting`]: a change refuses rather than
     /// waits for a background save.
     never_wait: bool,
@@ -309,6 +312,7 @@ impl Session {
             save_runner: None,
             exports: Default::default(),
             pending: None,
+            run_media: false,
             never_wait: false,
             storage_hold: false,
             recovery_hold: false,
@@ -611,7 +615,7 @@ impl Session {
         &mut self,
         location: Option<StorageLocation>,
     ) -> Result<Option<(nodecraft_format::space::SpaceInventory, nodecraft_format::space::SpaceProbe)>, Error> {
-        let roots = self.retained_assets()?;
+        let roots = self.kept_by_save()?;
         let Some(storage) = self.persistence.as_mut() else { return Ok(None) };
         storage.next_save_inventory(&self.document, &self.assets, &roots, location)
     }
@@ -771,8 +775,13 @@ impl Session {
         guard(|| self.retain_rooted(|assets| assets.collect_garbage()))
     }
     /// Lets go of the media nothing in the session keeps, once `first` has succeeded; whether
-    /// there was any.
+    /// there was any. While a run is going, what it may need stays: see [`run_media`].
     fn retain_rooted(&mut self, first: impl FnOnce(&nodecraft_format::AssetStore) -> Result<(), Error>) -> Result<bool, Error> {
+        if self.runs_in_progress() {
+            first(&self.assets)?;
+            self.run_media = true;
+            return Ok(false);
+        }
         let roots = self.retained_assets()?;
         let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
         let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
@@ -1674,7 +1683,8 @@ impl Session {
             }
             Effect::Save { location, background, overwrite } => {
                 let next = self.execution.next()?;
-                let roots = self.retained_assets()?;
+                let roots = self.kept_by_save()?;
+                self.run_media |= self.runs_in_progress();
                 let runner = if background { self.save_runner.clone() } else { None };
                 let target = crate::persistence::SaveTarget { location, overwrite };
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
@@ -2513,6 +2523,8 @@ mod clipboard_tests;
 
 #[cfg(test)]
 mod media_storage_tests;
+#[cfg(test)]
+mod run_media_tests;
 
 /// Project storage checkpointed off the UI thread for a session to take over (#367): see
 /// [`Session::prepare_storage`].

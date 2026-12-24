@@ -565,6 +565,13 @@ fn retry_and_continue_quotes_the_failed_card_with_what_was_waiting_for_it() {
     frames_until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, LAYERS, FLIP], "exactly the cards that failed or waited");
     assert_eq!(mock.requests().len(), 1, "nothing is sent until the price is accepted");
+    // The one between has a result again, whoever made it: it still runs between the other two.
+    click(&mut h, "Cancel");
+    h.state_mut().runs.as_mut().unwrap().made_live(C, LAYERS);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.failure(C, LAYERS).is_none()));
+    click(&mut h, super::generate::CONTINUE);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, LAYERS, FLIP]);
 }
 
 #[test]
@@ -2194,6 +2201,7 @@ mod app_mode;
 mod batch_back;
 mod bypass1258;
 mod card_says;
+mod going_on;
 mod known_media795;
 mod pictures;
 mod put_back;

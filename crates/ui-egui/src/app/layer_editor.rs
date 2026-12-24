@@ -666,7 +666,7 @@ impl NodeCraftApp {
         // What each layer shows: previews for images, a rendering for text and shapes.
         let dragged = editor.dragged();
         let scale = render_scale(editor.scale * f64::from(ctx.pixels_per_point()));
-        editor.font_files.load(self.session.assets(), &listing.fonts);
+        editor.font_files.load(&ctx, self.session.assets(), &listing.fonts);
         let fonts = editor.font_files.fonts(&listing.fonts);
         let fonts_key = editor.font_files.render_key(&listing.fonts);
         let mut art = HashMap::new();
@@ -812,10 +812,13 @@ const ADD_FONT: &str = "Add font file…";
 /// Whether the font picker is offered here.
 pub(super) const PICKS_FONTS: bool = cfg!(not(target_arch = "wasm32"));
 
-/// Why `font` draws as Lato, when it does: the node doesn't hold it, or its file can't be read.
+/// Why `font` draws as Lato, when it does: the node doesn't hold it, its file can't be read, or it
+/// can't be read just now.
 pub(super) fn font_fallback(files: &FontFiles, held: &[HeldFont], font: &str) -> Option<String> {
     if files.readable(held, font) {
         None
+    } else if files.waits(held, font) {
+        Some(format!("The project's storage is busy, so {font} draws as Lato here until it is free."))
     } else if held.iter().any(|f| same_name(&f.name, font)) {
         Some(format!("{font}'s file can't be read, so it draws as Lato. Add the font file again to use it."))
     } else {
@@ -881,11 +884,16 @@ pub(super) fn held_fonts(ui: &mut egui::Ui, held: &[HeldFont], files: &FontFiles
     section_head(ui, t, "Fonts", "");
     Kept { name: "Lato", about: "built in", ..Default::default() }.show(ui, t);
     for font in held {
-        let alert = !files.readable(held, &font.name);
+        let waits = files.waits(held, &font.name);
+        let alert = !waits && !files.readable(held, &font.name);
         let remove = format!("Remove {}", font.name);
         let row = Kept {
             name: &font.name,
-            about: if alert { "can't be read; draws as Lato" } else { "" },
+            about: match (waits, alert) {
+                (true, _) => "shows when the storage is free",
+                (_, true) => "can't be read; draws as Lato",
+                _ => "",
+            },
             alert,
             remove: Some((&remove, "Text in this font draws as Lato until it is added again", None)),
             ..Default::default()
@@ -1299,7 +1307,10 @@ fn content_fields(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing
             if let Some(why) = font_fallback(&editor.font_files, &listing.fonts, font) {
                 caution(ui, t, &why);
             }
-            if let Some(rendered) = editor.textures.get(id) {
+            // What the font lacks isn't known before it is read.
+            if let Some(rendered) = editor.textures.get(id)
+                && !editor.font_files.waits(&listing.fonts, font)
+            {
                 text_notes(ui, &rendered.report, t);
             }
             for (field, label, value, range, speed) in [

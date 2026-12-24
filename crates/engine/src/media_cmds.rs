@@ -53,7 +53,10 @@ fn embedded(c: &Context<'_>, asset: &AssetRef) -> Result<Option<ColorProfile>, E
     if let Some(bytes) = c.assets.get(&asset.hash) {
         return Ok(nodecraft_format::image_color_profile(bytes));
     }
-    let unreadable = |_| Error::new(ErrorKind::InvalidInput, "the image can't be read");
+    let unreadable = |error| match error {
+        nodecraft_format::PreviewReadError::Busy => crate::export::storage_busy(),
+        _ => Error::new(ErrorKind::InvalidInput, "the image can't be read"),
+    };
     let bytes = c.assets.preview_read(asset).map_err(unreadable)?.read_verified(&Default::default(), &Default::default()).map_err(unreadable)?;
     Ok(nodecraft_format::image_color_profile(&bytes))
 }

@@ -192,3 +192,20 @@ fn a_photo_no_card_takes_is_not_reduced() {
     }
     assert_eq!(s.document().canvases().get(&C).unwrap().nodes().len(), 3);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn busy_storage_is_not_an_unreadable_image() {
+    use crate::export::busy::{on_disk, while_busy};
+    let bytes = nodecraft_media::display_p3_png(4, 4, [20, 100, 50]).unwrap();
+    let mut s = session(&[&bytes]);
+    from_an_older_version(&mut s);
+    let dir = tempfile::tempdir().unwrap();
+    let assets = on_disk(dir.path(), &[&bytes]);
+    let run = || {
+        let context = Context { assets: &assets, ..s.context(crate::commands::Phase::Dispatch) };
+        (context.commands.get("image.use_profile")?.run)(&context, &json!({"canvas": C, "id": id(1)}))
+    };
+    assert_eq!(while_busy(&assets, None, run).err(), Some(crate::export::storage_busy()));
+    assert!(run().is_ok());
+}

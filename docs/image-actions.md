@@ -251,7 +251,9 @@ result, so there is nothing to cut into tiles. A request that needs more room (b
 Overlay, Duplicate) is refused with those ceilings (`InvalidLimits`).
 
 In the app, on the CPU, that comes to at most about 1 GiB for a moment: the decoded file (up to
-384 MiB for 16-bit RGBA), the photo, the result and the encoder. A Timeline's pictures are read
+384 MiB for 16-bit RGBA), the photo, the result and the encoder. At most two steps of all runs
+together decode and work at once, and one live round beside them
+([decision](decisions/2026-12-24-steps-wait-for-storage.md)). A Timeline's pictures are read
 within the same bounds, as they are scaled to the frame first. The other tools keep to 16 megapixels.
 A card that refuses a larger photo says so and offers **Reduce to 16 MP** (`image.reduce`), which
 puts a Resize card between the photo and itself, in view with the room its picture will take. Behind a Batch, one Resize card takes all of its photos, with the scale of

@@ -938,7 +938,7 @@ impl Controller {
                     .as_ref()
                     .and_then(|r| r.work(job))
                     .map(|w| match w {
-                        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(nodecraft_exec::run::LOCAL_LANE.to_owned()),
+                        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(nodecraft_exec::run::local_lane(w).to_owned()),
                         JobSpec::Generate { .. } => self
                             .run
                             .as_ref()

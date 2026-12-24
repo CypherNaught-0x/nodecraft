@@ -206,19 +206,22 @@ impl NodeCraftApp {
             })
         });
 
-        presenter.font_files.load(self.session.assets(), &listing.fonts);
+        presenter.font_files.load(&ctx, self.session.assets(), &listing.fonts);
         let mut missing_fonts: Vec<&str> = Vec::new();
+        let mut waits = false;
         for layer in listing.slides.get(presenter.index).into_iter().flat_map(|(slide, _)| slide.layers.iter().filter_map(|item| item.layer())) {
             if layer.visible
                 && let Content::Text { font, .. } = &layer.content
                 && !presenter.font_files.readable(&listing.fonts, font)
                 && !missing_fonts.iter().any(|name| layers::same_name(name, font))
             {
+                waits |= presenter.font_files.waits(&listing.fonts, font);
                 missing_fonts.push(font);
             }
         }
         let font_notice = match missing_fonts.as_slice() {
             [] => None,
+            _ if waits => Some("Using Lato until the project's storage is free".to_owned()),
             [name] => Some(format!("Using Lato for {name}")),
             names => Some(format!("Using Lato for {} unavailable fonts", names.len())),
         };
@@ -238,7 +241,8 @@ impl NodeCraftApp {
             presenter.gaps = Some((asked, missing));
         }
         let missing = presenter.gaps.as_ref().map_or(&[][..], |(_, missing)| missing);
-        let gaps = (!missing.is_empty()).then(|| format!("No font here has {}", layers::quoted(missing)));
+        // What a font lacks isn't known before it is read.
+        let gaps = (!missing.is_empty() && !waits).then(|| format!("No font here has {}", layers::quoted(missing)));
         let font_notice = match (font_notice, gaps) {
             (Some(font), Some(gaps)) => Some(format!("{font} · {gaps}")),
             (font, gaps) => font.or(gaps),

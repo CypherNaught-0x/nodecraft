@@ -442,7 +442,10 @@ fn actual_clips_behind_a_batch_are_converted_and_then_edited() {
     let offers: Vec<_> = h.query_all_by_label("Convert for editing").map(|offer| offer.rect().center()).collect();
     assert_eq!(offers.len(), 2, "on the video and on the card it was given to");
     h.query_all_by_label("Convert for editing").max_by(|a, b| a.rect().center().x.total_cmp(&b.rect().center().x)).unwrap().click();
-    until(&mut h, "it is converting", |h| h.query_by_label_contains("Converting the video first").is_some());
+    // The view went to the new card, and the one that waits is outside of it.
+    until(&mut h, "it is converting", |h| conversion_of(h, OTHER).is_some());
+    h.state_mut().bring_into_view(&[id(TRIM)]);
+    until(&mut h, "the card says so", |h| h.query_by_label_contains("Converting the video first").is_some());
     shot(&mut h, "batch-2-converting.png");
     let whole = |h: &Harness<'static, NodeCraftApp>| {
         let trim = &canvas(h).nodes()[&id(TRIM)];
@@ -454,6 +457,46 @@ fn actual_clips_behind_a_batch_are_converted_and_then_edited() {
     assert_eq!(collected(&h)[1].1, convert);
     until(&mut h, "nothing is left to say", |h| h.query_by_label_contains("needs converting").is_none());
     shot(&mut h, "batch-3-done.png");
+}
+
+/// The project's storage is in use when the conversion wants its clip, and again when the card that waited
+/// for it does. Each says so and goes on when it is free, and one press is enough for both.
+#[test]
+#[ignore = "needs installed ffmpeg with libx265, and ffprobe"]
+fn actual_clips_behind_a_batch_wait_for_busy_storage_twice() {
+    let tools = Tools::from_env();
+    let mut h = batched(&tools.ordinary(), &tools.phone());
+    let dir = tempfile::tempdir().unwrap();
+    h.state_mut().session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    tools.install(&mut h);
+    until(&mut h, "the video is named", |h| h.query_by_label_contains("10-bit HEVC in HDR (HLG)").is_some());
+    let job = |h: &Harness<'static, NodeCraftApp>, card: NodeId| h.state().runs.as_ref().unwrap().jobs().iter().rfind(|job| job.node == card).cloned();
+    let waits = |h: &Harness<'static, NodeCraftApp>, card: NodeId| job(h, card).is_some_and(|job| job.status() == "Waiting for the project's storage");
+    let hold = |h: &Harness<'static, NodeCraftApp>| super::layer_fonts::busy::Hold::new(h.state().session.assets());
+
+    let first = hold(&h);
+    h.state_mut().convert_video(id(TRIM));
+    let convert = conversion_of(&h, OTHER).unwrap();
+    until(&mut h, "the conversion waits", |h| waits(h, convert));
+    assert!(says(&h).unwrap().about.contains("runs when that is done"));
+    drop(first);
+    // It has read its clip once FFmpeg works on it.
+    let done = |h: &Harness<'static, NodeCraftApp>, card: NodeId| crate::video::video_of(&canvas(h).nodes()[&card]).is_some();
+    until(&mut h, "it converts", |h| {
+        done(h, convert)
+            || job(h, convert).is_some_and(|job| matches!(job.state, nodecraft_engine::run_jobs::JobState::Running { fraction: Some(part), .. } if part > 0.0))
+    });
+    assert!(job(&h, id(TRIM)).is_none(), "a Batch takes only what is there already");
+    let second = hold(&h);
+    until(&mut h, "the card after it waits", |h| waits(h, id(TRIM)));
+    drop(second);
+    until(&mut h, "both are trimmed", |h| {
+        let trim = &canvas(h).nodes()[&id(TRIM)];
+        trim.history.iter().any(|result| result.items.len() == 2 && result.incomplete.is_none())
+    });
+    let runs =
+        |card: NodeId| h.state().runs.as_ref().unwrap().jobs().iter().filter(|job| job.node == card).map(|job| job.key.run).collect::<BTreeSet<_>>().len();
+    assert_eq!((runs(convert), runs(id(TRIM)), conversions(&h)), (1, 1, 1));
 }
 
 /// The whole way with a real clip: `NODECRAFT_VIDEO_TEST_SHOT=/abs/dir` also saves pictures of it.

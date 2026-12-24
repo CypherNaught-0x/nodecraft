@@ -21,7 +21,10 @@ use nodecraft_types::{Error, ErrorKind, FieldId, Modality, NodeId, PortType, Val
 use std::collections::{BTreeMap, BTreeSet};
 
 mod known;
+mod links;
 mod options;
+
+pub use links::Links;
 
 /// Which nodes a run covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,7 +400,7 @@ pub fn plan_waiting(
             let run = match mode {
                 RunMode::Selected => requested.clone(),
                 RunMode::FromHere => {
-                    let (run, after) = graph.onward_from(requested, settled, stale)?;
+                    let (run, after) = graph.onward_from(requested, settled, stale);
                     waiting = after;
                     run
                 }
@@ -763,72 +766,10 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    /// Every node of the real canvas reached from `from` along noodles, upstream or downstream
-    /// (`from` itself only if it is reached again). The walk goes through techniques' inlined
-    /// nodes and the outputs their technique nodes collect; an inlined node reached stands for
-    /// its technique node. The canvas may hold cycles: a seen-set ends the walk.
-    fn reach(&self, from: &BTreeSet<NodeId>, down: bool) -> BTreeSet<NodeId> {
-        let mut next: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        let collected = self.collects.iter().flat_map(|(owner, collects)| collects.iter().map(move |collect| (collect.node, *owner)));
-        let edges = self.into.iter().flat_map(|(to, feeds)| feeds.iter().map(move |(_, up, _, _)| (*up, *to))).chain(collected);
-        for (from, to) in edges {
-            if down {
-                next.entry(from).or_default().push(to);
-            } else {
-                next.entry(to).or_default().push(from);
-            }
-        }
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<NodeId> = from.iter().copied().collect();
-        while let Some(id) = stack.pop() {
-            for to in next.get(&id).into_iter().flatten() {
-                if seen.insert(*to) {
-                    stack.push(*to);
-                }
-            }
-        }
-        let owners: Vec<NodeId> = seen.iter().filter_map(|id| self.inner.get(id).copied()).collect();
-        seen.extend(owners);
-        seen.retain(|id| !self.inner.contains_key(id));
-        seen
-    }
-
     /// A [`RunMode::Pending`] or [`RunMode::Workflow`] run (#965) and the nodes it leaves for a
-    /// later run. A node with work between two nodes of the run runs too, in order: a fresh
-    /// action between two generators would otherwise feed the later one a result made from the
-    /// earlier one's old result. Everything after a batch fed by the run waits, since a batch
-    /// collects existing results only (#92).
+    /// later run: see [`Links::run_of`].
     fn whole(&self, generative: bool, stale: &BTreeSet<NodeId>) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
-        // What the run is asked for: the starting nodes, then the nodes between them.
-        let mut wanted = self.work(generative, stale);
-        // Every node found waiting so far. It never joins the run again, so each node enters
-        // `wanted` at most once and leaves it at most once: the loop ends.
-        let mut waiting: BTreeSet<NodeId> = BTreeSet::new();
-        loop {
-            let mut run = self.with_upstream(&wanted, stale);
-            waiting.extend(self.after_batches(&run));
-            // A technique node's inlined nodes wait with it (`inner` maps to the top-level owner).
-            let waits = |id: &NodeId| waiting.contains(id) || self.inner.get(id).is_some_and(|owner| waiting.contains(owner));
-            if wanted.iter().any(waits) {
-                // Asked for what waits: plan again without it, so nothing joins the run only to
-                // feed a node that waits.
-                wanted.retain(|id| !waits(id));
-                continue;
-            }
-            run.retain(|id| !waits(id));
-            let after = self.reach(&run, true);
-            let between: BTreeSet<NodeId> = self
-                .reach(&run, false)
-                .into_iter()
-                .filter(|id| after.contains(id) && !run.contains(id) && !waits(id))
-                .filter(|id| self.canvas.nodes().get(id).is_some_and(|node| self.has_work(node)))
-                .collect();
-            if between.is_empty() {
-                let waiting = waiting.into_iter().filter(|id| self.canvas.nodes().get(id).is_some_and(|node| self.has_work(node))).collect();
-                return (run, waiting);
-            }
-            wanted.extend(between);
-        }
+        self.links().run_of(self.work(generative, stale), |wanted| self.with_upstream(wanted, stale))
     }
 
     /// A [`RunMode::FromHere`] run (#1258) and the nodes it leaves for a later run: the requested
@@ -836,50 +777,26 @@ impl<'a> Graph<'a> {
     /// work after any of those, whose inputs the run changes. A requested node that already holds
     /// its result (`settled`) doesn't run, so it puts nothing after it out of date either. What
     /// comes before never joins, and what follows a batch the run feeds waits, as in [`Self::whole`].
-    fn onward_from(
-        &self,
-        requested: &BTreeSet<NodeId>,
-        settled: &BTreeSet<NodeId>,
-        stale: &BTreeSet<NodeId>,
-    ) -> Result<(BTreeSet<NodeId>, BTreeSet<NodeId>), Error> {
+    fn onward_from(&self, requested: &BTreeSet<NodeId>, settled: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        let links = self.links();
         let works = |id: &NodeId| self.canvas.nodes().get(id).is_some_and(|node| !settled.contains(id) && self.has_work(node));
         // What a router or a bypassed card gives is read from its own sources, so what it feeds is
         // found along the wires.
         let past = crate::routing::consumers_past(self.canvas, self.kinds, &self.routing, requested);
         let mut from = requested.clone();
         from.extend(&past);
-        let mut starts = self.reach(&from, true);
+        let mut starts = links.after(&from);
         starts.extend(past);
         starts.retain(|id| self.canvas.nodes().get(id).is_some_and(|node| self.needs_run(node, stale)));
         starts.extend(requested);
         starts.retain(works);
-        let mut run = self.reach(&starts, true);
+        let mut run = links.after(&starts);
         run.extend(starts);
         run.retain(works);
-        let mut waiting = self.after_batches(&run);
+        let mut waiting = links.after_batches(&run);
         waiting.retain(works);
         run.retain(|id| !waiting.contains(id));
-        Ok((run, waiting))
-    }
-
-    /// Everything after a batch that `run` feeds (#965), on the real canvas: a batch collects
-    /// existing results only (#92), so it waits for this run to make them.
-    fn after_batches(&self, run: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
-        let batches: BTreeSet<NodeId> = self
-            .canvas
-            .nodes()
-            .values()
-            .filter(|node| node.kind == batch::ID)
-            .filter(|node| {
-                self.into
-                    .get(&node.id)
-                    .into_iter()
-                    .flatten()
-                    .any(|(_, up, _, _)| run.contains(up) && !self.canvas.nodes().get(up).is_some_and(|u| self.is_source(u)))
-            })
-            .map(|node| node.id)
-            .collect();
-        if batches.is_empty() { BTreeSet::new() } else { self.reach(&batches, true) }
+        (run, waiting)
     }
 
     /// The requested nodes plus ancestors that need a run, walking through ancestors that have

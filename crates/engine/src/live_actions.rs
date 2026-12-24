@@ -19,7 +19,7 @@ use crate::action_exec::control::LIVE_WORK_UNITS;
 use crate::plugin_runtime::{PluginAction, PluginSnapshot, Routed};
 use crate::session::DocumentLineage;
 use nodecraft_exec::planner::{Planned, RunMode, RunPlan, Step, plan_expanded, ready_alone_expanded};
-use nodecraft_exec::run::{Run, RunOptions};
+use nodecraft_exec::run::{LOCAL_MEDIA_LANE, Run, RunOptions, local_lane};
 use nodecraft_exec::scheduler::RetryPolicy;
 use nodecraft_format::AssetStore;
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, Project};
@@ -115,6 +115,11 @@ impl LiveOutcome {
     /// Whether this owner was abandoned, including after computation finished.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// The cards it has a result for, worked out or found in the cache.
+    pub fn made(&self) -> Vec<NodeId> {
+        self.results.iter().map(|(node, _)| *node).chain(self.hits.iter().map(|hit| hit.node())).collect()
     }
 
     /// Whether this is a drag preview's outcome: [`LiveOutcome::into_preview`], not [`apply`].
@@ -418,8 +423,22 @@ struct Stepping {
     actions: Routed,
     ran: Vec<Arc<PluginAction>>,
     queue: VecDeque<nodecraft_exec::scheduler::JobSpec>,
+    /// Those given media, which may meet busy storage: taken once nothing else is left (#1256).
+    media: VecDeque<nodecraft_exec::scheduler::JobSpec>,
     finished: BTreeMap<NodeId, Generation>,
     failed: Vec<(NodeId, String)>,
+}
+
+impl Stepping {
+    /// Takes in what the run made of a step: its results, its failures and the jobs that may start.
+    fn take(&mut self, progress: nodecraft_exec::run::Progress) {
+        for job in progress.jobs {
+            let media = self.run.work(job.id).is_some_and(|work| local_lane(work) == LOCAL_MEDIA_LANE);
+            if media { self.media.push_back(job) } else { self.queue.push_back(job) }
+        }
+        self.finished.extend(progress.finished.into_iter().map(|r| (r.node, r.generation)));
+        self.failed.extend(progress.failed.into_iter().map(|f| (f.node, f.reason)));
+    }
 }
 
 impl LiveRound {
@@ -466,7 +485,7 @@ impl LiveRound {
                 Err(error) => Some(Err(error)),
             },
             Stage::Running(mut stepping) => {
-                let Some(scheduled) = stepping.queue.pop_front() else { return Some(self.finish(*stepping)) };
+                let Some(scheduled) = stepping.queue.pop_front().or_else(|| stepping.media.pop_front()) else { return Some(self.finish(*stepping)) };
                 if let Err(error) = self.one(&mut stepping, scheduled) {
                     return Some(Err(error));
                 }
@@ -508,15 +527,10 @@ impl LiveRound {
             .with_live_control(Arc::clone(&job.cancel.0), job.units),
         );
         let actions = Routed { local: local.clone(), plugins: job.plugins.clone() };
-        Ok(Some(Box::new(Stepping {
-            run,
-            local,
-            actions,
-            ran: Vec::new(),
-            queue: first.jobs.into_iter().collect(),
-            finished: first.finished.into_iter().map(|r| (r.node, r.generation)).collect(),
-            failed: first.failed.into_iter().map(|f| (f.node, f.reason)).collect(),
-        })))
+        let mut stepping =
+            Stepping { run, local, actions, ran: Vec::new(), queue: VecDeque::new(), media: VecDeque::new(), finished: BTreeMap::new(), failed: Vec::new() };
+        stepping.take(first);
+        Ok(Some(Box::new(stepping)))
     }
 
     /// Runs one scheduled job and queues what it lets start.
@@ -539,9 +553,7 @@ impl LiveRound {
             }
             _ => s.run.job_failed(kinds, scheduled.id, "live recompute runs only local work"),
         };
-        s.queue.extend(progress.jobs);
-        s.finished.extend(progress.finished.into_iter().map(|r| (r.node, r.generation)));
-        s.failed.extend(progress.failed.into_iter().map(|f| (f.node, f.reason)));
+        s.take(progress);
         Ok(())
     }
 

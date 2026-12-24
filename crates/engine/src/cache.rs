@@ -73,31 +73,34 @@ pub fn hits(
     nodes: impl IntoIterator<Item = NodeId>,
     fresh: impl FnMut() -> Result<GenerationId, Error>,
 ) -> Result<Vec<Hit>, Error> {
-    Ok(lookup(project, canvas_id, kinds, nodes, fresh)?.hits)
+    Ok(lookup(project, canvas_id, kinds, nodes, &BTreeSet::new(), fresh)?.hits)
 }
 
 /// What [`lookup`] found.
 pub struct Lookup {
     /// As [`hits`] returns them.
     pub hits: Vec<Hit>,
-    /// The nodes asked about, with caching on, whose active result is current once the hits are
-    /// in place: they have nothing to reuse and nothing to redo. Left empty when the look stopped
-    /// at [`MAX_HITS`], before it could tell.
+    /// The nodes asked about, with caching on or `judged`, whose active result is current once the
+    /// hits are in place: they have nothing to reuse and nothing to redo. Left empty when the look
+    /// stopped at [`MAX_HITS`], before it could tell.
     pub current: BTreeSet<NodeId>,
     /// `project` with the hits applied, when there are any.
     pub project: Option<Project>,
 }
 
-/// [`hits`], with the nodes already current and the project the hits made.
+/// [`hits`], with the nodes already current and the project the hits made. The `judged` nodes are
+/// looked at with or without caching, only for whether their active result is current.
 pub fn lookup(
     project: &Project,
     canvas_id: CanvasId,
     kinds: &Registry,
     nodes: impl IntoIterator<Item = NodeId>,
+    judged: &BTreeSet<NodeId>,
     mut fresh: impl FnMut() -> Result<GenerationId, Error>,
 ) -> Result<Lookup, Error> {
     let Some(canvas) = project.canvases().get(&canvas_id) else { return Ok(Lookup { hits: Vec::new(), current: BTreeSet::new(), project: None }) };
     let mut wanted: BTreeSet<NodeId> = nodes.into_iter().filter(|id| canvas.nodes().get(id).is_some_and(|n| enabled(n, kinds))).collect();
+    wanted.extend(judged);
     // The project with this call's hits applied, copied only once there is one. Live recompute
     // gets here only for an edit that changed what a run reads — a settled canvas skips the look
     // entirely (#549) — and `run.reuse` gets here when asked; an input that has just changed
@@ -134,6 +137,13 @@ pub fn lookup(
             // Current now; a hit upstream in this round may still make it reusable next round.
             if active.is_some_and(|g| g.input_hash == Some(current) && !g.is_partial()) {
                 now_current.insert(*id);
+                continue;
+            }
+            if judged.contains(id) {
+                // Without a recorded hash nothing says it is out of date (see `staleness::stale`).
+                if active.is_some_and(|g| g.input_hash.is_none() && !g.is_partial()) {
+                    now_current.insert(*id);
+                }
                 continue;
             }
             if let Some(own) = node.history.iter().find(|g| g.input_hash == Some(current) && !g.is_partial()) {

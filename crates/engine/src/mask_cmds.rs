@@ -93,9 +93,21 @@ pub fn remap(strokes: &Strokes, size: (u32, u32), from: Margins, to: Margins) ->
 /// the image under it.
 fn marks(c: &Context<'_>, mask: &Node, margins: bool, image: Option<&nodecraft_types::AssetRef>) -> Result<bool, Error> {
     let flag = |name: &str| matches!(mask.params.get(name), Some(Value::Bool(true)));
-    if flag("invert") || (flag("transparent") && (margins || image.is_some_and(|image| binding::transparent(c, image)))) {
+    if flag("invert") || (flag("transparent") && margins) {
         return Ok(true);
     }
+    if painted(mask)? {
+        return Ok(true);
+    }
+    // Last: its image has to be read for it.
+    match image {
+        Some(image) if flag("transparent") => binding::transparent(c, image),
+        _ => Ok(false),
+    }
+}
+
+/// Whether anything painted on `mask` is left after its erasing.
+fn painted(mask: &Node) -> Result<bool, Error> {
     let strokes = strokes(mask)?;
     if !strokes.paints() {
         return Ok(false);

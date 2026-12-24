@@ -634,3 +634,28 @@ mod bypassed {
         }
     }
 }
+
+/// The image can't be looked at while the storage is in use. That isn't "nothing is marked".
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cut_out_is_not_called_unmarked_while_the_storage_is_busy() {
+    use crate::export::busy::{on_disk, while_busy};
+    let mut s = session();
+    // Its own colour: what an image is found to be is remembered for the whole process.
+    let rgba = [91, 17, 63, 0];
+    import(&mut s, PICTURE, 16, 16, rgba);
+    let create = json!({"canvas": CANVAS, "from": {"node": PICTURE, "port": "out"}, "expand": EXPANDED, "mask": MASK, "edges": [edge(1), edge(2)], "pos": {"x": 400, "y": 0}});
+    s.dispatch("mask.create", &create).unwrap();
+    let png = nodecraft_media::encode_png(16, 16, &rgba.repeat(256), &nodecraft_media::Limits::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let assets = on_disk(dir.path(), &[&png]);
+    let run = |s: &Session| {
+        let context = Context { assets: &assets, ..s.context(crate::commands::Phase::Dispatch) };
+        (context.commands.get("mask.edit")?.run)(&context, &edit("a new background", None))
+    };
+    assert_eq!(while_busy(&assets, None, || run(&s)).err(), Some(crate::export::storage_busy()));
+    assert!(run(&s).is_ok());
+    // Paint is enough: the image isn't asked.
+    s.dispatch("node.mask_set", &json!({"canvas": CANVAS, "id": MASK, "strokes": serde_json::from_str::<Json>(STROKE).unwrap()})).unwrap();
+    assert!(while_busy(&assets, None, || run(&s)).is_ok());
+}
