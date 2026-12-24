@@ -174,8 +174,8 @@ fn clip(ffmpeg: &std::path::Path, seconds: u32) -> Vec<u8> {
 #[test]
 #[ignore = "runs a real ffmpeg"]
 fn a_timeline_renders_its_clips_into_one_webm() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let mut assets = AssetStore::default();
     let (one, two) = (assets.insert(&clip(&ffmpeg, 2)).unwrap(), assets.insert(&clip(&ffmpeg, 1)).unwrap());
     let video = |hash| Value::Media(AssetRef { hash, mime: "video/mp4".parse().unwrap(), meta: MediaMeta::default() });
@@ -206,8 +206,8 @@ fn a_timeline_renders_its_clips_into_one_webm() {
 #[ignore = "runs a real ffmpeg"]
 fn sounds_and_pictures_play_on_their_own_tracks() {
     use nodecraft_nodes::timeline::{AUDIO_INPUT, INPUT, STILLS_INPUT};
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("tone.wav");
     let status = std::process::Command::new(&ffmpeg)
@@ -336,8 +336,8 @@ fn a_slideshow_of_phone_photos_fits_and_says_how_far_it_is() {
     use nodecraft_exec::run::{Report, Watch};
     use nodecraft_nodes::timeline::STILLS_INPUT;
     const PHOTOS: usize = 18;
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let status = std::process::Command::new(&ffmpeg)
         .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=4032x3024:r=1", "-frames:v", &PHOTOS.to_string()])
@@ -368,7 +368,7 @@ fn a_slideshow_of_phone_photos_fits_and_says_how_far_it_is() {
 
     // A damaged video says what the tool said, without a path.
     let mut assets = AssetStore::default();
-    let mut broken = clip(&std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()), 1);
+    let mut broken = clip(&nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), 1);
     broken.truncate(broken.len() / 2);
     let hash = assets.insert(&broken).unwrap();
     let tools = ["NODECRAFT_VIDEO_TEST_FFMPEG", "NODECRAFT_VIDEO_TEST_FFPROBE"].map(|name| std::path::PathBuf::from(std::env::var_os(name).unwrap()));

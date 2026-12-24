@@ -127,8 +127,8 @@ fn unset_tools_say_so_for_a_preview_too_and_keep_nothing() {
 #[ignore = "needs installed ffmpeg and ffprobe"]
 fn actual_preview_then_result_plays_on_from_the_same_place() {
     use nodecraft_exec::scheduler::JobId;
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let path = std::env::temp_dir().join(format!("nodecraft-audio875-{}.mp3", std::process::id()));
     let made = std::process::Command::new(&ffmpeg)
         .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0"])
@@ -347,8 +347,8 @@ fn a_still_video_card_reads_no_sound() {
 #[test]
 #[ignore = "needs installed ffmpeg and ffprobe"]
 fn actual_video_sound_follows_its_picture() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let make = |name: &str, sound: bool| {
         let path = std::env::temp_dir().join(format!("nodecraft-video1065-{name}-{}.mp4", std::process::id()));
         let mut args = vec!["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=4"];

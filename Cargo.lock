@@ -3642,6 +3642,7 @@ dependencies = [
  "flate2",
  "image",
  "kurbo 0.13.1",
+ "moxcms",
  "quick-xml",
  "resvg",
  "roxmltree 0.20.0",

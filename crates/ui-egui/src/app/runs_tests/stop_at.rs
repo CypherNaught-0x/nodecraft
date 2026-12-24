@@ -468,7 +468,15 @@ fn a_technique_never_offers_only_what_is_missing() {
     h.run();
     h.get_by_label("Paid for, not on its card yet");
     let about = |app: &NodeCraftApp| {
-        let facts = super::super::card_states::Facts { runs: app.runs.as_ref(), states: &app.card_states, stale: None, masks: None };
+        let facts = super::super::card_states::Facts {
+            runs: app.runs.as_ref(),
+            states: &app.card_states,
+            stale: None,
+            masks: None,
+            session: &app.session,
+            live: &app.live,
+            videos: &app.videos,
+        };
         facts.of(C, PLACED, app.theme.tokens()).message.map(|message| message.about).unwrap_or_default()
     };
     assert!(about(h.state()).ends_with("What was paid for is kept, and running it again uses it."), "{}", about(h.state()));

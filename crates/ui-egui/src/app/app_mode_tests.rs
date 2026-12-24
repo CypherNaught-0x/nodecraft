@@ -7,10 +7,10 @@ use egui_kittest::{
 };
 use nodecraft_types::TechniqueId;
 
-const V1: CanvasId = CanvasId::from_bytes([0x71; 16]);
-const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
-const TEXT: NodeId = NodeId::from_bytes([0x61; 16]);
-const SWAP: NodeId = NodeId::from_bytes([0x62; 16]);
+pub(super) const V1: CanvasId = CanvasId::from_bytes([0x71; 16]);
+pub(super) const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
+pub(super) const TEXT: NodeId = NodeId::from_bytes([0x61; 16]);
+pub(super) const SWAP: NodeId = NodeId::from_bytes([0x62; 16]);
 const IMAGE: NodeId = NodeId::from_bytes([0x63; 16]);
 const FLIP: NodeId = NodeId::from_bytes([0x65; 16]);
 
@@ -22,11 +22,11 @@ fn add(app: &mut NodeCraftApp, id: NodeId, kind: &str, params: &[(&str, &str)]) 
 
 /// The headless app with "Swap" placed as PLACED: input Brief (text 0x61 "a cat") → replace
 /// (cat → dog) as output Swapped, Find exposed, and image input Photo → flip as Flipped.
-fn with_app() -> Harness<'static, NodeCraftApp> {
+pub(super) fn with_app() -> Harness<'static, NodeCraftApp> {
     swap(harness())
 }
 
-fn swap(h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+pub(super) fn swap(h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
     exposing(h, json!([{"node": SWAP, "param": "find", "name": "Find"}]))
 }
 
@@ -54,11 +54,11 @@ fn exposing(mut h: Harness<'static, NodeCraftApp>, params: serde_json::Value) ->
     h
 }
 
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     nodecraft_media::encode_png(4, 4, &[200; 64], &Default::default()).unwrap()
 }
 
-fn open(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn open(h: &mut Harness<'static, NodeCraftApp>) {
     h.state_mut().selection.only(PLACED);
     h.run();
     crate::app::card_toolbar::press(h, "Open as app");
@@ -170,7 +170,7 @@ fn a_chosen_image_fills_its_input_and_the_example_comes_back() {
 }
 
 /// An app with a catalog, budgets and a host that takes runs, so a run can be quoted.
-fn priced() -> NodeCraftApp {
+pub(super) fn priced() -> NodeCraftApp {
     use nodecraft_engine::run_cmds::{BudgetState, RunCatalog};
     let mut project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([83; 16]), "App mode").unwrap();
     let canvas = CanvasId::from_bytes([81; 16]);
@@ -283,7 +283,7 @@ fn app95_visual() {
 }
 
 /// Windows from large to the smallest there is, the last but one at 200 %.
-const WINDOWS: [(Vec2, f32); 5] = [
+pub(super) const WINDOWS: [(Vec2, f32); 5] = [
     (Vec2::new(1440.0, 900.0), 1.0),
     (Vec2::new(1000.0, 700.0), 1.0),
     (Vec2::new(640.0, 400.0), 1.0),
@@ -291,7 +291,7 @@ const WINDOWS: [(Vec2, f32); 5] = [
     (Vec2::new(320.0, 200.0), 1.0),
 ];
 
-fn one(h: &Harness<'static, NodeCraftApp>, name: &str) -> Rect {
+pub(super) fn one(h: &Harness<'static, NodeCraftApp>, name: &str) -> Rect {
     h.query_all_by_label(name).last().unwrap_or_else(|| panic!("no {name}")).rect()
 }
 

@@ -133,7 +133,7 @@ fn pattern() -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-sound-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("pattern.wav");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let source = "aevalsrc=exprs='if(lt(mod(t\\,2)\\,1)\\,0.5*sin(2*PI*440*t)\\,0)':d=4:s=44100";
     let args = process::args(&["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", source, "-c:a", "pcm_s16le"]);
     let status = std::process::Command::new(tool).args(&args).arg(&path).status().unwrap();
@@ -245,7 +245,7 @@ fn vbr_without_duration_header() -> Vec<u8> {
     let input = dir.join("noise-and-silence.wav");
     let output = dir.join("no-duration-header.mp3");
     fs::write(&input, wave).unwrap();
-    let mut child = std::process::Command::new(PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()))
+    let mut child = std::process::Command::new(crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap())
         .args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(input)
         .args(["-c:a", "libmp3lame", "-q:a", "0", "-write_xing", "0", "-id3v2_version", "0"])

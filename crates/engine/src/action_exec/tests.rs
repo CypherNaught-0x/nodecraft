@@ -56,6 +56,7 @@ fn every_action_kind_runs_with_its_defaults() {
             && !nodecraft_nodes::video_frames::IDS.contains(&id)
             && !nodecraft_nodes::video_look::IDS.contains(&id)
             && !nodecraft_nodes::video_split::IDS.contains(&id)
+            && id != nodecraft_nodes::video_convert::ID
     };
     for descriptor in kinds.descriptors().filter(|d| d.category == Category::Action && runs(&d.id)) {
         let input = if descriptor.id == nodecraft_nodes::svg::RASTERIZE {
@@ -306,7 +307,109 @@ fn a_huge_image_is_refused_before_it_is_decoded() {
     let hash = assets.insert(&big).unwrap();
     let actions = LocalActions::new(assets);
     let image = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
-    assert!(actions.execute("image.blur", &defaults(&kinds, "image.blur"), &[image]).unwrap_err().contains("megapixels"));
+    let error = actions.execute("image.blur", &defaults(&kinds, "image.blur"), std::slice::from_ref(&image)).unwrap_err();
+    assert_eq!(error, "the input image has 16.8 megapixels, and this takes at most 16; reduce it first");
+    assert!(is_too_large(&error));
+    // What makes it smaller, or a part of it, takes it.
+    for (action, size) in [("image.resize", (2049, 2048)), ("image.crop", (4097, 4096))] {
+        let Value::Media(out) = actions.execute(action, &defaults(&kinds, action), std::slice::from_ref(&image)).unwrap() else { panic!("{action}") };
+        assert_eq!((out.meta.width, out.meta.height), (Some(size.0), Some(size.1)), "{action}");
+    }
+}
+
+/// An image of the store the actions work from.
+fn stored(bytes: &[u8]) -> (LocalActions, Value) {
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(bytes).unwrap();
+    (LocalActions::new(assets), Value::Media(AssetRef { hash, mime: "image/jpeg".parse().unwrap(), meta: MediaMeta::default() }))
+}
+
+/// Reading a phone's photo takes more memory than most actions may use, twice that for one held
+/// upright. What is said is how large it is, not that.
+#[test]
+fn a_large_photo_is_refused_by_its_size_whatever_its_memory() {
+    let kinds = Registry::builtins().unwrap();
+    let refused = |claimed, turned, action: &str| {
+        let (actions, image) = stored(&nodecraft_media::photo_jpeg((16, 16), claimed, turned).unwrap());
+        actions.execute(action, &defaults(&kinds, action), &[image]).unwrap_err()
+    };
+    for (claimed, turned, megapixels) in
+        [((5712, 4284), false, "24.5"), ((5712, 4284), true, "24.5"), ((8064, 6048), false, "48.8"), ((8064, 6048), true, "48.8")]
+    {
+        let error = refused(claimed, turned, "image.blur");
+        assert_eq!(error, format!("the input image has {megapixels} megapixels, and this takes at most 16; reduce it first"));
+        assert!(is_too_large(&error));
+    }
+    // Nothing here takes one this large, so there is nothing to reduce it with.
+    for action in ["image.blur", "image.resize"] {
+        for turned in [false, true] {
+            let error = refused((12000, 9000), turned, action);
+            assert_eq!(error, "the input image has 108.0 megapixels, and NodeCraft works on at most 50; use a smaller copy made in another app");
+            assert!(!is_too_large(&error) && is_too_large_to_reduce(&error));
+        }
+    }
+}
+
+#[test]
+fn a_large_photo_held_upright_can_be_made_smaller() {
+    let kinds = Registry::builtins().unwrap();
+    let (actions, image) = stored(&nodecraft_media::photo_jpeg((5712, 4284), (5712, 4284), true).unwrap());
+    let mut params = defaults(&kinds, "image.resize");
+    params.insert("factor".into(), Value::Number(nodecraft_types::Number::new(0.25).unwrap()));
+    let Value::Media(out) = actions.execute("image.resize", &params, &[image]).unwrap() else { panic!("no image") };
+    assert_eq!((out.meta.width, out.meta.height), (Some(1071), Some(1428)));
+}
+
+/// Pixels no encoder makes much smaller.
+fn noise(width: u32, height: u32) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let [r, g, b, _] = state.to_le_bytes();
+        [r, g, b, 255]
+    };
+    (0..width * height).flat_map(|_| next()).collect()
+}
+
+#[test]
+fn a_photo_whose_png_a_project_cannot_keep_is_stored_as_a_jpeg() {
+    let kinds = Registry::builtins().unwrap();
+    let photo = nodecraft_media::encode_within(2500, 2400, &noise(2500, 2400), &Default::default(), nodecraft_format::MAX_ASSET_BYTES).unwrap().unwrap();
+    assert_eq!(photo.mime, "image/jpeg");
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&photo.bytes).unwrap();
+    let actions = LocalActions::new(assets);
+    let image = Value::Media(AssetRef { hash, mime: photo.mime.parse().unwrap(), meta: MediaMeta::default() });
+    let Value::Media(out) = actions.execute("image.flip", &defaults(&kinds, "image.flip"), &[image]).unwrap() else { panic!("no image") };
+    assert_eq!((out.mime.essence(), out.meta.width, out.meta.height), ("image/jpeg", Some(2500), Some(2400)));
+    assert!(actions.staged().get(&out.hash).unwrap().len() <= nodecraft_format::MAX_ASSET_BYTES);
+}
+
+/// How long a 48-megapixel photo takes: `cargo nextest run -p nodecraft-engine --run-ignored only large_photo_timing --no-capture`.
+#[test]
+#[ignore = "timing of a 48-megapixel photo, run on demand"]
+fn large_photo_timing() {
+    let kinds = Registry::builtins().unwrap();
+    let (width, height) = (8064, 6048);
+    let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [(x / 32) as u8, (y / 24) as u8, (x * 7 + y * 3) as u8, 255])).collect();
+    let photo = nodecraft_media::encode_within(width, height, &pixels, &Default::default(), nodecraft_format::MAX_ASSET_BYTES).unwrap().unwrap();
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&photo.bytes).unwrap();
+    let image = Value::Media(AssetRef { hash, mime: photo.mime.parse().unwrap(), meta: MediaMeta::default() });
+    for action in ["image.resize", "image.crop", "image.grade", "image.filter", "image.tint", "image.key", "image.replace_color", "image.flip"] {
+        // Each on its own: together their results come to more than one run keeps.
+        let actions = LocalActions::new(assets.clone());
+        let started = std::time::Instant::now();
+        // A key makes the image transparent, which a JPEG can't hold: its PNG may be too large to keep.
+        let said = match actions.execute(action, &defaults(&kinds, action), std::slice::from_ref(&image)) {
+            Ok(Value::Media(out)) => format!("{} {:?}x{:?}", out.mime.essence(), out.meta.width, out.meta.height),
+            Err(error) if action == "image.key" && is_too_large(&error) => error,
+            other => panic!("{action}: {other:?}"),
+        };
+        println!("{action}: {:.1} s, {said}", started.elapsed().as_secs_f64());
+    }
 }
 
 #[test]

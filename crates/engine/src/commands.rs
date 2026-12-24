@@ -437,6 +437,9 @@ impl Registry {
             crate::shader_library_cmds::specs,
             crate::mask_cmds::specs,
             crate::image_tool_cmds::specs,
+            crate::media_cmds::specs,
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::convert_cmds::specs,
             crate::mesh_cmds::specs,
             crate::mesh_view_cmds::specs,
             crate::document_cmds::specs,

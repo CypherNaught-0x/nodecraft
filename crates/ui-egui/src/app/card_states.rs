@@ -91,6 +91,10 @@ pub(super) struct Facts<'a> {
     pub states: &'a CardStates,
     pub stale: Option<&'a stale_badges::StaleBadges>,
     pub masks: Option<&'a mask_badges::MaskBadges>,
+    pub session: &'a Session,
+    pub live: &'a live::Live,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub videos: &'a crate::video::Videos,
 }
 
 impl Facts<'_> {
@@ -102,11 +106,13 @@ impl Facts<'_> {
             return posed.clone();
         }
         let mut status = Status::default();
-        let mut running = false;
+        let (mut running, mut held_back) = (false, false);
+        let mut kept_too = None;
         if let Some(runs) = self.runs {
             let card = runs.card(canvas, node);
             running = runs.is_running(canvas, node);
             let ended = runs.failure(canvas, node).is_some() || runs.stopped(canvas, node).is_some();
+            held_back = card.held;
             if card.held {
                 held(runs, canvas, node, &mut status);
             } else if card.kept && !card.live && !ended {
@@ -116,14 +122,27 @@ impl Facts<'_> {
                 ran(runs, canvas, node, t, &mut status);
             }
             // Its last run gave less than was paid for, and the next one makes up for it.
-            if card.kept
-                && !card.held
-                && ended
-                && !card.live
-                && let Some(message) = &mut status.message
-            {
-                message.about = format!("{} {}", sentence(&message.about), if paid_inside(runs, canvas, node) { KEPT_PAID } else { KEPT });
+            if card.kept && !card.held && ended && !card.live {
+                kept_too = Some(if paid_inside(runs, canvas, node) { KEPT_PAID } else { KEPT });
             }
+        }
+        // A failure NodeCraft can put right says how, whether a run or a live recompute met it.
+        if !running && !held_back {
+            #[cfg(not(target_arch = "wasm32"))]
+            if status.message.is_none() {
+                status.message = media_convert::foreign_video(self.session, self.videos, canvas, node);
+            }
+            let reason = self.runs.and_then(|runs| runs.failure(canvas, node)).or_else(|| self.live.failure(canvas, node));
+            let fix = reason.and_then(|reason| media_fixes::message(self.session, canvas, node, reason));
+            #[cfg(not(target_arch = "wasm32"))]
+            let fix = fix.or_else(|| media_convert::message(self.session, self.videos, canvas, node, reason?));
+            if let Some(fix) = fix {
+                let more = status.message.take().and_then(|message| message.more);
+                status.message = Some(Message { more, ..fix });
+            }
+        }
+        if let Some((message, kept)) = status.message.as_mut().zip(kept_too) {
+            message.about = format!("{} {kept}", sentence(&message.about));
         }
         if let Some((_, words)) = self.states.done.get(&node)
             && status.marks.is_empty()
@@ -329,7 +348,7 @@ pub(super) fn bill<'a, I: Iterator<Item = &'a JobView>>(jobs: impl Fn() -> I, ch
 }
 
 /// `text` with a capital at its start and a full stop at its end.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let text = text.trim();
     let mut chars = text.chars();
     let Some(first) = chars.next() else { return String::new() };
@@ -480,6 +499,15 @@ impl NodeCraftApp {
             }
             Act::Queue => {
                 self.queue_open = true;
+                Ok(())
+            }
+            Act::Reduce => {
+                self.media_fix(media_fixes::Fix::Reduce(node));
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Act::Convert => {
+                self.convert_video(node);
                 Ok(())
             }
             Act::Keep(id) => {

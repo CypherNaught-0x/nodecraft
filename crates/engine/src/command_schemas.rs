@@ -1,15 +1,15 @@
 //! Machine-readable builtin parameter contracts, independent of any frontend.
 use serde_json::{Value, json};
 
-fn id() -> Value {
+pub(crate) fn id() -> Value {
     json!({"type":"string", "format":"uuid"})
 }
-fn position() -> Value {
+pub(crate) fn position() -> Value {
     json!({"type":"object", "required":["x","y"], "properties":{
     "x":{"type":"number","minimum":-10000000,"maximum":10000000},
     "y":{"type":"number","minimum":-10000000,"maximum":10000000}}, "additionalProperties":false})
 }
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(crate) fn object(properties: Value, required: &[&str]) -> Value {
     json!({"$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object", "properties":properties,
         "required":required,"additionalProperties":false})
 }

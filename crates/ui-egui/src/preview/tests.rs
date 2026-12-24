@@ -92,7 +92,7 @@ fn a_smaller_ready_preview_stands_in_while_the_wanted_one_is_pending() {
     let ctx = egui::Context::default();
     let hash = Blake3::from_bytes([5; 32]);
     let mut previews = Previews::inline(&ctx, hash, 128, &png(300, 300));
-    previews.put((hash, 512, 0), Entry::Pending { ticket: 0, reserved: 0 });
+    previews.put((hash.into(), 512, 0), Entry::Pending { ticket: 0, reserved: 0 });
     assert!(matches!(previews.request(&ctx, hash, 400.0, || None), Preview::Ready { size: [128, 128], .. }));
 }
 
@@ -101,7 +101,7 @@ fn a_smaller_ready_preview_stands_in_while_the_wanted_one_is_pending() {
 fn a_dead_worker_releases_its_pending_previews_and_a_fresh_one_starts() {
     let mut previews = Previews::default();
     let hash = Blake3::from_bytes([6; 32]);
-    previews.put((hash, 256, 0), Entry::Pending { ticket: 0, reserved: 0 });
+    previews.put((hash.into(), 256, 0), Entry::Pending { ticket: 0, reserved: 0 });
     previews.in_flight = MAX_IN_FLIGHT;
     previews.worker_died();
     assert_eq!(previews.in_flight, 0, "the in-flight cap doesn't stay full");
@@ -112,7 +112,7 @@ fn a_dead_worker_releases_its_pending_previews_and_a_fresh_one_starts() {
     }
     assert!(previews.worker_failed, "but not forever");
     // A panic inside a decode is a failure, not a dead worker.
-    assert!(decode(&[], 128, 0).is_err());
+    assert!(decode(&[], 128, 0, false).is_err());
 }
 
 #[test]
@@ -178,7 +178,8 @@ fn the_worker_contains_an_injected_attempt_panic_and_accepts_the_next_job() {
     let (entered, ready) = std::sync::mpsc::sync_channel(1);
     let (go, proceed) = std::sync::mpsc::sync_channel(1);
     let hash = Blake3::from_bytes([60; 32]);
-    let _ = previews.request_input(&ctx, (hash, 128, 0), &BUCKETS, || Ok(Input::Panic { entered, proceed }));
+    let mut input = Some(Input::Panic { entered, proceed });
+    let _ = previews.request_input(&ctx, (hash.into(), 128, 0), &BUCKETS, &mut || input.take().ok_or(CaptureError::Missing));
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     go.send(()).unwrap();
     for _ in 0..200 {
@@ -213,7 +214,8 @@ fn cancellation_drops_queued_native_capabilities_without_decoding_or_leaking_pin
     let mut previews = Previews::default();
     let (entered, ready) = std::sync::mpsc::sync_channel(1);
     let (go, proceed) = std::sync::mpsc::sync_channel(1);
-    let _ = previews.request_input(&ctx, (Blake3::from_bytes([62; 32]), 128, 0), &BUCKETS, || Ok(Input::Panic { entered, proceed }));
+    let mut input = Some(Input::Panic { entered, proceed });
+    let _ = previews.request_input(&ctx, (Blake3::from_bytes([62; 32]).into(), 128, 0), &BUCKETS, &mut || input.take().ok_or(CaptureError::Missing));
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     for width in 9..12 {
         let hash = store.insert(&png(width, 6)).unwrap();
@@ -261,7 +263,7 @@ fn smaller_pending_fallback_retains_source_dimensions_without_another_read() {
     let ctx = egui::Context::default();
     let hash = Blake3::from_bytes([92; 32]);
     let mut previews = Previews::inline(&ctx, hash, 128, &png(1024, 768));
-    previews.put((hash, 512, 0), Entry::Pending { ticket: 0, reserved: 0 });
+    previews.put((hash.into(), 512, 0), Entry::Pending { ticket: 0, reserved: 0 });
     let mut reads = 0;
     let shown = previews.request(&ctx, hash, 512.0, || {
         reads += 1;
@@ -295,7 +297,7 @@ fn native_worker_keeps_decoded_source_dimensions_in_ready_and_fallback() {
     assert_eq!(previews.in_flight, 0);
     let ready = previews.request_asset(&ctx, hash, 128.0, || panic!("Ready must not capture or reread"));
     assert!(matches!(ready, Preview::Ready { size: [128, 96], source_size: [1024, 768], .. }));
-    previews.put((hash, 512, 0), Entry::Pending { ticket: 0, reserved: 0 });
+    previews.put((hash.into(), 512, 0), Entry::Pending { ticket: 0, reserved: 0 });
     let fallback = previews.request_asset(&ctx, hash, 512.0, || panic!("Pending fallback must not reread"));
     assert!(matches!(fallback, Preview::Ready { size: [128, 96], source_size: [1024, 768], .. }));
     drop((previews, store));
@@ -498,7 +500,7 @@ fn a_ready_fallback_is_pinned_before_a_sharper_size_is_admitted() {
     frame(&ctx, &mut previews, 0.2, |ctx, previews| {
         assert!(matches!(previews.request(ctx, hash, 512.0, || Some(body.clone())), Preview::Ready { size: [512, 512], .. }));
     });
-    assert!(matches!(previews.entries.get(&(hash, 128, 0)), Some(Entry::Ready { .. })), "the fallback drawn this frame stays");
+    assert!(matches!(previews.entries.get(&(hash.into(), 128, 0)), Some(Entry::Ready { .. })), "the fallback drawn this frame stays");
     assert!(previews.bytes() <= MAX_TEXTURE_BYTES);
 }
 
@@ -507,7 +509,7 @@ fn pending_reservations_count_against_the_budget_and_missing_data_reserves_nothi
     let ctx = egui::Context::default();
     let mut previews = inline_cache();
     let held = Blake3::from_bytes([160; 32]);
-    previews.put((held, 2048, 0), Entry::Pending { ticket: 7, reserved: MAX_TEXTURE_BYTES });
+    previews.put((held.into(), 2048, 0), Entry::Pending { ticket: 7, reserved: MAX_TEXTURE_BYTES });
     let wanted = Blake3::from_bytes([161; 32]);
     let mut reads = 0;
     frame(&ctx, &mut previews, 0.0, |ctx, previews| {
@@ -518,7 +520,7 @@ fn pending_reservations_count_against_the_budget_and_missing_data_reserves_nothi
         assert!(matches!(shown, Preview::Unavailable(CACHE_FULL)));
     });
     assert_eq!(reads, 0, "refused before reading");
-    previews.remove(&(held, 2048, 0));
+    previews.remove(&(held.into(), 2048, 0));
     assert_eq!((previews.reserved, previews.in_flight), (0, 0));
     frame(&ctx, &mut previews, 0.1, |ctx, previews| {
         // Missing data: admitted, but nothing is reserved or remembered.
@@ -534,9 +536,9 @@ fn pending_reservations_count_against_the_budget_and_missing_data_reserves_nothi
 fn a_stale_completion_cannot_consume_another_requests_reservation() {
     let ctx = egui::Context::default();
     let mut previews = Previews::default();
-    let key = (Blake3::from_bytes([170; 32]), 128, 0);
+    let key: Key = (Blake3::from_bytes([170; 32]).into(), 128, 0);
     previews.put(key, Entry::Pending { ticket: 2, reserved: reservation(128) });
-    let decoded = || decode(&png(8, 8), 128, 0);
+    let decoded = || decode(&png(8, 8), 128, 0, false);
     // Ticket 1's request is gone; its late result changes nothing.
     previews.complete(&ctx, key, 1, Completion::Finished(decoded()));
     assert!(matches!(previews.entries.get(&key), Some(Entry::Pending { ticket: 2, .. })));
@@ -545,7 +547,7 @@ fn a_stale_completion_cannot_consume_another_requests_reservation() {
     assert!(matches!(previews.entries.get(&key), Some(Entry::Ready { .. })));
     assert_eq!((previews.reserved, previews.in_flight, previews.bytes), (0, 0, 8 * 8 * 4));
     // A busy answer releases its reservation and holds nothing.
-    let busy = (Blake3::from_bytes([171; 32]), 512, 0);
+    let busy: Key = (Blake3::from_bytes([171; 32]).into(), 512, 0);
     previews.put(busy, Entry::Pending { ticket: 3, reserved: reservation(512) });
     previews.complete(&ctx, busy, 3, Completion::Busy);
     assert!(!previews.entries.contains_key(&busy));
@@ -561,7 +563,8 @@ fn a_real_worker_disconnect_releases_reservations_and_a_fresh_worker_recovers() 
     let (go, proceed) = std::sync::mpsc::sync_channel(1);
     let blocked = Blake3::from_bytes([180; 32]);
     let queued = Blake3::from_bytes([181; 32]);
-    let _ = previews.request_input(&ctx, (blocked, 128, 0), &BUCKETS, || Ok(Input::Panic { entered, proceed }));
+    let mut input = Some(Input::Panic { entered, proceed });
+    let _ = previews.request_input(&ctx, (blocked.into(), 128, 0), &BUCKETS, &mut || input.take().ok_or(CaptureError::Missing));
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert!(matches!(previews.request(&ctx, queued, 512.0, || Some(png(64, 64))), Preview::Pending));
     assert_eq!((previews.in_flight, previews.reserved), (2, reservation(128) + reservation(512)));
@@ -677,4 +680,34 @@ fn a_picture_has_an_average_colour_unless_one_can_see_through_it() {
     let cut_out = [vec![Color32::WHITE; 50], vec![Color32::TRANSPARENT; 50]].concat();
     assert_eq!(mean(&image(cut_out)), Color32::TRANSPARENT);
     assert_eq!(mean(&image(Vec::new())), Color32::TRANSPARENT);
+}
+
+/// One file can be on the canvas from before profiles were applied and added again since: each
+/// card keeps its own colours.
+#[test]
+fn a_picture_with_and_without_its_profile_is_cached_apart() {
+    let ctx = egui::Context::default();
+    let mut previews = inline_cache();
+    let mut assets = nodecraft_format::AssetStore::default();
+    let hash = assets.insert(&nodecraft_media::display_p3_png(8, 8, [200, 100, 50]).unwrap()).unwrap();
+    let as_added = |profile| nodecraft_types::AssetRef {
+        hash,
+        mime: "image/png".parse().unwrap(),
+        meta: nodecraft_types::MediaMeta { color_profile: profile, ..Default::default() },
+    };
+    let mut shown = |asset: &nodecraft_types::AssetRef| match previews.request_asset(&ctx, asset, 128.0, || assets.preview_read(asset)) {
+        Preview::Ready { mean, .. } => mean,
+        _ => panic!("a small picture decodes at once here"),
+    };
+    let before = shown(&as_added(None));
+    let now = shown(&as_added(Some(nodecraft_types::ColorProfile::DisplayP3)));
+    assert_eq!(before, Color32::from_rgb(200, 100, 50));
+    assert!(now.r() > 210 && now.b() < 40, "{now:?}");
+    assert_eq!(shown(&as_added(None)), before, "asking for one doesn't change the other");
+    // Also at the sizes a picture is shown large in.
+    let mut large = |asset: &nodecraft_types::AssetRef| match previews.request_page(&ctx, asset, 0, 1000.0, || assets.preview_read(asset)) {
+        Preview::Ready { mean, .. } => mean,
+        _ => panic!("a small picture decodes at once here"),
+    };
+    assert_eq!((large(&as_added(None)), large(&as_added(Some(nodecraft_types::ColorProfile::DisplayP3)))), (before, now));
 }

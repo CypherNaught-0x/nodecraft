@@ -917,6 +917,7 @@ impl NodeCraftApp {
                 Ok(_) => {
                     self.notice = None;
                     close = true;
+                    self.form_awaits(confirm.canvas, &confirm.nodes);
                 }
                 Err(error) => confirm.error = Some(error.message),
             }

@@ -486,7 +486,7 @@ impl NodeCraftApp {
 
     fn request_review_preview(&mut self, ui: &egui::Ui, asset: &nodecraft_types::AssetRef, edge: f32) -> crate::preview::Preview {
         let assets = self.session.assets();
-        self.previews.request_asset(ui.ctx(), asset.hash, edge * ui.ctx().pixels_per_point(), || assets.preview_read(asset))
+        self.previews.request_asset(ui.ctx(), asset, edge * ui.ctx().pixels_per_point(), || assets.preview_read(asset))
     }
 }
 

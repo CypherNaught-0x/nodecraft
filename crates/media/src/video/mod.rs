@@ -13,13 +13,17 @@ use std::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
+mod foreign;
+#[cfg(not(target_arch = "wasm32"))]
+mod hdr;
+#[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
 mod probe;
 mod timeline;
 pub use timeline::{
     ComposeCaption, ComposeClip, ComposeSpec, Effect, Key, Look, MAX_BLUR, MAX_CAPTIONS, MAX_CLIPS, MAX_DURATION_US, MAX_PLACED_SIDE, MAX_SPEED, MAX_VOLUME,
-    MIN_SPEED, MIN_TRANSITION_US, Placement, Quality, Source, layer_room_us,
+    MIN_SPEED, MIN_TRANSITION_US, Placement, Quality, Source, VideoFormat, layer_room_us,
 };
 #[cfg(not(target_arch = "wasm32"))]
 mod process;
@@ -40,6 +44,11 @@ pub enum VideoError {
     Unavailable,
     Unsupported,
     InvalidMetadata,
+    /// The tools can decode this video, but it isn't one of the kinds that are edited: it has to
+    /// be converted first. The job's detail names what it is.
+    NeedsConversion,
+    /// No encoder for the asked-for output format works on this computer.
+    NoEncoder,
     NoFrame,
     Cancelled,
     Timeout,
@@ -57,6 +66,8 @@ impl std::fmt::Display for VideoError {
             Self::Unavailable => "configured video tools are unavailable",
             Self::Unsupported => "video capability is unsupported",
             Self::InvalidMetadata => "video metadata is invalid or unsupported",
+            Self::NeedsConversion => "video needs converting before it can be edited",
+            Self::NoEncoder => "no working encoder for this video format",
             Self::NoFrame => "no video frame at this time",
             Self::Cancelled => "video operation cancelled",
             Self::Timeout => "video operation timed out",
@@ -280,6 +291,56 @@ impl FrameRequest {
         self
     }
 }
+/// Most times one [`FramesRequest`] names.
+pub const MAX_FRAMES_REQUEST: usize = 64;
+/// Several frames of one video, at times in order, each fitted within a size.
+#[derive(Clone, Debug)]
+pub struct FramesRequest {
+    pub(crate) times: Vec<u64>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+impl FramesRequest {
+    pub fn new(times: Vec<u64>, width: u32, height: u32) -> Result<Self> {
+        if times.is_empty() || times.len() > MAX_FRAMES_REQUEST || !times.is_sorted() || width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return Err(VideoError::Invalid);
+        }
+        Ok(Self { times, width, height })
+    }
+}
+/// The longest sound played backwards: all of it is held in memory meanwhile.
+pub const MAX_REVERSED_SOUND_US: u64 = 1200 * 1_000_000;
+/// How a video of `count` frames at `fps` is played: last frame to first or, with `there_first`,
+/// first to last and back without showing either end twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backwards {
+    count: u32,
+    fps: (u32, u32),
+    pub(crate) there_first: bool,
+}
+impl Backwards {
+    pub fn new(count: u32, fps: (u32, u32), there_first: bool) -> Result<Self> {
+        if count == 0 || fps.0 == 0 || fps.1 == 0 {
+            return Err(VideoError::Invalid);
+        }
+        Ok(Self { count, fps, there_first })
+    }
+    fn at(self, frame: u32) -> u64 {
+        u64::try_from(u128::from(frame) * u128::from(self.fps.1) * 1_000_000 / u128::from(self.fps.0)).unwrap_or(u64::MAX)
+    }
+    /// How long the video is, once.
+    pub(crate) fn shown_us(self) -> u64 {
+        self.at(self.count)
+    }
+    /// The part played on the way back, after it was played forwards.
+    pub(crate) fn back_us(self) -> (u64, u64) {
+        (self.at(1), self.at(self.count.saturating_sub(1)))
+    }
+    /// How long it is played in all.
+    pub(crate) fn total_us(self) -> u64 {
+        if self.there_first { self.at(self.count.saturating_add(self.count.saturating_sub(2))) } else { self.shown_us() }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSpec {
     pub(crate) width: u32,
@@ -288,6 +349,7 @@ pub struct RenderSpec {
     pub(crate) count: u32,
     pub(crate) background: [u8; 3],
     pub(crate) quality: Quality,
+    pub(crate) format: VideoFormat,
 }
 impl RenderSpec {
     pub fn new(width: u32, height: u32, fps: (u32, u32), count: u32, background: [u8; 3]) -> Result<Self> {
@@ -310,10 +372,14 @@ impl RenderSpec {
         {
             return Err(VideoError::Invalid);
         }
-        Ok(Self { width, height, fps, count, background, quality: Quality::default() })
+        Ok(Self { width, height, fps, count, background, quality: Quality::default(), format: VideoFormat::default() })
     }
     pub fn with_quality(mut self, quality: Quality) -> Self {
         self.quality = quality;
+        self
+    }
+    pub fn with_format(mut self, format: VideoFormat) -> Self {
+        self.format = format;
         self
     }
     pub(crate) fn bytes(self) -> Result<usize> {
@@ -401,8 +467,8 @@ impl<T> Drop for VideoJob<T> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AudioAsset, FramePacket, FrameSender, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket, ShutdownWaitError, StillAsset,
-    TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
+    AudioAsset, ForeignVideo, FramePacket, FrameSender, FrameStream, NextFrame, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket,
+    ShutdownWaitError, StillAsset, TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
 };
 #[cfg(target_arch = "wasm32")]
 mod unsupported;

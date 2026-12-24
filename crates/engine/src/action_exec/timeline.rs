@@ -77,7 +77,7 @@ pub(super) mod native {
     use nodecraft_format::asset_source::TransferCancel;
     use nodecraft_media::video::{
         ColorPolicy, ComposeCaption, ComposeClip, ComposeSpec, MAX_CLIPS, Placement, Quality, RenderedVideo, ServiceConfig, Source, ToolPaths, VideoChunk,
-        VideoError, VideoJob, VideoLimits, VideoService,
+        VideoError, VideoFormat, VideoJob, VideoLimits, VideoService,
     };
     use nodecraft_nodes::timeline::{Input, Timeline, caption};
     use nodecraft_types::{AssetRef, Blake3, MediaMeta, ParamValues, Value};
@@ -125,7 +125,11 @@ pub(super) mod native {
             VideoError::Unsupported => {
                 "this ffmpeg can't render the video (it needs VP9, Opus and the xfade filter, and rotate, lutyuv, color and atempo for placed or sped-up clips), or a connected video's format isn't supported"
             }
+            VideoError::NoEncoder => {
+                "this ffmpeg can't write MP4 on this computer: it needs an H.264 encoder that works here (the graphics hardware's, x264 or OpenH264) and an AAC encoder. Choose WebM, or install a fuller ffmpeg"
+            }
             VideoError::InvalidMetadata => "a connected video's or sound's format isn't supported",
+            VideoError::NeedsConversion => return unconverted(None),
             VideoError::Limit => "the videos or the render are too large; make the output shorter or smaller",
             VideoError::Timeout => "the render stopped getting anywhere, or took far too long; make the output shorter or smaller, or use a lower quality",
             VideoError::Cancelled => "the render was cancelled",
@@ -244,6 +248,11 @@ pub(super) mod native {
         }
     }
 
+    /// Why a video called `name` can't be worked on, and what to do.
+    fn unconverted(name: Option<&str>) -> String {
+        format!("a connected video is {}, which can't be edited as it is; {}", name.unwrap_or("of another kind"), crate::action_exec::CONVERT_FIRST)
+    }
+
     /// The result of a job that takes in one of the action's inputs.
     pub(in crate::action_exec) fn staged<T>(job: Result<VideoJob<T>, VideoError>, watch: Watch<'_>) -> Result<T, String> {
         let mut job = job.map_err(|error| input_message(closed(error)))?;
@@ -251,6 +260,7 @@ pub(super) mod native {
             match job.try_result() {
                 Ok(Some(value)) => return Ok(value),
                 Ok(None) => {}
+                Err(VideoError::NeedsConversion) => return Err(unconverted(job.detail().as_deref())),
                 Err(error) => {
                     explain(&job, watch);
                     return Err(input_message(closed(error)));
@@ -313,15 +323,15 @@ pub(super) mod native {
         }
         let size = ResizeSize::Exact { width, height, fit: Fit::Stretch, anchor: Point::default() };
         let request = ImageRequest::Resize { options: Resize { size, resampling: Resampling::Area } };
-        match request.execute(ImageInputs::single(&picture), &mut CpuExecutor::serial(), ImageLimits::default()) {
+        match request.execute(ImageInputs::single(&picture), &mut CpuExecutor::serial(), ImageLimits::large()) {
             Ok(ImageResult::Image(small)) => Ok(small),
             Ok(_) => Err("a connected picture can't be made smaller".into()),
             Err(error) => Err(format!("a connected picture can't be made smaller: {error}")),
         }
     }
 
-    fn video_value(hash: Blake3, size: (u32, u32), duration_us: u64, sound: bool) -> Result<Value, String> {
-        let mime = "video/webm".parse().map_err(|_| "video/webm isn't a media type".to_owned())?;
+    fn video_value(hash: Blake3, format: VideoFormat, size: (u32, u32), duration_us: u64, sound: bool) -> Result<Value, String> {
+        let mime = format.mime().parse().map_err(|_| format!("{} isn't a media type", format.mime()))?;
         let meta = MediaMeta {
             width: Some(size.0),
             height: Some(size.1),
@@ -378,7 +388,7 @@ pub(super) mod native {
                     Source::Audio(staged(service.import_audio(bytes).map_err(|(error, _)| error), watch)?)
                 }
                 Input::Stills => {
-                    let picture = self.raster(value).map_err(|e| {
+                    let picture = self.large_raster(value).map_err(|e| {
                         e.replace("connect an image first", "connect a picture to the timeline's stills input first")
                             .replace("the input image", "a connected picture")
                             .replace("the image", "a connected picture")
@@ -438,7 +448,7 @@ pub(super) mod native {
 
         pub(in crate::action_exec) fn timeline(&self, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
             let frame = frame(params)?;
-            let quality = quality(params)?;
+            let (quality, format) = (quality(params)?, crate::action_exec::video::format(params)?);
             let wires = wires(params, inputs.len());
             let timeline = clips(params)?;
             if timeline.unplaced_sound(&wires) {
@@ -527,7 +537,8 @@ pub(super) mod native {
                 })?
                 .with_layers(layers)
                 .map_err(|_| "the timeline is longer than an hour".to_owned())?
-                .with_quality(quality);
+                .with_quality(quality)
+                .with_format(format);
             let duration_us = spec.duration_us();
             let captions = self.captions(&service, &timeline, &fonts, frame, duration_us, watch)?;
             let spec = spec.with_captions(captions).map_err(|_| "the captions can't be drawn over the picture".to_owned())?;
@@ -535,7 +546,7 @@ pub(super) mod native {
         }
 
         /// `spec` rendered on `service` (waiting for its one render slot), read back and staged
-        /// as a `size` WebM: what the Timeline and every video action output.
+        /// as a `size` video: what the Timeline and every video action output.
         pub(in crate::action_exec) fn render(&self, service: &VideoService, spec: ComposeSpec, size: (u32, u32), watch: Watch<'_>) -> Result<Value, String> {
             let duration_us = spec.duration_us();
             let rendered = compose(service, spec, watch)?;
@@ -562,7 +573,7 @@ pub(super) mod native {
                 VideoChunk::bytes,
                 cancelled,
             )?;
-            Ok((video_value(held.hash(), size, duration_us, true)?, held))
+            Ok((video_value(held.hash(), rendered.format(), size, duration_us, true)?, held))
         }
 
         /// A rendered file `bytes_len` long (at most [`MAX_RENDER_BYTES`]), read back a chunk at a
@@ -582,7 +593,7 @@ pub(super) mod native {
             )
         }
 
-        /// `rendered` read back from `service` and staged as a `size` WebM `duration_us` long,
+        /// `rendered` read back from `service` and staged as a `size` video `duration_us` long,
         /// with stereo sound when `sound`.
         pub(in crate::action_exec) fn keep(
             &self,
@@ -598,7 +609,7 @@ pub(super) mod native {
                 return Err(format!("the rendered video is larger than {} MiB; make it shorter or smaller", MAX_RENDER_BYTES / (1024 * 1024)));
             }
             let hash = self.read_back(bytes_len, &|offset, length| service.read_chunk(rendered.asset(), offset, length), cancelled)?;
-            video_value(hash, size, duration_us, sound)
+            video_value(hash, rendered.format(), size, duration_us, sound)
         }
     }
 }
