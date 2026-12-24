@@ -311,6 +311,30 @@ fn of_two_results_that_came_the_newer_or_the_chosen_one_is_shown() {
     }
 }
 
+/// Of several that came the one that lacks less is shown, in whatever order they came and whether they came
+/// before the canvas was run without the card or after it. Of those that lack as much it is the newest.
+#[test]
+fn of_several_results_that_came_the_one_that_lacks_less_is_shown() {
+    for (lacking, best) in [([0, 1, 2], 0), ([1, 0, 2], 1), ([2, 1, 2], 1), ([0, 0, 1], 1), ([2, 2, 2], 2)] {
+        for run_first in [true, false] {
+            let (mut s, _, hash) = running();
+            if run_first {
+                settle(&mut s);
+            }
+            let mut seed = 100;
+            let came = lacking.map(|failed| {
+                seed += 1;
+                arrives_lacking(&mut s, LAST, seed, hash, failed)
+            });
+            if !run_first {
+                settle(&mut s);
+            }
+            set(&mut s, &[SOFT], false);
+            assert_eq!(came.iter().position(|id| *id == shown(&s, LAST)), Some(best), "{lacking:?} {run_first}");
+        }
+    }
+}
+
 /// A free card's live result is on its way when the card before it is bypassed: that is no result of the
 /// canvas as it is now, and each side ends with its own.
 #[test]

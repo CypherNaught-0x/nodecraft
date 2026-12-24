@@ -265,17 +265,17 @@ pub(crate) fn stays(canvas: &Canvas, kinds: &Registry, node: NodeId, made: &Gene
 }
 
 /// What `node` shows once it reads what `now` stands for again, where it `showed` a result then, and `newest`
-/// was its last one: that one, unless a run that was still going ended since. What came of that is what the
-/// card would show now, however out of date the other one was, and is paid for. Nothing is shown in the place
-/// of a result that lacks less. `None` where this doesn't say: the one it showed is gone, or was out of date
-/// and nobody can tell any more what came after it.
+/// was its last one: that one, unless a run that was still going ended since. What came of that, of several the
+/// one that lacks least, is what the card would show now, however out of date the other one was, and is paid
+/// for. Nothing is shown in the place of a result that lacks less. `None` where this doesn't say: the one it
+/// showed is gone, or was out of date and nobody can tell any more what came after it.
 fn as_before(node: &Node, now: Blake3, [showed, newest]: [GenerationId; 2]) -> Option<GenerationId> {
     let own = |g: &&Generation| g.input_hash == Some(now);
     let of = |id: GenerationId| node.history.iter().find(|g| g.id == id);
     let told = of(newest).is_some();
-    let came = node.history.iter().rev().take_while(|g| told && g.id != newest).find(own);
+    let came = node.history.iter().rev().take_while(|g| told && g.id != newest).filter(own).min_by_key(|g| lacks(g));
     let before = of(showed);
-    // The first of those that are alike: one that is in use was chosen, or came last.
+    // The first of those that are alike, here and above: one that is in use was chosen, or came last.
     let right = [node.active.and_then(of), came, before].into_iter().flatten().filter(own).min_by_key(|g| lacks(g));
     right.or(before.filter(|_| told)).map(|g| g.id)
 }
