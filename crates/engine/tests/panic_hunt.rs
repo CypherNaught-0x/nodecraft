@@ -913,6 +913,8 @@ fn template(id: &str) -> (Session, Value) {
         "history.extract" => {
             json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"node":node_id(7),"pos":{"x":1,"y":2}})
         }
+        "history.continue" => json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":gen_id(0x21),"port":"out"}],
+            "id":node_id(7),"at":{"x":1,"y":2},"step":320}),
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
         "history.settings" => json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0}),
         "history.compare_settings" => {

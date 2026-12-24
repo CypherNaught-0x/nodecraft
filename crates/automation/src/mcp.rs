@@ -213,6 +213,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "history.delete",
     "history.clear",
     "history.extract",
+    "history.continue",
     "history.settings",
     "history.compare_settings",
     "history.restore_settings",

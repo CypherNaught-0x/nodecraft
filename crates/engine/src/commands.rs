@@ -401,6 +401,7 @@ impl Registry {
             crate::library_cmds::specs,
             crate::library_browse_cmds::specs,
             crate::library_attach_cmds::specs,
+            crate::continue_cmds::specs,
             crate::asset_library_cmds::specs,
             crate::templates::specs,
             crate::describe_cmds::specs,
