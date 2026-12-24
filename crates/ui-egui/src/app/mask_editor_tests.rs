@@ -318,6 +318,47 @@ fn a_reshaped_image_badges_the_mask_and_the_editor_fits_the_strokes() {
     assert!(h.query_by_label("Mask image reshaped: keep or fit the strokes").is_none());
 }
 
+/// While the Expand card is bypassed (#1258) the editor shows the picture a run would use, without the
+/// margins, and offers to move the strokes that were painted beside them.
+#[test]
+fn a_bypassed_expand_card_leaves_its_margins_out_of_the_editor() {
+    use egui::accesskit::Role::SpinButton;
+    let mut h = opened();
+    let (canvas, expand) = (h.state().canvas, of_kind(&h, "image.expand").unwrap().id);
+    h.state_mut()
+        .session
+        .dispatch("mask.margins_set", &json!({"canvas": canvas, "id": expand, "margins": {"left": 0, "top": 0, "right": 16, "bottom": 0}}))
+        .unwrap();
+    h.run_steps(3);
+    stroke(&mut h, Vec2::new(0.1, 0.5), Vec2::new(0.4, 0.5));
+    let shape = |h: &Harness<'static, NodeCraftApp>| {
+        let rect = h.get_by_label("Mask painting area").rect();
+        rect.width() / rect.height()
+    };
+    assert!((shape(&h) - 32.0 / 12.0).abs() < 0.05, "{}", shape(&h));
+    let painted = strokes(&h);
+    let bypass = |h: &mut Harness<'static, NodeCraftApp>, on: bool| {
+        h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": canvas, "nodes": [expand], "bypassed": on})).unwrap();
+        h.run_steps(3);
+    };
+    bypass(&mut h, true);
+    assert!((shape(&h) - 16.0 / 12.0).abs() < 0.05, "{}", shape(&h));
+    assert!(h.query_by_role_and_label(SpinButton, "Right").is_none(), "there are no margins to set now");
+    h.get_by_label("Fit to new image");
+    bypass(&mut h, false);
+    assert!(h.query_by_label("Fit to new image").is_none());
+    assert_eq!(strokes(&h), painted);
+    bypass(&mut h, true);
+    h.get_by_label("Fit to new image").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Fit to new image").is_none());
+    // Half as wide a frame: the same spots are twice as far across it.
+    let moved = strokes(&h);
+    for (before, after) in painted.strokes[0].points.iter().zip(&moved.strokes[0].points) {
+        assert!((after[0] - before[0] * 2.0).abs() < 1e-6 && (after[1] - before[1]).abs() < 1e-6, "{before:?} → {after:?}");
+    }
+}
+
 #[test]
 fn a_new_image_of_the_same_shape_offers_to_keep_the_strokes() {
     let mut h = opened();

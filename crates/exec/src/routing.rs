@@ -10,7 +10,7 @@ use nodecraft_types::{Error, ErrorKind, NodeId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod output;
-pub use output::{OutputResolver, OutputSource, output_sources, output_type, value_sources};
+pub use output::{OutputResolver, OutputSource, ValueSources, output_sources, output_type, value_sources};
 
 /// Most feeds one input port resolves to. Just past the planner's list limit, so an oversized
 /// fan-in is still reported (not silently cut), while chains of routers fanning into each other

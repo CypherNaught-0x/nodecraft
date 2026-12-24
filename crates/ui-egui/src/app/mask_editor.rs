@@ -19,8 +19,7 @@ use nodecraft_graph::{Canvas, Endpoint, Node};
 use nodecraft_types::{AssetRef, CanvasId, Modality, NodeId, Value};
 use serde_json::json;
 
-const SIDES: [&str; 4] = ["left", "top", "right", "bottom"];
-/// The sides as they stand in rows: each with its place among [`SIDES`].
+/// The sides as they stand in rows: each with its place among [`Margins::sides`](nodecraft_actions::mask::Margins::sides).
 const SIDE_ROWS: [[(usize, &str); 2]; 2] = [[(0, "Left"), (2, "Right")], [(1, "Top"), (3, "Bottom")]];
 /// Longest side of the overlay raster, in pixels: enough to see, cheap to redraw per stroke.
 const OVERLAY_EDGE: u32 = 384;
@@ -105,7 +104,7 @@ fn flag(node: &Node, name: &str) -> bool {
     matches!(node.params.get(name), Some(Value::Bool(true)))
 }
 
-fn target(canvas: &Canvas, id: NodeId) -> Option<Target> {
+fn target(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, id: NodeId) -> Option<Target> {
     let node = canvas.nodes().get(&id).filter(|n| n.kind == nodecraft_nodes::mask::ID)?;
     let strokes = mask_cmds::strokes(node).ok()?;
     let stamp = {
@@ -115,14 +114,10 @@ fn target(canvas: &Canvas, id: NodeId) -> Option<Target> {
         hasher.finish()
     };
     let options = MaskOptions { transparent: flag(node, "transparent"), invert: flag(node, "invert") };
-    let source = binding::source(canvas, id);
-    let margins = source.expand.map_or([0; 4], |n| {
-        SIDES.map(|side| match n.params.get(side) {
-            Some(Value::Unsigned(v)) => u32::try_from(v.0).unwrap_or(mask::MAX_MARGIN).min(mask::MAX_MARGIN),
-            _ => 0,
-        })
-    });
-    let binding = binding::binding(canvas, node);
+    let mut wires = nodecraft_exec::routing::ValueSources::new(canvas, kinds);
+    let source = binding::source(&mut wires, id).now;
+    let margins = source.margins().sides();
+    let binding = binding::binding(&mut wires, node);
     Some(Target { strokes, stamp, options, expand: source.expand.map(|n| n.id), margins, image: source.image.cloned(), binding, pos: node.pos })
 }
 
@@ -213,8 +208,9 @@ impl NodeCraftApp {
         let Some(mut editor) = self.mask_editor.take() else {
             return false;
         };
-        let target =
-            (editor.canvas == self.canvas).then(|| self.session.document().canvases().get(&self.canvas).and_then(|c| target(c, editor.mask))).flatten();
+        let target = (editor.canvas == self.canvas)
+            .then(|| self.session.document().canvases().get(&self.canvas).and_then(|c| target(c, self.session.kinds(), editor.mask)))
+            .flatten();
         let Some(target) = target else {
             // The mask went (undo, another canvas): nothing left to edit.
             return false;

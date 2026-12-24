@@ -551,7 +551,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     let oversized = media_size::oversized(&run_plan, c.assets);
     // Video past what the model sends in one request would fail in its adapter (#84).
     let video = media_size::too_much_video(&run_plan, c.assets, catalog);
-    let reshaped = crate::mask_cmds::binding::reshaped(canvas, run_plan.steps.iter().map(|s| s.node), &expanded.inner);
+    let reshaped = crate::mask_cmds::binding::reshaped(canvas, kinds, run_plan.steps.iter().map(|s| s.node), &expanded.inner);
     // Parameters and inputs that pass graph validation one by one may still be too many for one
     // model call together (#307): the same admission the call runs, over the jobs known now.
     let (requests, requests_complete) = request_size::requests(&run_plan, c.assets);
@@ -910,7 +910,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if let Some(reason) = request_size::requests(&plan, c.assets).0.iter().find_map(|r| r.reason(expanded.owner(r.node))) {
         return Err(invalid(reason));
     }
-    if let Some(mask) = crate::mask_cmds::binding::reshaped(&expanded.canvas, plan.steps.iter().map(|s| s.node), &expanded.inner).first() {
+    if let Some(mask) = crate::mask_cmds::binding::reshaped(&expanded.canvas, c.kinds, plan.steps.iter().map(|s| s.node), &expanded.inner).first() {
         return Err(invalid(crate::mask_cmds::binding::reason(expanded.owner(*mask))));
     }
     #[cfg(test)]

@@ -29,12 +29,42 @@ pub fn output_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint)
 /// The outputs whose values reach a wire from `from` now: past routers, and past cards while they are
 /// bypassed. Empty where nothing does.
 pub fn value_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint) -> Result<Vec<OutputSource<'a>>, Error> {
-    let own = stored(canvas, from.node, &from.port)?;
-    if own.node.kind != router::ID && !bypass::is_on(canvas, kinds, own.node) {
-        return Ok(vec![own]);
+    ValueSources::new(canvas, kinds).of(from, true)
+}
+
+/// [`value_sources`] for several wires of one canvas, which is resolved at most once for what wires
+/// carry now and once for what they carry while nothing is bypassed.
+pub struct ValueSources<'a, 'k> {
+    canvas: &'a Canvas,
+    kinds: &'k Registry,
+    now: Option<Routes<'a>>,
+    whole: Option<Routes<'a>>,
+}
+impl<'a, 'k> ValueSources<'a, 'k> {
+    pub fn new(canvas: &'a Canvas, kinds: &'k Registry) -> Self {
+        Self { canvas, kinds, now: None, whole: None }
     }
-    let routes = routes(canvas, kinds, true)?;
-    routes.gate((from.node, own.port.name.as_str())).into_iter().flat_map(|gate| &gate.sources).map(|((id, port), _)| stored(canvas, *id, port)).collect()
+    /// The outputs whose values reach a wire from `from`; without `bypassing`, as if no card were
+    /// bypassed.
+    pub fn of(&mut self, from: &Endpoint, bypassing: bool) -> Result<Vec<OutputSource<'a>>, Error> {
+        let (canvas, kinds) = (self.canvas, self.kinds);
+        let own = stored(canvas, from.node, &from.port)?;
+        if own.node.kind != router::ID && !(bypassing && bypass::is_on(canvas, kinds, own.node)) {
+            return Ok(vec![own]);
+        }
+        let kept = if bypassing { &mut self.now } else { &mut self.whole };
+        let routes = match kept {
+            Some(routes) => routes,
+            None => kept.insert(routes(canvas, kinds, bypassing)?),
+        };
+        let gate = routes.gate((from.node, own.port.name.as_str()));
+        gate.into_iter().flat_map(|gate| &gate.sources).map(|((id, port), _)| stored(canvas, *id, port)).collect()
+    }
+    /// The card whose output reaches input `port` of `node` first.
+    pub fn first(&mut self, node: NodeId, port: &str, bypassing: bool) -> Option<&'a Node> {
+        let edge = self.canvas.edges().values().find(|edge| edge.to.node == node && edge.to.port == port)?;
+        Some(self.of(&edge.from, bypassing).ok()?.first()?.node)
+    }
 }
 
 /// Ephemeral metadata resolver: prepare the bounded Router index at most once for a chooser.
