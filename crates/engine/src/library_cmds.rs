@@ -184,9 +184,6 @@ fn uuid() -> Json {
 fn number() -> Json {
     json!({"type": "integer", "minimum": 1, "maximum": u32::MAX})
 }
-fn coordinate() -> Json {
-    json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE})
-}
 fn schema(required: &[&str], properties: Json) -> Json {
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": required, "properties": properties})
 }
@@ -238,7 +235,7 @@ pub fn specs() -> Vec<CommandSpec> {
             schema(
                 &["canvas", "technique", "version", "id", "pos", "copy"],
                 json!({"canvas": uuid(), "technique": uuid(), "version": number(), "id": uuid(), "copy": uuid(),
-                    "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate(), "y": coordinate()}}})
+                    "pos": crate::command_schemas::position()})
             ),
             "{canvas, technique: TechniqueId, version, id: new NodeId, pos: {x, y}, copy: new CanvasId} -> {id, technique, version, canvas, copied, account_bound}; one technique node running that version, as one undo step. A project without that version gets a copy of it from the library as canvas `copy` (`copied` true); one that has it uses its own, and one that has another version of that number is refused. Read library.list first: placing uses the library as last read.",
             place,

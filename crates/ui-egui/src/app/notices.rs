@@ -103,6 +103,8 @@ pub(crate) enum Target {
     DiscardPublishing(Vec<nodecraft_types::CanvasId>),
     /// Takes back what was last done to this canvas, unless something else came after it.
     UndoCanvas(nodecraft_types::CanvasId),
+    /// Asks whether to run these cards of this canvas, at the price it shows then.
+    Run(nodecraft_types::CanvasId, Vec<nodecraft_types::NodeId>),
 }
 
 /// A button on a notice.

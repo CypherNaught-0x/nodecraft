@@ -137,7 +137,7 @@ impl Facts<'_> {
             let reason = self.runs.and_then(|runs| runs.failure(canvas, node)).or_else(|| self.live.failure(canvas, node));
             let fix = reason.and_then(|reason| media_fixes::message(self.session, canvas, node, reason));
             #[cfg(not(target_arch = "wasm32"))]
-            let fix = fix.or_else(|| media_convert::message(self.session, self.videos, canvas, node, reason?));
+            let fix = fix.or_else(|| media_convert::message(self.session, self.videos, self.runs, canvas, node, reason?));
             if let Some(fix) = fix {
                 let more = status.message.take().and_then(|message| message.more);
                 status.message = Some(Message { more, ..fix });

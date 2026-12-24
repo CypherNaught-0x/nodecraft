@@ -181,8 +181,8 @@ struct JobState {
     key: Option<String>,
     /// It gets the result an earlier run paid for under `key` ([`Run::job_paid_before`]).
     paid_before: bool,
-    /// What it asks for, taken before the run chose its seeds ([`JobRequest::digest`]).
-    asked: Option<nodecraft_types::Blake3>,
+    /// What it asks for, taken before the run chose its seeds.
+    asked: Option<Asks>,
     /// The numbers the run chose for its seeds, kept with `billed_key`.
     seeds: ParamValues,
 }
@@ -941,7 +941,7 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    asked.push(again::digest(job));
+                    asked.push(Asks::of(job));
                     seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
                 let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
@@ -2002,7 +2002,7 @@ mod again;
 mod land;
 mod resume;
 mod seed;
-pub use again::JobRequest;
+pub use again::{Asks, JobRequest};
 pub use land::{Layout, Part, fill_changes, land, layout};
 pub use resume::{RecipeItem, RecipePort, RecipeVariations, ResumeRecipe, items_digest};
 pub use seed::SeedCounts;

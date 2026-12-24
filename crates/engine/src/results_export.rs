@@ -25,7 +25,7 @@ pub(crate) enum History {
     Active,
 }
 /// One immutable historical output item; selecting it never changes active history.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResultSelector {
     pub node: NodeId,

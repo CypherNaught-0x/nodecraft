@@ -103,11 +103,16 @@ impl Asked {
 /// followed: its result is on its way, so sending `job` would buy it twice.
 pub(super) fn on_its_way(session: &Session, active: &Active, node: NodeId, job: JobId) -> bool {
     let Ok(binding) = active.run.binding(job) else { return false };
-    let Some(request) = active.run.job_request(job) else { return false };
+    let Some(asks) = active.run.job_asks(job) else { return false };
     let target = binding.target().clone();
     let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
-    let asked = Asked { target, plugin, project: session.document().id(), canvas: active.canvas, node, digest: request.digest };
-    lock(&active.shared).following.asked.contains(&asked)
+    let project = session.document().id();
+    let shared = lock(&active.shared);
+    let followed = |digest| {
+        let asked = Asked { target: target.clone(), plugin: plugin.clone(), project, canvas: active.canvas, node, digest };
+        shared.following.asked.contains(&asked)
+    };
+    asks.digests().any(followed)
 }
 
 impl Unfinished {
@@ -174,14 +179,14 @@ pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut 
 /// ends without the provider having been asked.
 pub(super) fn recall(session: &Session, active: &mut Active, budget: &JobBudget, node: NodeId, spec: &mut Scheduled) -> Option<Unfinished> {
     let target = active.run.binding(spec.id).ok()?.target().clone();
-    let request = active.run.job_request(spec.id)?;
+    let asks = active.run.job_asks(spec.id)?.clone();
     let project = session.document().id();
     let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
     let mut shared = lock(&active.shared);
     shared.unfinished.retain(|job| job.undecided(budget));
     let run = &mut active.run;
     let same = |job: &Unfinished| job.entry.target == target && job.entry.plugin == plugin && job.entry.project == project;
-    let asked = |job: &Unfinished| job.entry.request.as_ref().filter(|asked| asked.digest == request.digest).map(|asked| asked.drawn.clone());
+    let asked = |job: &Unfinished| job.entry.request.as_ref().filter(|asked| asks.matches(asked)).map(|asked| asked.drawn.clone());
     // The very job a partial result kept the key of, or one that asked for the same for the same
     // card. Free work is simply done again.
     let kept = shared.unfinished.iter().position(|job| same(job) && job.entry.key == spec.idempotency_key);

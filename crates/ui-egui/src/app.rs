@@ -365,6 +365,7 @@ mod canvases;
 mod card_controls1114_tests;
 mod card_menu;
 mod card_states;
+mod chosen;
 mod comfy_mapping;
 #[cfg(not(target_arch = "wasm32"))]
 mod comfy_nodes;
@@ -678,6 +679,8 @@ pub struct NodeCraftApp {
     /// The node whose image the toolbar's Expand shows.
     viewer: Option<NodeId>,
     viewing: viewer::Viewer,
+    /// The results ticked to go on with.
+    chosen: chosen::ChosenResults,
     /// The PDF reader, when open (#590).
     reader: Option<reader::Reader>,
     /// The mask editor (#102), while open.
@@ -1531,6 +1534,7 @@ impl NodeCraftApp {
             toolbar: None,
             viewer: None,
             viewing: Default::default(),
+            chosen: Default::default(),
             reader: None,
             mask_editor: None,
             layer_editor: None,
@@ -1665,6 +1669,7 @@ impl NodeCraftApp {
         self.look_frame(ui);
         self.keep_canvas();
         self.keep_publishing();
+        self.keep_chosen();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
         // Escape on a focused notice is the notice's alone (#1110).
@@ -2340,6 +2345,7 @@ impl NodeCraftApp {
                 let outdated = plugin_cards::outdated(&self.session, node);
                 let inputs = self.input_ports.resolve(node, kinds);
                 let editor = self.editors.entry(node.id).or_default();
+                editor.choosing = self.chosen.shown();
                 // Cards use their parent's max_rect origin as the canvas origin. A layout
                 // scope would advance that origin between cards; an independent disabled
                 // child keeps the original viewport and leaves ordinary rendering untouched.
@@ -3501,6 +3507,18 @@ impl NodeCraftApp {
             HistoryIntent::Previous => ("history.previous", at),
             HistoryIntent::Next => ("history.next", at),
             HistoryIntent::Clear => ("history.clear", at),
+            HistoryIntent::Choose(card) => {
+                self.choose_results(card);
+                return None;
+            }
+            HistoryIntent::Tick(generation) => {
+                self.tick_result(id, generation);
+                return None;
+            }
+            HistoryIntent::Continue(only) => {
+                self.continue_chosen(only.map(|generation| (id, generation)), t);
+                return None;
+            }
             HistoryIntent::Select(generation) => ("history.select", json!({"canvas": self.canvas, "id": id, "generation": generation})),
             HistoryIntent::Delete(generation) => ("history.delete", json!({"canvas": self.canvas, "id": id, "generation": generation})),
             HistoryIntent::Extract { generation, port, item } => {

@@ -1,4 +1,5 @@
 //! What a card has to look at: every picture of every result it keeps, oldest first.
+use nodecraft_engine::continue_cmds::Chosen;
 use nodecraft_engine::export_leaves::{Budget, iter};
 use nodecraft_engine::result_settings::call_of;
 use nodecraft_engine::split::preview_image;
@@ -30,6 +31,8 @@ pub(super) struct Entry {
     /// The model call that made it.
     pub call: usize,
     pub in_use: bool,
+    /// The value it is, to go on with; none of an imported picture.
+    pub value: Option<Chosen>,
 }
 
 /// A card's pictures, read once for each state of the project.
@@ -46,7 +49,7 @@ impl Shelf {
         if node.kind == "source.image" {
             if let Some(asset) = node.params.get("asset").and_then(preview_image) {
                 let spot = Spot { node: node.id, result: None, at: 0 };
-                entries.push(Entry { spot, name: "Imported picture".into(), picture: Ok(asset.clone()), fan: None, call: 0, in_use: true });
+                entries.push(Entry { spot, name: "Imported picture".into(), picture: Ok(asset.clone()), fan: None, call: 0, in_use: true, value: None });
             }
         } else {
             let count = node.history.len();
@@ -98,14 +101,16 @@ fn of_result(node: &Node, result: &Generation, name: &str, budget: &mut Budget, 
     let spot = |at| Spot { node: node.id, result: Some(result.id), at };
     if found.is_empty() {
         let picture = Err(instead.unwrap_or("empty"));
-        entries.push(Entry { spot: spot(0), name: name.to_owned(), picture, fan: None, call: 0, in_use });
+        entries.push(Entry { spot: spot(0), name: name.to_owned(), picture, fan: None, call: 0, in_use, value: None });
         return;
     }
     let several = found.len();
     for (n, (at, asset, output, item, fan)) in found.into_iter().enumerate().rev() {
         let name = if several > 1 { format!("{name}, picture {} of {several}", n.saturating_add(1)) } else { name.to_owned() };
-        let call = node.outputs.get(output).map_or(0, |port| call_of(node, result.id, &port.name, item));
-        entries.push(Entry { spot: spot(at), name, picture: Ok(asset.clone()), fan, call, in_use });
+        let port = node.outputs.get(output).map(|port| port.name.as_str());
+        let call = port.map_or(0, |port| call_of(node, result.id, port, item));
+        let value = port.map(|port| Chosen { node: node.id, generation: result.id, port: Some(port.to_owned()), item });
+        entries.push(Entry { spot: spot(at), name, picture: Ok(asset.clone()), fan, call, in_use, value });
     }
 }
 

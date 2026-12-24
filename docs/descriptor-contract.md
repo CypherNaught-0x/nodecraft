@@ -178,8 +178,9 @@ A `NodeContract` lists the descriptor's ports in the same order.
   `max` (no limit) is allowed on list ports only. A list input marked `fans_out` (1.2) runs
   the node once per item of a batch wired into it, the way a single input does, instead of
   collecting the batch into one list; its other wires join each item in order. Text Generate's
-  `prompt` fans out, so a batch of prompts makes one answer per prompt, while media roles still
-  collect. Media Generate doesn't fan out yet (#519). Only a list input may be marked;
+  and media Generate's `prompt` fans out, so a batch of prompts makes one result per prompt. So does a
+  media role of which every mode of the model takes at most one file, such as a first frame (#1248);
+  roles that take several files collect the batch. Only a list input may be marked;
   `fans_out` is omitted when false.
 - **Outputs** have a role and say whether they hold a collection, matching the port.
 - **Modes** name the wire counts a mode needs on some inputs; an input a mode doesn't name

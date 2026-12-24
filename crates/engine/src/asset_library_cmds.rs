@@ -5,11 +5,12 @@
 //! source cards, copying their bytes into the project through the import path, as one undo step.
 use crate::asset_library::{AssetShelf, MAX_CHANGE, Request, Saving, entry_name};
 use crate::commands::{CommandSpec, Context, Effect, PlaceFrom, invalid, params};
-use crate::history_cmds::source_kind;
-use crate::library_attach_cmds::{DEFAULT_STEP, MAX_COORDINATE, MAX_ITEMS, MAX_STEP, columns, within};
+use crate::history_cmds::uuid;
+use crate::library_attach_cmds::MAX_ITEMS;
 use crate::library_browse_cmds::{ASSET_KINDS, locate_all, object, page, paging, query, short_label};
+use crate::source_grid::{Card, Grid, schema as grid_schema, up_to_32};
 use nodecraft_graph::{Change, Changeset, Position};
-use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, Modality, NodeId, ParamValues, Value};
+use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, Modality, NodeId, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashSet};
@@ -129,45 +130,20 @@ fn place(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if p.items.is_empty() || p.items.len() > MAX_ITEMS {
         return Err(invalid("place 1 to 32 entries at once"));
     }
-    if p.ids.len() != p.items.len() {
-        return Err(invalid("give one new card id per entry"));
-    }
-    let step = p.step.unwrap_or(DEFAULT_STEP);
-    if !(step.is_finite() && step > 0.0 && step <= MAX_STEP) {
-        return Err(invalid("step must be more than 0 and at most 10000"));
-    }
-    if !(within(p.at.x) && within(p.at.y)) {
-        return Err(invalid("position is outside the canvas"));
-    }
-    let target = c.document.canvases().get(&p.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "canvas does not exist"))?;
-    let down = crate::card_layout_cmds::source_step(target, step);
-    let mut fresh = HashSet::new();
-    for id in &p.ids {
-        if target.nodes().contains_key(id) || !fresh.insert(*id) {
-            return Err(Error::new(ErrorKind::Conflict, "a new card id is already taken; choose fresh ids"));
-        }
-    }
+    let grid = Grid::new(c, p.canvas, p.items.len(), p.at, p.step)?;
+    grid.fresh(&p.ids, p.items.len())?;
     let entries = shelf(c)?.with(|index| {
         p.items
             .iter()
             .map(|item| index.get(&item.hash).cloned().ok_or_else(|| Error::new(ErrorKind::NotFound, "My library has no such entry; list it again")))
             .collect::<Result<Vec<_>, Error>>()
     })?;
-    let columns = columns(entries.len());
     let (mut changes, mut placed, mut media) = (Vec::new(), Vec::new(), Vec::new());
     for (index, (entry, id)) in entries.into_iter().zip(&p.ids).enumerate() {
-        let (column, row) = (index % columns, index / columns);
-        let pos = Position { x: p.at.x + step * column as f32, y: p.at.y + down * row as f32 };
-        if !(within(pos.x) && within(pos.y)) {
-            return Err(invalid("the cards would go outside the canvas"));
-        }
-        let kind = entry.kind().filter(|kind| ASSET_KINDS.contains(kind)).ok_or_else(|| invalid("that entry has no source card"))?;
-        let (card, parameter) = source_kind(kind)?;
-        let supplied: ParamValues = [(parameter.to_owned(), Value::Media(entry.asset.clone()))].into_iter().collect();
-        let mut node = c.kinds.get(card)?.instantiate_instance(*id, BTreeMap::new(), &supplied)?;
-        node.pos = pos;
-        node.title = entry.name.clone();
-        placed.push(json!({"id": id, "kind": card, "hash": entry.asset.hash, "name": entry.name, "origin": entry.origin}));
+        let modality = entry.kind().filter(|kind| ASSET_KINDS.contains(kind)).ok_or_else(|| invalid("that entry has no source card"))?;
+        let value = Value::Media(entry.asset.clone());
+        let node = grid.card(index, Card { id: *id, modality, value: &value, config: BTreeMap::new(), title: entry.name.clone() })?;
+        placed.push(json!({"id": id, "kind": node.kind, "hash": entry.asset.hash, "name": entry.name, "origin": entry.origin}));
         media.push(entry.asset.hash);
         changes.push(Change::AddNode { canvas: p.canvas, node });
     }
@@ -226,14 +202,8 @@ fn remove_schema() -> Json {
     schema(&["hashes"], json!({"hashes": {"type": "array", "minItems": 1, "maxItems": MAX_CHANGE, "items": hash()}}))
 }
 fn place_schema() -> Json {
-    let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    schema(
-        &["canvas", "items", "ids", "at"],
-        json!({"canvas": uuid, "items": items(MAX_ITEMS), "ids": {"type": "array", "minItems": 1, "maxItems": MAX_ITEMS, "items": uuid},
-            "at": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
-            "step": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_STEP}}),
-    )
+    let item = json!({"type": "object", "additionalProperties": false, "required": ["hash"], "properties": {"hash": hash()}});
+    grid_schema("items", item, "ids", up_to_32(uuid()))
 }
 
 pub fn specs() -> Vec<CommandSpec> {

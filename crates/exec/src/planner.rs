@@ -959,7 +959,9 @@ impl<'a> Graph<'a> {
                     }
                     match state.fanned.get(up) {
                         // A list input collects every item's list, flattened in item order (#519).
-                        Some(tags) if list && collects => {
+                        // The list of an only item is a list like any other, also where a batch
+                        // would fan out (#1248).
+                        Some(tags) if list && (collects || tags.len() <= 1) => {
                             from.extend((0..tags.len()).map(|index| InputSource::Item { node: *up, port: (*up_port).to_owned(), index, list: true }))
                         }
                         Some(_) if list => {
@@ -993,7 +995,7 @@ impl<'a> Graph<'a> {
                             // contributes its items, not a nested list; so does a fanned result.
                             match value {
                                 // A list input collects every item's list, flattened (#519).
-                                Value::List(lists) if list && !items.is_empty() && collects => {
+                                Value::List(lists) if list && !items.is_empty() && (collects || items.len() == 1) => {
                                     from.extend(flatten(lists).cloned().map(InputSource::Value));
                                 }
                                 Value::List(_) if list && !items.is_empty() => {
@@ -1135,7 +1137,7 @@ impl<'a> Graph<'a> {
         }
         if variations > 1 {
             let reason = "it makes one result per batch item: set its variations to 1 to run it over a list";
-            return Err(vec![blocker(None, None, Reason::Invalid(reason.into()))]);
+            return Err(vec![blocker(None, None, Reason::PublicInvalid(reason.into()))]);
         }
         let invalid = |message: String| vec![blocker(None, None, Reason::PublicInvalid(message))];
         let relations: Vec<&[ItemTag]> = fanned.iter().map(|f| f.tags.as_slice()).collect();
