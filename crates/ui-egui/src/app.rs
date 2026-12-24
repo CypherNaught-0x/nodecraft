@@ -677,6 +677,8 @@ pub struct NodeCraftApp {
     run_confirm: Option<generate::RunConfirm>,
     /// The run that waits until its provider is set up (#1261).
     guide: provider_guide::Guide,
+    /// The model picker lists only models whose provider is set up, until this window closes.
+    ready_models_only: bool,
     /// The card whose menu a button opened, and where.
     menu_at: Option<card_toolbar::MenuAt>,
     /// Where the toolbar over the selected card is, for what keeps clear of it.
@@ -1540,6 +1542,7 @@ impl NodeCraftApp {
             model_choice: None,
             run_confirm: None,
             guide: Default::default(),
+            ready_models_only: false,
             menu_at: None,
             toolbar: None,
             viewer: None,

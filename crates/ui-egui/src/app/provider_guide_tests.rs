@@ -154,6 +154,9 @@ fn pictures_of_the_way_to_a_provider() {
         h.state_mut().open_model_picker(C, vec![N], revision).unwrap();
         h.run_steps(20);
         shot(&mut h, &format!("model-picker{small}"));
+        h.get_by_label("Ready").click();
+        h.run_steps(20);
+        shot(&mut h, &format!("model-picker-ready{small}"));
 
         let (mut h, _) = at(LOCAL, &[], 0, size);
         h.state_mut().open_comfy_setup();
@@ -395,4 +398,26 @@ fn a_server_that_answers_leads_back_to_the_run_and_one_that_doesnt_waits_on() {
     checked(&mut h);
     until(&mut h, |app| app.run_confirm.is_some());
     assert!(h.state().runs.as_ref().unwrap().jobs().is_empty());
+}
+
+#[test]
+fn the_model_picker_lists_only_ready_models_and_keeps_that_while_the_window_is_open() {
+    let (mut h, _) = at(FLUX, &["bfl"], 0, WINDOW);
+    let open = |h: &mut Harness<'static, NodeCraftApp>| {
+        let revision = h.state().session.revision();
+        h.state_mut().open_model_picker(C, vec![N], revision).unwrap();
+        h.run_steps(10);
+    };
+    open(&mut h);
+    let mark = |h: &Harness<'static, NodeCraftApp>, name: &str| h.get_by_label(name).accesskit_node().data().description().map(str::to_owned);
+    assert_eq!((mark(&h, "Black Forest Labs").as_deref(), mark(&h, "ComfyUI").as_deref()), (Some("Ready"), Some("No server yet")));
+    h.get_by_label("Ready").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("ComfyUI").is_none() && h.query_by_label("Black Forest Labs").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().model_choice.is_none());
+    open(&mut h);
+    assert!(h.query_by_label("ComfyUI").is_none(), "as it was left");
+    assert!(says(&h, "aren't set up yet."));
 }

@@ -383,3 +383,48 @@ fn a_row_says_only_what_its_head_doesnt() {
         assert_eq!(list::without_name(whole, "FLUX.2 max"), whole);
     }
 }
+
+/// `b` is set up, `a` needs a key and ComfyUI a server.
+fn with_setups(ready_only: bool) -> (Catalog, ModelPicker) {
+    use nodecraft_engine::provider_guide::Needs;
+    let (catalog, picker) = picker(10);
+    let needs = |provider: &str| match provider {
+        "a" => Some(Needs::Key),
+        "comfyui" => Some(Needs::Server),
+        _ => None,
+    };
+    let setups = Setups::of(&catalog, needs);
+    let picker = picker.with_setups(setups, ready_only, &catalog);
+    (catalog, picker)
+}
+
+#[test]
+fn providers_are_marked_and_only_the_ready_ones_can_be_listed() {
+    let mut h = harness(with_setups(false));
+    let mark = |h: &Harness<'static, View>, name: &str| h.get_by_label(name).accesskit_node().data().description().map(str::to_owned);
+    assert_eq!(mark(&h, "a").as_deref(), Some("No key yet"));
+    h.get_by_label("Ready").click();
+    h.run();
+    assert!(h.state().picker.ready_only() && h.state().picker.selectable_only());
+    assert_eq!(mark(&h, "b").as_deref(), Some("Ready"));
+    assert_eq!((drawn(&h, "a model 000"), drawn(&h, "b model 000"), drawn(&h, "b model 009")), (0, 1, 0), "what doesn't fit stays out too");
+    h.get_by_label("18 more models aren't set up yet.");
+    // Enter takes one that is ready.
+    assert_highlight_in_view(&h, "b model 000");
+    let carried = h.state().picker.carried();
+    assert!(carried.ready_only);
+    // A search that only finds others says why nothing is listed, and shows them when asked.
+    h.event(egui::Event::Text("a model 003".into()));
+    h.run();
+    h.get_by_label("No model is ready");
+    h.get_by_label("1 more model isn't set up yet.");
+    h.get_by_label("Show them").click();
+    h.run();
+    assert!(!h.state().picker.ready_only() && h.state().picker.selectable_only());
+    assert_eq!(drawn(&h, "a model 003"), 1);
+
+    let h = harness(with_setups(true));
+    assert_eq!(drawn(&h, "a model 000"), 0, "as the host remembered it");
+    // A host that says nothing of its providers offers no such list.
+    assert!(harness(picker(1)).query_by_label("Ready").is_none());
+}

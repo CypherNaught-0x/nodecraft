@@ -92,16 +92,41 @@ pub fn models_opened(catalog: &Catalog, account: &str) -> usize {
 /// accounts, or its server's address in the settings. What the key opens, and whether the server
 /// runs, only a run tells.
 pub fn looks_ready(adapter: &str, keys: &KeySettings, settings: &ProviderSettings) -> bool {
+    needs(adapter, keys, settings).is_none()
+}
+
+/// What is missing before a provider can be used, for a mark beside its models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    Key,
+    Server,
+    /// Something else in the settings: a region, a resource, or an address that conflicts.
+    Setup,
+}
+
+/// What `adapter` still needs, as far as the list of accounts and the settings tell; see
+/// [`looks_ready`].
+pub fn needs(adapter: &str, keys: &KeySettings, settings: &ProviderSettings) -> Option<Needs> {
     let given = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.trim().is_empty());
     let has = |name: &str| keys.accounts().iter().any(|account| account.as_str() == name);
+    let unless = |ready: bool, needs: Needs| (!ready).then_some(needs);
     match adapter {
-        "comfyui" => settings.default_comfy().is_some(),
+        // Comfy Cloud runs workflows, not the catalog's models.
+        "comfyui" => unless(settings.default_comfy().is_some_and(|server| !server.is_cloud()), Needs::Server),
         // Its key is optional.
-        "litellm" => given(&settings.litellm_url),
-        "azure-openai" => given(&settings.azure_openai_url) && has("azure-openai"),
-        "bedrock" => given(&settings.bedrock_region) && (has("bedrock") || has("bedrock:aws-access-key-id") && has("bedrock:aws-secret-access-key")),
-        // A key given for another server isn't one for the provider's own API.
-        _ => key_account(adapter).is_some_and(has) && custom_endpoints::shared_key_conflict(settings, adapter).is_none(),
+        "litellm" => unless(given(&settings.litellm_url), Needs::Server),
+        "azure-openai" => unless(given(&settings.azure_openai_url), Needs::Setup).or_else(|| unless(has("azure-openai"), Needs::Key)),
+        "bedrock" => {
+            let key = has("bedrock") || has("bedrock:aws-access-key-id") && has("bedrock:aws-secret-access-key");
+            unless(given(&settings.bedrock_region), Needs::Setup).or_else(|| unless(key, Needs::Key))
+        }
+        _ => match key_account(adapter) {
+            None => Some(Needs::Setup),
+            // A key given for another server isn't one for the provider's own API.
+            Some(account) => {
+                unless(has(account), Needs::Key).or_else(|| unless(custom_endpoints::shared_key_conflict(settings, adapter).is_none(), Needs::Setup))
+            }
+        },
     }
 }
 
@@ -203,5 +228,21 @@ mod tests {
             assert!(ready(adapter, &keys, &settings), "{adapter}");
         }
         assert!(!ready("nobody", &keys, &settings));
+    }
+
+    #[test]
+    fn what_a_provider_needs_is_named() {
+        let (mut keys, mut settings) = (KeySettings::default(), ProviderSettings::default());
+        for (adapter, wants) in
+            [("runway", Needs::Key), ("comfyui", Needs::Server), ("litellm", Needs::Server), ("bedrock", Needs::Setup), ("nobody", Needs::Setup)]
+        {
+            assert_eq!(needs(adapter, &keys, &settings), Some(wants), "{adapter}");
+        }
+        settings.bedrock_region = Some("us-east-1".into());
+        assert_eq!(needs("bedrock", &keys, &settings), Some(Needs::Key));
+        keys.remember(&Account::new("bedrock").unwrap());
+        assert_eq!(needs("bedrock", &keys, &settings), None);
+        settings.comfyui.push(ComfyServer::cloud("Cloud"));
+        assert_eq!(needs("comfyui", &keys, &settings), Some(Needs::Server), "Comfy Cloud doesn't run the catalog's models");
     }
 }
