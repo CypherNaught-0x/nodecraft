@@ -1638,7 +1638,7 @@ the same header, body and footer, its place and size from the shell, and is take
 The toolbar of a selected card draws in the panel order. It follows the card, so it is not cascaded, and it
 stays on the free canvas: below the bars (#1115), between the rail and the dock or the window's edge, and
 clear of the zoom pill and the map. Where there is no room for it over the card it goes under the card, or
-beside it, or past what is in the way; on a card with no room round it, under the title and the ports, so that
+beside it, or past what is in the way, and off the other cards if there is such a place; on a card with no room round it, under the title and the ports, so that
 it never covers those. **Run settings** and a card's results keep to the same free canvas (`card/popover.rs`)
 and scroll where it is too low for them. A panel that fills the canvas of a small window leaves it out. A comment pin that would lie on the
 toolbar, and take its clicks, stands beside it until the card is let go.
@@ -1741,7 +1741,8 @@ the time shown.
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
 cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
 `notice_width` wide; several stand in one frame with a line between them. Over an editor that fills the
-window they stand in the same frame, clear of its tools. The notice that a card failed goes when a
+window they stand in the same frame, clear of its tools. One about a card stands beside that card, if there
+is room, so that what the card says and offers stays in sight. The notice that a card failed goes when a
 press puts that right (**Reduce to 16 MP**, **Convert for editing**), and isn't shown over the App mode form of that
 card, which says it itself.
 

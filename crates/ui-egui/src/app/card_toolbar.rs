@@ -190,8 +190,12 @@ impl NodeCraftApp {
         };
         let place = |corner: Pos2| Rect::from_min_size(corner, size);
         let free = |place: &Rect| room.expand(0.5).contains_rect(*place) && !taken.iter().flatten().any(|taken| place.intersects(*taken));
-        let round = [over, below].into_iter().chain(sides).chain(past(over)).chain(past(below));
-        round.chain([on]).chain(past(on)).map(place).find(free).unwrap_or_else(|| place(on))
+        // Where it can't be over the card, it goes where it lies on no other one, if there is such a place.
+        let cards = || self.painted.values().map(|card| self.view.rect_to_screen(self.viewport.min, *card)).filter(|card| *card != screen);
+        let clear = |place: &Rect| !cards().any(|card| card.intersects(*place));
+        let round = || [below].into_iter().chain(sides).chain(past(over)).chain(past(below)).map(place).filter(free);
+        let first = Some(place(over)).filter(free).or_else(|| round().find(clear)).or_else(|| round().next());
+        first.unwrap_or_else(|| [on].into_iter().chain(past(on)).map(place).find(free).unwrap_or_else(|| place(on)))
     }
 
     /// ⌘D and the toolbar's copy.

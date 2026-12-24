@@ -45,6 +45,28 @@ fn the_toolbar_covers_neither_its_card_nor_the_bars_wherever_the_card_is() {
     assert!(sides[0] > 0 && sides[1] + sides[2] > 0, "over the card where there is room, elsewhere where there is none: {sides:?}");
 }
 
+/// With its top out of sight the toolbar goes under the card, but not on the title of the card there
+/// while there is room elsewhere.
+#[test]
+fn the_toolbar_lies_on_no_other_card_where_there_is_room_beside() {
+    let (mut h, _) = scene("mock-square");
+    let next = NodeId::from_bytes([0x5a; 16]);
+    let canvas = h.state().canvas;
+    let below = h.state_mut().navigation.geometry.rects[&N];
+    let at = json!({"x": below.left(), "y": below.bottom() + 24.0});
+    h.state_mut().session.dispatch("node.create", &json!({"canvas": canvas, "id": next, "kind": "text.split", "pos": at})).unwrap();
+    for size in [Vec2::new(1200.0, 850.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0)] {
+        let tall = card(&h).height();
+        for y in [-40.0, 40.0 - tall, 90.0 - tall] {
+            put(&mut h, size, Vec2::new(4.0, y));
+            let app = h.state();
+            let other = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&next]);
+            assert!(!bar(&h).intersects(other), "{size:?}, {y}: {:?} covers {other:?}", bar(&h));
+            assert!(!bar(&h).intersects(card(&h)), "{size:?}, {y}");
+        }
+    }
+}
+
 /// Window sizes, the interface at 100 % and at 200 %, which leaves half of the points each way.
 #[cfg(not(target_arch = "wasm32"))]
 fn windows() -> impl Iterator<Item = Vec2> {

@@ -138,6 +138,14 @@ impl Notice {
     fn timed(&self) -> bool {
         !self.sticky && !self.legacy
     }
+
+    /// The card it is about.
+    fn card(&self) -> Option<Card> {
+        self.failed.or_else(|| match self.action.as_ref()?.target {
+            Target::Card(canvas, node) | Target::Shader(canvas, node) => Some((canvas, node)),
+            _ => None,
+        })
+    }
 }
 
 /// Work going on, above the notices, and the button that stops it. `ratio` is how far it is, where
@@ -259,6 +267,11 @@ impl Notices {
         while let Some(id) = self.entries.iter().find(|entry| entry.failed.is_some_and(|card| cards.contains(&card))).map(|entry| entry.id) {
             self.dismiss(id, slot);
         }
+    }
+
+    /// The cards the notices on screen are about.
+    pub(crate) fn cards(&self) -> impl Iterator<Item = Card> {
+        self.visible().filter_map(Notice::card)
     }
 
     fn push(&mut self, kind: NoticeKind, text: String, action: Option<NoticeAction>) -> Option<String> {

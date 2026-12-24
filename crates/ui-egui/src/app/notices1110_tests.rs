@@ -407,6 +407,41 @@ fn a_notice_lies_on_nothing_of_the_window() {
     }
 }
 
+/// A notice about a card stands beside it, not on the end of the card where it says the same and
+/// offers what to do. Any other notice, or one with no room beside the card, stays in the middle.
+#[test]
+fn a_notice_about_a_card_leaves_that_card_in_sight() {
+    let node = NodeId::from_bytes([42; 16]);
+    for (size, room) in [(Vec2::new(1200.0, 800.0), true), (Vec2::new(500.0, 640.0), false)] {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let canvas = app.canvas;
+        app.session.dispatch("node.create", &json!({"canvas": canvas, "id": node, "kind": "text.split", "pos": {"x": 900, "y": 0}})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.run();
+        let card = |h: &egui_kittest::Harness<'static, NodeCraftApp>| {
+            h.state().view.rect_to_screen(h.state().viewport.min, h.state().navigation.geometry.rects[&node])
+        };
+        // Its lower end where a notice stands.
+        let foot = h.state().viewport.center_bottom() - Vec2::new(0.0, 30.0);
+        let at = card(&h).center_bottom();
+        h.state_mut().view.pan_by(foot - at);
+        h.run();
+        let mut plain = None;
+        for about in [false, true] {
+            let app = h.state_mut();
+            app.notice = if about { app.notices.failure(NoticeKind::Error, ERROR, (canvas, node), None) } else { app.notices.error(ERROR) };
+            h.run_steps(8);
+            let close = h.get_by_role_and_label(Role::Button, DISMISS).rect();
+            let notice = h.get_by_label(ERROR).rect().union(close);
+            assert!(h.state().viewport.contains_rect(notice), "{size:?}: {notice:?}");
+            assert_eq!(notice.intersects(card(&h)), !(about && room), "{size:?}, {about}: {notice:?} and {:?}", card(&h));
+            assert_eq!(notice == *plain.get_or_insert(notice), !(about && room), "{size:?}, {about}: {notice:?}");
+            h.get_by_role_and_label(Role::Button, DISMISS).click();
+            h.run_steps(4);
+        }
+    }
+}
+
 /// What goes on for a while stands above the notices, one above the other.
 #[test]
 fn work_that_goes_on_stands_above_the_notices() {

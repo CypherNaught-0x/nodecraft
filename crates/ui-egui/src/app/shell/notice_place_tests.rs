@@ -3,7 +3,7 @@ use crate::theme::DARK as T;
 
 fn ground(width: f32, height: f32) -> Ground {
     let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
-    Ground { viewport, margin: 12.0, center: viewport.center().x, fixed: Vec::new(), left: None, strip: 200.0, panels: Vec::new() }
+    Ground { viewport, margin: 12.0, center: viewport.center().x, fixed: Vec::new(), about: Vec::new(), left: None, strip: 200.0, panels: Vec::new() }
 }
 
 fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Rect {
@@ -27,6 +27,19 @@ fn it_stands_in_the_middle_and_moves_aside_for_what_reaches_it() {
     assert_eq!(ground.beside(44.0, 0.0, &T), Some(place));
     assert_ne!(ground.beside(100.0, 0.0, &T), Some(place), "until the stack is taller");
     assert_ne!(ground.beside(44.0, 60.0, &T), Some(place), "nor when it only ends there for the strip");
+}
+
+/// Beside the card it is about, or on it where that leaves no room: never off to where it can't be read.
+#[test]
+fn it_stands_beside_the_card_it_is_about_if_it_can() {
+    let mut ground = ground(1200.0, 800.0);
+    let middle = ground.beside(44.0, 0.0, &T).unwrap();
+    ground.about = vec![rect(440.0, 300.0, 760.0, 790.0)];
+    assert_eq!(ground.beside(44.0, 0.0, &T).unwrap().foot.x, 440.0 - 8.0 - 210.0);
+    ground.about = vec![rect(440.0, 300.0, 760.0, 600.0)];
+    assert_eq!(ground.beside(44.0, 0.0, &T), Some(middle), "it ends above it");
+    ground.about = vec![rect(20.0, 300.0, 1180.0, 790.0)];
+    assert_eq!(ground.beside(44.0, 0.0, &T), Some(middle), "there is no room beside it");
 }
 
 #[test]
