@@ -988,6 +988,29 @@ pub(super) fn admitted_calls(p: &Project, kinds: &Registry, nodes: &[u16]) -> (R
     Run::start_admitted(admitted, kinds, opts(RUN, 1, RunLimits::default())).unwrap()
 }
 
+/// Work that may wait for the project's storage has its own lane, wherever it holds its file.
+#[test]
+fn actions_given_media_have_a_lane_of_their_own() {
+    let file = Value::Media(nodecraft_types::AssetRef {
+        hash: nodecraft_types::Blake3::from_bytes([1; 32]),
+        mime: "font/ttf".parse().unwrap(),
+        meta: Default::default(),
+    });
+    let text = || Value::Text("a".into());
+    let action = |held: Value, input: Value| JobSpec::Action {
+        node: id(1),
+        output: "out".into(),
+        action: "a".into(),
+        params: [("p".into(), held)].into(),
+        inputs: vec![input],
+    };
+    let nested = |value: Value| Value::List(vec![Value::List(vec![text(), value])]);
+    assert_eq!(local_lane(&action(text(), file.clone())), LOCAL_MEDIA_LANE);
+    assert_eq!(local_lane(&action(nested(file.clone()), text())), LOCAL_MEDIA_LANE);
+    assert_eq!(local_lane(&action(nested(text()), text())), LOCAL_LANE);
+    assert_eq!(local_lane(&JobSpec::Source { node: id(1), output: "out".into(), value: file }), LOCAL_LANE, "it is only passed on");
+}
+
 #[test]
 fn model_calls_get_their_provider_lane_and_the_source_runner_refuses_them() {
     use crate::driver::JobRunner;
