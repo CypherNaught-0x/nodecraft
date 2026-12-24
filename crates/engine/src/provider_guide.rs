@@ -63,7 +63,7 @@ pub fn key_page(account: &str) -> Option<&'static str> {
         "meshy" => "https://www.meshy.ai/developers/keys",
         // docs.higgsfield.ai
         "higgsfield" => "https://console.higgsfield.ai",
-        // kling.ai/document-api/guides/get-started/quick-start
+        // kling.ai/document-api/guides/get-started/quick-start, step 3 (only a browser shows its text)
         "kling" => "https://kling.ai/dev/api-key",
         // elevenlabs.io/docs/eleven-api/quickstart
         "elevenlabs" => "https://elevenlabs.io/app/api/api-keys",
