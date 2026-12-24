@@ -6,6 +6,8 @@
 mod archive;
 #[path = "archive_plan147.rs"]
 mod archive_plan147;
+#[path = "bypassed_cards.rs"]
+mod bypassed_cards;
 #[path = "compatibility.rs"]
 mod compatibility;
 #[path = "earlier_saves.rs"]

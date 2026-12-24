@@ -252,6 +252,10 @@ pub struct ItemKey {
 /// ordered by batch id.
 pub type ItemTag = Vec<ItemKey>;
 
+/// The node `config` key of the bypass switch (#1258): `true` while the card is bypassed, absent
+/// otherwise. It is kept in `config` because every build keeps keys there it doesn't know.
+pub const BYPASS_CONFIG: &str = "nodecraft.bypass";
+
 /// A detached node is editable data. Once stored, document edits go through changesets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -296,6 +300,12 @@ impl Node {
             tag: *tag,
             field: *field,
         }
+    }
+
+    /// Whether the card's bypass switch is on. What it means depends on the kind: a run asks
+    /// `nodecraft_nodes::bypass::is_on`, which knows the kinds the switch is for.
+    pub fn bypass_switch(&self) -> bool {
+        matches!(self.config.get(BYPASS_CONFIG), Some(Value::Bool(true)))
     }
 
     /// Validate all payload limits before a kind clones or interprets detached instance data.

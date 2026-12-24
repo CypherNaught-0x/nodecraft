@@ -11,27 +11,32 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// Current graph writer/schema declaration, not the greatest supported container version.
-/// Wire 4 is permanently reserved for streaming graph-v3 content, and wire 5 for graph-v3 with
-/// named project versions. The next graph schema must skip to 6 and supply a frozen-v3
+/// Wire 4 is permanently reserved for streaming graph-v3 content, and wire 5 for graph-v3 that a
+/// build before it would lose or misread. The next graph schema must skip to 6 and supply a frozen-v3
 /// reader/migration before changing this declaration.
 pub(crate) const VERSION: u32 = 3;
 pub(crate) const GRAPH_V3: u32 = 3;
 pub(crate) const STREAMING_V4: u32 = 4;
-/// A project that keeps named versions, in either container. A build from before them reads the
-/// graph and would drop them at its next save, so they get a number it refuses; a project without
-/// any is still written as 3 or 4, which it opens.
-pub(crate) const VERSIONS_V5: u32 = 5;
+/// A project that keeps named versions or holds a bypassed card, in either container. A build from
+/// before them would drop the versions at its next save, and run and bill the bypassed card, so they
+/// get a number it refuses; a project without any is still written as 3 or 4, which it opens.
+pub(crate) const GUARDED_V5: u32 = 5;
 
 pub(crate) fn is_classic_wire(version: u32) -> bool {
     matches!(version, 1 | 2 | GRAPH_V3)
 }
 /// The version `project` is written as; `small` while the archive fits the classic limits.
 pub(crate) fn wire_of(project: &Project, small: bool) -> u32 {
-    match (project.versions().is_empty(), small) {
-        (false, _) => VERSIONS_V5,
-        (true, true) => VERSION,
-        (true, false) => STREAMING_V4,
+    match (!project.versions().is_empty() || holds_bypass(project), small) {
+        (true, _) => GUARDED_V5,
+        (false, true) => VERSION,
+        (false, false) => STREAMING_V4,
     }
+}
+/// Whether a card is bypassed anywhere in `project`, its techniques included. The switch counts
+/// whatever the card's kind: a plugin's may be missing here.
+fn holds_bypass(project: &Project) -> bool {
+    project.canvases().values().any(|canvas| canvas.nodes().values().any(nodecraft_graph::Node::bypass_switch))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +59,7 @@ impl Manifest {
     fn read(json: &[u8]) -> Result<Self, Error> {
         let manifest: Self = serde_json::from_slice(json).map_err(|_| invalid("invalid project graph or manifest"))?;
         // No build writes them under an earlier number.
-        if manifest.version != VERSIONS_V5 && !manifest.project.versions().is_empty() {
+        if manifest.version != GUARDED_V5 && !manifest.project.versions().is_empty() {
             return Err(invalid("named project versions require format v5"));
         }
         Ok(manifest)
@@ -304,7 +309,7 @@ fn preflight(bytes: &[u8]) -> Result<usize, Error> {
             }
             let json = bytes.get(data_start..data_end).ok_or_else(|| invalid("invalid manifest extent"))?;
             let version: Version = serde_json::from_slice(json).map_err(|_| invalid("invalid project manifest or missing format version"))?;
-            if !is_classic_wire(version.version) && version.version != VERSIONS_V5 {
+            if !is_classic_wire(version.version) && version.version != GUARDED_V5 {
                 return Err(Error::new(ErrorKind::Unsupported, "unsupported project format version; use a compatible NodeCraft build"));
             }
         }
@@ -326,7 +331,7 @@ fn preflight(bytes: &[u8]) -> Result<usize, Error> {
 }
 
 /// Route wire families before typed parsing. Legacy roots retain their frozen role guards;
-/// classic 3, streaming 4 and 5 (which adds named versions) carry graph-v3, never a mutable
+/// classic 3, streaming 4 and 5 (which adds named versions and bypassed cards) carry graph-v3, never a mutable
 /// "latest" schema.
 fn migrate(from: u32, json: &[u8]) -> Result<&[u8], Error> {
     match from {
@@ -338,7 +343,7 @@ fn migrate(from: u32, json: &[u8]) -> Result<&[u8], Error> {
             crate::v2::validate(json)?;
             Ok(json)
         }
-        GRAPH_V3 | STREAMING_V4 | VERSIONS_V5 => admit_graph_v3(json, VERSION),
+        GRAPH_V3 | STREAMING_V4 | GUARDED_V5 => admit_graph_v3(json, VERSION),
         _ => Err(Error::new(ErrorKind::Unsupported, "unsupported project format version; update NodeCraft or use a compatible exporter")),
     }
 }
