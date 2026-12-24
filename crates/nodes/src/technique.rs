@@ -67,7 +67,7 @@ impl Interface {
     pub fn config(&self) -> Result<BTreeMap<String, Value>, Error> {
         let text = serde_json::to_string(self).map_err(|_| Error::new(ErrorKind::Internal, "a technique interface could not be stored"))?;
         if text.len() > MAX_INTERFACE_BYTES {
-            return Err(Error::new(ErrorKind::Overflow, "this technique exposes too much to place as a node"));
+            return Err(Error::new(ErrorKind::Overflow, "this technique exposes too much to place as a card"));
         }
         Ok([(CONFIG.to_owned(), Value::Text(text))].into_iter().collect())
     }

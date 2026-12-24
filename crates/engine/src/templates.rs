@@ -98,7 +98,7 @@ fn add(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let snapshot = &template.snapshot;
     for canvas in snapshot.project.canvases().values() {
         if c.document.canvases().contains_key(&canvas.id()) {
-            return Err(Error::new(ErrorKind::Conflict, "This template version is already in the project; open its canvas or duplicate its nodes"));
+            return Err(Error::new(ErrorKind::Conflict, "This template version is already in the project; open its canvas or duplicate its cards"));
         }
     }
     validate_nodes(snapshot, c.kinds)?;

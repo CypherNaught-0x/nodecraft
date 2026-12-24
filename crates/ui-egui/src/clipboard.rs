@@ -137,11 +137,11 @@ pub fn parse(text: &str) -> Parsed {
     if payload.format != FORMAT || payload.version != VERSION {
         Parsed::Unreadable("it was copied by a different NodeCraft version")
     } else if payload.nodes.is_empty() {
-        Parsed::Unreadable("it holds no nodes")
+        Parsed::Unreadable("it holds no cards")
     } else if payload.nodes.len().saturating_add(payload.edges.len()) > MAX_ITEMS {
-        Parsed::Unreadable("it holds more than 10,000 nodes and noodles")
+        Parsed::Unreadable("it holds more than 10,000 cards and wires")
     } else if has_duplicates(payload.nodes.iter().map(|n| n.id)) || has_duplicates(payload.edges.iter().map(|e| e.id)) {
-        Parsed::Unreadable("it holds the same node or noodle twice")
+        Parsed::Unreadable("it holds the same card or wire twice")
     } else {
         Parsed::Nodes(payload)
     }
@@ -305,7 +305,7 @@ mod tests {
             assert!(matches!(parse(&text), Parsed::Unreadable(_)), "{text}");
         }
         let empty = Payload { format: FORMAT.into(), version: VERSION, project: None, nodes: vec![], edges: vec![] };
-        assert_eq!(parse(&to_text(&empty).unwrap()), Parsed::Unreadable("it holds no nodes"));
+        assert_eq!(parse(&to_text(&empty).unwrap()), Parsed::Unreadable("it holds no cards"));
         assert!(matches!(parse(&format!("{{\"format\":\"{FORMAT}\"{}", " ".repeat(MAX_BYTES))), Parsed::Unreadable(_)));
         assert!(payload(project().id(), project().canvases().get(&C).unwrap(), &Selection::default()).is_none());
     }
@@ -344,7 +344,7 @@ mod tests {
         let mut twice = copied.clone();
         let first = twice.nodes.first().cloned().unwrap();
         twice.nodes.push(first);
-        assert_eq!(parse(&to_text(&twice).unwrap()), Parsed::Unreadable("it holds the same node or noodle twice"));
+        assert_eq!(parse(&to_text(&twice).unwrap()), Parsed::Unreadable("it holds the same card or wire twice"));
         // Media references are detected, nested in lists too.
         assert!(!has_media(&copied));
         let mut media = copied;

@@ -156,7 +156,7 @@ pub type ExportTarget = (String, Option<String>, Option<usize>, String);
 /// leaves. Scan the entire bounded collection before exposing any targets; exhaustion is a refusal.
 pub fn export_targets(node: &Node, generation: &Generation) -> Result<Vec<ExportTarget>, nodecraft_types::Error> {
     if node.outputs.len() != generation.outputs.len() {
-        return Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Conflict, "This result was made for different outputs than the node has now"));
+        return Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Conflict, "This result was made for different outputs than the card has now"));
     }
     let mut targets = Vec::new();
     let mut budget = nodecraft_engine::export_leaves::Budget::default();
@@ -301,7 +301,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
 pub(crate) const DETAILS: &str = "Result details";
 pub(crate) const DETAILS_ABOUT: &str = "The prompt, model, settings, seed, time and cost of this result, and the way to use them again";
 const CLEAR: &str = "Clear results";
-const CLEAR_ABOUT: &str = "Remove every result of this node (undoable)";
+const CLEAR_ABOUT: &str = "Remove every result of this card (undoable)";
 
 /// What the chip of a card with a single result opens: all that can be done with that one.
 pub fn only(ui: &mut egui::Ui, node: &Node, t: &Tokens) -> Option<HistoryIntent> {

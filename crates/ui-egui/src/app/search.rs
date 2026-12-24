@@ -321,7 +321,7 @@ impl NodeCraftApp {
                 } else if self.search.draft.len() > MAX_QUERY_BYTES {
                     "Query exceeds 1024 UTF-8 bytes".to_owned()
                 } else if self.search.scanning {
-                    format!("Searching… {} nodes checked, {} matches", self.search.scanned_nodes, self.search.results.len())
+                    format!("Searching… {} cards checked, {} matches", self.search.scanned_nodes, self.search.results.len())
                 } else if let Some(index) = self.search.current.and_then(|id| self.search.results.iter().position(|candidate| *candidate == id)) {
                     format!("{} of {} matches", index + 1, self.search.results.len())
                 } else {

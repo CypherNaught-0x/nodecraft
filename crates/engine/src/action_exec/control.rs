@@ -27,7 +27,7 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Cancelled => "live action was cancelled",
-            Self::Budget => "Live action work budget reached; reduce the input, effect strength or PDF page range, or run the node explicitly.",
+            Self::Budget => "Live action work budget reached; reduce the input, effect strength or PDF page range, or run the card yourself.",
         })
     }
 }
@@ -177,7 +177,7 @@ mod tests {
         let actions = LocalActions::new(assets).with_live_control(Arc::new(AtomicBool::new(false)), cost * 2 - 1);
         actions.execute(nodecraft_nodes::document::TEXT, &params, std::slice::from_ref(&input)).unwrap();
         let error = actions.execute(nodecraft_nodes::document::TEXT, &params, &[input]).unwrap_err();
-        assert!(error.contains("work budget") && error.contains("run the node explicitly"), "{error}");
+        assert!(error.contains("work budget") && error.contains("run the card yourself"), "{error}");
     }
 
     #[test]

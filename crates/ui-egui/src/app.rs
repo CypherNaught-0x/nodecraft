@@ -2052,7 +2052,7 @@ impl NodeCraftApp {
                 Some(Ok(text)) => match self.paste_target(ui, t) {
                     Some(centre) => match clipboard::parse(&text) {
                         clipboard::Parsed::Nodes(payload) => self.paste(payload, centre),
-                        clipboard::Parsed::Unreadable(why) => self.notice = self.notices.error(format!("Can't paste these nodes: {why}.")),
+                        clipboard::Parsed::Unreadable(why) => self.notice = self.notices.error(format!("Can't paste these cards: {why}.")),
                         clipboard::Parsed::Text => self.paste_plain_text(ui, t, text, centre),
                     },
                     None => self.notice = self.notices.warning("There is no unobscured canvas space for this paste."),
@@ -3659,7 +3659,7 @@ impl NodeCraftApp {
                 let index = ports
                     .iter()
                     .position(|port| port.name == name)
-                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "That node's compatible port is unavailable."))?;
+                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "That card's compatible port is unavailable."))?;
                 Some(noodle::anchor(card::place(Default::default(), size, t), side, index, ports.len()).to_vec2())
             }
             None => None,
@@ -3750,7 +3750,7 @@ impl NodeCraftApp {
         };
         let pos = if menu.side == Side::Input {
             let Some(anchor) = anchor else {
-                self.notice = self.notices.warning("That node's compatible port is unavailable.");
+                self.notice = self.notices.warning("That card's compatible port is unavailable.");
                 return;
             };
             nodecraft_graph::Position { x: menu.world.x - anchor.x, y: menu.world.y - anchor.y }

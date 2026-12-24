@@ -393,7 +393,7 @@ fn fit(canvas: CanvasId, node: &Node, generation: Generation) -> Result<Vec<Chan
         bytes = bytes.saturating_sub(json_bytes(old));
     }
     if len >= MAX_HISTORY || bytes > MAX_NODE_BYTES {
-        return Err(invalid("the result is too large to record on its node"));
+        return Err(invalid("the result is too large to record on its card"));
     }
     let id = generation.id;
     changes.push(Change::AddGeneration { canvas, id: node.id, index: len, generation });
@@ -1347,7 +1347,7 @@ impl Run {
             && let Some(resume) = fanout.resume.as_ref().filter(|r| r.generation.is_none())
         {
             for item in (0..fanout.items.len()).filter(|item| !resume.runs(*item)) {
-                gaps.entry(item).or_insert_with(|| (Missing::Cancelled, "its technique node keeps this item from its last result".into()));
+                gaps.entry(item).or_insert_with(|| (Missing::Cancelled, "its technique card keeps this item from its last result".into()));
             }
         }
         gaps

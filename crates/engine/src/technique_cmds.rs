@@ -351,7 +351,7 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
             TechniquePart::Cards,
             None,
             None,
-            format!("The outputs are made from {} nodes; a technique holds at most {MAX_TECHNIQUE_NODES}.", nodes.len()),
+            format!("The outputs are made from {} cards; a technique holds at most {MAX_TECHNIQUE_NODES}.", nodes.len()),
         );
     }
     for id in &nodes {

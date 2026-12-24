@@ -143,7 +143,7 @@ pub enum TargetReason {
 impl TargetReason {
     pub fn message(self) -> &'static str {
         match self {
-            Self::MissingSelection => "no provider endpoint is selected for this node",
+            Self::MissingSelection => "no provider endpoint is selected for this card",
             Self::Mismatch => "generated work does not match the selected provider endpoint",
         }
     }
@@ -211,7 +211,7 @@ impl Blocker {
         match (&self.reason, &self.port, self.upstream) {
             (Reason::NoResult, Some(port), Some(up)) => format!("Can't run {node} yet: its {port} input needs a result from {}.", name(up)),
             (Reason::NoResult, ..) => format!("Can't run {node} yet: an input has no result."),
-            (Reason::UnknownKind, _, Some(up)) if up != self.node => format!("Can't run {node}: the node kind of {} isn't available.", name(up)),
+            (Reason::UnknownKind, _, Some(up)) if up != self.node => format!("Can't run {node}: {} is of a kind that isn't available.", name(up)),
             // `plugin.` is nodecraft_plugin's PLUGIN_PREFIX; exec doesn't depend on that crate.
             (Reason::UnknownKind, ..) if canvas.nodes().get(&self.node).is_some_and(|n| n.kind.starts_with("plugin.")) => {
                 if cfg!(target_arch = "wasm32") {
@@ -220,7 +220,7 @@ impl Blocker {
                     format!("Can't run {node}: its plugin isn't installed, granted or enabled here.")
                 }
             }
-            (Reason::UnknownKind, ..) => format!("Can't run {node}: its node kind isn't available."),
+            (Reason::UnknownKind, ..) => format!("Can't run {node}: its kind of card isn't available."),
             (Reason::UnsupportedInputs, ..) => format!("Can't run {node}: it doesn't accept this combination of inputs."),
             (Reason::ProviderTarget(reason), ..) => format!("Can't run {node}: {}.", reason.message()),
             (Reason::NotAnOption, ..) => {
@@ -1316,7 +1316,7 @@ impl<'a> Graph<'a> {
                 ));
             }
             if run.contains(up) && !upstream.is_some_and(|u| self.is_source(u)) {
-                return Err(Reason::PublicInvalid("a batch collects existing results; run the nodes feeding it first".into()));
+                return Err(Reason::PublicInvalid("a batch collects existing results; run the cards feeding it first".into()));
             }
             let (value, list, items) = self.resolve(*up, up_port)?;
             match value {

@@ -140,7 +140,7 @@ fn params() -> ParamSchema {
             ParamSpec {
                 name: "pairing".into(),
                 label: "Pairing".into(),
-                description: Some("How the looping outputs pair with a batch or another folder reaching the same node".into()),
+                description: Some("How the looping outputs pair with a batch or another folder reaching the same card".into()),
                 control: ParamControl::Choice { options: vec![choice("cross", "Cross: every combination"), choice("zip", "Zip: item by item")] },
                 required: true,
                 default: Some(Value::Text("cross".into())),

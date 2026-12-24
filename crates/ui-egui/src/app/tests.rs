@@ -1176,7 +1176,7 @@ fn invalid_drops_leave_the_document_alone_and_explain_why() {
     h.run();
     let before = h.state().session.document().clone();
     for (a, b, message) in
-        [(5, 3, "An image output can't connect to a text input."), (3, 2, "That connection would create a loop."), (3, 3, "A node can't connect to itself.")]
+        [(5, 3, "An image output can't connect to a text input."), (3, 2, "That connection would create a loop."), (3, 3, "A card can't connect to itself.")]
     {
         let (from, to) = (port_point(&h, a, noodle::Side::Output), port_point(&h, b, noodle::Side::Input));
         wire_drag(&mut h, from, to);
@@ -2020,7 +2020,7 @@ fn paste_lands_centred_duplicate_offsets_and_unreadable_copies_explain() {
     h.event(egui::Event::Paste(text.replace("\"version\":1", "\"version\":9")));
     h.run();
     assert_eq!(h.state().session.document(), &before);
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("Can't paste these nodes")));
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("Can't paste these cards")));
 }
 
 #[test]

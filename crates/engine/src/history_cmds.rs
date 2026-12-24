@@ -158,7 +158,7 @@ pub(crate) fn result_value<'a>(
     let port = source.outputs.get(port_index).ok_or_else(|| Error::new(ErrorKind::NotFound, "the node has no outputs"))?;
     // Results are positional: one recorded for a different port layout can't be read by port.
     if generation.outputs.len() != source.outputs.len() {
-        return Err(Error::new(ErrorKind::Conflict, "this result was made for different outputs than the node has now"));
+        return Err(Error::new(ErrorKind::Conflict, "this result was made for different outputs than the card has now"));
     }
     let output = generation.outputs.get(port_index).ok_or_else(|| Error::new(ErrorKind::NotFound, "the result has no value for that output"))?;
     let value = match (output, item) {
