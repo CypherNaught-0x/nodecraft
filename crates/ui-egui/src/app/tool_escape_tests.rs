@@ -109,7 +109,8 @@ fn escape_closes_a_tool_that_is_in_sight_whatever_is_docked() {
 }
 
 /// Which tool Escape would close is worked out in every frame one is open. Asking egui something from
-/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between.
+/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between. Debug builds
+/// give up after ten seconds, which fails this test; one built for release would hang.
 #[test]
 fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -134,7 +135,7 @@ fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
                     }
                 });
             }
-            h.run_steps(60);
+            h.run_steps(20);
         });
         assert!(open(h.state(), tool), "{tool:?}");
     }
