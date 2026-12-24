@@ -264,3 +264,23 @@ fn a_lock_nobody_gives_back_does_not_stop_a_save() {
     drop(held);
     assert_eq!(peek_at(dir.path()).media.ffmpeg, Some(dir.path().join("ffmpeg")));
 }
+
+/// Saving the caps again repairs a file that can't be read, though none of them changed (#1239).
+#[test]
+fn a_repair_writes_everything_though_nothing_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = window(dir.path());
+    a.update(|s| s.budgets.total_usd_cents = Some(100));
+    a.repair().unwrap();
+    let whole = text(dir.path());
+    for broken in ["", "[budgets\n"] {
+        std::fs::write(dir.path().join("config.toml"), broken).unwrap();
+        assert!(super::super::budgets_at(dir.path()).is_err());
+        a.repair().unwrap();
+        assert_eq!(super::super::budgets_at(dir.path()).unwrap().total_usd_cents, Some(100), "{broken:?}");
+        assert_eq!(peek_at(dir.path()), *a.get());
+    }
+    let before = text(dir.path());
+    a.repair().unwrap();
+    assert_eq!((text(dir.path()), whole.contains("total_usd_cents")), (before, true), "one that can be read stays as it is");
+}

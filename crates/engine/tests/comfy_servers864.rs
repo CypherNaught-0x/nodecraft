@@ -87,6 +87,8 @@ struct Server {
     most_at_once: Arc<Mutex<usize>>,
     /// In the middle of a long step, so a job neither finishes nor stops.
     busy: Arc<AtomicBool>,
+    /// The next job sent takes its worker down.
+    crash: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -103,6 +105,7 @@ impl Provider for Server {
         "comfyui"
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        assert!(!self.crash.swap(false, Ordering::SeqCst), "the worker crashed");
         let key = job.idempotency_key.clone();
         let mut jobs = self.jobs.lock().unwrap();
         jobs.insert(key.clone(), 0);
@@ -263,5 +266,73 @@ fn a_job_that_is_slow_to_stop_was_not_refused_and_is_not_billed() {
         let ended = if finishes { "Finished before it could be cancelled" } else { "Cancelled after it was sent" };
         assert_eq!(sent(&f).unwrap().status(), ended);
         assert_eq!(f.studio.received(), 1, "the rest of the batch isn't sent");
+    }
+}
+
+/// Both cards on the studio, which takes one job at once.
+fn both_on_studio() -> Fixture {
+    let mut f = fixture();
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_named_with_limit(Arc::new(f.studio.clone()), comfy_instance("studio").unwrap(), Some(1)).unwrap();
+    for card in [STUDIO, LAPTOP] {
+        routing.select(card, "comfyui", binding.target()).unwrap();
+    }
+    f.session.set_provider_routing(routing).unwrap();
+    f
+}
+
+fn statuses(f: &Fixture, card: NodeId) -> Vec<String> {
+    f.host.jobs().into_iter().filter(|job| job.node == card && !job.state.is_final()).map(|job| job.status()).collect()
+}
+
+/// The queue tells a run that waits for its own jobs from one that waits for another's, and a
+/// limit changed in Settings holds for the runs under way.
+#[test]
+fn a_run_that_waits_for_another_says_so_and_a_new_limit_holds_for_both() {
+    let mut f = both_on_studio();
+    f.studio.busy.store(true, Ordering::SeqCst);
+    start(&mut f, &[STUDIO]);
+    pump_until(&mut f, "nothing was sent", |f| f.studio.received() == 1);
+    start(&mut f, &[LAPTOP]);
+    let waits = [nodecraft_engine::run_jobs::BEHIND_RUN; 3];
+    pump_until(&mut f, "the second run never said that it waits", |f| statuses(f, LAPTOP) == waits);
+    assert_eq!(statuses(&f, STUDIO)[1..], ["Queued", "Queued"], "these wait for their own run");
+    let listed = f.session.dispatch("run.jobs", &json!({})).unwrap();
+    let waiting = listed["jobs"].as_array().unwrap().iter().filter(|job| job["waiting_for_another_run"] == true).count();
+    assert_eq!(waiting, 3, "{listed}");
+
+    let mut settings = nodecraft_engine::settings::ProviderSettings::default();
+    let studio = nodecraft_engine::settings::ComfyServer { max_jobs: Some(4), ..nodecraft_engine::settings::ComfyServer::new("studio", "http://gpu:8188") };
+    settings.comfyui.push(studio);
+    f.host.set_server_limits(&settings);
+    pump_until(&mut f, "the new limit was never used", |f| f.studio.received() == 4);
+    assert!(statuses(&f, LAPTOP).iter().any(|status| status.starts_with("Generating")), "{:?}", f.host.jobs());
+    f.studio.busy.store(false, Ordering::SeqCst);
+    pump_until(&mut f, "the runs never finished", |f| !f.host.is_busy());
+    assert_eq!((f.studio.received(), f.studio.most_at_once()), (6, 4), "each job was sent once");
+    assert!(finished(&f, STUDIO) && finished(&f, LAPTOP));
+}
+
+/// A slot is free again however its job ends: here its worker crashes, or its card is stopped.
+#[test]
+fn a_job_that_crashes_or_is_stopped_gives_its_slot_to_the_run_that_waits() {
+    for crash in [true, false] {
+        let mut f = both_on_studio();
+        f.studio.busy.store(!crash, Ordering::SeqCst);
+        f.studio.crash.store(crash, Ordering::SeqCst);
+        start(&mut f, &[STUDIO]);
+        if !crash {
+            pump_until(&mut f, "nothing was sent", |f| f.studio.received() == 1);
+        }
+        start(&mut f, &[LAPTOP]);
+        if !crash {
+            pump_until(&mut f, "the second run never waited", |f| statuses(f, LAPTOP).iter().any(|status| status == "Waiting for another run"));
+            assert!(f.host.stop_card(C, STUDIO));
+            f.studio.jobs.lock().unwrap().clear();
+            f.studio.busy.store(false, Ordering::SeqCst);
+        }
+        pump_until(&mut f, "the waiting run never finished", |f| !f.host.is_busy());
+        assert!(finished(&f, LAPTOP));
+        assert_eq!(f.studio.most_at_once(), 1);
     }
 }

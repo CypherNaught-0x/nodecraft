@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
-use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label};
+use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
@@ -30,9 +30,13 @@ enum Action {
     Retry(NodeId),
     /// A failed card and the cards that were waiting for it.
     Continue(Vec<NodeId>),
+    /// What a run that stopped at its limit left out.
+    Further(Vec<NodeId>),
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
     Held(&'static str, u64),
+    /// Every held result of the open project goes on the canvas.
+    PlaceAll,
     /// Settle what may have been billed.
     #[cfg(not(target_arch = "wasm32"))]
     Charges,
@@ -84,9 +88,9 @@ impl NodeCraftApp {
                 controls::empty(ui, t, Icon::Queue, "Nothing has run yet", "Jobs appear here while they run.", None);
                 return;
             }
-            let row = |ui: &mut egui::Ui, view: &JobView, action: &mut Option<Action>| {
+            let row = |ui: &mut egui::Ui, view: &JobView, offers: bool, action: &mut Option<Action>| {
                 let picture = pictures.get(&view.key).copied();
-                self.queue_row(ui, view, picture, stops, left.as_ref(), t, action);
+                self.queue_row(ui, view, picture, stops, left.as_ref(), offers, t, action);
             };
             if !filters.is_empty() {
                 controls::segmented(ui, t, "Jobs to show", &mut filter, &filters);
@@ -110,7 +114,7 @@ impl NodeCraftApp {
             };
             if live {
                 now(ui, &jobs, runs.behind(), !above, t, &mut action);
-                of(Group::Now).for_each(|view| row(ui, view, &mut action));
+                of(Group::Now).for_each(|view| row(ui, view, true, &mut action));
             }
             if yours {
                 head(ui, "Needs you", !live);
@@ -121,11 +125,13 @@ impl NodeCraftApp {
                 if held_too {
                     self.held_section(ui, &held, t, &mut action);
                 }
-                of(Group::NeedsYou).for_each(|view| row(ui, view, &mut action));
+                for (view, offers) in once_per_card(of(Group::NeedsYou).collect(), |view| self.goes_on(view)) {
+                    row(ui, view, offers, &mut action);
+                }
             }
             if of(Group::Finished).peek().is_some() {
                 head(ui, "Finished", !live && !yours);
-                of(Group::Finished).for_each(|view| row(ui, view, &mut action));
+                of(Group::Finished).for_each(|view| row(ui, view, true, &mut action));
             }
             if !yours && !jobs.iter().any(|view| filter.has(view)) {
                 ui.add_space(t.space_s);
@@ -159,7 +165,8 @@ impl NodeCraftApp {
                 Ok(())
             }
             Some(Action::Continue(nodes)) => self.request_runs(nodes, super::generate::RunKind::Continue),
-            Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Generate),
+            Some(Action::Further(nodes)) => self.request_runs(nodes, super::generate::RunKind::Further),
+            Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Again),
             Some(Action::Clear) => {
                 if let Some(runs) = &mut self.runs {
                     runs.clear_finished();
@@ -173,6 +180,7 @@ impl NodeCraftApp {
                 }
                 done
             }
+            Some(Action::PlaceAll) => self.place_all_held(),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Action::Charges) => {
                 self.open_ownership_review();
@@ -190,7 +198,7 @@ impl NodeCraftApp {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
             let paid = held.iter().all(|view| self.runs.as_ref().is_some_and(|runs| runs.held_paid(view)));
-            format!("{} {}results need a decision before anything else runs", held.len(), if paid { "paid " } else { "" })
+            format!("{} {}results need a decision before anything else that costs something runs", held.len(), if paid { "paid " } else { "" })
         } else if held.len() == 1 {
             "1 result isn't on its card".to_owned()
         } else {
@@ -216,6 +224,15 @@ impl NodeCraftApp {
         };
         controls::note(ui, t, kept);
         ui.add_space(t.space_xs);
+        if held.len() > 1 {
+            let waiting = held.iter().any(|view| view.pending.is_none());
+            let why_not = (!waiting).then_some("Wait for their pending requests to finish");
+            let place = controls::button("Place all").size(Size::Card).enabled(why_not).show(ui, t);
+            if place.on_hover_text("Add the outputs of every result here as source nodes beside their cards").clicked() {
+                *action = Some(Action::PlaceAll);
+            }
+            ui.add_space(t.space_xs);
+        }
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
         for view in held {
             let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
@@ -226,14 +243,33 @@ impl NodeCraftApp {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
                     let paid = self.runs.as_ref().is_some_and(|runs| runs.held_paid(view));
                     controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
-                    ui.label(Role::Hint.text(if paid { "Paid for, not on its card yet" } else { "Made, not on its card yet" }, t.text));
+                    ui.label(Role::Hint.text(
+                        match (paid, view.pending) {
+                            (_, Some(HeldAction::Use)) => "Used by a run now",
+                            (true, _) => "Paid for, not on its card yet",
+                            (false, _) => "Made, not on its card yet",
+                        },
+                        t.text,
+                    ));
+                    if let Some(items) = for_items(&view.items) {
+                        ui.label(Role::Hint.text(items, t.text_muted));
+                    }
                     if marked && !view.saved {
                         ui.label(Role::Hint.text("until quit", t.text_muted)).on_hover_text("Too large to keep across restarts, or it couldn't be saved");
                     }
                 });
-                controls::note(ui, t, &crate::palette::sentence(&view.reason));
+                let why = crate::palette::sentence(&view.reason);
+                // Without its card there is nothing to run.
+                if view.reuse && view.pending.is_none() && node.is_some() {
+                    let again = "Run its card again to use it. It is only made, and charged, again if something before it changed.";
+                    controls::note(ui, t, &format!("{}. {again}", why.trim_end_matches('.')));
+                } else {
+                    controls::note(ui, t, &why);
+                }
                 controls::entry_buttons(ui, t, |ui| {
-                    let busy = view.pending.map(|_| "Wait for its pending request to finish");
+                    let busy = view
+                        .pending
+                        .map(|pending| if pending == HeldAction::Use { "A run of its card is using it" } else { "Wait for its pending request to finish" });
                     let why_not = if view.retry { busy } else { Some("Its step needed other jobs' results too") };
                     // Not "Retry", which on a failed job below runs the card again and pays again.
                     let keep = controls::button("Keep result").size(Size::Card).enabled(why_not).show(ui, t);
@@ -250,12 +286,31 @@ impl NodeCraftApp {
                     if discard.on_hover_text("Let it go; its charge stands").clicked() {
                         *action = Some(Action::Held("run.held_discard", view.id));
                     }
-                    if let Some(pending) = view.pending {
-                        ui.label(Role::Hint.text(if pending == HeldAction::Retry { "Keeping…" } else { "Placing…" }, t.text_muted));
+                    let doing = match view.pending {
+                        Some(HeldAction::Retry) => Some("Keeping…"),
+                        Some(HeldAction::Place) => Some("Placing…"),
+                        Some(HeldAction::Use) | None => None,
+                    };
+                    if let Some(doing) = doing {
+                        ui.label(Role::Hint.text(doing, t.text_muted));
                     }
                 });
             });
         }
+    }
+
+    fn place_all_held(&mut self) -> Result<(), nodecraft_types::Error> {
+        let asked = self.session.dispatch("run.held_place_all", &serde_json::json!({}))?;
+        if let Some(runs) = &mut self.runs {
+            runs.refresh_held();
+        }
+        let count = |key: &str| asked.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if count("in_other_projects") > 0 {
+            let (are, them) = if count("in_other_projects") == 1 { ("1 result is", "it") } else { ("Some results are", "them") };
+            let said = format!("{are} of another project. Open that project to put {them} on its canvas.");
+            self.notice = self.notices.notify(super::notices::NoticeKind::Warning, said);
+        }
+        Ok(())
     }
 
     fn title_of(&self, node: Option<&nodecraft_graph::Node>) -> String {
@@ -269,7 +324,8 @@ impl NodeCraftApp {
     }
 
     /// One job. `stops` is the width kept free at the right for a stop button, whether this one has
-    /// it or not, so that every price, status and progress line ends at the same edge.
+    /// it or not, so that every price, status and progress line ends at the same edge. `offers`: what
+    /// can be done about it stands here, not on another row of its card.
     #[allow(clippy::too_many_arguments)]
     fn queue_row(
         &self,
@@ -278,6 +334,7 @@ impl NodeCraftApp {
         picture: Option<Tile<'_>>,
         stops: f32,
         left: Option<&super::runs::LeftWaiting>,
+        offers: bool,
         t: &Tokens,
         action: &mut Option<Action>,
     ) {
@@ -321,7 +378,7 @@ impl NodeCraftApp {
                 ui.add_space(t.space_s);
                 controls::progress(ui, t, *fraction);
             }
-            if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
+            if offers && matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
                 self.try_again(ui, view, node.is_some(), left, t, action);
             }
         });
@@ -364,7 +421,7 @@ impl NodeCraftApp {
         };
         made_by_label(ui);
         ui.add_space(t.space_xs);
-        let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
+        let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view)));
         let id = details_id(view.key);
         let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
@@ -391,6 +448,16 @@ impl NodeCraftApp {
         }
     }
 
+    fn is_technique(&self, view: &JobView) -> bool {
+        self.runs.as_ref().is_some_and(|runs| runs.is_technique(view.canvas, view.node))
+    }
+
+    /// Whether the run that sent `view` stopped at its limit and another can go on from there.
+    fn goes_on(&self, view: &JobView) -> bool {
+        let stopped = matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason));
+        stopped && self.runs.as_ref().is_some_and(|runs| runs.goes_on_from(&self.session, view))
+    }
+
     /// Runs a card again that failed or was stopped, alone or with what waited for it.
     fn try_again(&self, ui: &mut egui::Ui, view: &JobView, exists: bool, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
         let can = view.canvas == self.canvas && exists && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
@@ -407,6 +474,22 @@ impl NodeCraftApp {
                 !cards.iter().copied().any(paid)
             })
         });
+        if let Some(runs) = self.runs.as_ref().filter(|_| self.goes_on(view)) {
+            // What is held may be what is missing, and paid for.
+            let held = runs.card(view.canvas, view.node).held.then_some("Keep, place or discard its held result first");
+            controls::entry_buttons(ui, t, |ui| {
+                let more = controls::button(super::generate::CONTINUE_HIGHER).size(Size::Card).enabled((!can).then_some(WAIT).or(held)).show(ui, t);
+                let about = if self.is_technique(view) {
+                    "Quote this card again, and choose how much more it may cost"
+                } else {
+                    "Quote only what is missing, and choose how much more it may cost"
+                };
+                if more.on_hover_text(about).clicked() {
+                    *action = Some(Action::Further(waiting.unwrap_or_else(|| vec![view.node])));
+                }
+            });
+            return;
+        }
         controls::entry_buttons(ui, t, |ui| {
             let retry = controls::button("Retry").size(Size::Card).enabled((!can).then_some(WAIT)).show(ui, t);
             if retry.on_hover_text("Quote this card again and run it").clicked() {
@@ -422,6 +505,39 @@ impl NodeCraftApp {
             }
         });
     }
+}
+
+/// `rows` with those of a card that `goes_on` next to each other, where the first of them is: one run
+/// makes them all, so only the last offers it. Whether each row offers what can be done.
+pub(super) fn once_per_card<'a>(rows: Vec<&'a JobView>, goes_on: impl Fn(&JobView) -> bool) -> Vec<(&'a JobView, bool)> {
+    let of = |view: &JobView| (view.canvas, view.node);
+    let mut cards: BTreeMap<(CanvasId, NodeId), Vec<&'a JobView>> = BTreeMap::new();
+    let rows: Vec<_> = rows.into_iter().map(|view| (view, goes_on(view))).collect();
+    for (view, _) in rows.iter().filter(|(_, goes_on)| *goes_on) {
+        cards.entry(of(view)).or_default().push(view);
+    }
+    let mut placed = Vec::with_capacity(rows.len());
+    for (view, goes_on) in rows {
+        if !goes_on {
+            placed.push((view, true));
+        } else if let Some(mut same) = cards.remove(&of(view)) {
+            let last = same.pop();
+            placed.extend(same.into_iter().map(|view| (view, false)).chain(last.map(|view| (view, true))));
+        }
+    }
+    placed
+}
+
+/// Which items of its batch a held result is for, as a person counts them.
+fn for_items(items: &[u32]) -> Option<String> {
+    let item = |index: &u32| u64::from(*index).saturating_add(1);
+    Some(match items {
+        [] => return None,
+        [one] => format!("for item {}", item(one)),
+        [one, two] => format!("for items {} and {}", item(one), item(two)),
+        [one, two, three] => format!("for items {}, {} and {}", item(one), item(two), item(three)),
+        more => format!("for {} items", more.len()),
+    })
 }
 
 /// Where the panel remembers which jobs it lists.
@@ -660,8 +776,9 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
     }
     if let Some(why) = runs.failure(canvas, node) {
         let cause = cause_of(why);
+        let goes_on = runs.left(canvas, node).is_known() && !runs.is_technique(canvas, node);
         let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", failure_hint(cause, why)));
+        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on)));
         return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
     }
     let unsent = runs.stopped(canvas, node)?;

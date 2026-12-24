@@ -58,6 +58,25 @@ unknown. This is explicit consent, not a spending cap. `--estimate` optionally s
 including images, to providers for by-usage prices before run consent (up to 62 seconds for
 one quote). It submits no generation. Check the report's `allowed`, `complete` and totals fields.
 
+The caps saved in the app's Budgets hold for `run` and `batch` as well, and a run that would pass one
+is refused. They count what every NodeCraft program on this computer has spent: the app, other
+`nodecraft-cli` runs and servers, also while they run at the same time. The session cap holds for one
+launch of `nodecraft-cli`. `--max-cost` and `--max-total` can only tighten them.
+
+`--ignore-budgets` runs without the saved caps. It is never the default, it is an option of the
+command line only (no command, HTTP request or MCP tool has it), and what is spent is still recorded.
+Without it, a run that costs money is refused when the caps can't be read, for example because
+`config.toml` is damaged or from a newer version; the error names the file. Work that costs nothing runs
+all the same. Under a total or project
+cap it is also refused while the shared record in the settings folder can't be read or written.
+
+What `nodecraft-cli` spends appears in the app's Spending once the program has ended; until then the
+Budgets panel says how much of the total it is. The CLI looks in the app's settings folder
+([install.md](install.md)); with a portable copy of the app, keep `nodecraft-cli` beside it or set
+`NODECRAFT_CONFIG_DIR`. Where no settings folder can be found, paid runs are refused too.
+
+`quote` checks the saved caps without changing anything.
+
 Stopping the process cannot retract a provider request already accepted; it may still be billed.
 There is no automatic replay of an interrupted CLI run or retry of an uncertain submission.
 
@@ -126,7 +145,8 @@ rows are quoted and aggregate limits/consent checked before generation. Ordinary
 include cached cards too, so a row matching the saved inputs still returns reused outputs. Each row uses a fresh
 document and a runner of its own on one shared usage budget, so results and parameters cannot
 leak between rows, not even from a job that outlives its row's timeout. Quotes are refreshed before each row runs. `--max-cost CUR=amount` limits each row per
-currency (repeat for more currencies); `--max-total CUR=amount` caps the whole batch. Limits
+currency (repeat for more currencies); `--max-total CUR=amount` caps the whole batch,
+beside the caps saved in the app. Limits
 refuse unknown prices, excess totals or unlisted currencies rather than treating them as zero.
 `--yes` remains required for paid work even when a limit is supplied.
 

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use nodecraft_engine::Session;
@@ -21,9 +21,11 @@ use nodecraft_engine::commands::Services;
 use nodecraft_engine::jobs::JobBudget;
 use nodecraft_engine::run_host::{HeldOutputs, RunHost, RunNotice};
 use nodecraft_engine::run_jobs::JobKey;
+use nodecraft_engine::spending::SharedSpending;
+use nodecraft_engine::spending::record::SpendingRecord;
 use nodecraft_exec::cost::{Budgets, UsageLog};
 use nodecraft_exec::driver::{Runtime, TaskFuture};
-use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value as Output};
+use nodecraft_types::{CanvasId, Error, ErrorKind, Money, NodeId, Value as Output};
 use serde_json::{Value, json};
 
 /// How often the CLI collects what the run did.
@@ -92,6 +94,97 @@ pub struct Consent {
 pub struct Spend {
     pub log: Arc<Mutex<UsageLog>>,
     pub budgets: Arc<Mutex<Budgets>>,
+    /// What this computer's NodeCraft programs spend together, and the caps saved for all of them
+    /// (#1239). `None` counts this program alone.
+    record: Option<Arc<SpendingRecord>>,
+    /// The saved caps can't even be looked for, so nothing that costs money may run.
+    homeless: bool,
+}
+
+/// NodeCraft's settings folder, or why it can't be known which caps are saved in it.
+fn settings_folder() -> Result<PathBuf, Error> {
+    nodecraft_engine::settings::settings_dir().ok_or_else(|| {
+        Error::new(
+            ErrorKind::Budget,
+            "NodeCraft's settings folder can't be found, so it isn't known which spending caps are saved; set NODECRAFT_CONFIG_DIR, or pass `--ignore-budgets` to run without them",
+        )
+    })
+}
+
+impl Spend {
+    /// Spending held to the caps saved in the app's Budgets, together with every other NodeCraft
+    /// program on this computer, and written down for them. `ignore` is `--ignore-budgets`: the
+    /// saved caps aren't applied, and what is spent is written down all the same.
+    pub fn saved(ignore: bool) -> Result<Self, Error> {
+        match settings_folder() {
+            Ok(dir) => Self::in_folder(&dir, ignore),
+            Err(_) => Ok(Self { homeless: !ignore, ..Self::default() }),
+        }
+    }
+
+    /// [`Self::saved`] in the settings folder `dir`.
+    pub fn in_folder(dir: &Path, ignore: bool) -> Result<Self, Error> {
+        Ok(Self { record: Some(Arc::new(SpendingRecord::guest(dir, !ignore)?)), ..Self::default() })
+    }
+
+    /// Caps what this launch may spend (`--max-total`), beside the saved caps.
+    pub fn cap_launch(&self, most: Money) {
+        self.budgets.lock().unwrap_or_else(PoisonError::into_inner).launch = Some(most);
+    }
+
+    /// Refuses a run that costs something, or may, while the saved caps can't be read.
+    pub fn check_caps(&self, quote: &Value) -> Result<(), Error> {
+        if !costs(quote) {
+            return Ok(());
+        }
+        if self.homeless {
+            return settings_folder().map(|_| ());
+        }
+        let Some(record) = &self.record else { return Ok(()) };
+        record
+            .caps(&Budgets::default())
+            .map(|_| ())
+            .map_err(|error| Error::new(error.kind, format!("{}; repair that file, or pass `--ignore-budgets` to run without them", error.message)))
+    }
+
+    /// Says on stderr, once, that spending couldn't be written down.
+    fn tell_trouble(&self) {
+        if let Some(problem) = self.record.as_ref().and_then(|record| record.take_trouble()) {
+            let _ = writeln!(std::io::stderr(), "warning: other NodeCraft programs may not count what this one spent: {problem}");
+        }
+    }
+}
+
+/// Whether `quote` costs money, or may: its price isn't fully known.
+fn costs(quote: &Value) -> bool {
+    let charged = quote["totals"].as_object().into_iter().flatten().any(|(_, total)| total["micros"].as_u64() != Some(0));
+    charged || quote["complete"] != true || quote["steps"].as_array().into_iter().flatten().any(|step| step["unpriced"].is_string())
+}
+
+/// Checks what `session` quotes against the saved caps and what every program spent, changing
+/// nothing: for `quote`, which runs nothing. Says on stderr why it can't, if so.
+pub fn show_caps(session: &mut Session) {
+    show_caps_in(session, settings_folder());
+}
+
+/// [`show_caps`] with the settings folder given.
+pub fn show_caps_in(session: &mut Session, folder: Result<PathBuf, Error>) {
+    let caps = folder.and_then(|dir| Ok((nodecraft_engine::settings::budgets_at(&dir)?.budgets(), SpendingRecord::look(&dir))));
+    match caps {
+        Ok((budgets, spent)) => {
+            match spent {
+                Ok(spent) => drop(session.swap_resource(Some(spent))),
+                Err(error) if budgets.counts_everywhere() => {
+                    let _ = writeln!(std::io::stderr(), "warning: a run would be refused: {}", error.message);
+                }
+                Err(_) => {}
+            }
+            session.swap_resource(Some(nodecraft_engine::run_cmds::BudgetState { budgets, spent: Default::default() }));
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "warning: a run that costs money would be refused: {}", error.message);
+        }
+    }
 }
 
 /// Once a run's deadline passes and it is cancelled, how long its jobs are given to stop.
@@ -142,6 +235,7 @@ impl Ran {
 /// The run host and the runtime its jobs run on.
 pub struct Runner {
     host: RunHost,
+    spend: Spend,
     tokio: Option<tokio::runtime::Runtime>,
     /// Told how much of a sound has arrived while it streams (#1070).
     progress: Option<Progress>,
@@ -165,8 +259,8 @@ impl Runner {
     /// [`Self::new`], asking providers that can for the sound so far while it arrives (#1070),
     /// as the apps do to play it, and telling `progress` how much has come, at most once a
     /// second a job. The previews are bounded by the provider's own stream limits.
-    pub fn with_progress(services: &mut Services, session_id: String, progress: Progress) -> Result<Self, Error> {
-        let mut runner = Self::build(session_id, Spend::default(), true)?;
+    pub fn with_progress(services: &mut Services, session_id: String, spend: &Spend, progress: Progress) -> Result<Self, Error> {
+        let mut runner = Self::build(session_id, spend.clone(), true)?;
         runner.register(services, true)?;
         runner.progress = Some(progress);
         Ok(runner)
@@ -206,16 +300,19 @@ impl Runner {
             .map_err(|e| Error::new(ErrorKind::Unsupported, format!("can't start the run threads: {e}")))?;
         let runtime = Arc::new(Tokio { handle: tokio.handle().clone(), start: Instant::now() });
         let budget = JobBudget {
-            log: spend.log,
-            budgets: spend.budgets,
+            log: Arc::clone(&spend.log),
+            budgets: Arc::clone(&spend.budgets),
             session: session_id,
             wall_clock_ms: Arc::new(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             }),
         };
         // Held results end with the CLI, so one cut short is kept with the others and said to be.
-        let host = RunHost::new(runtime, budget).with_previews(previews).headless().with_cut_short_recorded();
-        Ok(Self { host, tokio: Some(tokio), progress: None, grace: CANCEL_GRACE })
+        let mut host = RunHost::new(runtime, budget).with_previews(previews).headless().with_cut_short_recorded();
+        if let Some(record) = &spend.record {
+            host.share_spending(Arc::<SpendingRecord>::clone(record));
+        }
+        Ok(Self { host, spend, tokio: Some(tokio), progress: None, grace: CANCEL_GRACE })
     }
 
     /// Dispatches the shared estimate command and waits for its own terminal host notice.
@@ -273,7 +370,7 @@ impl Runner {
             },
         );
         host.register_estimates(services)?;
-        Ok(Self { host, tokio: None, progress: None, grace: CANCEL_GRACE })
+        Ok(Self { host, spend: Spend::default(), tokio: None, progress: None, grace: CANCEL_GRACE })
     }
 
     /// Hands the run host's budget state to `session`; call after the providers are routed.
@@ -332,6 +429,7 @@ impl Runner {
         deadline: Option<Instant>,
     ) -> Result<Ran, Error> {
         let accept = accept(quote, consent)?;
+        self.spend.check_caps(quote)?;
         let params = if targets.is_empty() {
             json!({"canvas": canvas, "mode": "all_stale", "accept": accept})
         } else {
@@ -432,6 +530,7 @@ impl Drop for Runner {
         if let Some(tokio) = self.tokio.take() {
             tokio.shutdown_timeout(Duration::from_secs(1));
         }
+        self.spend.tell_trouble();
     }
 }
 

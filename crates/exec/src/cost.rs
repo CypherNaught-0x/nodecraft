@@ -27,6 +27,7 @@ mod csv;
 mod notes;
 mod reconcile;
 mod resolve;
+mod shared;
 mod summary;
 pub use billing::{BillingDecision, BillingResolution, MAX_BILLING_NOTE, MAX_BILLING_RESOLUTIONS, UnresolvedCharge};
 use notes::Notes;
@@ -129,12 +130,23 @@ pub struct Budgets {
     pub project: Option<Money>,
     /// Most the open project may spend (#847): the charges the log records for it.
     pub this_project: Option<Money>,
+    /// Most this launch of a program may spend, as it was told when it was started
+    /// (`--max-total`, #1239). It holds beside [`Self::session`], which the person saved.
+    pub launch: Option<Money>,
 }
 
 impl Budgets {
+    /// Whether a cap on several jobs together is set.
+    pub fn capped_together(&self) -> bool {
+        self.launch.is_some() || self.session.is_some() || self.counts_everywhere()
+    }
+    /// Whether a cap is set that counts what every program spends, in this launch or before.
+    pub fn counts_everywhere(&self) -> bool {
+        self.project.is_some() || self.this_project.is_some()
+    }
     /// Whether any cap is set.
     pub fn any(&self) -> bool {
-        self.per_call.is_some() || self.session.is_some() || self.project.is_some() || self.this_project.is_some()
+        self.per_call.is_some() || self.capped_together()
     }
 }
 
@@ -146,6 +158,8 @@ pub enum Scope {
     Project,
     /// The open project's charges ([`Budgets::this_project`]).
     ThisProject,
+    /// What this launch spent ([`Budgets::launch`]).
+    Launch,
 }
 
 /// Why a run can't start under the caps.
@@ -168,6 +182,7 @@ impl Block {
             // The cap is on everything the spending log records, in every project (#201).
             Scope::Project => "total",
             Scope::ThisProject => "project",
+            Scope::Launch => "`--max-total`",
         };
         match self {
             Self::Over { scope, limit, would_be, up_to, .. } => {
@@ -237,6 +252,7 @@ pub fn check(quote: &Quote, budgets: &Budgets, spent: &Spent) -> Result<Admissio
         }
     }
     for (scope, limit, already) in [
+        (Scope::Launch, budgets.launch, &spent.session),
         (Scope::Session, budgets.session, &spent.session),
         (Scope::Project, budgets.project, &spent.project),
         (Scope::ThisProject, budgets.this_project, &spent.this_project),
@@ -263,8 +279,7 @@ pub fn check(quote: &Quote, budgets: &Budgets, spent: &Spent) -> Result<Admissio
             blocks.push(Block::Over { scope, node: None, limit, would_be, up_to });
         }
     }
-    let provisional =
-        if budgets.session.is_some() || budgets.project.is_some() || budgets.this_project.is_some() { quote.estimated().collect() } else { Vec::new() };
+    let provisional = if budgets.capped_together() { quote.estimated().collect() } else { Vec::new() };
     Ok(Admission { blocks, provisional })
 }
 

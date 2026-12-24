@@ -170,11 +170,12 @@ fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -
             if let Err(e) = craft_quit::install_app_menu(&cc.egui_ctx, "NodeCraft") {
                 log::warn!("macOS app menu not installed, ⌘Q quits without asking: {e}");
             }
-            let (store, report) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Auto);
+            let (mut store, report) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Auto);
             log::info!("settings: {} ({})", store.path().map_or_else(|| "in memory".into(), |p| p.display().to_string()), report.rule);
             for problem in nodecraft_engine::settings::describe_problems(&report) {
                 log::warn!("{problem}");
             }
+            let caps_lost = nodecraft_engine::settings::block_lost_caps(&mut store, &report);
             let dir = store.dir().map(std::path::Path::to_path_buf);
             let tools = video_tools::discover(&store.get().media);
             // Project files and crash recovery: the journal lives in the settings folder. Without
@@ -212,6 +213,12 @@ fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -
                     });
                     log::warn!("{problem}");
                 }
+            }
+            if caps_lost {
+                app.notice = Some(match app.notice.take() {
+                    Some(previous) => format!("{previous} {}", nodecraft_engine::settings::CAPS_LOST),
+                    None => nodecraft_engine::settings::CAPS_LOST.into(),
+                });
             }
             // Settings › Media tools looks again when the person asks, or chooses a program.
             app.set_media_tool_finder(std::sync::Arc::new(video_tools::find));

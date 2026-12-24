@@ -50,6 +50,8 @@ fn step(provider: &str, values: &[Value]) -> Step {
         ),
         fanout: None,
         variations: 1,
+        asked: 1,
+        jobs_each: None,
     }
 }
 

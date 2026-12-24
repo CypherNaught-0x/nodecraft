@@ -1,5 +1,8 @@
 ## 2026-10-20 · Runs survive a restart through a run journal (#508)
 
+Amended by [Batch items return after a restart](2026-12-22-batch-items-return-after-restart.md): a job of a batch or a technique is recorded
+after a restart too, where one job made its item.
+
 The run host keeps a **run journal** (`runs.json`): the usage log, and for every paid job the
 provider accepted and that hasn't ended, its provider handle, the key and generation it was sent
 under, its card and project, where its outputs go, and what its step would record. The host

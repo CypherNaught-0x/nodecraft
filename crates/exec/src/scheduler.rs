@@ -131,6 +131,7 @@ impl Limits {
         self.per_lane.insert(lane, limit);
         Ok(())
     }
+    #[cfg(test)]
     fn lane(&self, lane: &str) -> usize {
         self.per_lane.get(lane).copied().unwrap_or(self.default_per_lane).max(1)
     }
@@ -201,7 +202,9 @@ pub enum CancelScope {
     Jobs(Vec<JobId>),
 }
 
-/// Something that happened, for the queue panel and status cards.
+/// Something that happened, for the queue panel and status cards. `LaneHeld` says whether jobs ready
+/// on `lane` wait because other schedulers' jobs have its shared slots: said when it changes, and a
+/// job that starts ends the wait for itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Queued { job: JobId },
@@ -211,6 +214,7 @@ pub enum Event {
     Failed { job: JobId, error: String },
     Cancelled { job: JobId },
     Skipped { job: JobId, because: JobId },
+    LaneHeld { lane: Lane, held: bool },
 }
 
 /// Errors from misuse of the scheduler API (never from jobs; those are [`Outcome`]s).
@@ -329,6 +333,8 @@ pub struct Scheduler {
     permits: HashMap<JobId, Permit>,
     /// What the shared lanes stood at when a ready job was last held back by them.
     held_back_at: Option<u64>,
+    /// The lanes held back by other schedulers' jobs, as last told in [`Event::LaneHeld`].
+    behind_others: BTreeSet<Box<str>>,
     #[cfg(test)]
     dependency_inspections: std::cell::Cell<usize>,
 }
@@ -372,6 +378,7 @@ impl Scheduler {
             share: None,
             permits: HashMap::new(),
             held_back_at: None,
+            behind_others: BTreeSet::new(),
             #[cfg(test)]
             dependency_inspections: std::cell::Cell::new(0),
         }
@@ -478,6 +485,12 @@ impl Scheduler {
         self.paused
     }
 
+    /// `lane`'s own limit, which is counted over every scheduler that shares it.
+    fn shared_limit(&self, lane: &str) -> Option<usize> {
+        let own = self.limits.per_lane.get(lane).copied();
+        self.share.as_ref().map_or(own, |share| share.limit(lane, own))
+    }
+
     /// Starts every job that can start at `now_ms`, oldest first, within the limits. A full lane
     /// doesn't hold up jobs on other lanes.
     pub fn start_ready(&mut self, now_ms: u64) -> Vec<Start> {
@@ -496,15 +509,16 @@ impl Scheduler {
                 .ready
                 .iter()
                 .filter(|(lane, q)| {
-                    !q.is_empty() && !held_back.contains(*lane) && self.running_per_lane.get(*lane).copied().unwrap_or(0) < self.limits.lane(lane)
+                    !q.is_empty()
+                        && !held_back.contains(*lane)
+                        && self.running_per_lane.get(*lane).copied().unwrap_or(0) < self.shared_limit(lane).unwrap_or(self.limits.default_per_lane).max(1)
                 })
                 .filter_map(|(lane, q)| q.first_key_value().map(|(seq, id)| (*seq, *id, lane)))
                 .min();
             let Some((_, id, lane)) = pick else { break };
-            if let Some(share) = &self.share
-                && let Some(limit) = self.limits.per_lane.get(lane.as_ref())
-            {
-                match share.take(lane, (*limit).max(1)) {
+            // A lane without a limit is counted too, so one set later counts what runs already.
+            if let Some(share) = &self.share {
+                match share.take(lane, self.shared_limit(lane).map_or(usize::MAX, |limit| limit.max(1))) {
                     Some(permit) => drop(self.permits.insert(id, permit)),
                     None => {
                         held_back.insert(lane.clone());
@@ -523,8 +537,17 @@ impl Scheduler {
         }
         if let Some(share) = &self.share {
             share.wait_for(&held_back);
+            // A lane full of this scheduler's own jobs never got as far as asking for a slot: one
+            // that asked and got none is held back by others.
+            for lane in held_back.iter().chain(&self.behind_others) {
+                let held = held_back.contains(lane);
+                if held != self.behind_others.contains(lane) {
+                    self.events.push_back(Event::LaneHeld { lane: Lane::new(lane.as_ref()), held });
+                }
+            }
         }
         self.held_back_at = version.filter(|_| !held_back.is_empty());
+        self.behind_others = held_back;
         started
     }
 
@@ -1228,6 +1251,92 @@ mod tests {
         // A run that ends or is dropped gives its slots back.
         drop(b);
         assert_eq!(ids(&a.start_ready(0)), [4, 5]);
+    }
+
+    /// Whether `scheduler` last said that lane "p" waits for another run.
+    fn told(scheduler: &mut Scheduler) -> Option<bool> {
+        let said = scheduler.drain_events().into_iter().rev();
+        said.filter_map(|event| match event {
+            Event::LaneHeld { lane, held } if lane == Lane::new("p") => Some(held),
+            _ => None,
+        })
+        .next()
+    }
+
+    #[test]
+    fn a_run_says_when_its_jobs_wait_for_another_runs() {
+        let lanes = SharedLanes::default();
+        let (mut a, mut b) = (sharing(1, &lanes), sharing(1, &lanes));
+        a.add(vec![job(1, &[], "p"), job(2, &[], "p")]).unwrap();
+        b.add(vec![job(1, &[], "p")]).unwrap();
+        assert_eq!(ids(&a.start_ready(0)), [1]);
+        assert_eq!(told(&mut a), None, "its second job waits for its own first");
+        assert!(b.start_ready(0).is_empty());
+        assert_eq!(told(&mut b), Some(true));
+        assert!(b.start_ready(0).is_empty());
+        assert_eq!(told(&mut b), None, "said once");
+        a.report(JobId(1), Outcome::Done, 0).unwrap();
+        assert!(a.start_ready(0).is_empty());
+        assert_eq!(told(&mut a), Some(true), "now it is the other's turn");
+        assert_eq!(ids(&b.start_ready(0)), [1]);
+        assert_eq!(told(&mut b), Some(false));
+        // Cancelled, nothing of it waits any more.
+        a.cancel(CancelScope::All);
+        a.start_ready(0);
+        assert_eq!(told(&mut a), Some(false));
+    }
+
+    #[test]
+    fn a_limit_changed_while_runs_wait_holds_for_all_of_them() {
+        let lanes = SharedLanes::default();
+        let (mut a, mut b) = (sharing(1, &lanes), Scheduler::sharing(Limits::default(), &lanes));
+        a.add((1..=6).map(|n| job(n, &[], "p")).collect()).unwrap();
+        b.add((1..=6).map(|n| job(n, &[], "p")).collect()).unwrap();
+        lanes.set_limit("p", Some(1));
+        assert_eq!(ids(&a.start_ready(0)), [1]);
+        assert!(b.start_ready(0).is_empty(), "a run that knew no limit keeps to it too");
+        let mut freed = Box::pin(b.slot_freed());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(freed.as_mut().poll(&mut cx).is_pending());
+        lanes.set_limit("p", Some(1));
+        assert!(freed.as_mut().poll(&mut cx).is_pending(), "nothing changed");
+        lanes.set_limit("p", Some(3));
+        assert!(freed.as_mut().poll(&mut cx).is_ready(), "a waiting run looks again");
+        drop(freed);
+        assert_eq!(ids(&b.start_ready(0)), [1, 2]);
+        // Lowered: what runs carries on, and nothing starts until there is room.
+        lanes.set_limit("p", Some(2));
+        b.report(JobId(1), Outcome::Done, 0).unwrap();
+        assert!(a.start_ready(0).is_empty() && b.start_ready(0).is_empty());
+        b.report(JobId(2), Outcome::Done, 0).unwrap();
+        assert_eq!(ids(&b.start_ready(0)), [3]);
+        // Taken away: each run keeps to the general limit of its own.
+        lanes.set_limit("p", None);
+        assert_eq!((a.start_ready(0).len(), b.start_ready(0).len()), (3, 3));
+        // Set again, what runs already counts.
+        lanes.set_limit("p", Some(0));
+        a.report(JobId(1), Outcome::Done, 0).unwrap();
+        assert!(a.start_ready(0).is_empty());
+    }
+
+    #[test]
+    fn two_runs_that_need_the_same_two_providers_both_end() {
+        // Each run's second job needs its first, on the other provider: with slots held while
+        // waiting for the next one, the two would block each other for good.
+        let lanes = SharedLanes::default();
+        lanes.set_limit("p", Some(1));
+        lanes.set_limit("q", Some(1));
+        let (mut a, mut b) = (sharing(1, &lanes), sharing(1, &lanes));
+        a.add(vec![job(1, &[], "p"), job(2, &[1], "q"), job(3, &[2], "p")]).unwrap();
+        b.add(vec![job(1, &[], "q"), job(2, &[1], "p"), job(3, &[2], "q")]).unwrap();
+        for _ in 0..12 {
+            for run in [&mut a, &mut b] {
+                for start in run.start_ready(0) {
+                    run.report(start.job, Outcome::Done, 0).unwrap();
+                }
+            }
+        }
+        assert!(a.is_idle() && b.is_idle(), "{:?} {:?}", a.summary(), b.summary());
     }
 
     #[test]

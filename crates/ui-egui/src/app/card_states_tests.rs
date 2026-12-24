@@ -68,7 +68,8 @@ fn all_states() -> (NodeCraftApp, Vec<NodeId>) {
         }
     }
     let going = |share, cost: &str| Some(Going { share, stoppable: true, cost: Cost::Said(cost.into()) });
-    let failed = failure("rate limited: the provider asked to wait", Some("Not charged."), Some(Act::Details));
+    let failed =
+        failure("rate limited: the provider asked to wait", nodecraft_engine::run_host::VariationsLeft::All, false, Some("Not charged."), Some(Act::Details));
     let states = [
         Status::default(),
         Status {

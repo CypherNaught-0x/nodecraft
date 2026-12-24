@@ -14,6 +14,7 @@
 //! - **Skipped:** the card never got a job, because it or a card it waits on was stopped. It has a
 //!   view of its own that says so ([`JobView::skipped`]).
 //! - **Too late:** it finished, or failed, before the cancel took effect. The result is kept.
+use nodecraft_exec::run::Unfinished;
 use nodecraft_exec::scheduler::JobId;
 use nodecraft_providers::{ErrorKind as Cause, JobProgress, Output, RunUpdate};
 use nodecraft_types::{Blake3, CanvasId, Money, NodeId};
@@ -82,6 +83,11 @@ pub struct JobView {
     /// [`Self::estimate`] is the most it can cost: the provider measures what it bills.
     pub up_to: bool,
     pub state: JobState,
+    /// It waits in the queue because other runs' jobs have all the slots its provider or server
+    /// allows at once.
+    pub behind_run: bool,
+    /// The scheduler lane it waits on.
+    pub(crate) lane: Option<nodecraft_exec::scheduler::Lane>,
     /// A model job that started: it may have reached the provider, so it may be billed even if
     /// it is cancelled or fails. `false` proves nothing was sent.
     pub sent: bool,
@@ -128,6 +134,9 @@ pub struct JobView {
     /// What the usage log says it cost, once it ended. `None` while it runs, for a job without a
     /// price, and when the log doesn't say.
     pub charge: Option<JobCharge>,
+    /// It got a held result ([`crate::run_host::HeldAction::Use`]) that an earlier run paid for, so
+    /// nothing is sent and nothing charged for it.
+    pub paid_before: bool,
     /// The provider and the key its charge is under, before any failed generation of it.
     pub(crate) charged_as: Option<(nodecraft_types::ProviderTarget, String)>,
 }
@@ -265,6 +274,8 @@ impl JobView {
             priced: false,
             up_to: false,
             state: if skipped { JobState::Cancelled } else { JobState::Queued },
+            behind_run: false,
+            lane: None,
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
@@ -281,6 +292,7 @@ impl JobView {
             detail: None,
             timing: Timing::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }
@@ -321,13 +333,14 @@ impl JobView {
 
     /// How long a job that just finished worked, by `now` on the host's clock.
     pub(crate) fn took_ms(&self, now: u64) -> Option<u64> {
-        self.timing.started_ms.filter(|_| self.state == JobState::Done).map(|started| now.saturating_sub(started))
+        self.timing.started_ms.filter(|_| self.state == JobState::Done && !self.paid_before).map(|started| now.saturating_sub(started))
     }
 
     /// A short, plain status line for the panel.
     pub fn status(&self) -> String {
         match &self.state {
             JobState::Queued if self.cancel_requested => "Cancelling…".into(),
+            JobState::Queued if self.behind_run => BEHIND_RUN.into(),
             JobState::Queued => "Queued".into(),
             JobState::Running { .. } if self.cancel_refused || self.stopping => {
                 let what = if self.cancel_refused { "Cancel refused" } else { "Asked to stop" };
@@ -348,6 +361,7 @@ impl JobView {
             JobState::Retrying { next_attempt, .. } => format!("Retrying (attempt {next_attempt})"),
             JobState::Done if self.cancel_refused => "Finished; the provider refused to cancel".into(),
             JobState::Done if self.cancel_requested => "Finished before it could be cancelled".into(),
+            JobState::Done if self.paid_before => "Done with a held result".into(),
             JobState::Done => "Done".into(),
             JobState::Failed { .. } if self.cancel_requested => "Failed before it could be cancelled".into(),
             JobState::Failed { cause: Some(cause), reason } => format!("Failed: {}", failure_label(*cause, reason)),
@@ -377,6 +391,9 @@ impl JobView {
         }
     }
 }
+
+/// What a job says that waits for a slot of its provider which other runs' jobs have.
+pub const BEHIND_RUN: &str = "Waiting for another run";
 
 /// Whether a job admitted at `estimate` costs something: a price of zero is free, one that isn't
 /// known is not.
@@ -439,14 +456,53 @@ pub const CONTEXT_LIMIT_LABEL: &str = "too long for the model";
 /// What to do about a context-window refusal, in one sentence.
 pub const CONTEXT_LIMIT_HINT: &str = "Shorten the prompt, connect fewer or smaller inputs, or pick a model with a larger context.";
 
+/// What a job is called that its run didn't send, having reached the most it may cost.
+pub const LIMIT_LABEL: &str = "the run reached its limit";
+/// What to do about it, in one sentence.
+pub const LIMIT_HINT: &str = "Continue with a higher limit to run only what is missing.";
+
+/// What a job is called that its run didn't send, having sent as many without a price as were accepted.
+pub const COUNT_LABEL: &str = "the run sent all the jobs it was accepted for";
+/// What to do about it, in one sentence.
+pub const COUNT_HINT: &str = "Continue at a new price to run only what is missing.";
+
+/// The same where a run that goes on can't tell what is missing, or there is no such run: nothing is
+/// promised about what was finished.
+pub const LIMIT_AGAIN_HINT: &str = "Run it again with a higher limit. The price is shown first.";
+
 /// [`cause_label`] for a failure whose text is known: a context-window refusal is named as one
-/// rather than as just another unsupported input.
+/// rather than as just another unsupported input, and the run's own limit isn't called a budget.
 pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
+    if is_limit_stop(reason) {
+        return if crate::run_ceiling::is_count_stop(reason) { COUNT_LABEL } else { LIMIT_LABEL };
+    }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_LABEL } else { cause_label(cause) }
+}
+
+/// Whether a job failed because its run reached the most it may cost, or the first of a card's items or
+/// variations that are missing did.
+pub fn is_limit_stop(reason: &str) -> bool {
+    refused_for_money(reason).is_some_and(|(_, why)| crate::run_ceiling::is_limit_stop(why))
+}
+
+/// For a failure because of a budget or the run's own limit: how much is missing where the rest was
+/// made, and what was refused why. A technique's failure names the card inside it that was refused,
+/// before or after the count.
+pub fn refused_for_money(reason: &str) -> Option<(Option<Unfinished>, &str)> {
+    let unnamed = |reason: &'_ str| -> usize {
+        let name = reason.strip_prefix('“').and_then(|rest| rest.split_once("”: "));
+        name.map_or(0, |(_, rest)| reason.len().saturating_sub(rest.len()))
+    };
+    let (unfinished, why) = Unfinished::read(reason.get(unnamed(reason)..)?);
+    let why = why.get(unnamed(why)..)?;
+    why.strip_prefix(crate::jobs::REFUSAL_PREFIX).map(|why| (unfinished, why))
 }
 
 /// [`fix_hint`] for a failure whose text is known, with the context-window refusal's own advice.
 pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
+    if is_limit_stop(reason) {
+        return if crate::run_ceiling::is_count_stop(reason) { COUNT_HINT } else { LIMIT_HINT };
+    }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_HINT } else { fix_hint(cause) }
 }
 
@@ -463,12 +519,13 @@ pub fn says_may_be_billed(reason: &str) -> bool {
     ["may have been charged", "may still finish it", "couldn't get its result from the provider"].iter().any(|words| reason.contains(words))
 }
 
-/// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal.
+/// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal. For a
+/// card that made the rest of its items or variations, why the first of those is missing that aren't there.
 pub fn cause_of(reason: &str) -> Option<Cause> {
-    if crate::jobs::is_budget_refusal(reason) {
+    if refused_for_money(reason).is_some() {
         return Some(Cause::Budget);
     }
-    Cause::from_error_text(reason)
+    Cause::from_error_text(Unfinished::read(reason).1)
 }
 
 /// The provider's reports for each job since the last pump, written by the update sink off the
@@ -582,6 +639,8 @@ pub(crate) struct RunJobs {
     pub(crate) ended: Vec<JobView>,
     /// What finished jobs reported about their results, for the host to raise as notices.
     pub(crate) notes: Vec<(CanvasId, NodeId, String)>,
+    /// Lanes whose slots other runs' jobs have.
+    held: Vec<nodecraft_exec::scheduler::Lane>,
 }
 
 impl RunJobs {
@@ -657,11 +716,34 @@ impl RunJobs {
         }
     }
 
+    /// Puts a new job on `lane`'s queue.
+    pub(crate) fn queue(&mut self, job: JobId, lane: &nodecraft_exec::scheduler::Lane) {
+        let behind = self.held.contains(lane);
+        if let Some(view) = self.live.get_mut(&job) {
+            (view.behind_run, view.lane) = (behind, Some(lane.clone()));
+        }
+    }
+
+    /// Notes whether the jobs waiting on `lane` wait for other runs' jobs.
+    pub(crate) fn lane_held(&mut self, lane: &nodecraft_exec::scheduler::Lane, held: bool) {
+        for view in self.live.values_mut().filter(|view| view.lane.as_ref() == Some(lane)) {
+            view.behind_run = held && view.state == JobState::Queued;
+        }
+        if held {
+            if !self.held.contains(lane) {
+                self.held.push(lane.clone());
+            }
+        } else {
+            self.held.retain(|held| held != lane);
+        }
+    }
+
     pub(crate) fn started(&mut self, job: JobId, attempt: u32) {
         if let Some(view) = self.live.get_mut(&job) {
+            view.behind_run = false;
             view.state = JobState::Running { attempt, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
             // From here a request may be in flight, whether or not the provider says so.
-            view.sent |= view.provider.is_some();
+            view.sent |= view.provider.is_some() && !view.paid_before;
         }
     }
 
@@ -696,6 +778,7 @@ impl RunJobs {
     /// Ends a job, moving it to `ended`. A job that already ended is left as it was.
     pub(crate) fn end(&mut self, job: JobId, state: JobState) {
         let Some(mut view) = self.live.remove(&job) else { return };
+        view.behind_run = false;
         let first_attempt = match &view.state {
             JobState::Queued => true,
             JobState::Running { attempt, .. } => *attempt <= 1,
@@ -783,6 +866,8 @@ mod tests {
             priced: true,
             up_to: false,
             state,
+            behind_run: false,
+            lane: None,
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
@@ -799,6 +884,7 @@ mod tests {
             detail: None,
             timing: Timing::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }
@@ -847,6 +933,22 @@ mod tests {
             assert_eq!(cause_of(&ProviderError::new(kind, "details: with a colon").to_string()), Some(kind));
         }
         assert_eq!(cause_of("budget: over the session cap"), Some(Cause::Budget));
+        // A technique names its card that was refused, before or after what is missing.
+        let limit = "budget: the run stopped at its limit of 1 USD; quote and accept a higher one to go on";
+        for (reason, missing) in [
+            (format!("“An owl”: {limit}"), None),
+            (format!("“A: b”: 1 of 2 items didn't finish: {limit}"), Some(1)),
+            (format!("2 of 3 items didn't finish: “An owl”: {limit}"), Some(2)),
+            (format!("“An owl”: 1 of 4 variations didn't finish: “An owl”: {limit}"), Some(1)),
+        ] {
+            assert!(is_limit_stop(&reason) && cause_of(&reason) == Some(Cause::Budget), "{reason}");
+            let (unfinished, why) = refused_for_money(&reason).unwrap();
+            assert_eq!(unfinished.map(|unfinished| unfinished.missing), missing, "{reason}");
+            assert!(why.starts_with("the run stopped at its limit"), "{why}");
+        }
+        for reason in ["“An owl”", "“An owl”: ", "“", "", "“An owl”: unsupported input: budget: 1", "“An owl”: it said budget: 1"] {
+            assert!(refused_for_money(reason).is_none() && !is_limit_stop(reason), "{reason}");
+        }
         assert_eq!(cause_of("the model's result went missing"), None);
     }
 

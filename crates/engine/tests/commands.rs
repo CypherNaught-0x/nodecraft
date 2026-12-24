@@ -532,6 +532,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "run.held",
         "run.held_retry",
         "run.held_place",
+        "run.held_place_all",
         "run.held_discard",
         "run.jobs",
         "run.cancel",

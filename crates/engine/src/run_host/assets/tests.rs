@@ -712,9 +712,11 @@ fn topaz37_dropped_held_writer_clears_busy_but_keeps_original_in_memory() {
             completed: Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: large_png() }]),
             routes: Vec::new(),
             recipe: None,
+            items: Vec::new(),
             part: None,
             sent: Vec::new(),
             free: false,
+            jobs: Vec::new(),
         },
     );
     let held = super::super::lock(&held);
@@ -746,9 +748,11 @@ fn a_cut_short_result_held_for_another_reason_still_says_it_is_incomplete() {
             completed: Completed { cut_short: Some("the speech stops before the text ends".into()), ..audio },
             routes: Vec::new(),
             recipe: None,
+            items: Vec::new(),
             part: None,
             sent: Vec::new(),
             free: false,
+            jobs: Vec::new(),
         },
     );
     let expected = "cancelled while keeping a completed paid result; the speech stops before the text ends";

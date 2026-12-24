@@ -55,6 +55,7 @@ commands:
                   nothing runs and nothing is charged
   run <project.ncraft|technique:name[@version]> [--technique <name|id[@version]>]
       [--input <name=value>]... [--canvas <id>] [--node <id>]... [--out <folder>] [--yes] [--estimate]
+      [--ignore-budgets]
                   run the nodes and their stale upstream (default: every stale or never-run node)
                   and export their media results into the folder; a run that costs money, or
                   whose price isn't fully known, needs --yes (check it with `quote` first). The
@@ -66,6 +67,7 @@ commands:
   batch <target> --csv <file> [--input <name=value>]... [--technique <name|id[@version]>]
         [--out <existing folder>] [--quote] [--yes] [--estimate] [--keep-going]
         [--max-cost <CUR=amount>]... [--max-total <CUR=amount>] [--run-timeout <seconds>]
+        [--ignore-budgets]
                   CSV headers name inputs. Validate every row and quote the aggregate before
                   generation. Each row gets a fresh document and its own output folder. A
                   failed row stops the batch unless --keep-going; --quote submits no generation
@@ -73,9 +75,14 @@ commands:
                   per row).
                   This sends job inputs, including images, to their providers before run consent;
                   no generation is submitted or charged by the estimate
+  --ignore-budgets
+                  with run/batch/serve, go past the caps saved in the app's Budgets. Without it
+                  they hold here too, counting what the app and every other NodeCraft program on
+                  this computer spent; --max-cost and --max-total can only tighten them. What is
+                  spent is recorded either way and shown in the app's Spending
   serve <project.ncraft> [--listen <addr>] [--token-file <path>] [--max-cost <CUR=amount>]...
         [--allow-unpriced] [--max-total <CUR=amount>] [--run-timeout <seconds>]
-        [--webhook-allow <url>]... [--webhook-allow-private]
+        [--webhook-allow <url>]... [--webhook-allow-private] [--ignore-budgets]
                   offer the project's published techniques as a local HTTP API (default
                   127.0.0.1:7341); requests need the bearer token written to the token file
                   (default control/serve.json in the app's settings folder). A run may spend
@@ -282,10 +289,16 @@ struct Options {
     out: Option<String>,
     yes: bool,
     estimate: bool,
+    ignore_budgets: bool,
     inputs: Vec<String>,
     technique: Option<String>,
     native_assets: bool,
     positional: Vec<String>,
+}
+
+/// What one launch's charges are recorded under.
+fn session_id() -> String {
+    random_bytes()().iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Reads `args`, refusing a flag not in `allowed`.
@@ -306,6 +319,7 @@ fn options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
             "--out" if out.out.is_some() => return Err("`--out` is given twice".into()),
             "--out" => out.out = Some(value()?),
             "--yes" => out.yes = true,
+            "--ignore-budgets" => out.ignore_budgets = true,
             "--estimate" => out.estimate = true,
             "--technique" if out.technique.is_some() => return Err("`--technique` is given twice".into()),
             "--technique" => out.technique = Some(value()?),
@@ -358,7 +372,7 @@ fn read_only(command: &str, args: &[String]) -> ExitCode {
     let allowed: &[&str] = match command {
         "commands" => &["--json", "--full"],
         "quote" => &["--json", "--canvas", "--node", "--estimate", "--input", "--technique"],
-        "run" => &["--json", "--canvas", "--node", "--out", "--yes", "--estimate", "--input", "--technique"],
+        "run" => &["--json", "--canvas", "--node", "--out", "--yes", "--ignore-budgets", "--estimate", "--input", "--technique"],
         _ => &["--json"],
     };
     let mut options = match options(args, allowed) {
@@ -424,7 +438,9 @@ fn serve_command(args: &[String]) -> ExitCode {
         policy: serve::Policy { run_timeout: Some(std::time::Duration::from_secs(3600)), ..serve::Policy::default() },
         webhooks: None,
         max_total: None,
+        spend: run::Spend::default(),
     };
+    let mut ignore_budgets = false;
     let (mut allow, mut allow_private) = (Vec::new(), false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -444,6 +460,10 @@ fn serve_command(args: &[String]) -> ExitCode {
                 }
                 _ => Err(format!("`--run-timeout` takes 1 to 604800 seconds, not `{v}`")),
             }),
+            "--ignore-budgets" => {
+                ignore_budgets = true;
+                Ok(())
+            }
             "--allow-unpriced" => {
                 config.policy.allow_unpriced = true;
                 Ok(())
@@ -480,6 +500,10 @@ fn serve_command(args: &[String]) -> ExitCode {
         }
         config.webhooks = Some(serve::Webhooks::new(allow, allow_private, store));
     }
+    config.spend = match run::Spend::saved(ignore_budgets) {
+        Ok(spend) => spend,
+        Err(error) => return fail(&error.message),
+    };
     match serve::start(config, move || serve::load(&path)) {
         Ok(server) => {
             let _ = writeln!(std::io::stderr(), "Serving on http://{}/ (token in {}). Stop with Ctrl-C.", server.addr, server.token_file.display());
@@ -682,14 +706,16 @@ fn webhook_secret(args: &[String]) -> ExitCode {
 
 /// `run`: quotes, runs once the price is agreed to, then exports the results.
 fn run(path: &std::path::Path, options: &Options) -> ExitCode {
-    let mut new_id = random_bytes();
     let mut services = Services::default();
-    let session_id: String = new_id().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let spend = match run::Spend::saved(options.ignore_budgets) {
+        Ok(spend) => spend,
+        Err(error) => return fail(&error.message),
+    };
     // A sound that streams says how much has arrived (#1070), on stderr: stdout is the report.
     let progress: run::Progress = Box::new(|line| {
         let _ = writeln!(std::io::stderr(), "{line}");
     });
-    let mut runner = match run::Runner::with_progress(&mut services, session_id, progress) {
+    let mut runner = match run::Runner::with_progress(&mut services, format!("cli-{}", session_id()), &spend, progress) {
         Ok(runner) => runner,
         Err(error) => return fail(&error.message),
     };
@@ -740,6 +766,7 @@ fn quote_named(path: &std::path::Path, options: &Options) -> ExitCode {
         let targets = quote::targets(&session, canvas, &wanted)?;
         let mut maker = providers::keychain_maker(nodecraft_engine::settings::peek().providers)?;
         quote::prepare(&mut session, canvas, &targets, &mut maker)?;
+        run::show_caps(&mut session);
         let quoted = quote::quote(&mut session, canvas, &targets)?;
         Ok::<_, nodecraft_types::Error>(print(options.json, &quoted, |value| quote::quote_text(&session, canvas, value)))
     })();
