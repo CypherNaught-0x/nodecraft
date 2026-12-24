@@ -93,7 +93,7 @@ fn dialog(_: &str) -> Pick {
 struct Repaint(egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -156,7 +156,7 @@ impl Tools {
             let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| find(&settings))).unwrap_or_default();
             // The window may have closed; then nobody is waiting.
             let _ = send.send(found);
-            waker.request_repaint();
+            crate::wake::wake(&waker);
         });
         match started {
             Ok(_) => self.looking = Some(receive),

@@ -140,7 +140,7 @@ impl NodeCraftApp {
         let started = std::thread::Builder::new().name("nodecraft-spending-csv".into()).spawn(move || {
             // Whoever waited is gone when the window closed meanwhile; the file is whole either way.
             let _ = done.send(write_whole(&path, |file| log.write_period_csv(file, period)));
-            ctx.request_repaint();
+            crate::wake::wake(&ctx);
         });
         match started {
             Ok(_) => self.spending.saving = Some(Saving::Writing(written, name)),

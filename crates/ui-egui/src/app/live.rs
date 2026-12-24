@@ -418,7 +418,7 @@ impl NodeCraftApp {
                     Err(Error::new(nodecraft_types::ErrorKind::Internal, "live recompute worker failed"))
                 });
                 let _ = send.send(result);
-                repaint.request_repaint();
+                crate::wake::wake(&repaint);
             });
             match started {
                 Ok(worker) => {
