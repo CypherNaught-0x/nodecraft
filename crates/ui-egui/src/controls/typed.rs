@@ -1,5 +1,7 @@
 //! Settings in one row whose value is typed where it stands: a number, which can be dragged too, and a
 //! line of words. The row is the field.
+use egui::epaint::{Shape, TextShape};
+use egui::text::LayoutJob;
 use egui::{Align, Color32, Id, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use super::field::INSET;
@@ -38,7 +40,9 @@ pub(crate) fn number_row(ui: &mut Ui, t: &Tokens, label: &str, number: egui::Dra
         widget.expansion = 0.0;
         widget.fg_stroke.color = t.text;
     }
+    let from = inner.ctx().graphics_mut(|layers| layers.entry(inner.layer_id()).next_idx());
     let response = inner.add(number);
+    in_the_weight_of_values(&inner, response.id, from.0);
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(label));
     ui.painter().galley(name_at(rect, &name), name, t.text_muted);
     ring(ui, &response, rect, f32::from(t.control_radius), t);
@@ -75,9 +79,21 @@ pub(crate) fn text_row(ui: &mut Ui, t: &Tokens, label: &str, text: &mut String, 
         widget.corner_radius = t.control_radius.into();
         widget.expansion = 0.0;
     }
+    let ink = inner.visuals().override_text_color.unwrap_or(t.text);
+    // In the weight of the values in the other rows, which a text style can't have.
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
+        let mut job = LayoutJob::simple_singleline(text.as_str().to_owned(), egui::FontId::default(), ink);
+        for section in &mut job.sections {
+            section.format = Role::Name.format(ink);
+        }
+        job.halign = Align::RIGHT;
+        job.keep_trailing_whitespace = true;
+        ui.painter().layout_job(job)
+    };
     let edit = egui::TextEdit::singleline(text)
         .id(id)
         .font(egui::TextStyle::Button)
+        .layouter(&mut layouter)
         .margin(margin)
         .min_size(rect.size())
         .desired_width(f32::INFINITY)
@@ -97,6 +113,38 @@ pub(crate) fn text_row(ui: &mut Ui, t: &Tokens, label: &str, text: &mut String, 
         ui.painter().rect(sample, t.key_radius, color.unwrap_or(Color32::TRANSPARENT), Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
     }
     response
+}
+
+/// Gives the words that the spin button `id` painted, from the shape at `from` on, the weight of the values in
+/// the other rows, which egui's own has no say in. They keep their right ends.
+fn in_the_weight_of_values(ui: &Ui, id: Id, from: usize) {
+    let layer = ui.layer_id();
+    let painted: Vec<(usize, TextShape)> = ui.ctx().graphics(|layers| {
+        let Some(list) = layers.get(layer) else { return Vec::new() };
+        let text = |(n, shape): (usize, &egui::epaint::ClippedShape)| if let Shape::Text(text) = &shape.shape { Some((n, text.clone())) } else { None };
+        list.all_entries().enumerate().skip(from).filter_map(text).collect()
+    });
+    let selected = if ui.memory(|memory| memory.has_focus(id)) {
+        egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range())
+    } else {
+        None
+    };
+    let mut grown = 0.0;
+    for (n, mut text) in painted.into_iter().rev() {
+        let mut job = LayoutJob::clone(&text.galley.job);
+        for section in &mut job.sections {
+            section.format.coords = Role::Name.format(section.format.color).coords;
+        }
+        let mut galley = ui.painter().layout_job(job);
+        let (old, new) = (text.galley.rect, galley.rect);
+        if let Some(range) = &selected {
+            egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), range, None);
+        }
+        text.pos.x += old.right() - new.right() - grown;
+        grown += new.width() - old.width();
+        text.galley = galley;
+        ui.ctx().graphics_mut(|layers| layers.entry(layer).mutate_shape(egui::layers::ShapeIdx(n), |shape| shape.shape = Shape::Text(text)));
+    }
 }
 
 /// Several lines of words, under their name.
@@ -151,5 +199,29 @@ mod tests {
         h.get_by_label("Name").type_text("line");
         h.run();
         assert_eq!(h.state().1, "Skyline");
+    }
+
+    /// What is typed has the weight of the values in the other rows, at rest and while it is typed.
+    #[test]
+    fn a_typed_value_has_the_weight_of_the_others() {
+        let mut h = small((4.0, "Sky".to_owned()), |ui, t, (number, text): &mut (f64, String)| {
+            number_row(ui, t, "Width", egui::DragValue::new(number));
+            text_row(ui, t, "Name", text, None);
+            super::super::setting_row(ui, t, "Font", super::super::Setting::Text("Lato"), None);
+        });
+        let weights = |h: &egui_kittest::Harness<'_, (f64, String)>, words: &str| -> Vec<_> {
+            let shapes = &h.output().shapes;
+            let texts = shapes.iter().filter_map(|shape| if let Shape::Text(text) = &shape.shape { Some(text) } else { None });
+            texts.filter(|text| text.galley.text() == words).flat_map(|text| text.galley.job.sections.iter().map(|s| s.format.coords.clone())).collect()
+        };
+        let value = weights(&h, "Lato");
+        assert_eq!(value.len(), 1);
+        for name in ["Font", "Width", "Name"] {
+            if name != "Font" {
+                h.get_by_label(name).click();
+                h.run();
+            }
+            assert_eq!((weights(&h, "4"), weights(&h, "Sky")), (value.clone(), value.clone()), "with {name} in use");
+        }
     }
 }
