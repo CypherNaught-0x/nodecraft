@@ -497,7 +497,7 @@ impl NodeCraftApp {
             }
             CardAction::Update(id) => match ids::node_id(self.session.document(), ("element-update", id, self.session.revision())) {
                 Some(seed) => self.session.dispatch("element.update", &json!({"canvas": self.canvas, "id": id, "seed": seed})).map(|_| ()),
-                None => Err(Error::new(ErrorKind::Conflict, "Couldn't allocate node ids; try again.")),
+                None => Err(Error::new(ErrorKind::Conflict, "Couldn't make IDs for the new cards; try again.")),
             },
         };
         self.element_library_done(result);
@@ -522,7 +522,7 @@ impl NodeCraftApp {
         }
         let document = self.session.document();
         let id = ids::node_id(document, ("element-place", name, self.session.revision()))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let canvas = document.canvases().get(&self.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "The canvas is gone."))?;
         let taken: BTreeSet<String> = canvas.nodes().values().filter_map(nodecraft_nodes::element::name).map(str::to_ascii_lowercase).collect();
         let free = (1..=1000u32)

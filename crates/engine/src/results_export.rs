@@ -242,7 +242,7 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         if self.entries.len() >= MAX_ENTRIES {
-            return Err(invalid("A save includes at most 256 media files; select fewer nodes or active results"));
+            return Err(invalid("A save includes at most 256 media files; select fewer cards or active results"));
         }
         let source = Source { node: node.id, generation: generation.id, port: port.into(), item };
         let name = self.template.render(

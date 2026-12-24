@@ -110,13 +110,13 @@ impl NodeCraftApp {
         let revision = self.session.revision();
         let seed = ("image-tool", tool.id(), from.node, revision);
         let (Some(id), Some(first)) = (ids::node_id(document, (seed, 0)), ids::edge_id(document, (seed, 0))) else {
-            self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return;
         };
         let mut params = json!({"canvas": self.canvas, "tool": tool.id(), "from": from, "id": id, "edges": [first], "pos": mask_cmds::beside(source.pos, 1.0)});
         if tool == Tool::SplitLayers {
             let (Some(editor), Some(second)) = (ids::node_id(document, (seed, 1)), ids::edge_id(document, (seed, 1))) else {
-                self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+                self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
                 return;
             };
             params["edges"] = json!([first, second]);

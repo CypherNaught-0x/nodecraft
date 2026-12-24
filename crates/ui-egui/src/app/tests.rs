@@ -971,7 +971,7 @@ fn context_menu_selects_chains_and_kinds() {
     h.run();
     assert_eq!(h.state().selection.nodes(), &ids(&[2, 3]));
     press_card(&mut h, 4, egui::PointerButton::Secondary, egui::Modifiers::NONE);
-    h.get_by_label("Select all Text nodes").click();
+    h.get_by_label("Select all Text cards").click();
     h.run();
     assert_eq!(h.state().selection.nodes(), &ids(&[1, 4]));
 }
@@ -3620,7 +3620,7 @@ fn bulk71_blurred_invalid_shared_draft_blocks_pointer_and_programmatic_model_app
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text("invalid".into()));
         h.run();
-        let summary = h.get_by_role_and_label(Role::Window, "Shared parameters").get_by_label("2 selected nodes").rect().center();
+        let summary = h.get_by_role_and_label(Role::Window, "Shared parameters").get_by_label("2 selected cards").rect().center();
         bulk71_model_click(&mut h, summary);
         assert_eq!(h.state().session.document(), &before);
         assert_eq!(h.state().session.revision(), 0);

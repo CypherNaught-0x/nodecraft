@@ -220,21 +220,21 @@ fn duplicate_does_what_its_shortcut_does() {
 #[test]
 fn a_cards_menu_opens_from_its_title_and_from_the_toolbar() {
     let (mut h, _) = scene("mock-square");
-    assert!(h.query_by_label("Comment on this node").is_none());
+    assert!(h.query_by_label("Comment on this card").is_none());
     // Not selected: the only button is the card's own.
     h.get_by_role_and_label(Role::Button, card::MENU).click();
     h.run_steps(3);
-    assert!(h.query_by_label("Comment on this node").is_some(), "from the title");
+    assert!(h.query_by_label("Comment on this card").is_some(), "from the title");
     assert_eq!(h.state().selection.nodes(), &[N].into(), "a menu acts on the selection, so its card is that");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_label("Comment on this node").is_none());
+    assert!(h.query_by_label("Comment on this card").is_none());
     assert!(h.state().menu_at.is_none());
 
     card_toolbar::press(&mut h, card::MENU);
     h.run_steps(3);
-    assert!(h.query_by_label("Comment on this node").is_some(), "from the toolbar");
-    let row = h.get_by_label("Comment on this node").rect();
+    assert!(h.query_by_label("Comment on this card").is_some(), "from the toolbar");
+    let row = h.get_by_label("Comment on this card").rect();
     assert!((row.top() - bar(&h).bottom()).abs() < 200.0 && row.left() >= bar(&h).left(), "it hangs from its button: {row:?}, {:?}", bar(&h));
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -242,7 +242,7 @@ fn a_cards_menu_opens_from_its_title_and_from_the_toolbar() {
     h.get_by_role_and_label(Role::Button, "Duplicate").focus();
     h.run();
     for _ in 0..4 {
-        if h.query_by_label("Comment on this node").is_none() {
+        if h.query_by_label("Comment on this card").is_none() {
             h.key_press(egui::Key::Tab);
             h.run();
             let more = h.get_all_by_role_and_label(Role::Button, card::MENU).any(|button| button.accesskit_node().is_focused());
@@ -252,7 +252,7 @@ fn a_cards_menu_opens_from_its_title_and_from_the_toolbar() {
             }
         }
     }
-    assert!(h.query_by_label("Comment on this node").is_some(), "by key");
+    assert!(h.query_by_label("Comment on this card").is_some(), "by key");
 }
 
 #[test]

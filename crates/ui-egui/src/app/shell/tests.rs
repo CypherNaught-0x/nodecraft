@@ -159,7 +159,7 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
                 inside("File", frame.project);
                 // A panel that fills the smallest window takes the button's corner too.
                 if frame.room != Room::Tiny || !app.navigation.covered {
-                    inside("+ Add node", frame.rail.unwrap());
+                    inside("+ Add card", frame.rail.unwrap());
                 }
                 if frame.room != Room::Tiny {
                     for name in ["Search (Ctrl+F)", "Techniques", "Elements", "Canvases", "Comments"] {
@@ -310,7 +310,7 @@ fn every_old_entry_opens_from_the_palette() {
         [("Search canvas", (|app| app.search.open) as Opened), ("Open tag filter", |app| app.tag_filter.open), ("Show discussions", |app| app.comments.open)]
     {
         let mut h = harness(WINDOWS[0], ThemeKind::Dark);
-        h.get_by_label("+ Add node").click();
+        h.get_by_label("+ Add card").click();
         h.run_steps(4);
         h.event(egui::Event::Text(label.into()));
         h.run_steps(4);

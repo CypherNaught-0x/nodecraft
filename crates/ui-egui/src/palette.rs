@@ -78,7 +78,7 @@ impl Section {
     pub fn hint(self) -> &'static str {
         match self {
             Section::Node(Some(modality)) => crate::noodle::modality_noun(modality),
-            Section::Node(None) => "Node",
+            Section::Node(None) => "Card",
             Section::Action => "Action",
             Section::Command => "Command",
         }
@@ -462,7 +462,7 @@ impl Palette {
         let cap = controls::key_cap_width(place, t, "esc") + t.space_s;
         let edit = egui::TextEdit::singleline(&mut self.query)
             .id(Self::query_id())
-            .hint_text(role.text("Add a node or run a command…", t.text_muted))
+            .hint_text(role.text("Add a card or run a command…", t.text_muted))
             .font(role.format(t.text).font_id)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)

@@ -355,7 +355,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!(
             "technique.upgrade",
-            "Upgrade a technique node",
+            "Upgrade a Technique card",
             schema(&["canvas", "node", "version"], json!({"canvas": uuid(), "node": uuid(), "version": uuid()})),
             "{canvas, node, version: CanvasId of another version of the same technique} -> {node, technique, version, dropped_params: [name], disconnected}; switches the node to that version. Parameters it still has keep their values; wires to ports it no longer has, or of another type, are taken off.",
             upgrade
@@ -369,7 +369,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!(
             "technique.detach",
-            "Detach a technique node",
+            "Detach a Technique card",
             schema(&["canvas", "node", "seed"], json!({"canvas": uuid(), "node": uuid(), "seed": uuid()})),
             "{canvas, node, seed: new UUID} -> {nodes: [NodeId], technique, version}; replaces the node with a copy of its version's nodes, wired as it was and with its parameter values, as one undo step. Input nodes a wire fed are replaced by what fed them. New ids derive from `seed`.",
             detach

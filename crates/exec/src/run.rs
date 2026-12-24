@@ -1712,7 +1712,7 @@ pub const MAX_HELD_OUTPUT_BYTES: usize = MAX_PLAN_INPUT_BYTES;
 
 /// Why a result over `cap` held bytes is refused, with what to do about it.
 fn too_much_held(cap: usize) -> String {
-    format!("its results would bring what the run keeps past {} of results; run fewer nodes together, or make their results smaller", size(cap))
+    format!("its results would bring what the run keeps past {} of results; run fewer cards together, or make their results smaller", size(cap))
 }
 
 /// `bytes` for a person: whole MiB when it is at least one, else bytes.
@@ -1756,7 +1756,7 @@ impl Outputs {
         let held = pending.bytes.saturating_sub(replaced);
         if held.checked_add(bytes).is_none_or(|total| total > cap) {
             return Err(format!(
-                "its result would make the run hold more than {} of results waiting to be recorded; run fewer nodes together, or make its result smaller",
+                "its result would make the run hold more than {} of results waiting to be recorded; run fewer cards together, or make its result smaller",
                 size(cap)
             ));
         }

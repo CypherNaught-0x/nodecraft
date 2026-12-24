@@ -44,7 +44,7 @@ impl NodeCraftApp {
             match ids::node_id(document, ("split", node, revision, index)).filter(|id| !new_ids.contains(id)) {
                 Some(id) => new_ids.push(id),
                 None => {
-                    self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+                    self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
                     return;
                 }
             }

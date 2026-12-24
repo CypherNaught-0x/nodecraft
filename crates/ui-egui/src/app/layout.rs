@@ -320,7 +320,7 @@ impl NodeCraftApp {
                 // Once the bar has been made wide enough for it.
                 let beside = if self.compares_two() && rect.width() >= format_width(ui, frame.room, true, t) - 1.0 { beside } else { 0.0 };
                 let button = format_button(frame.room).at_least(rect.width() - around * 2.0 - beside).enabled((!can_open).then_some("")).show(ui, t);
-                button.clone().on_hover_text("Arrange selected nodes in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected nodes and can have uneven gaps.");
+                button.clone().on_hover_text("Arrange the selected cards in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected cards and can have uneven gaps.");
                 crate::stock::menu_popup(egui::Popup::menu(&button).id(popup)).show(|ui| {
                     ui.set_min_width(t.tag_panel_width);
                     ui.set_max_width(t.tag_panel_width);

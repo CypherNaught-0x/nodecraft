@@ -404,7 +404,7 @@ impl NodeCraftApp {
             },
             ask => {
                 let Some(id) = ids::node_id(document, ("pdf_reader", node, revision, page)) else {
-                    self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+                    self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
                     return;
                 };
                 match ask {

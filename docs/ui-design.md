@@ -299,7 +299,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Click a noodle / Shift-click | select it / add or remove it; box select also takes noodles it crosses. Every noodle is also an AccessKit node named **Image from A to B · reference** (its media, cards and the input it lands on) and marked when selected, so screen readers can list connections (#1109) |
 | Delete or Backspace outside text fields | delete the selected nodes, noodles and field in one undo step (`canvas.delete`; a deleted field's cards stay) |
 | `T` / `I` / `V` / `A` / `R` (no modifier, outside text fields) | quick-add a Text / Image / Video / Audio / Router node centred under the pointer and select it (`node.create`, one undo step; a quick-added router carries text, since `node.create` sets no config). Keys come from each kind's `quick_add`, so new kinds bring their own |
-| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under section heads. Typing ranks every entry together, best first, naming its section on the right. Each entry is a `ChoiceRow`: a tile with its sign in its modality's `wire_*` colour, its label, its shortcut at the right, and below the label a one-line summary from the kind's or command's `summary()`. It is `palette_width` wide. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it centred, a fifth down the canvas, instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
+| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under section heads. Typing ranks every entry together, best first, naming its section on the right. Each entry is a `ChoiceRow`: a tile with its sign in its modality's `wire_*` colour, its label, its shortcut at the right, and below the label a one-line summary from the kind's or command's `summary()`. It is `palette_width` wide. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add card** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it centred, a fifth down the canvas, instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
 | ⌘/Ctrl+C, X, V outside text fields | copy / cut / paste the selected nodes and the noodles between them through the OS clipboard (versioned JSON, so another project or window can paste them); paste lands centred on the pointer with fresh ids and selects the result, one undo step (`canvas.paste`). Generation results are not copied. Plain text pastes as a Text node; recognized ComfyUI workflow JSON pastes as a workflow card after the server's nodes have been read, with the same validation as a file drop; a copied image pastes as an Image node at the pointer, with one undo step. Desktop pixels are read off the UI thread and encoded as PNG; browser PNG reads require clipboard permission. Copied native file references use the bounded file importer. Text editors keep ordinary paste; on the canvas typed native file references take precedence over their plain-text names (#319, #633) |
 | ⌘/Ctrl+D outside text fields | duplicate the selection, offset 40 points |
 | `F` (no modifier, outside text fields) | make a field: around the selected cards, which become its members, or an empty 320×240 zone at the pointer (`field.create`, one undo step). The zone takes in every selected card, including one added this frame. The new field is selected |
@@ -653,7 +653,7 @@ Fit reserves the space of the bars at the top, the rail at the left, a dock besi
 gives back the bars' space first. A canvas opens at 100% with its cards in the middle, moved down
 when the topmost one would sit under the bars and there is room below. Placing from the Techniques,
 Elements and library panels, and pasting without a pointer, use the same uncovered middle. Cards
-added without pointing at a place (**+ Add node**, ⌘/Ctrl+K, Import folder, the panels) go to the
+added without pointing at a place (**+ Add card**, ⌘/Ctrl+K, Import folder, the panels) go to the
 free spot nearest it, `layout_gap` from every card, to the right and below first, and the view moves
 only if that is outside it (`app::free_spot`, [decision](decisions/2026-12-22-free-spot-placement.md)). Fit
 clamps zoom to 10%–400%. When widely spread nodes cannot
@@ -680,11 +680,11 @@ headless Session has no live capability and returns Unsupported. Existing servic
 preserved. The older 100% reset button and shortcut retain their existing view-only path.
 
 The quick-add palette also offers enabled navigation commands that need no parameters, including
-Fit all nodes, Fit selected nodes, Toggle minimap and Toggle prompt overlays. Its search field lends focus only to these palette
+Fit all cards, Fit selected cards, Toggle minimap and Toggle prompt overlays. Its search field lends focus only to these palette
 choices; other editors, popups and active gestures still prevent navigation. Choosing a row
 releases the palette query and uses the same live command bridge, without editing the project or
 its undo history. **Search canvas**, **Open tag filter** and **Show discussions** are offered and run the same way. Commands requiring coordinates, such as Pan to world point, remain absent. One
-that can't run now, such as Fit selected nodes with nothing selected, is listed greyed with its
+that can't run now, such as Fit selected cards with nothing selected, is listed greyed with its
 reason (#1121).
 
 ## Canvas search
@@ -693,7 +693,7 @@ Search opens from the rail's Search button or ⌘/Ctrl+F. It matches complete st
 Text values throughout parameter/configuration lists, and the linked tag title. Automatic prompt
 labels match through their full stored prompt/text, including tails beyond the card preview.
 When the card uses a kind-label fallback, search uses the same checked instance label. Unavailable
-kinds still match their stored title/text; their automatic fallback is “Unknown node.” Model
+kinds still match their stored title/text; their automatic fallback is “Unknown card.” Model
 matching currently means persisted textual identifiers/configuration. Catalog display labels and
 unstored schema defaults are not indexed; catalog integration can add verified labels later.
 
@@ -841,7 +841,7 @@ Copy projects only retained node fields and inner edges; generation history and 
 never enter the clipboard projection. The borrowed projection is checked before constructing
 owned nodes: the clipboard envelope is at most 16 MiB encoded JSON, and the eventual command is
 at most 1 MiB of logical key/string bytes and 16,384 JSON values under the shared depth rules.
-Selections beyond those limits are refused with an instruction to copy fewer nodes.
+Selections beyond those limits are refused with an instruction to copy fewer cards.
 
 Cut first checks the actual registered paste against a privately staged post-delete document.
 The delete commits through ordinary graph/history/recovery admission only after that roundtrip

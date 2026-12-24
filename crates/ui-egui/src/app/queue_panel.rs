@@ -243,7 +243,7 @@ impl NodeCraftApp {
                     // The next has no ground of its own: closer, it stands on the same line in a panel as wide as it opens.
                     ui.spacing_mut().item_spacing.x = t.space_xs;
                     let place = controls::button("Put on canvas").size(Size::Card).enabled(busy).show(ui, t);
-                    if place.on_hover_text("Add its outputs as source nodes beside its card").clicked() {
+                    if place.on_hover_text("Add its outputs as cards beside its own").clicked() {
                         *action = Some(Action::Held("run.held_place", view.id));
                     }
                     let discard = controls::button("Discard").look(Look::Danger).size(Size::Card).enabled(busy).show(ui, t);

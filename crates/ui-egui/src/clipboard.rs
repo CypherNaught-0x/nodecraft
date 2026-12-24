@@ -40,7 +40,7 @@ pub fn payload(project: ProjectId, canvas: &Canvas, selection: &Selection) -> Op
 pub(crate) fn checked_payload(session: &nodecraft_engine::Session, canvas: CanvasId, selection: &Selection) -> Result<Option<Payload>, nodecraft_types::Error> {
     let Some(scene) = session.document().canvases().get(&canvas) else { return Ok(None) };
     projection::check(session.document().id(), scene, selection).map_err(|_| {
-        nodecraft_types::Error::new(nodecraft_types::ErrorKind::InvalidInput, "This selection is too large to copy and paste back in one go; copy fewer nodes.")
+        nodecraft_types::Error::new(nodecraft_types::ErrorKind::InvalidInput, "This selection is too large to copy and paste back in one go; copy fewer cards.")
     })?;
     for id in selection.nodes() {
         if let Some(node) = scene.nodes().get(id) {

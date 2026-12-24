@@ -124,7 +124,7 @@ fn delete(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     Ok(edit(changes, json!({"active": active})))
 }
 
-/// "Clear node": every result goes, in one undo step.
+/// "Clear card": every result goes, in one undo step.
 fn clear(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: NodeParams = params(value)?;
     let node = node(c, p.canvas, p.id)?;
@@ -317,7 +317,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             id: "history.clear",
-            label: "Clear node",
+            label: "Clear card",
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: node_schema,

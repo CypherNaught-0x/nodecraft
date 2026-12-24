@@ -322,7 +322,7 @@ impl NodeCraftApp {
     fn card_with_settings(&mut self, at: Recorded, t: &Tokens) -> Result<(serde_json::Value, Option<ParamValues>), Error> {
         let document = self.session.document();
         let id = ids::node_id(document, ("result-settings", at.generation, self.session.revision()))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn\u{2019}t allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn\u{2019}t make an ID for the new card; try again."))?;
         let missing = || Error::new(ErrorKind::NotFound, "The card is gone.");
         let canvas = document.canvases().get(&at.canvas).ok_or_else(missing)?;
         let card = canvas.nodes().get(&at.id).ok_or_else(missing)?;

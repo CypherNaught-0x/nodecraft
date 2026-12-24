@@ -392,7 +392,7 @@ impl NodeCraftApp {
         let taken: Vec<Rect> = nodes.values().map(|node| super::payload_rect(&self.session, canvas, node, t)).collect();
         let first = free(start, size, &taken, t.card_padding) + Vec2::new(left, 0.0);
         let Some(id) = ids::node_id(document, ("rebuild", self.session.revision(), first.x.to_bits(), first.y.to_bits())) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let at = json!(crate::card::position(first, t));

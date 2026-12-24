@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             id: "canvas.tag_filter_next",
-            label: "Next tagged node",
+            label: "Next tagged card",
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: empty_schema,
@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             id: "canvas.tag_filter_previous",
-            label: "Previous tagged node",
+            label: "Previous tagged card",
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: empty_schema,

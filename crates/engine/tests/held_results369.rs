@@ -613,7 +613,7 @@ fn a_paid_result_past_what_a_run_keeps_is_held_and_never_sent_again() {
     f.canned.answer(vec![text(&long)]);
     let notices = run(&mut f, WRITER);
     let reason = failed(&notices, WRITER).unwrap_or_else(|| panic!("{notices:?}"));
-    assert!(reason.contains("past 64 bytes of results") && reason.contains("run fewer nodes together"), "{reason}");
+    assert!(reason.contains("past 64 bytes of results") && reason.contains("run fewer cards together"), "{reason}");
     assert!(reason.contains("the paid result is held"), "{reason}");
     assert!(history(&f, WRITER).is_empty(), "nothing is recorded");
     let held = f.host.held_results();

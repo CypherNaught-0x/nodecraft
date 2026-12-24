@@ -118,7 +118,7 @@ impl NodeCraftApp {
                 ids::node_id(self.session.document(), ("drop", self.session.revision(), index, pending.position.x.to_bits(), pending.position.y.to_bits()))
                     .filter(|id| !new_ids.contains(id));
             let Some(id) = fresh else {
-                self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+                self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
                 return;
             };
             new_ids.push(id);
@@ -295,7 +295,7 @@ impl NodeCraftApp {
             let hint = match self.files_refused() {
                 Some(why) => why,
                 None if self.on_sheet() => "Drop to add as sources for the rows' references".into(),
-                None => "Drop to add as nodes".into(),
+                None => "Drop to add as cards".into(),
             };
             let words = painter.layout(hint, egui::FontId::proportional(t.heading_size), t.text, (viewport.width() - t.space_l * 2.0).max(1.0));
             painter.galley(viewport.center() - words.size() / 2.0, words, t.text);

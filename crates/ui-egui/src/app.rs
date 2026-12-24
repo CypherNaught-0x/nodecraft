@@ -3458,7 +3458,7 @@ impl NodeCraftApp {
             |n| payload_rect(&self.session, self.canvas, n, self.theme.tokens()),
             self.session.revision(),
         ) else {
-            self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer nodes or check their stored data.");
+            self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer cards or check their stored data.");
             return;
         };
         match self.session.dispatch_clipboard_cut(&json!({"canvas":self.canvas,"nodes":nodes}), &json!({"canvas":self.canvas,"nodes":pasted,"edges":edges})) {
@@ -3482,7 +3482,7 @@ impl NodeCraftApp {
             self.session.revision(),
         );
         let Some((nodes, edges)) = placed else {
-            self.notice = self.notices.error("Couldn't prepare the pasted nodes; copy fewer nodes or check their stored data.");
+            self.notice = self.notices.error("Couldn't prepare the pasted cards; copy fewer cards or check their stored data.");
             return;
         };
         let pasted: std::collections::BTreeSet<NodeId> = nodes.iter().map(|n| n.id).collect();
@@ -3598,7 +3598,7 @@ impl NodeCraftApp {
         let mut values = BTreeMap::new();
         values.insert("text".to_owned(), Value::Text(text.to_owned()));
         let node = ids::node_id(self.session.document(), ("paste-text", self.session.revision(), text.len()))
-            .ok_or_else(|| "Couldn't allocate a node id; try again.".to_owned())
+            .ok_or_else(|| "Couldn't make an ID for the new card; try again.".to_owned())
             .and_then(|id| {
                 self.session.kinds().get("source.text").and_then(|kind| kind.instantiate_instance(id, BTreeMap::new(), &values)).map_err(|error| error.message)
             });
@@ -3672,7 +3672,7 @@ impl NodeCraftApp {
         let pos = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
         let seed = (kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let Some(id) = ids::node_id(self.session.document(), seed) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         // Keep id allocation stable, but center the actual default card, not the old baseline.
@@ -3736,7 +3736,7 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("turn-into", kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let (Some(id), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let (size, anchor) = match self.creation_geometry(kind, id, pos, Some((menu.side, port_type)), t) {

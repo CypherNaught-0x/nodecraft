@@ -302,7 +302,7 @@ impl NodeCraftApp {
     /// Where a Folder card added from the menu goes: its top-left corner.
     fn folder_middle(&mut self) -> Result<Position, Error> {
         let id = ids::node_id(self.session.document(), ("folder-size", self.session.revision()))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let size = self.creation_size(folder::ID, id, Position { x: 0.0, y: 0.0 }, None, self.theme.tokens())?;
         let corner = self.free_corner(size)?;
         Ok(crate::card::position(corner, self.theme.tokens()))
@@ -327,7 +327,7 @@ impl NodeCraftApp {
                 };
                 let seed = ("folder", self.session.revision(), at.x.to_bits(), at.y.to_bits(), read.files.len());
                 let Some(id) = ids::node_id(self.session.document(), seed) else {
-                    self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+                    self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
                     return;
                 };
                 FolderTarget::New { canvas: reading.canvas, at, id }

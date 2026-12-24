@@ -438,7 +438,7 @@ impl AgentPanel {
                         t,
                         Icon::Agent,
                         "Nothing asked yet",
-                        "Ask the agent to build, change or run your workflow. It sees what you have selected; mention other nodes with @.",
+                        "Ask the agent to build, change or run your workflow. It sees what you have selected; mention other cards with @.",
                         None,
                     );
                 }
@@ -514,10 +514,10 @@ impl AgentPanel {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_xs);
                 for id in &self.mentions {
-                    let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed node".to_owned(), |n| node_name(&n.title, &n.kind));
+                    let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed card".to_owned(), |n| node_name(&n.title, &n.kind));
                     let (words, say) = (format!("@{name}"), format!("@{name} ×"));
                     let mention = controls::button(words).name(&say).icon_after(Icon::Close).size(Size::Card).show(ui, t);
-                    if mention.on_hover_text("Don't mention this node").clicked() {
+                    if mention.on_hover_text("Don't mention this card").clicked() {
                         intents.push(Intent::Unmention(*id));
                     }
                 }
@@ -541,7 +541,7 @@ impl AgentPanel {
                 egui::ScrollArea::vertical().max_height(t.comments_height).show(ui, |ui| {
                     let nodes = canvas.map(|c| c.nodes().values().take(MAX_MENTIONS).collect::<Vec<_>>()).unwrap_or_default();
                     if nodes.is_empty() {
-                        ui.menu_note("No nodes on this canvas");
+                        ui.menu_note("No cards on this canvas");
                     }
                     for node in nodes {
                         let icon = node.outputs.first().map_or(Icon::File, |port| Icon::of(port.port_type.modality));
@@ -552,7 +552,7 @@ impl AgentPanel {
                     }
                 });
             })
-            .on_hover_text("Mention a node");
+            .on_hover_text("Mention a card");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The one strong button is what is asked for now.
                 let look = if status == Status::Waiting || self.draft.is_some() { Look::Secondary } else { Look::Primary };

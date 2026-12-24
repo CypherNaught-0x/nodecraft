@@ -698,7 +698,7 @@ impl NodeCraftApp {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");
                 }
                 if !quote.listed {
-                    ui.label("This run has more steps than can be reviewed here. Run it from the CLI or select fewer nodes.");
+                    ui.label("This run has more steps than can be reviewed here. Run it from the CLI or select fewer cards.");
                 }
                 for reason in &quote.reasons {
                     ui.label(reason);
@@ -860,7 +860,7 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("prompt-assist", id, self.session.revision());
         let (Some(node), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         match self.session.dispatch("node.prompt_assist", &json!({"canvas": self.canvas, "node": id, "id": node, "edge": edge})) {
