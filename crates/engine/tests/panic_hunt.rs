@@ -876,10 +876,12 @@ fn template(id: &str) -> (Session, Value) {
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
         }
         "canvas.paste" => json!({"canvas":canvas(),"nodes":[node(3)],"edges":[]}),
-        "run.quote" | "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}}),
+        "run.quote" | "run.estimate" => {
+            json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1),node_id(2)],"variations":{(node_id(1).to_string()):2},"if_outdated":[node_id(2)]})
+        }
         "run.changed" | "run.workflow" => json!({"canvas":canvas()}),
         "run.start" => {
-            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}});
+            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1),node_id(2)],"variations":{(node_id(1).to_string()):2},"if_outdated":[node_id(2)]});
             let quote = session.dispatch("run.quote", &request).unwrap();
             request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"stop_at":{"USD":250_000}});
             request

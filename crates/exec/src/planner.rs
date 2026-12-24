@@ -21,7 +21,10 @@ use nodecraft_types::{Error, ErrorKind, FieldId, Modality, NodeId, PortType, Val
 use std::collections::{BTreeMap, BTreeSet};
 
 mod known;
+mod links;
 mod options;
+
+pub use links::Links;
 
 /// Which nodes a run covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -690,42 +693,13 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    /// Every node of the real canvas reached from `from` along noodles, upstream or downstream
-    /// (`from` itself only if it is reached again). The walk goes through techniques' inlined
-    /// nodes and the outputs their technique nodes collect; an inlined node reached stands for
-    /// its technique node. The canvas may hold cycles: a seen-set ends the walk.
-    fn reach(&self, from: &BTreeSet<NodeId>, down: bool) -> BTreeSet<NodeId> {
-        let mut next: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        let collected = self.collects.iter().flat_map(|(owner, collects)| collects.iter().map(move |collect| (collect.node, *owner)));
-        let edges = self.into.iter().flat_map(|(to, feeds)| feeds.iter().map(move |(_, up, _, _)| (*up, *to))).chain(collected);
-        for (from, to) in edges {
-            if down {
-                next.entry(from).or_default().push(to);
-            } else {
-                next.entry(to).or_default().push(from);
-            }
-        }
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<NodeId> = from.iter().copied().collect();
-        while let Some(id) = stack.pop() {
-            for to in next.get(&id).into_iter().flatten() {
-                if seen.insert(*to) {
-                    stack.push(*to);
-                }
-            }
-        }
-        let owners: Vec<NodeId> = seen.iter().filter_map(|id| self.inner.get(id).copied()).collect();
-        seen.extend(owners);
-        seen.retain(|id| !self.inner.contains_key(id));
-        seen
-    }
-
     /// A [`RunMode::Pending`] or [`RunMode::Workflow`] run (#965) and the nodes it leaves for a
     /// later run. A node with work between two nodes of the run runs too, in order: a fresh
     /// action between two generators would otherwise feed the later one a result made from the
     /// earlier one's old result. Everything after a batch fed by the run waits, since a batch
     /// collects existing results only (#92).
     fn whole(&self, generative: bool, stale: &BTreeSet<NodeId>) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        let links = self.links();
         // What the run is asked for: the starting nodes, then the nodes between them.
         let mut wanted = self.work(generative, stale);
         // Every node found waiting so far. It never joins the run again, so each node enters
@@ -733,7 +707,7 @@ impl<'a> Graph<'a> {
         let mut waiting: BTreeSet<NodeId> = BTreeSet::new();
         loop {
             let mut run = self.with_upstream(&wanted, stale);
-            waiting.extend(self.after_batches(&run));
+            waiting.extend(self.after_batches(&run, &links));
             // A technique node's inlined nodes wait with it (`inner` maps to the top-level owner).
             let waits = |id: &NodeId| waiting.contains(id) || self.inner.get(id).is_some_and(|owner| waiting.contains(owner));
             if wanted.iter().any(waits) {
@@ -743,13 +717,7 @@ impl<'a> Graph<'a> {
                 continue;
             }
             run.retain(|id| !waits(id));
-            let after = self.reach(&run, true);
-            let between: BTreeSet<NodeId> = self
-                .reach(&run, false)
-                .into_iter()
-                .filter(|id| after.contains(id) && !run.contains(id) && !waits(id))
-                .filter(|id| self.canvas.nodes().get(id).is_some_and(|node| self.has_work(node)))
-                .collect();
+            let between: BTreeSet<NodeId> = links.between(&run).into_iter().filter(|id| !waits(id)).collect();
             if between.is_empty() {
                 let waiting = waiting.into_iter().filter(|id| self.canvas.nodes().get(id).is_some_and(|node| self.has_work(node))).collect();
                 return (run, waiting);
@@ -760,7 +728,7 @@ impl<'a> Graph<'a> {
 
     /// Everything after a batch that `run` feeds (#965), on the real canvas: a batch collects
     /// existing results only (#92), so it waits for this run to make them.
-    fn after_batches(&self, run: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    fn after_batches(&self, run: &BTreeSet<NodeId>, links: &Links) -> BTreeSet<NodeId> {
         let batches: BTreeSet<NodeId> = self
             .canvas
             .nodes()
@@ -775,7 +743,7 @@ impl<'a> Graph<'a> {
             })
             .map(|node| node.id)
             .collect();
-        if batches.is_empty() { BTreeSet::new() } else { self.reach(&batches, true) }
+        if batches.is_empty() { BTreeSet::new() } else { links.after(&batches) }
     }
 
     /// The requested nodes plus ancestors that need a run, walking through ancestors that have
