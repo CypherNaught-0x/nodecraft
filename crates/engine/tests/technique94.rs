@@ -228,6 +228,13 @@ fn a_placed_technique_runs_its_version_and_records_only_its_own_result() {
     assert!(node(&f.session, WRITER).history.is_empty());
     assert_eq!(f.session.document().canvases().get(&C).unwrap().nodes().len(), 4);
     assert!(f.session.document().canvases().get(&VERSION).unwrap().nodes().values().all(|n| n.kind != TEXT_KIND || n.history.is_empty()));
+    // Between two cards of a run it keeps what it has, and what is in it doesn't run either.
+    let mut between = json!({"canvas": C, "mode": "selected", "nodes": [PLACED, WRITER]});
+    let asked = f.session.dispatch("run.quote", &between).unwrap();
+    assert_eq!(asked["totals"]["USD"]["micros"], json!(20_000), "{asked}");
+    between["if_outdated"] = json!([PLACED]);
+    let kept = f.session.dispatch("run.quote", &between).unwrap();
+    assert_eq!((kept["totals"]["USD"]["micros"].clone(), kept["reused"].clone()), (json!(10_000), json!([PLACED])), "{kept}");
     // Now fresh, it isn't planned again.
     let again = f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "all_stale"})).unwrap();
     let stale: Vec<NodeId> = again["steps"].as_array().unwrap().iter().map(|step| serde_json::from_value(step["node"].clone()).unwrap()).collect();

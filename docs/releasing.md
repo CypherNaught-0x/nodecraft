@@ -116,10 +116,10 @@ same before it uploads the zip.
 
 No file of the web package may exceed 25 MiB, the per-file cap of common static hosts
 (`packaging/web/package.sh`, which warns from 90%). The `.wasm` is the one that comes near it, so it
-also has a size budget well below the cap, `WASM_BUDGET_BYTES` in the same script. Over it, packaging
-warns and the nightly workflow fails, which asks for one of two things: find what grew and shrink it,
-or raise the budget in a commit that says what the room went to. Neither stops a release. What keeps
-the module down, and what to try next, is in the decision records
+also has a size budget of 25,000,000 bytes, 1.2 MB below the cap: `WASM_BUDGET_BYTES` in the same
+script. Over it, packaging warns and the nightly workflow fails, which asks for one of two things: find
+what grew and shrink it, or raise the budget in a commit that says what the room went to. Neither stops
+a release. What keeps the module down, and what to try next, is in the decision records
 ([first](decisions/2026-12-22-web-build-size.md), [second](decisions/2026-12-23-smaller-browser-build.md)).
 
 ## Artifacts

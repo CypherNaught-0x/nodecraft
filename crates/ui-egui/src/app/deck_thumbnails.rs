@@ -214,6 +214,7 @@ impl Cache {
             .map(|(name, font)| HeldFont { name, font })
             .collect();
         let files = self.font_payloads.files(input.session.assets(), &held, input.clock);
+        files.look_again(ui.ctx());
         entry.missing_font =
             drawn.iter().flat_map(|drawn| &drawn.layers).any(|layer| matches!(&layer.content, Content::Text {font, ..} if !files.readable(&held, font)));
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -293,9 +294,14 @@ impl Cache {
             painter.rect_stroke(rect, radius, egui::Stroke::new(t.stroke_hairline, t.card_edge), egui::StrokeKind::Inside);
             let response = ui.interact(input.view.rect_to_screen(input.origin, rect), ui.id().with(("deck_thumbnail", id, index)), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Deck slide {}", index.saturating_add(1))));
-            let fallback = if entry.missing_font { "\nSome preview fonts use Lato." } else { "" };
+            let waits = !files.waiting.is_empty();
+            let fallback = match (waits, entry.missing_font) {
+                (true, _) => "\nSome preview fonts use Lato until the project's storage is free.",
+                (_, true) => "\nSome preview fonts use Lato.",
+                _ => "",
+            };
             let gaps = drawn.layers.iter().any(|layer| entry.textures.get(&(slide.id.clone(), layer.id.clone())).is_some_and(|r| !r.report.missing.is_empty()));
-            let gaps = if gaps { "\nSome characters are in no font here and are left out." } else { "" };
+            let gaps = if gaps && !waits { "\nSome characters are in no font here and are left out." } else { "" };
             response.on_hover_text(format!("{} · {}{fallback}{gaps}", index.saturating_add(1), slide.name));
         }
         let label = match (parsed.writable, parsed.total) {

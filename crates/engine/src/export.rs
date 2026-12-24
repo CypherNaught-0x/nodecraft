@@ -419,6 +419,17 @@ mod tests;
 pub(crate) mod busy {
     use nodecraft_types::Error;
 
+    /// `files` as a project keeps them on disk, in `dir`: reading one needs the storage.
+    pub(crate) fn on_disk(dir: &std::path::Path, files: &[&[u8]]) -> nodecraft_format::AssetStore {
+        let storage = nodecraft_format::NativeStorage::new(dir.join("recovery")).unwrap();
+        let mut assets = nodecraft_format::AssetStore::with_context(nodecraft_format::ProjectStorage::asset_context(&storage).unwrap());
+        for file in files {
+            let hash = assets.import_reader(&mut std::io::Cursor::new(file.to_vec()), &Default::default(), &Default::default()).unwrap();
+            assert!(assets.get(&hash).is_none(), "it is on disk");
+        }
+        assets
+    }
+
     /// Media that can't be read until the test lets it: storing it keeps the project's storage in
     /// use for that long, as a large import does.
     struct Slow {
@@ -442,35 +453,48 @@ pub(crate) mod busy {
         }
     }
 
+    /// The storage of a project in use, until this is dropped.
+    pub(crate) struct Hold {
+        free: Option<std::sync::mpsc::Sender<()>>,
+        large: Option<std::thread::JoinHandle<Result<(), Error>>>,
+    }
+
+    impl Hold {
+        pub(crate) fn new(assets: &nodecraft_format::AssetStore) -> Self {
+            use nodecraft_format::asset_source::AssetRange;
+            let ((reading, started), (free, go_on)) = (std::sync::mpsc::sync_channel(0), std::sync::mpsc::channel::<()>());
+            let store = assets.clone();
+            let large = std::thread::spawn(move || {
+                let source = Slow { reading, go_on: go_on.into() };
+                store.seal(&AssetRange::new(std::sync::Arc::new(source), 0, 5).unwrap(), &Default::default(), &Default::default()).map(|_| ())
+            });
+            started.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            Self { free: Some(free), large: Some(large) }
+        }
+    }
+
+    impl Drop for Hold {
+        /// The storage is free once this returns.
+        fn drop(&mut self) {
+            drop(self.free.take());
+            let done = self.large.take().map(std::thread::JoinHandle::join);
+            if !std::thread::panicking() {
+                done.unwrap().unwrap().unwrap();
+            }
+        }
+    }
+
     /// Runs `work` while the storage of `assets` is in use, and frees it once `until` has passed,
     /// or without one when `work` is done.
     pub(crate) fn while_busy<T>(assets: &nodecraft_format::AssetStore, until: Option<std::time::Duration>, work: impl FnOnce() -> T) -> T {
-        use nodecraft_format::asset_source::AssetRange;
-        let ((reading, started), (free, go_on)) = (std::sync::mpsc::sync_channel(0), std::sync::mpsc::channel::<()>());
-        let store = assets.clone();
-        let large = std::thread::spawn(move || {
-            let source = Slow { reading, go_on: go_on.into() };
-            store.seal(&AssetRange::new(std::sync::Arc::new(source), 0, 5).unwrap(), &Default::default(), &Default::default()).map(|_| ())
+        let hold = Hold::new(assets);
+        let Some(until) = until else { return work() };
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(until);
+            drop(hold);
         });
-        started.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        drop(started);
-        let done = match until {
-            Some(until) => {
-                let free = std::thread::spawn(move || {
-                    std::thread::sleep(until);
-                    drop(free);
-                });
-                let done = work();
-                free.join().unwrap();
-                done
-            }
-            None => {
-                let done = work();
-                drop(free);
-                done
-            }
-        };
-        large.join().unwrap().unwrap();
+        let done = work();
+        free.join().unwrap();
         done
     }
 }

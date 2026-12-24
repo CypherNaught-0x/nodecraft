@@ -587,7 +587,8 @@ may have been billed.
 A catalog model priced `by_usage` has no price before it runs. When its provider can say what a job
 would cost, `Provider::quote` answers with no idempotency key and spends nothing; the default
 answer is "unsupported". `run.estimate` (same params as `run.quote`) asks the run host to build
-each by-usage job exactly as the run would send it and quote it on the same provider instance; the
+each by-usage job exactly as the run would send it (a card that keeps or reuses a result sends none)
+and quote it on the same provider instance; the
 answers arrive as `RunNotice::Estimated`, carrying the request id the command returned, and are
 kept by the session for that provider routing for ten minutes. Asking sends the job's inputs, so an
 image is uploaded to the provider before anyone accepts the run; nothing is charged.

@@ -879,18 +879,22 @@ fn a_document_action_without_a_readable_pdf_is_a_message() {
     }
 }
 
-#[test]
-fn a_text_layer_draws_with_the_font_its_node_holds() {
-    let kinds = Registry::builtins().unwrap();
-    let mut assets = AssetStore::default();
-    // Lato with its em halved draws every glyph twice as large, so it shows which font was used.
+/// Lato with its em halved: it draws every glyph twice as large, so it shows which font was used.
+fn big_lato() -> Vec<u8> {
     let mut big = include_bytes!("../../../../assets/fonts/Lato-Regular.ttf").to_vec();
     let tables = u16::from_be_bytes([big[4], big[5]]) as usize;
     let head = (0..tables).map(|i| 12 + 16 * i).find(|at| &big[*at..*at + 4] == b"head").unwrap();
     let offset = u32::from_be_bytes(big[head + 8..head + 12].try_into().unwrap()) as usize;
     let em = u16::from_be_bytes([big[offset + 18], big[offset + 19]]);
     big[offset + 18..offset + 20].copy_from_slice(&(em / 2).to_be_bytes());
-    let hash = assets.insert(&big).unwrap();
+    big
+}
+
+#[test]
+fn a_text_layer_draws_with_the_font_its_node_holds() {
+    let kinds = Registry::builtins().unwrap();
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&big_lato()).unwrap();
     let actions = LocalActions::new(assets);
     let mut params = defaults(&kinds, nodecraft_nodes::layers::ID);
     let text = r##"{"layers":[{"id":"t","name":"T","x":200,"y":200,"width":360,"height":200,"content":{"kind":"text","text":"Hi","font":"Display","size":40,"color":"#000000"}}]}"##;
@@ -925,3 +929,6 @@ fn explicit_capture_jobs_and_live_actions_observe_cancellation_before_gpu_work()
         assert!(actions.execute(action, &params, &[]).unwrap_err().contains("cancelled"));
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod storage;

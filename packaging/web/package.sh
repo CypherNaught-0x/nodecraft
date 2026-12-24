@@ -32,9 +32,14 @@ CARGO_TARGET_DIR="$(absolute "$CARGO_TARGET_DIR")"
 DIST="$(absolute "$DIST")"
 export CARGO_TARGET_DIR DIST
 MAX_FILE_BYTES="${MAX_FILE_BYTES:-26214400}"
-# What the .wasm may grow to before somebody looks at why. It was 23.0 MB on 23 December 2026. Raising
-# it is fine when the growth is worth it: change it in a commit that says what the room went to.
-WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-24000000}"
+# What the .wasm may grow to before somebody looks at why, 1,214,400 bytes below the cap above. Raising
+# it is fine when the growth is worth it: change it in a commit that says what the room went to. It was
+# 24,000,000 until 24 December 2026, when the module had gone from 23,686,166 to 24,024,098 bytes:
+#   media formats               +58,552    chosen variations           +40,698
+#   App mode results            +18,356    small rough edges            +1,204
+#   spreadsheet rows           +110,391    steps that wait for storage,
+#   spending limits             +82,074    and cards between           +26,657
+WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-25000000}"
 
 SKIP_BUILD=0
 CHECK_BUDGET=0

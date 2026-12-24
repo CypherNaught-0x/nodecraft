@@ -300,7 +300,7 @@ impl NodeCraftApp {
         let frame = deck.frame;
         let slide_listing = current.map(|e| Listing::slide(frame.width, frame.height, e.raw.clone(), choices, deck.fonts.clone()));
         let mut layers = editor.layers.take();
-        editor.font_files.load(self.session.assets(), &deck.fonts);
+        editor.font_files.load(&ctx, self.session.assets(), &deck.fonts);
         if let Some(ed) = &mut layers {
             // Share validated Arc payloads with the properties panel, including across slides.
             ed.font_files = editor.font_files.clone();

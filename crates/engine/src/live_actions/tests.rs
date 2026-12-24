@@ -134,6 +134,60 @@ fn a_text_chain_settles_in_one_round() {
     assert_eq!(active.outputs, vec![Value::Text("a+b+c".into())]);
 }
 
+/// Cards that meet busy storage in a live round neither lose the others' results nor each wait in
+/// turn: the round takes what needs no file first and shares one short wait (#1256).
+#[test]
+fn a_round_that_meets_busy_storage_still_makes_the_rest() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    s.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    let hash = s.import_asset(&png(20, 10)).unwrap();
+    assert!(s.assets().get(&hash).is_none(), "it is on disk");
+    let asset = AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() };
+    s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": SOURCE, "name": "asset", "value": Value::Media(asset)})).unwrap();
+    let id = |n: u8| NodeId::from_bytes([n; 16]);
+    let wire = |s: &mut Session, n: u8, kind: &str, from: NodeId, port: &str| {
+        s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(n), "kind": kind, "pos": {"x": 400, "y": 100 * i32::from(n)}})).unwrap();
+        let edge = nodecraft_types::EdgeId::from_bytes([n; 16]);
+        s.dispatch(
+            "edge.connect",
+            &json!({"canvas": CANVAS, "edge": {"id": edge, "from": {"node": from, "port": "out"}, "to": {"node": id(n), "port": port}, "order": 0}}),
+        )
+        .unwrap();
+    };
+    // Planned before the text card.
+    let pictures = [1, 2, 3];
+    for n in pictures {
+        wire(&mut s, n, "image.resize", SOURCE, "image");
+    }
+    let (words, text) = (id(20), id(21));
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": words, "kind": "source.text", "pos": {"x": 0, "y": 900}})).unwrap();
+    wire(&mut s, 21, "text.replace", words, "text");
+    for (node, name, value) in [(words, "text", "a fox"), (text, "find", "fox"), (text, "replacement", "hen")] {
+        s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": node, "name": name, "value": Value::Text(value.into())})).unwrap();
+    }
+
+    let hold = crate::export::busy::Hold::new(s.assets());
+    let mut round = LiveRound::new(pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap());
+    let outcome = loop {
+        if let Some(outcome) = round.step() {
+            break outcome.unwrap();
+        }
+        let Stage::Running(stepping) = &round.state else { panic!("it goes on") };
+        assert!(stepping.failed.is_empty() || stepping.finished.contains_key(&text), "the text card comes before the wait");
+    };
+    drop(hold);
+    let made: Vec<_> = outcome.results.iter().map(|(node, made)| (*node, made.outputs.clone())).collect();
+    assert_eq!(made, [(text, vec![Value::Text("a hen".into())])]);
+    let failed: Vec<_> = outcome.failed.iter().map(|(node, reason, _)| (*node, crate::action_exec::is_storage_busy(reason))).collect();
+    assert_eq!(failed, pictures.map(|n| (id(n), true)));
+    assert!(apply(&mut s, outcome).unwrap());
+    // The storage is free again: the next round makes the pictures.
+    assert!(settle(&mut s));
+    let canvas = s.document().canvases().get(&CANVAS).unwrap();
+    assert!(pictures.iter().all(|n| canvas.nodes()[&id(*n)].active.is_some()));
+}
+
 #[test]
 fn a_reopened_project_records_new_results_at_revisions_it_used_before() {
     // The first session settles a result at some revision.

@@ -9,6 +9,7 @@
 //! results; nothing is recorded. Releasing the slider records the value, and the full-size round
 //! that follows replaces the preview.
 use super::NodeCraftApp;
+use nodecraft_engine::action_exec::is_storage_busy;
 use nodecraft_engine::live_actions::{self, Draft, LiveJob, LiveOutcome, LivePreview};
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_types::{CanvasId, Error, NodeId};
@@ -26,6 +27,12 @@ use web_time::Instant as FrameClock;
 /// The most of a frame a round taken in the frame (the browser's, #1072) uses before it yields to
 /// drawing. A job is never split, so one that runs longer holds that frame alone.
 const FRAME_BUDGET: Duration = Duration::from_millis(8);
+
+/// How long after a round that met busy storage the next one tries its cards again, in seconds.
+const LOOK_AGAIN: f64 = 1.0;
+
+/// Said of a card that busy storage kept from being recomputed.
+const STORAGE_BUSY: &str = "The project's storage is busy, perhaps with a large import. This card updates when it is free.";
 
 /// Longest the app waits, when it closes, for a recompute still running (#594).
 #[cfg(not(target_arch = "wasm32"))]
@@ -76,6 +83,9 @@ pub(super) struct Live {
     /// The canvas as it was when there was nothing to recompute: moving its nodes changes the
     /// revision but not that (#549).
     settled: Option<live_actions::Settled>,
+    /// When, on the context's clock, to look again though nothing changed: a round met busy
+    /// storage, which says nothing about its cards (#1256).
+    again: Option<f64>,
     /// The drag preview the cards show, until the full-size round lands or the drag ends.
     preview: Option<LivePreview>,
     /// The draft last previewed, on which canvas and revision: not previewed again until it moves.
@@ -106,6 +116,7 @@ impl Default for Live {
             failed: BTreeMap::new(),
             errors: Default::default(),
             settled: None,
+            again: None,
             preview: None,
             previewed: None,
             held: BTreeMap::new(),
@@ -293,11 +304,20 @@ impl NodeCraftApp {
                     self.live.running = None;
                     self.live.settled = None;
                     if !obsolete {
+                        // One made again after its storage was busy has the inputs it failed with.
+                        for (node, _) in &outcome.results {
+                            self.live.errors.remove(&(outcome.canvas, *node));
+                        }
                         if outcome.canvas == self.canvas && outcome.base == self.session.revision() {
                             self.live_failures(&outcome.failed);
+                            let busy = outcome.failed.iter().any(|(_, reason, _)| is_storage_busy(reason));
+                            self.live.again = busy.then(|| ctx.input(|input| input.time) + LOOK_AGAIN);
                         }
-                        if let Err(error) = live_actions::apply(&mut self.session, outcome) {
-                            log::warn!("live result not recorded: {}", error.message);
+                        let (canvas, made) = (outcome.canvas, outcome.made());
+                        match live_actions::apply(&mut self.session, outcome) {
+                            Ok(true) => self.settled_live(canvas, made),
+                            Ok(false) => {}
+                            Err(error) => log::warn!("live result not recorded: {}", error.message),
                         }
                     }
                 }
@@ -343,6 +363,20 @@ impl NodeCraftApp {
         }
     }
 
+    /// Cards of `canvas` whose run failed have their result after all: neither they nor a notice say
+    /// that it failed. One that may have been charged keeps the notice that says so.
+    fn settled_live(&mut self, canvas: CanvasId, made: Vec<NodeId>) {
+        let mut right = Vec::new();
+        for node in made {
+            if self.runs.as_mut().is_none_or(|runs| runs.made_live(canvas, node)) {
+                right.push((canvas, node));
+            } else {
+                self.notices.told(((canvas, node), super::notices::Work::Live), &mut self.notice);
+            }
+        }
+        self.notices.settled(&right, &mut self.notice);
+    }
+
     /// The slider dragged on the shown canvas, as a draft, if one is. A draft left behind by a
     /// slider released where it wasn't drawn (scrolled away, zoomed out) isn't a drag.
     fn dragging(&self, ctx: &egui::Context) -> Option<Draft> {
@@ -364,8 +398,15 @@ impl NodeCraftApp {
         }
         let now = (self.canvas, self.session.revision());
         if self.live.checked == Some(now) {
-            return;
+            let Some(at) = self.live.again else { return };
+            let left = at - ctx.input(|input| input.time);
+            if left > 0.0 {
+                // Nothing else may bring a frame.
+                ctx.request_repaint_after(Duration::from_secs_f64(left.min(LOOK_AGAIN)));
+                return;
+            }
         }
+        self.live.again = None;
         self.live.checked = Some(now);
         if self.live.settled.as_ref().is_some_and(|settled| settled.holds(&self.session, self.canvas)) {
             return;
@@ -441,19 +482,31 @@ impl NodeCraftApp {
     }
 
     /// Remembers what failed, shown once as a notice, so it isn't retried until its inputs or
-    /// settings change.
+    /// settings change. One that only met busy storage is tried again soon, and so are the cards
+    /// that got nothing from it.
     fn live_failures(&mut self, failed: &[(NodeId, String, Option<nodecraft_types::Blake3>)]) {
         if !failed.is_empty() {
             self.text_previews.invalidate();
         }
         self.live.errors.retain(|(canvas, node), _| self.session.document().canvases().get(canvas).is_some_and(|c| c.nodes().contains_key(node)));
+        let busy = failed.iter().any(|(_, reason, _)| is_storage_busy(reason));
         for (node, reason, hash) in failed {
             let Some(hash) = hash else { continue };
+            let reason = if is_storage_busy(reason) { STORAGE_BUSY } else { reason };
+            let skipped = busy && nodecraft_engine::run_jobs::is_skipped(reason);
             if self.live.errors.len() >= 4096 {
                 self.live.errors.pop_first();
             }
-            self.live.errors.insert((self.canvas, *node), (*hash, reason.chars().take(1024).collect()));
-            if self.live.failed.insert(*node, *hash) != Some(*hash) {
+            let said = self.live.errors.insert((self.canvas, *node), (*hash, reason.chars().take(1024).collect()));
+            // Said once, and only of the card itself, not of those after it.
+            let again = if skipped {
+                true
+            } else if reason == STORAGE_BUSY {
+                said.is_some_and(|(before, _)| before == *hash)
+            } else {
+                self.live.failed.insert(*node, *hash) == Some(*hash)
+            };
+            if !again {
                 // A warning, timed: the card keeps showing the failure itself, and recomputes run
                 // after every edit, so sticky errors would pile up while the person types.
                 let failed = [((self.canvas, *node), super::notices::Work::Live)];
