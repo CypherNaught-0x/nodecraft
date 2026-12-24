@@ -221,6 +221,14 @@ impl AgentPanel {
             }
         }
         self.forget_unwanted();
+        app.set_agent_run_waits(self.run_waits());
+    }
+
+    /// Whether a run waits for a yes.
+    fn run_waits(&self) -> bool {
+        let planned =
+            |step: &Step| matches!(&step.kind, StepKind::Tool(tool) if tool.status == ToolStatus::Planned && matches!(tool.impact, Some(Impact::Run(_))));
+        self.agent.status() == Status::Waiting && self.agent.timeline().any(planned)
     }
 
     /// Once the agent no longer waits for a reply (cancelled, cleared, answered), the worker drops
