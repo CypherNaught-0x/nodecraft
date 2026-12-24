@@ -27,7 +27,9 @@ impl NodeCraftApp {
             Target::DiscardPublishing(canvases) => self.discard_publishing(&canvases),
             Target::UndoCanvas(canvas) => self.undo_canvas(canvas),
             Target::AskAgain => self.show_and_ask_again(),
+            Target::Stop(canvas, cards) => self.stop_started(canvas, cards),
             Target::HeldOpen => self.open_held(ctx),
+            // "Review and run": the run is looked over first, so it always asks.
             Target::Run(canvas, mut cards) => {
                 if self.canvas != canvas {
                     self.show_canvas(canvas);

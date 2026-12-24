@@ -41,6 +41,7 @@ impl NodeCraftApp {
         }
         (self.canvas_prefs.scroll, self.canvas_prefs.zoom_speed) = (kept.canvas.scroll, kept.canvas.zoom_speed);
         self.recipes.include = kept.export.include_recipe;
+        self.start_at_once.settings = kept.runs.clone();
         self.key_accounts = kept.keys.clone();
         if self.budget_caps != kept.budgets {
             self.set_budget_caps(kept.budgets.clone());
@@ -64,6 +65,7 @@ impl NodeCraftApp {
         }
         let (old, new) = (&before.providers, &now.providers);
         self.follow_comfy_servers(old, new);
+        self.start_at_once.forget_press();
         let but_comfy = ProviderSettings { comfyui: new.comfyui.clone(), comfyui_default: new.comfyui_default.clone(), ..old.clone() };
         if but_comfy != *new {
             self.forget_option_lists();

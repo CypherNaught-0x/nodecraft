@@ -494,7 +494,7 @@ impl NodeCraftApp {
         let done = match act {
             // The button says what stopping a job already sent may cost, so clicking it accepts that.
             Act::Stop => self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": node})).map(|_| ()),
-            Act::Refresh => self.request_run(node, generate::RunKind::Refresh),
+            Act::Refresh => self.press_run(vec![node], generate::RunKind::Refresh),
             Act::Again => self.request_run(node, generate::RunKind::Again),
             Act::Further => self.request_run(node, generate::RunKind::Further),
             Act::Mask => {

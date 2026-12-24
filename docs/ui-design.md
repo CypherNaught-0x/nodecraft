@@ -573,8 +573,8 @@ Further out it is a poster. See the decisions on
   `run.quote`, for what the button would run and as if its provider were set up already, never from
   `run.estimate`, which sends inputs to a provider. Nothing stands there
   until it is known. Only cards in sight at 55 % and more are priced, the selected one first, one a frame,
-  once the project has been left alone for 250 ms. Pressing the button still quotes again and asks. See
-  [the decision](decisions/2026-12-22-the-price-on-a-card.md).
+  once the project has been left alone for 250 ms. Pressing the button still quotes again and asks, unless
+  [Start without asking](#settings) covers it. See [the decision](decisions/2026-12-22-the-price-on-a-card.md).
 - **Bypassed.** The only card that is see-through: a dashed outline (`bypass_dash`), no fill and no shadow, an
   outlined tile, muted words but for **Bypassed** itself, a picture at 40 % (`bypass_picture`), and dots (`bypass_dots`) in the type's
   colour from the first input to the first output of the same type, along the margin. Ports and controls keep
@@ -1447,6 +1447,12 @@ A new setting is one entry in `SETTINGS`, and a test fails until it stands in `A
 something now gets a row; a section without rows has no head. What the
 browser can't do (`web: false`) isn't shown there, and the media tools only in a host that can look for them. See the
 [decision](decisions/2026-12-23-settings-panel-and-who-may-set-what.md).
+
+**Runs** has **Start without asking** (#1261, off by default) and **Amount per run**, from 0.00 USD (free runs only) to 2.00 USD. With it a
+person's own press starts a run at once if its price is known and no more than that. A notice says **Started “Fox” for 0.03 USD.**, with
+**Stop**. Anything the question would warn about still opens it, and it says why it asks where that isn't plain
+from the rest ("You are asked because only runs up to 0.10 USD start without asking."). A new way to start a run calls `press_run` only
+for a press in this window, else `request_runs`, which always asks ([decision](decisions/2026-12-24-start-without-asking.md)).
 
 **Media tools** names FFmpeg and FFprobe. **Check** looks for both on a thread of its own and asks their version;
 below each stands what was found, with a sign and where it comes from (chosen here, found on this

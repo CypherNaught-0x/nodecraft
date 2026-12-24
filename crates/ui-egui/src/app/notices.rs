@@ -108,6 +108,8 @@ pub(crate) enum Target {
     HeldOpen,
     /// Asks anew for the run that waited until its provider was set up.
     AskAgain,
+    /// Stops these cards of this canvas, which began to run without a question.
+    Stop(nodecraft_types::CanvasId, Vec<nodecraft_types::NodeId>),
     /// Asks whether to run these cards of this canvas, at the price it shows then.
     Run(nodecraft_types::CanvasId, Vec<nodecraft_types::NodeId>),
 }

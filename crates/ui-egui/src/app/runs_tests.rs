@@ -2353,6 +2353,8 @@ mod attention;
 mod guide;
 #[path = "shell/run_bar_tests.rs"]
 mod run_bar;
+#[path = "generate/start_at_once_tests.rs"]
+mod start_at_once;
 #[path = "shell/whole_tests.rs"]
 mod whole;
 #[path = "settings_panel/windows_tests.rs"]

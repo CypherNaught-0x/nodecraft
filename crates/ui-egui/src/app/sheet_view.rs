@@ -685,7 +685,7 @@ impl NodeCraftApp {
             Action::Prompt(on, row, text) => {
                 self.dispatch_sheet("node.param_set", json!({"canvas": on, "id": row, "name": "prompt", "value": Value::Text(text)}))
             }
-            Action::Run(rows) => self.request_runs(rows, super::generate::RunKind::Generate),
+            Action::Run(rows) => self.press_run(rows, super::generate::RunKind::Generate),
             Action::Template => self.toggle_template(),
             Action::Expand(params) => self.dispatch_sheet("sheet.expand", params).map(|()| self.sheet.template = None),
             Action::Table => {

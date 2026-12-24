@@ -1144,6 +1144,11 @@ impl Runs {
     pub(super) fn now_ms(&self) -> u64 {
         self.runtime.now_ms()
     }
+    /// Now, on the clock the runs are timed by.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn now_ms(&self) -> u64 {
+        browser::now_ms()
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_preparing_results(&self) -> bool {
         self.host.is_preparing_results()

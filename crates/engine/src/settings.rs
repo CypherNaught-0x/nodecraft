@@ -22,6 +22,7 @@ mod agent;
 mod budgets;
 mod interface;
 mod projects;
+mod runs;
 pub mod schema;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
@@ -29,6 +30,7 @@ pub use agent::{AgentEndpoint, AgentMode, AgentSettings};
 pub use budgets::BudgetSettings;
 pub use interface::InterfaceSize;
 pub use projects::ProjectSettings;
+pub use runs::RunSettings;
 
 pub use craft_settings::{DocumentMut, LoadReport, MigrateError, SaveStatus, SettingsError, TickResult};
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,6 +57,7 @@ pub struct NodeCraftSettings {
     pub automation: AutomationSettings,
     pub export: ExportSettings,
     pub notices: NoticeSettings,
+    pub runs: RunSettings,
 }
 
 /// When NodeCraft speaks up by itself.

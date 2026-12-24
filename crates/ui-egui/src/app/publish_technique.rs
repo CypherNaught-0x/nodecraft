@@ -1333,6 +1333,11 @@ impl NodeCraftApp {
         }
     }
 
+    /// Whether a technique is being filled in from `canvas`.
+    pub(super) fn publishes_from(&self, canvas: CanvasId) -> bool {
+        self.publishing.iter().chain(&self.publishing_aside).any(|publishing| publishing.canvas == canvas)
+    }
+
     /// Goes to what is being filled in to publish from `canvas`, from a notice about it. While another one is
     /// being filled in, that comes first.
     pub(super) fn show_publishing(&mut self, canvas: CanvasId) {

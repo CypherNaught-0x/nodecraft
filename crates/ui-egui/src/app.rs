@@ -677,6 +677,8 @@ pub struct NodeCraftApp {
     run_confirm: Option<generate::RunConfirm>,
     /// The run that waits until its provider is set up (#1261).
     guide: provider_guide::Guide,
+    /// Whether a run may start without a question, and what did.
+    start_at_once: generate::StartAtOnce,
     /// The model picker lists only models whose provider is set up, until this window closes.
     ready_models_only: bool,
     /// The card whose menu a button opened, and where.
@@ -1074,6 +1076,7 @@ impl NodeCraftApp {
         self.canvas_prefs = settings.canvas.clone();
         self.navigation.visible = self.map_was_open();
         self.recipes.include = settings.export.include_recipe;
+        self.start_at_once.settings = settings.runs.clone();
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
         self.set_budget_caps(settings.budgets.clone());
@@ -1542,6 +1545,7 @@ impl NodeCraftApp {
             model_choice: None,
             run_confirm: None,
             guide: Default::default(),
+            start_at_once: Default::default(),
             ready_models_only: false,
             menu_at: None,
             toolbar: None,
@@ -1639,6 +1643,8 @@ impl NodeCraftApp {
         next.canvas_prefs = self.canvas_prefs.clone();
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.start_at_once.carry(&mut self.start_at_once);
+        next.ready_models_only = self.ready_models_only;
         next.settings.carry(&mut self.settings);
         #[cfg(not(target_arch = "wasm32"))]
         next.attention.carry(&self.attention);

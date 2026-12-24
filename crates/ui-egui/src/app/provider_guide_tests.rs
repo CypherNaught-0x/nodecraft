@@ -117,10 +117,10 @@ pub(super) fn until(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&NodeC
 }
 
 const WINDOW: Vec2 = Vec2::new(1100.0, 760.0);
-const SMALL: Vec2 = Vec2::new(640.0, 400.0);
+pub(super) const SMALL: Vec2 = Vec2::new(640.0, 400.0);
 
 /// The folder for pictures, when one is asked for.
-fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+pub(super) fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     if let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") {
         save_both(h, std::path::Path::new(&dir), name);
     }
@@ -179,11 +179,6 @@ fn pictures_of_the_way_to_a_provider() {
             shot(&mut h, &format!("comfyui-{what}{small}"));
         }
 
-        let (mut h, _) = at(FLUX, &["bfl"], 0, size);
-        h.state_mut().settings.open = true;
-        h.run_steps(20);
-        shot(&mut h, &format!("settings{small}"));
-
         let (mut h, _) = at(FLUX, &["bfl"], u32::MAX, size);
         h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
         until(&mut h, |app| app.run_confirm.is_some());
@@ -225,7 +220,7 @@ fn ask(h: &mut Harness<'static, NodeCraftApp>, nodes: Vec<NodeId>) {
 }
 
 /// Types a key into the field that has the keyboard, and saves it with the keyboard alone.
-fn type_key(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn type_key(h: &mut Harness<'static, NodeCraftApp>) {
     h.get_by_role_and_label(Role::PasswordInput, "Key");
     h.event(egui::Event::Text(KEY.into()));
     h.run_steps(2);

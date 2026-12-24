@@ -201,6 +201,7 @@ impl NodeCraftApp {
 
     /// Keys were saved for `accounts`: a run that waited for one is asked for again.
     pub(super) fn keys_saved(&mut self, accounts: &[String]) {
+        self.start_at_once.forget_press();
         for account in accounts {
             self.notices.withdraw(&Target::Keys(account.clone()), &mut self.notice);
         }
@@ -212,6 +213,7 @@ impl NodeCraftApp {
 
     /// A ComfyUI server answered, or its address was saved where only a run can tell.
     pub(super) fn comfy_set_up(&mut self) {
+        self.start_at_once.forget_press();
         self.notices.withdraw(&Target::Comfy, &mut self.notice);
         if self.guide.waiting.as_ref().is_some_and(|waiting| waiting.comfy || waiting.any) {
             self.ask_run_again();
