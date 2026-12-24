@@ -58,6 +58,9 @@ impl VideoChunk {
 #[derive(Clone)]
 pub enum RenderedVideo {}
 impl RenderedVideo {
+    pub fn format(&self) -> VideoFormat {
+        match *self {}
+    }
     pub fn asset(&self) -> &VideoAsset {
         match *self {}
     }

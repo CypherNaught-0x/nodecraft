@@ -463,7 +463,7 @@ impl LocalActions {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod native {
     use super::super::timeline::native::{POLL, begin, closed, explain, follow, message, service, wait};
-    use super::super::video::{frame_for, quality};
+    use super::super::video::{format, frame_for, quality};
     use super::super::video_progress::Meter;
     use super::reversible;
     use super::{
@@ -621,7 +621,7 @@ pub(super) mod native {
                     }
                     let order = reversed(count, boomerang);
                     let out = u32::try_from(order.len()).map_err(|_| "the video is too long")?;
-                    let spec = RenderSpec::new(size.0, size.1, fps, out, [0; 3]).map_err(message)?.with_quality(quality(params)?);
+                    let spec = RenderSpec::new(size.0, size.1, fps, out, [0; 3]).map_err(message)?.with_quality(quality(params)?).with_format(format(params)?);
                     let mut meter = Meter::new(watch);
                     let (mut sender, mut render) = renderer(&service, spec, &mut meter)?;
                     for (index, source) in order.into_iter().enumerate() {
@@ -651,7 +651,7 @@ pub(super) mod native {
             let source = (picture.width(), picture.height());
             let out = scaled(source, size);
             let count = u32::try_from(frame_count(length_us, (fps, 1))).map_err(|_| "the video is too long")?;
-            let spec = RenderSpec::new(out.0, out.1, (fps, 1), count, [0; 3]).map_err(message)?.with_quality(quality(params)?);
+            let spec = RenderSpec::new(out.0, out.1, (fps, 1), count, [0; 3]).map_err(message)?.with_quality(quality(params)?).with_format(format(params)?);
             let mut meter = Meter::new(watch);
             let (mut sender, mut render) = renderer(service, spec, &mut meter)?;
             let last = f64::from(count.saturating_sub(1).max(1));

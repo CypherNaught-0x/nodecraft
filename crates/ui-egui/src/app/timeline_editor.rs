@@ -1024,6 +1024,9 @@ fn frame_properties(ui: &mut egui::Ui, editor: &mut TimelineEditor, node: &nodec
         });
         chosen.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Render quality"));
         ui.end_row();
+        if let Some(format) = super::timeline_output::file_type(ui, node) {
+            commands.push(param(nodecraft_nodes::video_edit::FORMAT, format));
+        }
     });
     let colour = match node.params.get("background") {
         Some(Value::Text(text)) => text.clone(),

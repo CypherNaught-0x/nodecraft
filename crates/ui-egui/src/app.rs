@@ -489,6 +489,7 @@ mod tags;
 mod technique_menu;
 mod template_fetch;
 mod timeline_editor;
+mod timeline_output;
 #[cfg(test)]
 mod topbar_tests;
 mod ui_scale;

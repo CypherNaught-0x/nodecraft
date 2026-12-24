@@ -9,7 +9,6 @@ const NEEDS: &[(&str, &str)] = &[
     ("filter=tpad", "stop_mode"),
     ("filter=anullsrc", "channel_layout"),
     ("filter=apad", "whole_dur"),
-    ("encoder=libopus", "Encoder libopus"),
 ];
 /// What layers need on top: stacking pictures, delaying and mixing sound.
 const LAYER_NEEDS: &[(&str, &str)] = &[("filter=overlay", "eof_action"), ("filter=adelay", "all"), ("filter=amix", "normalize")];
@@ -18,7 +17,7 @@ const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 const SCRIPT_OPTIONS: [&str; 2] = ["-/filter_complex", "-filter_complex_script"];
 
 impl VideoService {
-    /// Stitch the clips of `spec` into one WebM: VP9 picture, Opus stereo sound.
+    /// Stitch the clips of `spec` into one video with stereo sound, in the format it asks for.
     /// Shares the one render slot with [`VideoService::render`].
     pub fn compose(&self, spec: ComposeSpec) -> Result<VideoJob<RenderedVideo>> {
         for clip in spec.inputs() {
@@ -63,6 +62,9 @@ impl Context {
         let captions = spec.shown_captions();
         if !spec.layers.is_empty() {
             needs.extend(LAYER_NEEDS.iter().map(|(topic, required)| ((*topic).to_owned(), (*required).to_owned())));
+        }
+        if spec.format == timeline::VideoFormat::WebM {
+            needs.push(("encoder=libopus".to_owned(), "Encoder libopus".to_owned()));
         }
         let mut need = |topic: String, required: String| {
             if !needs.iter().any(|(t, _)| *t == topic) {
@@ -113,7 +115,11 @@ impl Context {
                 return Err(VideoError::Unsupported);
             }
         }
-        let graph = timeline::graph(spec.frame, &spec.parts(), &spec.layer_parts(), &spec.caption_parts())?;
+        let output = self.output((spec.format, spec.quality), (spec.frame.width, spec.frame.height), spec.frame.fps, true, cancel, deadline)?;
+        let mut graph = timeline::graph(spec.frame, &spec.parts(), &spec.layer_parts(), &spec.caption_parts())?;
+        if let Some(last) = output.filter {
+            graph.push_str(&format!(";[vout]{last}[vlast]"));
+        }
         // A pin keeps the script alive until the child is reaped. All exits, including a write,
         // probe, spawn or cancellation error, leave its file to the normal retrying cleanup.
         let (script, _) = self.compose_script(&graph)?;
@@ -121,7 +127,7 @@ impl Context {
         let option = self.compose_script_option(&script_name, cancel, deadline)?;
         let quota = self.config.limits.output;
         let (pin, path) = self.record(quota.checked_add(64 * 1024 * 1024).ok_or(VideoError::Limit)?)?;
-        let args = self.compose_args(spec, option, &script, &pin)?;
+        let args = self.compose_args(spec, &output, option, &script, &pin)?;
         let total = u64::try_from(u128::from(spec.duration_us()) * u128::from(spec.frame.fps.0) / (u128::from(spec.frame.fps.1.max(1)) * 1_000_000))
             .unwrap_or(u64::MAX);
         self.encode(&args, &path, quota, None, (process::Unit::Frames, total), cancel, deadline)?;
@@ -131,7 +137,7 @@ impl Context {
         if size == 0 || size > quota {
             return Err(VideoError::Limit);
         }
-        let metadata = self.probe(&path, false, ColorPolicy::RequireDeclared, true, cancel, deadline)?;
+        let metadata = self.probe(&path, output.mov(), ColorPolicy::RequireDeclared, true, cancel, deadline)?;
         let fps = spec.frame.fps;
         let period = u64::from(fps.1) * 1_000_000 / u64::from(fps.0);
         let expected = u128::from(spec.duration_us()) * u128::from(fps.0) / (u128::from(fps.1) * 1_000_000);
@@ -147,7 +153,7 @@ impl Context {
             return Err(VideoError::Process);
         }
         let frames = u32::try_from(frames).map_err(|_| VideoError::Limit)?;
-        let asset = self.seal(pin, &path, metadata, size, cancel, deadline)?;
+        let asset = self.seal(pin, &path, (metadata, output.mov()), size, cancel, deadline)?;
         Ok(RenderedVideo { asset, frames, bytes: size })
     }
 
@@ -185,7 +191,7 @@ impl Context {
         self.pin_path(pin)?.file_name().map(std::ffi::OsStr::to_owned).ok_or(VideoError::Invalid)
     }
 
-    fn compose_args(&self, spec: &ComposeSpec, option: &str, script: &Pin, output: &Pin) -> Result<Vec<std::ffi::OsString>> {
+    fn compose_args(&self, spec: &ComposeSpec, output: &output::Output, option: &str, script: &Pin, file: &Pin) -> Result<Vec<std::ffi::OsString>> {
         let mut args = process::args(&[
             "-hide_banner",
             "-loglevel",
@@ -199,6 +205,7 @@ impl Context {
             "-filter_complex_threads",
             "2",
         ]);
+        args.extend(output.device.iter().map(Into::into));
         let rate = format!("{}/{}", spec.frame.fps.0, spec.frame.fps.1);
         for clip in spec.inputs() {
             // The media read, which lasts longer or shorter in the output at the clip's speed.
@@ -226,12 +233,12 @@ impl Context {
         args.push(option.into());
         args.push(self.compose_name(script)?);
         args.extend(process::args(REPORT));
-        args.extend(process::args(&["-map", "[vout]", "-map", "[aout]", "-sn", "-dn"]));
-        args.extend(process::args(&encoding(spec.quality, spec.frame.width)));
-        args.extend(process::args(&["-fps_mode", "passthrough", "-c:a", "libopus", "-b:a", "128000", "-ar", "48000", "-ac", "2"]));
-        args.extend(process::args(TAGS));
+        args.extend(process::args(&["-map", if output.filter.is_some() { "[vlast]" } else { "[vout]" }, "-map", "[aout]", "-sn", "-dn"]));
+        args.extend(output.video.iter().map(Into::into));
+        args.extend(process::args(&["-fps_mode", "passthrough"]));
+        args.extend(output.audio.iter().chain(&output.container).map(Into::into));
         args.extend(process::args(&["-fs", &self.config.limits.output.to_string()]));
-        args.push(self.compose_name(output)?);
+        args.push(self.compose_name(file)?);
         Ok(args)
     }
 }
@@ -250,7 +257,7 @@ fn script_option(mut probe: impl FnMut(&'static str) -> Result<()>) -> Result<&'
     Err(VideoError::Unsupported)
 }
 
-/// The VP9 encoding every output uses, at `quality`, for a picture `width` across.
+/// The VP9 encoding every WebM uses, at `quality`, for a picture `width` across.
 pub(super) fn encoding(quality: timeline::Quality, width: u32) -> Vec<&'static str> {
     encoding_on(quality, width, std::thread::available_parallelism().map_or(2, std::num::NonZero::get))
 }

@@ -1,10 +1,10 @@
 //! Frame-based video actions (#108): pictures taken from a video (frames, a contact sheet, a long
 //! exposure), a video played backwards (or there and back), and a still turned into a slow pan
 //! and zoom. Each runs locally on the host's video service; the source is never changed. The
-//! video outputs are WebM (VP9 picture, no sound), the pictures PNG.
+//! video outputs are WebM or MP4, the pictures PNG.
 use crate::action::{ActionKind, choice, color, count, kind, port, slider, when};
-use crate::video_edit::MAX_SECONDS;
-use nodecraft_types::{Error, Modality, ParamSpec};
+use crate::video_edit::{MAX_SECONDS, format, quality};
+use nodecraft_types::{Error, Modality};
 
 /// Pictures taken from a video at chosen times.
 pub const FRAMES: &str = "video.frames";
@@ -31,10 +31,6 @@ pub const MAX_FRAME_SIDE: u64 = 2048;
 pub const MAX_PAN_SECONDS: f64 = 30.0;
 /// The longest side of a Ken Burns video.
 pub const MAX_PAN_SIDE: u64 = 1920;
-
-fn quality() -> ParamSpec {
-    choice("quality", "Quality", &[("draft", "Draft (smallest file)"), ("standard", "Standard"), ("high", "High (largest file)")], "standard")
-}
 
 fn video_in() -> Vec<nodecraft_graph::Port> {
     vec![port("video", Modality::Video, false)]
@@ -93,7 +89,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
             "Reverse video",
             video_in(),
             vec![port("out", Modality::Video, false)],
-            vec![choice("mode", "Play", &[("reverse", "Backwards"), ("boomerang", "Forwards, then backwards")], "reverse"), quality()],
+            vec![choice("mode", "Play", &[("reverse", "Backwards"), ("boomerang", "Forwards, then backwards")], "reverse"), quality(), format()],
         ),
         kind(
             KEN_BURNS,
@@ -120,6 +116,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
                 choice("fps", "Frames a second", &[("24", "24"), ("30", "30"), ("60", "60")], "30"),
                 count("size", "Longest side", 64, MAX_PAN_SIDE, 1280),
                 quality(),
+                format(),
             ],
         ),
     ])

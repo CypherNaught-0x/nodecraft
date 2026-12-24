@@ -321,5 +321,7 @@ relative `PATH` entries, is bounded, and is not saved into settings. After insta
 NodeCraft is open, press **Check**; a changed environment variable needs a restart. Only you can choose a program:
 a project can't name one, and agents may neither set these paths nor read them. Without the tools a video card explains how to install or configure
 them. The same pair serves sound playback, video actions and Timeline rendering.
+MP4 output additionally needs an H.264 encoder that works on the computer (the graphics hardware's, x264 or
+OpenH264) and an AAC encoder in that FFmpeg; the usual full builds have them, and WebM needs neither.
 See [media-video.md](media-video.md) for capabilities, Flatpak/browser limitations and resource
 contracts. Installing NodeCraft alone does not install a video toolchain.

@@ -247,6 +247,13 @@ fn each_action_makes_the_pictures_or_video_it_says() {
     let pan = run(KEN_BURNS, &[("seconds", n(1.0)), ("size", u(64)), ("pan", text("right")), ("zoom_to", n(2.0))], &image).unwrap();
     assert_eq!(size(&pan), ("video/webm".to_owned(), Some(64), Some(48), Some(1000)));
 
+    // The same as an MP4, whose results other actions take like any video.
+    let mp4 = ("format", text("mp4"));
+    let pan = run(KEN_BURNS, &[("seconds", n(1.0)), ("size", u(64)), mp4.clone()], &image).unwrap();
+    assert_eq!(size(&pan), ("video/mp4".to_owned(), Some(64), Some(48), Some(1000)));
+    let trimmed = run(nodecraft_nodes::video_edit::TRIM, &[("end", n(0.5)), mp4], &pan).unwrap();
+    assert_eq!(size(&trimmed), ("video/mp4".to_owned(), Some(64), Some(48), Some(500)));
+
     // The test card has no hard cut: one frame, the first.
     let Ok(Value::List(scenes)) = run(FRAMES, &[("pick", text("scenes")), ("size", u(32))], &video) else { panic!("scenes") };
     assert_eq!(scenes.len(), 1);

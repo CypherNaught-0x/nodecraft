@@ -305,6 +305,18 @@ fn a_clip_is_sped_up_placed_and_turned_and_the_render_quality_picked() {
     let canvas = h.state().canvas;
     let node = h.state().session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&EDITOR)).cloned().unwrap();
     assert_eq!(node.params.get("quality"), Some(&Value::Text("draft".into())), "{:?}", h.state().notice);
+    // And the kind of file it makes, in one undo step.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Render file type").click();
+    h.run_steps(2);
+    h.get_by_label("MP4 (H.264 and AAC)").click();
+    h.run_steps(3);
+    let format = |h: &Harness<'_, NodeCraftApp>| {
+        let canvas = h.state().canvas;
+        h.state().session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&EDITOR)).unwrap().params.get("format").cloned()
+    };
+    assert_eq!(format(&h), Some(Value::Text("mp4".into())), "{:?}", h.state().notice);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_ne!(format(&h), Some(Value::Text("mp4".into())));
 }
 
 #[test]

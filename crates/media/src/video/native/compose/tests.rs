@@ -155,6 +155,11 @@ fn maximum_timeline_command_stays_below_windows_limit_including_executable_and_q
     let (script, _) = ctx.compose_script("generated graph stays in this file").unwrap();
     let (output, _) = ctx.record(1).unwrap();
     let mut largest = 0;
+    let written: Vec<_> = output::H264
+        .into_iter()
+        .map(|encoder| output::Output::mp4(encoder, Some("aac_at"), timeline::Quality::High, (4096, 4096), (120000, 1001)))
+        .chain([output::Output::webm(timeline::Quality::High, 4096, true)])
+        .collect();
     for main in [&video, &picture] {
         for layer in [&video, &audio, &picture] {
             for layer_count in [0, 8, timeline::MAX_CLIPS - 1] {
@@ -164,8 +169,8 @@ fn maximum_timeline_command_stays_below_windows_limit_including_executable_and_q
                     .unwrap()
                     .with_captions(vec![ComposeCaption::new(still.clone(), 0, 0, 0, 100_000_000).unwrap(); timeline::MAX_CAPTIONS])
                     .unwrap();
-                for option in SCRIPT_OPTIONS {
-                    let args = ctx.compose_args(&spec, option, &script, &output).unwrap();
+                for (option, written) in SCRIPT_OPTIONS.into_iter().flat_map(|option| written.iter().map(move |w| (option, w))) {
+                    let args = ctx.compose_args(&spec, written, option, &script, &output).unwrap();
                     assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), timeline::MAX_CLIPS + timeline::MAX_CAPTIONS);
                     assert!(!args.iter().any(|arg| arg == "-filter_complex" || arg == "generated graph stays in this file"));
                     // Compose arguments are generated ASCII, without embedded quotes/backslashes.

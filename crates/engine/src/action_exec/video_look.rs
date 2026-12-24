@@ -220,7 +220,7 @@ impl LocalActions {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::super::timeline::native::{service, staged};
-    use super::super::video::{frame_for, quality};
+    use super::super::video::{format, frame_for, quality};
     use super::{Effect, Job, LocalActions, Mark, Watch, corner, placed};
     use nodecraft_media::video::{self as media, ComposeCaption, ComposeClip, ComposeSpec, Look, Placement, StillAsset, VideoError, VideoService};
     use nodecraft_types::{ParamValues, Value};
@@ -236,7 +236,7 @@ mod native {
 
     impl LocalActions {
         pub(super) fn render_look(&self, job: Job, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
-            let quality = quality(params)?;
+            let (quality, format) = (quality(params)?, format(params)?);
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
             let service = service(tools, watch.cancelled)?;
             let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
@@ -325,7 +325,8 @@ mod native {
                     VideoError::Limit => "the output would be longer than an hour".to_owned(),
                     _ => "the video is shorter than one frame".to_owned(),
                 })?
-                .with_quality(quality);
+                .with_quality(quality)
+                .with_format(format);
             self.render(&service, spec, size, watch)
         }
     }

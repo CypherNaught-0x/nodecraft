@@ -19,7 +19,7 @@ mod probe;
 mod timeline;
 pub use timeline::{
     ComposeCaption, ComposeClip, ComposeSpec, Effect, Key, Look, MAX_BLUR, MAX_CAPTIONS, MAX_CLIPS, MAX_DURATION_US, MAX_PLACED_SIDE, MAX_SPEED, MAX_VOLUME,
-    MIN_SPEED, MIN_TRANSITION_US, Placement, Quality, Source, layer_room_us,
+    MIN_SPEED, MIN_TRANSITION_US, Placement, Quality, Source, VideoFormat, layer_room_us,
 };
 #[cfg(not(target_arch = "wasm32"))]
 mod process;
@@ -40,6 +40,8 @@ pub enum VideoError {
     Unavailable,
     Unsupported,
     InvalidMetadata,
+    /// No encoder for the asked-for output format works on this computer.
+    NoEncoder,
     NoFrame,
     Cancelled,
     Timeout,
@@ -57,6 +59,7 @@ impl std::fmt::Display for VideoError {
             Self::Unavailable => "configured video tools are unavailable",
             Self::Unsupported => "video capability is unsupported",
             Self::InvalidMetadata => "video metadata is invalid or unsupported",
+            Self::NoEncoder => "no working encoder for this video format",
             Self::NoFrame => "no video frame at this time",
             Self::Cancelled => "video operation cancelled",
             Self::Timeout => "video operation timed out",
@@ -288,6 +291,7 @@ pub struct RenderSpec {
     pub(crate) count: u32,
     pub(crate) background: [u8; 3],
     pub(crate) quality: Quality,
+    pub(crate) format: VideoFormat,
 }
 impl RenderSpec {
     pub fn new(width: u32, height: u32, fps: (u32, u32), count: u32, background: [u8; 3]) -> Result<Self> {
@@ -310,10 +314,14 @@ impl RenderSpec {
         {
             return Err(VideoError::Invalid);
         }
-        Ok(Self { width, height, fps, count, background, quality: Quality::default() })
+        Ok(Self { width, height, fps, count, background, quality: Quality::default(), format: VideoFormat::default() })
     }
     pub fn with_quality(mut self, quality: Quality) -> Self {
         self.quality = quality;
+        self
+    }
+    pub fn with_format(mut self, format: VideoFormat) -> Self {
+        self.format = format;
         self
     }
     pub(crate) fn bytes(self) -> Result<usize> {

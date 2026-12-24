@@ -335,6 +335,25 @@ pub struct ComposeSpec {
     pub(crate) layers: Vec<Layer>,
     pub(crate) captions: Vec<ComposeCaption>,
     pub(crate) quality: Quality,
+    pub(crate) format: VideoFormat,
+}
+/// The kind of file a finished video is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoFormat {
+    /// VP9 and Opus: the same file from the same input on every computer.
+    #[default]
+    WebM,
+    /// H.264 and AAC, which editors, phones and websites take. The person's own FFmpeg encodes
+    /// it, on the graphics hardware when it can, so the file differs from computer to computer.
+    Mp4,
+}
+impl VideoFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::WebM => "video/webm",
+            Self::Mp4 => "video/mp4",
+        }
+    }
 }
 /// How hard the encoder works to keep detail, and how many bits it may spend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -373,10 +392,14 @@ impl ComposeSpec {
         }
         let spans: Vec<Span> = clips.iter().map(|c| c.span).collect();
         validate(frame, &spans)?;
-        Ok(Self { frame, clips, layers: Vec::new(), captions: Vec::new(), quality: Quality::default() })
+        Ok(Self { frame, clips, layers: Vec::new(), captions: Vec::new(), quality: Quality::default(), format: VideoFormat::default() })
     }
     pub fn with_quality(mut self, quality: Quality) -> Self {
         self.quality = quality;
+        self
+    }
+    pub fn with_format(mut self, format: VideoFormat) -> Self {
+        self.format = format;
         self
     }
     /// Add clips that start at their own time, each `(clip, at_us)`, rounded to whole frames.

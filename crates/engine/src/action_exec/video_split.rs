@@ -213,7 +213,7 @@ fn render_parts<'a>(
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::super::timeline::native::{closed, follow, message, service, wait};
-    use super::super::video::{frame_for, quality};
+    use super::super::video::{format, frame_for, quality};
     use super::super::video_progress::Meter;
     use super::{Job, LocalActions, Split, Watch, job, render_parts, spans};
     use nodecraft_exec::run::Report;
@@ -237,13 +237,13 @@ mod native {
             let cancelled = watch.cancelled;
             let job = job(action, params, inputs.len())?;
             let split = match job {
-                Job::Split(split) => Some((split, quality(params)?)),
+                Job::Split(split) => Some((split, quality(params)?, format(params)?)),
                 Job::ExtractAudio => None,
             };
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
             let service = service(tools, cancelled)?;
             let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
-            let Some((split, quality)) = split else {
+            let Some((split, quality, format)) = split else {
                 return self.extract_audio(&service, &video, watch);
             };
             let m = video.metadata();
@@ -260,7 +260,8 @@ mod native {
                         VideoError::Limit => "a part would be longer than an hour".to_owned(),
                         _ => format!("part {n} is shorter than a frame"),
                     })?
-                    .with_quality(quality);
+                    .with_quality(quality)
+                    .with_format(format);
                 // Each part counts from 0 again, so it says which one it is.
                 let report = |report| {
                     (watch.report)(match report {

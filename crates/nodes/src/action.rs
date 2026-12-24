@@ -3,7 +3,8 @@
 //! inspector and MCP schema come from data. Planning emits one [`JobSpec::Action`] naming the
 //! action and carrying the visible parameter values and the connected inputs; the host runs it
 //! locally (no provider, no cost, no queue).
-use crate::{Category, JobSpec, ModeId, NodeDescriptor, NodeKind, PlanCtx, descriptor::invalid};
+use crate::{Category, JobSpec, ModeId, NodeDescriptor, NodeKind, PlanCtx, ResolvedParams, descriptor::invalid};
+use nodecraft_graph::Node;
 use nodecraft_graph::Port;
 use nodecraft_types::{Choice, Error, Modality, Number, ParamControl, ParamSchema, ParamSpec, PortType, Unsigned, Value, VisibleIf};
 
@@ -15,11 +16,36 @@ pub struct ActionKind {
 }
 
 impl ActionKind {
+    /// The settings this kind got later, with the value that makes what it made without them.
+    fn as_before(&self) -> &'static [(&'static str, &'static str)] {
+        if self.descriptor.params.params.iter().any(|p| p.name == crate::video_edit::FORMAT) && self.descriptor.id.starts_with("video.") {
+            &[(crate::video_edit::FORMAT, crate::video_edit::WEBM)]
+        } else {
+            &[]
+        }
+    }
     /// Lets the last input port stay unconnected (a watermark's picture, a key's background).
     pub(crate) fn optional_last(mut self) -> Self {
         self.optional_last = true;
         self
     }
+}
+
+/// Leaves the settings of `as_before` that are at the value given there out of a result's identity.
+/// Each was added to a kind after people had results from it, and at that value makes what the
+/// kind always made: those results stay fresh, and stay good to use again.
+pub(crate) fn keep_identity(resolved: &mut ResolvedParams, as_before: &[(&str, &str)]) {
+    for (name, before) in as_before {
+        if resolved.visible.contains(*name) && matches!(resolved.values.get(*name), Some(Value::Text(value)) if value == before) {
+            resolved.unhashed.insert((*name).to_owned());
+        }
+    }
+}
+/// The parameters a job is sent: the visible ones, less those [`keep_identity`] left out.
+pub(crate) fn job_params(resolved: ResolvedParams, as_before: &[(&str, &str)]) -> nodecraft_types::ParamValues {
+    let mut params = resolved.into_visible_values();
+    params.retain(|name, value| !as_before.iter().any(|(n, before)| n == name && matches!(value, Value::Text(v) if v == before)));
+    params
 }
 
 pub(crate) fn port(name: &str, modality: Modality, many: bool) -> Port {
@@ -365,6 +391,12 @@ impl NodeKind for ActionKind {
         &self.descriptor
     }
 
+    fn validate_instance(&self, node: &Node, ready: bool) -> Result<ResolvedParams, Error> {
+        let mut resolved = crate::descriptor::validated(self, node, ready)?;
+        keep_identity(&mut resolved, self.as_before());
+        Ok(resolved)
+    }
+
     fn mode(&self, inputs: &[PortType]) -> Option<ModeId> {
         // Every input lands on a port of its modality: one each, unless a port takes a list.
         let ports = &self.descriptor.inputs;
@@ -377,7 +409,7 @@ impl NodeKind for ActionKind {
     }
 
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
-        let mut params = self.validate_instance(ctx.node, true)?.into_visible_values();
+        let mut params = job_params(self.validate_instance(ctx.node, true)?, self.as_before());
         if self.descriptor.id == crate::mesh::CONVERT {
             crate::mesh::view::strip(&mut params);
         }

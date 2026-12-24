@@ -1350,3 +1350,58 @@ fn actual_a_render_says_how_far_it_is_and_a_failure_says_why() {
     let detail = job.detail().unwrap();
     assert!(detail.contains("moov atom not found") && !detail.contains('/'), "{detail}");
 }
+/// Where `name` first shows in a file: an MP4's boxes carry their names in the open.
+fn position(bytes: &[u8], name: &[u8]) -> usize {
+    bytes.windows(name.len()).position(|w| w == name).unwrap()
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_an_mp4_is_written_by_an_encoder_that_works_here_and_reads_back() {
+    let service = service();
+    let clip = wait(&mut service.import(Arc::from(generated("a", "640x360", "2", true, false)), ColorPolicy::default()).ok().unwrap()).unwrap();
+    // A size video hardware takes, at a rate that isn't whole, and one it may refuse.
+    for (size, fps, quality) in [((640, 360), (30_000, 1001), Quality::Standard), ((16, 16), (10, 1), Quality::Draft)] {
+        let clips = vec![ComposeClip::new(clip.clone(), 0, 2_000_000).unwrap()];
+        let spec = ComposeSpec::new(size.0, size.1, fps, [0; 3], clips).unwrap().with_quality(quality).with_format(VideoFormat::Mp4);
+        let made = finished(&mut service.compose(spec).unwrap()).unwrap();
+        let bytes = all_bytes(&service, &made);
+        assert_eq!(crate::sniff(&bytes).unwrap().mime, VideoFormat::Mp4.mime());
+        assert!(position(&bytes, b"moov") < position(&bytes, b"mdat"), "the index comes first");
+        assert!(position(&bytes, b"avc1") > 0 && position(&bytes, b"mp4a") > 0);
+        // What was sealed can be cut again, like any video taken in.
+        let again = wait(&mut service.import(bytes, ColorPolicy::RequireDeclared).ok().unwrap()).unwrap();
+        for m in [made.asset().metadata(), again.metadata()] {
+            assert!(m.has_audio());
+            assert!(m.duration_us.abs_diff(2_000_000) < 120_000, "{size:?}: {} µs", m.duration_us);
+        }
+        let wanted = FrameRequest::new(1_000_000, size.0, size.1).unwrap();
+        let before = wait(&mut service.frame(&clip, wanted).unwrap()).unwrap();
+        let after = wait(&mut service.frame(made.asset(), wanted).unwrap()).unwrap();
+        assert_eq!((after.width, after.height), size);
+        if size.0 > 16 {
+            let off: u64 = before.pixels().iter().zip(after.pixels()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+            assert!(off / (before.pixels().len() as u64) < 12, "the picture and its colors stay: {off}");
+        }
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_every_h264_encoder_this_ffmpeg_offers_and_can_start_writes_an_mp4() {
+    let mut ctx = isolated_context();
+    ctx.config.tools.ffmpeg = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let (cancel, deadline) = (Arc::new(AtomicBool::new(false)), Instant::now() + Duration::from_secs(60));
+    let mut worked = Vec::new();
+    for encoder in output::H264 {
+        // One that isn't in this build, or finds no hardware, fails its trial and is passed over.
+        if ctx.try_h264(encoder, (640, 360), &cancel, deadline).is_ok() {
+            worked.push(encoder);
+        }
+    }
+    eprintln!("working H.264 encoders: {worked:?}");
+    assert!(!worked.is_empty());
+    assert_eq!(ctx.h264((640, 360), &cancel, deadline), Ok(worked[0]));
+    let spawned = ctx.control.counters.spawned.load(Ordering::Relaxed);
+    assert_eq!(ctx.h264((640, 360), &cancel, deadline), Ok(worked[0]));
+    assert_eq!(ctx.control.counters.spawned.load(Ordering::Relaxed), spawned, "a working encoder is tried once a size");
+    fs::remove_dir_all(&ctx.dir).unwrap();
+}

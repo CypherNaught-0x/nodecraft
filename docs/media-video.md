@@ -6,7 +6,7 @@ actions and Timelines. See [installation](install.md#optional-ffmpeg-tools) to c
 For library consumers, the optional `nodecraft-media/video` feature enables
 `video::VideoService`. The desktop and native CLI already enable it through their
 dependencies. The service imports bounded media, decodes preview frames, supports
-latest-request-wins scrubbing and writes verified VP9 WebM. The engine exposes its render
+latest-request-wins scrubbing and writes verified video: VP9 WebM, or H.264 MP4 when asked. The engine exposes its render
 paths through Timeline and video-action commands. The service calls no providers.
 
 ## Tools and platforms
@@ -91,6 +91,29 @@ The encoder uses the machine's cores, from two to eight threads, with rows encod
 four columns from 2560 pixels wide. The number of threads changes how long a render takes, not the
 picture.
 
+### File types
+
+`RenderSpec::with_format` and `ComposeSpec::with_format` take a `VideoFormat`, and the Timeline and
+every video action that makes a video have the same choice as **File type**.
+
+- **WebM** (VP9 and Opus) is the default everywhere, and what the CLI and the tests use: the same
+  input gives the same file on every computer.
+- **MP4** (H.264 and AAC, its index first so a website can start playing it) is for editors, phones
+  and websites that don't take WebM. It is written by the person's own FFmpeg: NodeCraft contains no
+  H.264 or AAC encoder. The file differs between computers, as each encodes with what it has.
+
+The encoders for MP4 are looked for when one is first asked for, like the filters are: `ffmpeg -h
+encoder=…` says whether the build has one, then a trial of three small black pictures at the
+render's own size says whether it works here, since a build can have an encoder this computer has no
+hardware for. The first that works is used and remembered for that size: VideoToolbox, NVENC, Quick
+Sync, VA-API (on `/dev/dri/renderD128`), Media Foundation, then x264 and OpenH264. Without any, or
+without an AAC encoder, the render fails with an error that says so and suggests WebM. The bit rate
+follows the picture's size and rate and the Quality (about 3.3 Mb/s for Standard at 1280×720 and 30
+a second), as hardware encoders have no quality setting that means the same on all of them.
+
+A card at WebM leaves the setting out of its result's identity and out of the job, so results made
+before there was a choice stay fresh. See [the decision](decisions/2026-12-24-mp4-output.md).
+
 There is one POST-free encode process, not one process per frame. Completion requires successful
 write/exit, strict final size and a probe verifying the actual decoded frame count and geometry.
 A partial valid file, a quota-truncated file or exit zero alone is not success. Results retain
@@ -115,7 +138,7 @@ returns the same verified `RenderedVideo` as a render. It shares the single rend
   `chromakey`, all before it is turned and fitted.
 - **Spec.** `ComposeSpec::new` uses the frame rules of `RenderSpec`. It takes 1 to 32 clips and at
   most an hour of output. Every clip must show for at least one frame outside the transitions it
-  takes part in, and the last clip has no transition.
+  takes part in, and the last clip has no transition. `with_format` chooses the file type.
 - **Picture.** Each clip is converted from its declared colour to BT.709, rotated, and fitted
   inside the frame at its display aspect, with letterbox bars in the background colour. It is then
   resampled to the output rate and padded or trimmed to exactly its span. Cuts concatenate;
@@ -125,9 +148,9 @@ returns the same verified `RenderedVideo` as a render. It shares the single rend
   while, is silent there however long that lasts. FFmpeg holds the silence it fills in in memory,
   so a clip longer than two minutes is filled two minutes at a time, cut where its samples meet. A
   clip with no usable audio, a muted one, or a cut with no sound in it contributes silence, so the
-  output always has an Opus track. Transitions use `acrossfade`.
+  output always has a sound track. Transitions use `acrossfade`.
 - **Capabilities.** On top of what opening the service checks, compose needs the `xfade`,
-  `acrossfade`, `tpad` and `anullsrc` filters, the `libopus` encoder, and a decoder for each audio
+  `acrossfade`, `tpad` and `anullsrc` filters, the encoders of the file type, and a decoder for each audio
   codec in use. It fails as Unsupported without them.
 - **Verification.** The output is probed for its size, rate, audio, frame count and running time
   (each within two frames) before it is accepted.
@@ -168,7 +191,7 @@ validation limits.
 The video action nodes (#108) are ordinary action kinds (`crates/nodes/src/video_edit.rs`) whose
 executor (`crates/engine/src/action_exec/video.rs`) builds one `ComposeSpec` and renders it like
 the Timeline does, on the same shared service, render slot, limits and cancellation. Each makes a
-new WebM; the connected videos are never changed. The output keeps the first video's upright
+new video; the connected videos are never changed. The output keeps the first video's upright
 shape (sample aspect and rotation applied, fitted within 4096 a side, even sides) and its frame
 rate when the renderer takes it (a reduced rate with a denominator of at most 1001, which a
 variable-rate recording's average often isn't), else 30 a second. Like the Timeline, they never
@@ -182,7 +205,7 @@ run live: a render takes too long to redo on every edit, so they run when asked
 | `video.stitch` Stitch videos | 1 to 32 videos | Plays them in the order connected, cut or crossfaded. |
 | `video.replace_audio` Replace sound | a video and a sound | Replaces or mixes the video's sound with the new one, from an offset, at a volume. The output is the video's length: a longer sound is cut at its end, a shorter one leaves silence. |
 
-Every kind has a Quality choice (Draft, Standard, High). Settings are checked before any video is
+Every kind has a Quality choice (Draft, Standard, High) and a [File type](#file-types). Settings are checked before any video is
 imported, so a bad trim or too many stitched videos costs no import. Without `[media]` tools the
 actions say so; in a browser they say they need the desktop app.
 
@@ -261,7 +284,7 @@ extracted sound, is a new asset.
 
 | Kind | Inputs | Does |
 |---|---|---|
-| `video.split` Split video | a video | Cuts it into a list of videos in time order: 2 to 32 equal parts, parts of a set length (the last part takes what is left), or a part per scene change. Each part is rendered as WebM and keeps its sound. |
+| `video.split` Split video | a video | Cuts it into a list of videos in time order: 2 to 32 equal parts, parts of a set length (the last part takes what is left), or a part per scene change. Each part keeps its sound. |
 | `video.extract_audio` Extract sound | a video | Its sound as an Ogg file: Opus and Vorbis sound is copied as is, anything else is encoded as Opus at 128 kb/s, stereo, 48 kHz. A video with no sound fails with "the video has no sound". |
 
 Cuts fall on whole frames, and every part is at least two frames long: a remainder shorter than

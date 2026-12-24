@@ -75,6 +75,22 @@ fn the_quality_is_read_and_a_job_without_one_renders_at_standard() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_job_makes_a_webm_unless_it_asks_for_an_mp4() {
+    use nodecraft_media::video::VideoFormat;
+    let mut params = planned(TRIM, &[]);
+    assert_eq!(format(&params), Ok(VideoFormat::WebM));
+    for (name, wanted) in [("webm", VideoFormat::WebM), ("mp4", VideoFormat::Mp4)] {
+        params.insert("format".into(), text(name));
+        assert_eq!(format(&params), Ok(wanted));
+    }
+    for bad in [text("mov"), n(1.0)] {
+        params.insert("format".into(), bad);
+        assert!(format(&params).unwrap_err().contains("webm or mp4"));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn the_output_keeps_the_first_videos_upright_shape_and_rate() {
     assert_eq!(frame_for(1920, 1080, (1, 1), 0, Some((30000, 1001))), ((1920, 1080), (30000, 1001)));
     // Turned a quarter: portrait. Odd sides round down to even.
