@@ -93,6 +93,16 @@ pub const MAX_JOB_KEYS: usize = 4096;
 pub const MAX_SOURCE_VERSIONS: usize = 65_536;
 
 impl Generation {
+    /// Forgets what the calls behind it were charged, for a copy of it on another card: that isn't the
+    /// copy's own. One made without a model still says so.
+    pub fn without_charges(mut self) -> Self {
+        self.job_keys = self.job_keys.filter(Vec::is_empty);
+        for job in &mut self.settings {
+            (job.billable_units, job.execution_ms) = (None, None);
+        }
+        self
+    }
+
     /// A result with no recorded input hash.
     pub fn new(id: GenerationId, outputs: Vec<Value>) -> Self {
         Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), job_keys: None, incomplete: None }

@@ -46,7 +46,9 @@ outside the project. The list takes in what the settings can't show: the calls o
 Technique, whose charges are logged under ids that are on no canvas, and those of earlier runs, when a
 result completes a partial one or a lost job was sent again under its old key. A call that was stopped
 before anything was sent for it isn't in the list; when that isn't certain yet, it is. A Technique that
-called no model has an empty list. A copy of another card's result has none, because that charge isn't its own. The
+called no model has an empty list. A copy of another card's result has none, because that charge isn't its
+own: a reused result, the results of a [copied canvas](2026-12-22-new-project-and-canvases.md) and the
+examples in a published Technique, which don't keep the units and the time a provider reported either. The
 keys say nothing about an account or a provider, and files without them load and are written as before.
 
 **Cost is for the whole result, and unknown isn't free.** With its keys a result is certain: one without a
