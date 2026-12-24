@@ -1737,6 +1737,12 @@ fn a_card_between_two_others_runs_only_when_its_result_is_out_of_date_by_then() 
     text(&mut s, "a wolf");
     record_current(&mut s, 4, 41);
     assert_eq!(planned(&mut s, &between), (vec![json!(id(5)), json!(id(2))], json!([id(4)])));
+    // Bypassed since, it is out of the run, and the last card reads the one before it.
+    let mut off = between.clone();
+    off["nodes"] = json!([id(4), id(5), id(2)]);
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(5)], "bypassed": true})).unwrap();
+    assert_eq!(planned(&mut s, &off), (vec![json!(id(2))], json!([id(4)])));
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(5)], "bypassed": false})).unwrap();
     // Nothing at all.
     s.dispatch("history.delete", &json!({"canvas": C, "id": id(5), "generation": GenerationId::from_bytes([50; 16])})).unwrap();
     assert_eq!(planned(&mut s, &between), (vec![json!(id(5)), json!(id(2))], json!([id(4)])));
@@ -1757,6 +1763,8 @@ fn a_run_starts_only_with_the_cards_between_it_was_quoted_with() {
     for bad in [
         json!({"canvas": C, "mode": "selected", "nodes": [id(2)], "if_outdated": [id(5)]}),
         json!({"canvas": C, "mode": "pending", "nodes": [id(2)], "if_outdated": [id(2)]}),
+        // It finds what follows by itself, and runs what it names.
+        json!({"canvas": C, "mode": "from_here", "nodes": [id(2)], "if_outdated": [id(2)]}),
         json!({"canvas": C, "mode": "selected", "nodes": [id(2)], "if_outdated": [id(2)], "variations": {(id(2).to_string()): 1}}),
     ] {
         assert_eq!(s.dispatch("run.quote", &bad).unwrap_err().kind, ErrorKind::InvalidInput, "{bad}");

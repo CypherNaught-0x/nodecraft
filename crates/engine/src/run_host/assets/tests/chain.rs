@@ -309,6 +309,49 @@ fn every_item_of_a_batch_reads_what_a_paid_card_before_it_made() {
     }
 }
 
+/// Past a bypassed card a step reads the file of the paid card before that one, which the same run makes. What
+/// is switched, saved or taken off the canvas meanwhile changes nothing for the run: it goes on as it began.
+#[test]
+fn a_picture_step_reads_past_a_bypassed_card_what_a_paid_card_made() {
+    const LAST: NodeId = NodeId::from_bytes([9; 16]);
+    let bypass =
+        |f: &mut Chain, bypassed: bool| f.session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [LOCAL], "bypassed": bypassed})).map(|_| ());
+    for (mode, nodes) in [("selected", vec![FIRST, LAST]), ("from_here", vec![FIRST])] {
+        for kept in [Kept::Memory, Kept::SavedInMemory, Kept::Saved] {
+            for meddled in [false, true] {
+                let what = format!("{mode} {kept:?} {meddled}");
+                let mut f = chain_kept(PRICED, kept);
+                f.remove(&[SECOND, ASIDE]);
+                f.add(LAST, layers::ID, []);
+                f.wire(50, (LOCAL, "image"), (LAST, layers::INPUT));
+                bypass(&mut f, true).unwrap();
+                f.start(mode, &nodes, 1);
+                let (deadline, mut off) = (Instant::now() + Duration::from_secs(20), true);
+                while f.host.is_busy() {
+                    f.notices.extend(f.host.pump(&mut f.session));
+                    if meddled && f.host.is_busy() {
+                        off = !off;
+                        bypass(&mut f, off).unwrap();
+                        if kept != Kept::Memory {
+                            f.session.dispatch("file.save", &json!({})).unwrap();
+                        }
+                        // The paid card goes once its picture is there, and that only the run still reads.
+                        if f.session.document().canvases()[&C].nodes().get(&FIRST).is_some_and(|card| !card.history.is_empty()) {
+                            f.remove(&[FIRST]);
+                        }
+                    }
+                    assert!(Instant::now() < deadline, "{what}: {:?} {:?}", f.notices, f.host.jobs());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!((f.bought(), f.results([LOCAL, LAST])), (1, [0, 1]), "{what}: {:?}", f.notices);
+                let last = &f.session.document().canvases()[&C].nodes()[&LAST];
+                let [Value::Media(file)] = &last.history[0].outputs[..] else { panic!("{what}: {:?}", last.history[0].outputs) };
+                assert!(f.session.assets().contains(&file.hash), "{what}");
+            }
+        }
+    }
+}
+
 /// The second paid card was accepted with the first. Nothing of its price stays taken when the step
 /// between them gives up, or a cap that has room for exactly both would refuse the rest.
 #[test]
