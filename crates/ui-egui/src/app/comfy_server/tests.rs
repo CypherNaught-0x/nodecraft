@@ -678,3 +678,18 @@ fn the_server_on_this_computer_takes_one_press_and_says_what_it_found() {
     answered(&mut h);
     assert!(h.query_all_by_label_contains("what answers at http://website:9000 isn't ComfyUI.").next().is_some());
 }
+
+/// A check that failed is told in a notice while the panel is closed. The panel's row says it too, so the
+/// notice goes however the panel is opened.
+#[test]
+fn opening_the_panel_takes_back_the_notice_of_a_failed_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = app(dir.path(), Arc::default());
+    h.state_mut().add_comfy_server("studio", "http://down:8188", "").unwrap();
+    answered(&mut h);
+    assert!(h.state().notice.is_some());
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    assert_eq!(h.state().notice, None);
+    assert_eq!(h.query_all_by_label_contains("Check failed: ").count(), 1, "in its row");
+}
