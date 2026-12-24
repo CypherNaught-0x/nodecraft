@@ -313,8 +313,16 @@ impl NodeCraftApp {
                             let busy = outcome.failed.iter().any(|(_, reason, _)| is_storage_busy(reason));
                             self.live.again = busy.then(|| ctx.input(|input| input.time) + LOOK_AGAIN);
                         }
-                        if let Err(error) = live_actions::apply(&mut self.session, outcome) {
-                            log::warn!("live result not recorded: {}", error.message);
+                        let (canvas, made) = (outcome.canvas, outcome.made());
+                        match live_actions::apply(&mut self.session, outcome) {
+                            // A run's step that gave up has its result after all.
+                            Ok(true) => {
+                                if let Some(runs) = self.runs.as_mut() {
+                                    made.into_iter().for_each(|node| runs.made_live(canvas, node));
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(error) => log::warn!("live result not recorded: {}", error.message),
                         }
                     }
                 }

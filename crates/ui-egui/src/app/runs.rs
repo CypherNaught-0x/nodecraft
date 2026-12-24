@@ -1212,6 +1212,12 @@ impl Runs {
         self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
     }
 
+    /// A card has a new result that no run made, so how its last run ended says nothing any more.
+    pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) {
+        self.failed.remove(&(canvas, node));
+        self.stopped.remove(&(canvas, node));
+    }
+
     fn fell_short(&mut self, card: (CanvasId, NodeId)) {
         if let Some((run, _)) = self.host.made(card.0, card.1) {
             self.short.insert(card, run);
@@ -1302,6 +1308,12 @@ impl Runs {
     #[cfg(test)]
     pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
         edit(&mut self.jobs);
+    }
+
+    /// As if the last run of `node` failed for `reason`.
+    #[cfg(test)]
+    pub(super) fn test_failed(&mut self, canvas: CanvasId, node: NodeId, reason: &str) {
+        self.failed.insert((canvas, node), Failure { reason: reason.to_owned(), unsent: false });
     }
 
     /// As if a run that `node` waited in was stopped before anything of it was sent.

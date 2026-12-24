@@ -30,6 +30,9 @@ or Timeline left the font out and drew its text with Lato: a wrong result that l
   Running again buys only what is missing: a finished paid card is reused, also inside a Technique.
 - **A limit on the run stops what costs, not a step that waits.** A step on this computer costs
   nothing, so it goes on waiting and finishes while the run is stopped at its spending limit.
+- **A card says "failed" only while it has no newer result.** Live recompute often makes the result of
+  a step that gave up as soon as the storage is free. That result ends what the card says about the
+  run.
 - **Two steps work at once in the whole app** on pictures, PDFs and 3D conversions. The runtime's two
   threads used to see to that, and it matters: a step on a photo of 50 megapixels takes up to about
   1 GiB for a moment. A step takes its turn once everything is read, so one that waits for storage

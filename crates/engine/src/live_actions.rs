@@ -117,6 +117,11 @@ impl LiveOutcome {
         self.cancel.is_cancelled()
     }
 
+    /// The cards it has a result for, worked out or found in the cache.
+    pub fn made(&self) -> Vec<NodeId> {
+        self.results.iter().map(|(node, _)| *node).chain(self.hits.iter().map(|hit| hit.node())).collect()
+    }
+
     /// Whether this is a drag preview's outcome: [`LiveOutcome::into_preview`], not [`apply`].
     pub fn is_preview(&self) -> bool {
         self.preview

@@ -890,3 +890,21 @@ fn a_card_that_met_busy_storage_is_tried_again() {
     settle(&mut h, |app| output(app).is_some());
     assert_eq!(h.state().live.failure(canvas, REPLACE), None);
 }
+
+/// A run whose picture step gave up on busy storage leaves the card saying so. The result live
+/// recompute makes a moment later is what the card shows, so it doesn't say "failed" beside it.
+#[test]
+fn a_card_whose_run_gave_up_says_so_until_it_is_worked_out_live() {
+    let mut app = app();
+    let canvas = app.canvas;
+    let make: super::super::runs::Make = Box::new(|_, _| Err(nodecraft_engine::provider_setup::Readiness::NotSetUp("not in this test".into())));
+    let runs = app.runs.insert(super::super::runs::Runs::with_inline_maker(&mut nodecraft_engine::commands::Services::default(), make).unwrap());
+    let other = NodeId::from_bytes([89; 16]);
+    runs.test_failed(canvas, REPLACE, nodecraft_engine::action_exec::STORAGE_BUSY);
+    runs.test_failed(canvas, other, "this one still has none");
+    let failure = |app: &NodeCraftApp, node| app.runs.as_ref().unwrap().failure(canvas, node).is_some();
+    let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    settle(&mut h, |app| output(app).is_some());
+    assert!(!failure(h.state(), REPLACE), "it has a result");
+    assert!(failure(h.state(), other));
+}
