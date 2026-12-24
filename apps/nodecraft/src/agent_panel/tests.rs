@@ -824,13 +824,82 @@ fn steps_that_wait_are_in_sight_with_the_settings_open_in_a_low_window() {
         h.run_steps(8);
         wait_for_a_yes(&mut h, &script);
         h.run_steps(8);
-        assert!(h.state().agent.draft.is_some(), "{size:?}: the settings stay open");
+        assert!(h.state().agent.draft.is_some() && h.query_by_label("Endpoint").is_none(), "{size:?}: the settings are kept, out of the way");
         let steps: Vec<_> = h.get_all_by_label("needs your approval").map(|step| step.rect()).collect();
         assert_eq!(steps.len(), 2, "{size:?}: both steps are told");
         let removed = h.get_all_by_label_contains("Harbour at dawn").map(|line| line.rect()).filter(|rect| rect.max.y <= steps[0].min.y + 1.0).count();
         assert!(removed > 0, "{size:?}: the card that goes is named");
         let answer = h.get_by_label("Approve next").rect();
         assert!(steps[1].max.y <= answer.min.y && steps[1].max.y > 0.0, "{size:?}: {steps:?}, answers from {answer:?}");
+        h.get_by_label("Decline").click();
+        h.run_steps(4);
+        script.release.send(say("As you like.")).unwrap();
+        let start = Instant::now();
+        while h.state().agent.agent().status() != Status::Idle {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run_steps(4);
+        assert!(h.query_by_label("Endpoint").is_some(), "{size:?}: back with what was typed");
+    }
+}
+
+/// With more steps than fit, the one “Approve next” runs is in sight each time, settings or not; answered,
+/// the conversation is read from its end again.
+#[test]
+fn the_step_that_is_approved_next_is_in_sight_however_many_wait() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for settings in [false, true] {
+        let size = egui::vec2(1000.0, 700.0);
+        let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+        let mut h = Harness::builder().with_size(size).build_ui_state(frame, shell(panel));
+        h.run_steps(8);
+        if settings {
+            h.get_by_label("Settings").click();
+            h.run_steps(8);
+        }
+        const STEPS: usize = 9;
+        let (canvas, ctx) = (h.state().app.canvas, h.ctx.clone());
+        let mut calls = Vec::new();
+        for n in 0..STEPS {
+            let id = NodeId::from_bytes([0x80 + n as u8; 16]);
+            let shell = h.state_mut();
+            shell.app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+            shell.app.session.dispatch("node.title", &json!({"canvas": canvas, "id": id, "title": format!("Harbour {n}")})).unwrap();
+            let input = json!({"id": "node.remove", "params": {"canvas": canvas, "id": id}});
+            calls.push(Part::ToolUse { id: format!("step{n}"), name: "command_run".into(), input });
+        }
+        let shell = h.state_mut();
+        shell.agent.input = "Tidy up".into();
+        shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
+        script.release.send(reply(calls)).unwrap();
+        let wait = |h: &mut Harness<'_, crate::shell::Shell>, status: Status| {
+            let start = Instant::now();
+            while h.state().agent.agent().status() != status {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                h.run_steps(1);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.run_steps(6);
+        };
+        wait(&mut h, Status::Waiting);
+        let above = h.get_by_label("Assist").rect().max.y;
+        for n in 0..STEPS - 1 {
+            let answer = h.get_by_label("Approve next").rect();
+            let name = format!("Harbour {n}");
+            let named = h.get_all_by_label_contains(&name).map(|line| line.rect());
+            let seen = named.filter(|rect| rect.min.x > size.x / 2.0 && rect.min.y >= above && rect.max.y <= answer.min.y).count();
+            assert!(seen > 0, "settings {settings}: step {n} is out of sight");
+            h.get_by_label("Approve next").click();
+            h.run_steps(6);
+        }
+        h.get_by_label("Approve").click();
+        h.run_steps(6);
+        script.release.send(say("All tidy now.")).unwrap();
+        wait(&mut h, Status::Idle);
+        let (end, field) = (h.get_by_label("All tidy now.").rect(), h.ctx.read_response(AgentPanel::input_id()).unwrap().rect);
+        assert!(end.min.y >= above && end.max.y <= field.min.y, "settings {settings}: {end:?}");
     }
 }
 

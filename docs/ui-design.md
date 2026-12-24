@@ -897,7 +897,7 @@ what auto mode has accepted of its budget; notices are inline errors. What the p
 a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
 bottom; in a sidebar lower than `agent_roomy_height` (560) only the message does, one line high, and the
 rest scrolls: down to the question, or to the start of the settings while they are open. While steps wait for a yes
-they are shown whether the settings are open or not. Steps waiting
+the settings fold away and keep what was typed, and the list goes to the first of them, which **Approve next** runs. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, after a red
 sign; all parameters are under Details. Several steps are approved together or one at a time

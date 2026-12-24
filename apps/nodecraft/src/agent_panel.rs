@@ -123,8 +123,11 @@ pub struct AgentPanel {
     notice: Option<String>,
     new_id: Box<dyn FnMut() -> [u8; 16]>,
     focus_input: bool,
-    /// The settings form, while it is open.
+    /// The settings form, while it is open. While steps wait for a yes it is folded away and keeps what was
+    /// typed.
     pub draft: Option<Draft>,
+    /// The first of the steps that wait for a yes, once the list was scrolled to it.
+    shown: Option<u64>,
 }
 
 /// The sidebar's opening width and the range it can be dragged in, for a window `width` wide:
@@ -151,6 +154,7 @@ impl AgentPanel {
             new_id: Box::new(toolbox::id_source()),
             focus_input: false,
             draft: None,
+            shown: None,
         }
     }
 
@@ -394,15 +398,24 @@ impl AgentPanel {
             // always told, settings or not: nobody can agree to what isn't in sight.
             let settings = short && self.draft.is_some() && status != Status::Waiting;
             let any = self.agent.timeline().next().is_some();
+            // More steps than the list can hold: the first that waits is the one “Approve next” runs. A low
+            // window goes to its end, where the answers are.
+            let first = self.agent.timeline().find(|step| matches!(&step.kind, StepKind::Tool(tool) if tool.status == ToolStatus::Planned)).map(|step| step.id);
+            let turn = !short && std::mem::replace(&mut self.shown, first) != first;
             let list = egui::ScrollArea::vertical().id_salt(("nodecraft-agent-list", settings, any)).auto_shrink([false, false]);
-            list.stick_to_bottom(any && !settings).show(ui, |ui| {
+            list.stick_to_bottom(any && !settings && !turn).show(ui, |ui| {
                 if short {
                     ui.add_space(t.space_s);
                     self.head(ui, status, &mut intents, t);
                 }
                 if !settings {
                     for step in self.agent.timeline() {
+                        let top = ui.cursor().min;
                         step_row(ui, step, t);
+                        if turn && Some(step.id) == first {
+                            let row = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
+                            ui.scroll_to_rect_animation(row, Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
+                        }
                     }
                 }
                 if !any && self.draft.is_none() {
@@ -422,6 +435,10 @@ impl AgentPanel {
                 if status == Status::Waiting && short {
                     ui.add_space(t.space_s);
                     nodecraft_ui_egui::floating::facts(ui, t, |ui| self.approval(ui, app, &mut intents, t));
+                }
+                if turn && first.is_none() {
+                    // Answered: what comes next is read from its end again.
+                    ui.scroll_to_cursor_animation(Some(egui::Align::BOTTOM), egui::style::ScrollAnimation::none());
                 }
             });
         });
@@ -445,7 +462,7 @@ impl AgentPanel {
                 if clear.on_hover_text("Start a new conversation").on_disabled_hover_text(WAITS).clicked() {
                     intents.push(Intent::Clear);
                 }
-                let editing = self.draft.is_some();
+                let editing = self.draft.is_some() && status != Status::Waiting;
                 let settings =
                     ui.add_enabled_ui(!busy || editing, |ui| controls::icon_button(ui, t, Icon::Sliders, "Settings", None, Size::Panel, editing)).inner;
                 if settings.on_hover_text("Which endpoint and model the agent asks").on_disabled_hover_text(WAITS).clicked() {
@@ -472,7 +489,8 @@ impl AgentPanel {
         if let Some(notice) = &self.notice {
             feedback::inline_error(ui, t, notice);
         }
-        if let Some(draft) = &mut self.draft {
+        // Nobody can agree to what isn't in sight: they leave the room to the steps that wait.
+        if let Some(draft) = self.draft.as_mut().filter(|_| status != Status::Waiting) {
             settings_form(ui, draft, status == Status::Idle, intents, t);
         }
     }
