@@ -198,9 +198,10 @@ A generation card's typed `prompt` can mention another card on the same canvas w
 `@[Title](node id)`, for example `Retell @[Story](0a1b…-uuid) for children`. The title is for
 people (the app shows the token as `@Title`); the id is what counts, so retitling the mentioned
 card never breaks the mention. At plan time each mention is replaced by that card's single text
-output, and the card runs first if it is stale, as if it were wired in. A mention of a card that
-is gone, makes no single text, or is made from the mentioning card blocks the run with a message
-saying which. A wire into `prompt` replaces the typed prompt, so its mentions are then ignored.
+output, and the card runs first if it is stale, as if it were wired in; until it has, the
+mentioning card is stale too. A mention of a card that is gone, makes no single text, or is made
+from the mentioning card blocks the run with a message saying which. A wire into `prompt` replaces
+the typed prompt, so its mentions are then ignored.
 
 PDF extractions use `command_run` with `document.extract_page` or `document.extract_text`.
 Both take `{canvas, node, page, id?, at?: {x, y}}` for a PDF source already in the project;

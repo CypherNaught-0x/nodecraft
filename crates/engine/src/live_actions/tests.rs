@@ -3,6 +3,8 @@ use nodecraft_types::{AssetRef, MediaMeta, Value};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+mod settling;
+
 const CANVAS: CanvasId = CanvasId::from_bytes([1; 16]);
 const SOURCE: NodeId = NodeId::from_bytes([10; 16]);
 const BLUR: NodeId = NodeId::from_bytes([11; 16]);
