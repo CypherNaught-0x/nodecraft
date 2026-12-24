@@ -253,3 +253,39 @@ fn picture(tint: u8) -> Output {
     let pixels = [tint, 40, 90, 255].repeat(16);
     Output::Bytes { mime: "image/png".into(), bytes: Arc::from(nodecraft_media::encode_png(4, 4, &pixels, &nodecraft_media::Limits::default()).unwrap()) }
 }
+
+/// What `history.settings` says the card's newest result cost, and the keys it was charged under.
+fn cost(f: &Fixture) -> (nodecraft_engine::result_settings::Cost, Vec<String>) {
+    let result = history(f).last().unwrap().clone();
+    let at = nodecraft_engine::result_settings::Recorded { canvas: C, id: PAINTER, generation: result.id, call: 0 };
+    (f.session.result_settings(at).unwrap().cost, result.job_keys.expect("every call behind it is known"))
+}
+
+/// A result put together out of what finished before and after a restart, and one that goes on from
+/// it, name every call they were charged for (#1232).
+#[test]
+fn a_batch_put_together_after_a_restart_knows_what_it_cost() {
+    for lost in [false, true] {
+        let (store, journal) = (MemoryHeld::default(), MemoryJournal::default());
+        let mut f = mid_batch(Box::new(store.clone()), &journal);
+        pump_until(&mut f, "the fox was never saved", |_| saved(&store).len() == 1);
+        f.host.shut_down();
+        let log = f.budget.log.lock().unwrap().clone();
+        drop(f);
+        let mut f = relaunch(&store, &if lost { MemoryJournal::default() } else { journal });
+        *f.budget.log.lock().unwrap() = log;
+        f.host.install(&mut f.session);
+        back(&mut f);
+        if lost {
+            let (paid, keys) = cost(&f);
+            assert_eq!((paid.calls, keys.len(), paid.traced), (1, 1, true), "{paid:?}");
+            assert_eq!(paid.says, "0.01 USD, estimated");
+            start(&mut f);
+            drive(&mut f);
+        }
+        let (paid, mut keys) = cost(&f);
+        keys.dedup();
+        assert_eq!((paid.calls, paid.sent, keys.len(), paid.traced), (2, 2, 2, true), "lost {lost}: {paid:?} {keys:?}");
+        assert_eq!(paid.amounts, [nodecraft_types::Money::new(nodecraft_types::Currency::USD, 20_000)], "lost {lost}: {paid:?}");
+    }
+}

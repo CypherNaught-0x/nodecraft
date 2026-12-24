@@ -411,6 +411,33 @@ fn a_held_result_calls_once_with_the_end_of_its_run() {
     assert_eq!(away.asked, [CALL]);
 }
 
+/// It made some of what it was to make and was stopped by its limit, on two cards: one call, and what
+/// waits in the window says what happened.
+#[test]
+fn a_run_stopped_at_its_limit_calls_once_and_says_so() {
+    for limit in ["0.13", "0.09"] {
+        let (mut h, provider) = stop_at::two_on("mock-metered", 1);
+        h.state_mut().session.dispatch("node.variations_set", &json!({"canvas": C, "id": N, "count": 4})).unwrap();
+        stop_at::ask(&mut h, &[N, stop_at::SECOND]);
+        stop_at::type_amount(&mut h, limit);
+        h.get_by_role_and_label(Role::CheckBox, stop_at::CONSENT).click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Generate now").click();
+        h.step();
+        let mut away = Away::from(&h);
+        away.turn(&mut h);
+        provider.go.store(true, Ordering::SeqCst);
+        away.until(&mut h, |_, app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+        for _ in 0..3 {
+            away.turn(&mut h);
+        }
+        assert_eq!(away.asked, [CALL], "{limit}");
+        let said = told(h.state());
+        let expected = format!("isn't finished: the run stopped at its limit of {limit} USD");
+        assert!(said.iter().any(|(_, text)| text.contains(&expected)), "{said:?}");
+    }
+}
+
 #[test]
 fn a_run_calls_once_however_much_there_is_to_say() {
     let mut h = plain();

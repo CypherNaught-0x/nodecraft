@@ -4,15 +4,15 @@ use super::super::generate::{CONTINUE_HIGHER, RunKind};
 use super::*;
 use nodecraft_providers::{BoxFuture, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission};
 
-const SECOND: NodeId = NodeId::from_bytes([97; 16]);
+pub(super) const SECOND: NodeId = NodeId::from_bytes([97; 16]);
 const BATCH: NodeId = NodeId::from_bytes([98; 16]);
-const CONSENT: &str = "Accept the unknown part of the price";
+pub(super) const CONSENT: &str = "Accept the unknown part of the price";
 
 /// The mock, one job at a time, its images ones that can be shown.
 #[derive(Clone)]
-struct OneAtATime {
-    mock: MockProvider,
-    go: Arc<std::sync::atomic::AtomicBool>,
+pub(super) struct OneAtATime {
+    pub(super) mock: MockProvider,
+    pub(super) go: Arc<std::sync::atomic::AtomicBool>,
     /// Refuses every job, unbilled.
     refuse: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -51,7 +51,7 @@ impl Provider for OneAtATime {
 }
 
 /// N and a card beside it on `model`, each of whose jobs costs 0.04 USD.
-fn two_on(model: &'static str, polls: u32) -> (Harness<'static, NodeCraftApp>, OneAtATime) {
+pub(super) fn two_on(model: &'static str, polls: u32) -> (Harness<'static, NodeCraftApp>, OneAtATime) {
     let mut each = MockModel::new(MockOutput::Image);
     each.cost = Some(nodecraft_types::Money::new(nodecraft_types::Currency::USD, 40_000));
     each.polls = polls;
@@ -68,7 +68,7 @@ fn two_on(model: &'static str, polls: u32) -> (Harness<'static, NodeCraftApp>, O
     (h, provider)
 }
 
-fn ask(h: &mut Harness<'static, NodeCraftApp>, cards: &[NodeId]) {
+pub(super) fn ask(h: &mut Harness<'static, NodeCraftApp>, cards: &[NodeId]) {
     h.state_mut().request_runs(cards.to_vec(), RunKind::Generate).unwrap();
     asked(h);
 }
@@ -89,7 +89,7 @@ fn typed(h: &Harness<'static, NodeCraftApp>) -> String {
 }
 
 /// Replaces what the field holds, with the pointer and the keyboard.
-fn type_amount(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
+pub(super) fn type_amount(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
     let pos = stop_field(h).center();
     h.hover_at(pos);
     for pressed in [true, false] {

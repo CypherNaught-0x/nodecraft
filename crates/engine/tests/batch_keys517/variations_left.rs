@@ -241,3 +241,32 @@ fn results_of_unknown_origin_leave_it_open() {
     let f = fixture_with(&f.keeper, project, UsageLog::default(), catalog(super::stop_at::UNKNOWN), 1);
     assert_eq!(left(&f), Unknown);
 }
+
+/// Result details say what each result cost, whichever runs made it (#1232).
+#[test]
+fn what_was_made_in_several_runs_says_what_it_cost() {
+    // Each variation its own job, the ones made by going on too.
+    let mut f = stopped(4, 2, false);
+    go_on(&mut f, 20_000);
+    go_on(&mut f, 1_000_000);
+    let history = f.session.document().canvases()[&C].nodes()[&PAINTER].history.clone();
+    let mut keys = std::collections::BTreeSet::new();
+    for made in &history {
+        let at = nodecraft_engine::result_settings::Recorded { canvas: C, id: PAINTER, generation: made.id, call: 0 };
+        let cost = f.session.result_settings(at).unwrap().cost;
+        assert_eq!((cost.calls, cost.sent, cost.traced, cost.says.as_str()), (1, 1, true, "0.03 USD"), "{cost:?}");
+        keys.extend(made.job_keys.clone().unwrap());
+    }
+    assert_eq!((history.len(), keys.len()), (4, 4));
+
+    // A batch has all of its jobs behind it, and so far those it made.
+    let mut f = metered();
+    for (limit, calls, says) in [(70_000, 2, "0.06 USD"), (20_000, 2, "0.06 USD"), (1_000_000, 5, "0.15 USD")] {
+        let q = quote(&mut f);
+        start_with(&mut f, &q, json!({"USD": limit})).unwrap();
+        drive(&mut f);
+        let cost = details(&mut f, 0).cost;
+        assert_eq!((cost.calls, cost.sent, cost.traced, cost.says.as_str()), (calls, calls, true, says), "{cost:?}");
+        assert_eq!(active(&f).job_keys.unwrap().len(), calls);
+    }
+}
