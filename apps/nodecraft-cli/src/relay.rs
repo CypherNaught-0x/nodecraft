@@ -643,9 +643,9 @@ fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, que
             Ok(_) => return false,
         }
     };
-    let (room, token, link) = match hello {
-        Ok(Frame::Hello { protocol: PROTOCOL, room, token }) => (Some(store::key(&room)), token, None),
-        Ok(Frame::HelloLink { protocol: PROTOCOL, link }) => (None, None, Some(link.hash())),
+    let (room, token, name, link) = match hello {
+        Ok(Frame::Hello { protocol: PROTOCOL, room, token, name }) => (Some(store::key(&room)), token, name, None),
+        Ok(Frame::HelloLink { protocol: PROTOCOL, link }) => (None, None, None, Some(link.hash())),
         Ok(Frame::Hello { .. } | Frame::HelloLink { .. }) => return refuse(socket, "this relay speaks another version of the protocol"),
         _ => return refuse(socket, "a connection starts with a hello"),
     };
@@ -735,7 +735,7 @@ fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, que
     // A join of a room the relay has is a use. A new room counts once its owner sends something,
     // so a hello with a made-up id leaves nothing in the store.
     let used = rooms.rooms.get(&room).is_some_and(|room| !room.is_blank());
-    let outs = rooms.rooms.get_mut(&room).map(|state| state.join(peer)).unwrap_or_default();
+    let outs = rooms.rooms.get_mut(&room).map(|state| state.join_as(peer, name)).unwrap_or_default();
     rooms.deliver(outs);
     if used {
         rooms.touch(room, false);

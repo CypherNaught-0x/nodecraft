@@ -33,7 +33,7 @@ fn say(client: &mut Client, frame: &Frame) {
 
 fn hello(url: &str, n: u8) -> Client {
     let mut client = connect(url);
-    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n), token: None });
+    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n), token: None, name: None });
     client
 }
 
@@ -310,7 +310,7 @@ fn asking_for_the_document_again_makes_no_pile_of_answers() {
 
 fn hello_with(url: &str, n: u8, token: Option<nodecraft_sync::AccessToken>) -> Client {
     let mut client = connect(url);
-    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n), token });
+    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n), token, name: None });
     client
 }
 
@@ -335,6 +335,9 @@ fn rooms_with_nothing_in_them_make_way_for_a_new_project() {
     // The one that made way was the first with nothing in it, and is told it may come back.
     assert!(matches!(first(&mut idle[1]), Frame::RefusedForNow(_)));
     assert!(matches!(first(&mut hello(&url, 0)), Frame::Step1(_)));
+    // It hears of the one that came into its room just now, and is still there.
+    assert!(matches!(first(&mut idle[0]), Frame::Person(_)));
+    assert!(matches!(first(&mut idle[0]), Frame::Gone(_)));
     assert!(next(&mut idle[0], Duration::from_millis(200)).is_err(), "still in its room");
 }
 
@@ -363,7 +366,7 @@ fn one_address_has_only_so_many_connections_and_rooms() {
     loop {
         assert!(Instant::now() < until, "a place never came free");
         if let Ok((mut socket, _)) = tungstenite::connect(&url) {
-            say(&mut socket, &Frame::Hello { protocol: PROTOCOL, room: room(3), token: None });
+            say(&mut socket, &Frame::Hello { protocol: PROTOCOL, room: room(3), token: None, name: None });
             if matches!(first(&mut socket), Frame::Step1(_)) {
                 break;
             }
@@ -712,7 +715,7 @@ fn a_guest_over_rustls_talks_while_it_takes_the_rooms_images_slowly() {
     tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let (mut guest, _) = tungstenite::client("wss://localhost/", Slow { stream: certificate.connect(tcp), taken: 0 }).unwrap();
     let tell = |guest: &mut WebSocket<Slow<certificate::Client>>, frame: Frame| guest.send(Message::binary(frame.encode().unwrap())).unwrap();
-    tell(&mut guest, Frame::Hello { protocol: PROTOCOL, room: room(1), token: None });
+    tell(&mut guest, Frame::Hello { protocol: PROTOCOL, room: room(1), token: None, name: None });
     tell(&mut guest, Frame::AssetGet(vec![hash]));
     let started = Instant::now();
     let mut moved = 0u16;

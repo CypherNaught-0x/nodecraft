@@ -96,6 +96,8 @@ pub struct Collab {
     role: Option<Role>,
     /// The name a link was made for: whose discussions this session writes.
     name: Option<String>,
+    /// What this person calls themselves in a room they own; the relay passes it on unchecked.
+    called: Option<String>,
     /// The session revision last published; a later one may hold local edits.
     published: Option<u64>,
     /// Something came in that the session hasn't taken yet.
@@ -358,6 +360,7 @@ impl Collab {
             token: None,
             role,
             name: None,
+            called: None,
             published,
             unsettled: false,
             asked: BTreeSet::new(),
@@ -407,6 +410,13 @@ impl Collab {
         if self.token.is_some() {
             self.token = Some(token);
         }
+        self
+    }
+
+    /// Goes into the room as `name`, which the others see beside what this session does. Only
+    /// for whoever comes in by the room id: a share link says who it is for.
+    pub fn called(mut self, name: Option<String>) -> Self {
+        self.called = name.filter(|name| matches!(self.entry, Entry::Room(_)) && nodecraft_graph::validate_author(name).is_ok());
         self
     }
 
@@ -649,7 +659,7 @@ impl Collab {
         let hello = match &self.entry {
             Entry::Room(room) => {
                 self.outbox = self.links.again();
-                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone() }
+                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone(), name: self.called.clone() }
             }
             Entry::Link(link) => {
                 // The link's terms may have changed while away.
@@ -677,7 +687,7 @@ impl Collab {
         Ok(Some(Frame::Presence(presence)))
     }
 
-    /// The others in the room who have said where they are, by peer.
+    /// The others in the room, by peer.
     pub fn people(&self) -> impl Iterator<Item = &Person> {
         self.people.values()
     }

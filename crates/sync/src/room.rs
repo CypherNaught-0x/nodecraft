@@ -15,8 +15,8 @@
 //!
 //! Each peer, whatever its role, may say where it is ([`Presence`], #120); the room keeps the
 //! latest, passes it on to the others with the peer's name, tells a newcomer where everyone
-//! already is, and tells the rest when a peer leaves.
-use std::collections::{BTreeMap, BTreeSet};
+//! already is, and tells the rest when a peer comes or leaves: nobody is in a room unseen.
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -51,6 +51,8 @@ const MAX_WANTED: usize = 4096;
 const MAX_SENT: usize = 4096;
 /// The most share links one room holds.
 pub const MAX_LINKS: usize = 256;
+/// The most links taken back that a room remembers, so nobody brings one back.
+const MAX_REVOKED: usize = 1024;
 
 /// One asker's wait for an asset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,14 +148,17 @@ struct Member {
     role: Role,
     link: Option<[u8; 32]>,
     name: Option<String>,
-    /// Where the peer last said it is.
-    presence: Option<Presence>,
+    /// Where the peer last said it is; nowhere, before it has.
+    presence: Presence,
 }
 
 pub struct Room {
     doc: Doc,
     peers: BTreeMap<Peer, Member>,
     links: BTreeMap<[u8; 32], Grant>,
+    /// The links taken back, the latest last: another of the owner's windows, or an older copy
+    /// of the project, may still hold one and send it again.
+    revoked: VecDeque<[u8; 32]>,
     /// The bytes the document holds, as last measured, plus what was merged since.
     merged: usize,
     /// `merged` when the document was last measured.
@@ -189,6 +194,7 @@ impl Room {
             doc: Doc::new(),
             peers: BTreeMap::new(),
             links: BTreeMap::new(),
+            revoked: VecDeque::new(),
             merged: 0,
             measured: 0,
             limit: MAX_ROOM_UPDATE_BYTES,
@@ -331,7 +337,14 @@ impl Room {
     /// Lets `peer` in as the owner, and asks what it has: its answer brings in what it changed
     /// while away.
     pub fn join(&mut self, peer: Peer) -> Vec<Out> {
-        self.enter(peer, Member { role: Role::Owner, link: None, name: None, presence: None })
+        self.join_as(peer, None)
+    }
+
+    /// [`Self::join`], as the name `peer` gives itself; the others see it with the owner's role,
+    /// which says that nobody checked it. One that won't do as a name is left out.
+    pub fn join_as(&mut self, peer: Peer, name: Option<String>) -> Vec<Out> {
+        let name = name.filter(|name| nodecraft_graph::validate_author(name).is_ok());
+        self.enter(peer, Member { role: Role::Owner, link: None, name, presence: Presence::default() })
     }
 
     /// Lets `peer` in through the link with this hash, if the room has it and it is still good
@@ -342,7 +355,7 @@ impl Room {
         };
         let (role, name) = (grant.role, grant.name.clone());
         let mut out = vec![Out::Send(peer, Frame::Welcome { role, name: Some(name.clone()) })];
-        let entered = self.enter(peer, Member { role, link: Some(link), name: Some(name), presence: None });
+        let entered = self.enter(peer, Member { role, link: Some(link), name: Some(name), presence: Presence::default() });
         if entered.iter().any(|o| matches!(o, Out::Close(..))) {
             return entered;
         }
@@ -357,20 +370,19 @@ impl Room {
         match self.state_vector() {
             Some(sv) => {
                 let edits = member.role.edits();
+                // Where everyone already is, and to each of them who has come.
+                let here = person(peer, &member);
+                let mut people: Vec<Out> = Vec::new();
+                for (other, member) in &self.peers {
+                    people.push(Out::Send(peer, Frame::Person(Box::new(person(*other, member)))));
+                    people.push(Out::Send(*other, Frame::Person(Box::new(here.clone()))));
+                }
                 self.peers.insert(peer, member);
-                // Where everyone already is.
-                let mut out: Vec<Out> = self
-                    .peers
-                    .iter()
-                    .filter(|(other, _)| **other != peer)
-                    .filter_map(|(other, member)| Some(Out::Send(peer, Frame::Person(Box::new(person(*other, member)?)))))
-                    .collect();
                 // Only an editor's document comes in; anyone else asks for the project itself.
                 if !edits {
-                    return out;
+                    return people;
                 }
-                let at = out.len();
-                out.push(Out::Send(peer, Frame::Step1(sv)));
+                let mut out = vec![Out::Send(peer, Frame::Step1(sv))];
                 // Whoever asked for an asset may be waiting on someone who left, or on nobody
                 // yet: the newcomer may have it.
                 let mut whole = Vec::new();
@@ -385,8 +397,9 @@ impl Room {
                 }
                 // One ask names only so many; what several peers wait for may take more than one.
                 let asks: Vec<Out> = whole.chunks(MAX_ASKED).map(|hashes| Out::Send(peer, Frame::AssetGet(hashes.to_vec()))).collect();
-                let after = at.saturating_add(1).min(out.len());
+                let after = out.len().min(1);
                 out.splice(after..after, asks);
+                out.extend(people);
                 out
             }
             None => vec![Out::Close(peer, Frame::Refused(DAMAGED.into()))],
@@ -394,11 +407,10 @@ impl Room {
     }
 
     /// Lets `peer` go. Whoever was taking an asset's parts from it is sent the rest by another
-    /// editor who has it, if one answers what this returns; if it had said where it was, the
-    /// others are told it has gone.
+    /// editor who has it, if one answers what this returns; the others are told it has gone.
     #[must_use]
     pub fn leave(&mut self, peer: Peer) -> Vec<Out> {
-        let shown = self.peers.remove(&peer).is_some_and(|member| member.presence.is_some());
+        let shown = self.peers.remove(&peer).is_some();
         let mut again = Vec::new();
         for (hash, askers) in &mut self.wanted {
             askers.remove(&peer);
@@ -621,6 +633,9 @@ impl Room {
                 if grant.validate().is_err() {
                     return self.refuse(from, "the share link isn't valid");
                 }
+                if self.revoked.contains(&hash) {
+                    return Vec::new();
+                }
                 // A link past the most a room holds isn't kept. Its owner's session holds no more
                 // than that itself; only two devices of the owner's together can go over.
                 if !self.links.contains_key(&hash) && self.links.len() >= MAX_LINKS {
@@ -632,6 +647,12 @@ impl Room {
             }
             Frame::LinkRevoke(hash) => {
                 self.links.remove(&hash);
+                if !self.revoked.contains(&hash) {
+                    if self.revoked.len() >= MAX_REVOKED {
+                        self.revoked.pop_front();
+                    }
+                    self.revoked.push_back(hash);
+                }
                 self.put_out(hash, &Frame::Refused("the share link was revoked".into()))
             }
             Frame::CommentPut { .. } if member.role != Role::Comment => self.refuse(from, "editors change discussions in the document"),
@@ -654,11 +675,11 @@ impl Room {
                     return self.refuse(from, "the presence isn't readable");
                 }
                 let Some(member) = self.peers.get_mut(&from) else { return Vec::new() };
-                if member.presence.as_ref() == Some(&presence) {
+                if member.presence == presence {
                     return Vec::new();
                 }
-                member.presence = Some(presence);
-                let Some(person) = self.peers.get(&from).and_then(|member| person(from, member)) else { return Vec::new() };
+                member.presence = presence;
+                let Some(person) = self.peers.get(&from).map(|member| person(from, member)) else { return Vec::new() };
                 self.others(from).map(|peer| Out::Send(peer, Frame::Person(Box::new(person.clone())))).collect()
             }
             Frame::Hello { .. }
@@ -818,10 +839,10 @@ impl Room {
     }
 }
 
-/// `member` as the others see it, once it has said where it is.
-fn person(peer: Peer, member: &Member) -> Option<Person> {
-    let presence = member.presence.clone()?;
-    Some(Person { peer, name: member.name.clone().unwrap_or_else(|| OWNER_NAME.into()), role: member.role, presence })
+/// `member` as the others see it.
+fn person(peer: Peer, member: &Member) -> Person {
+    let name = member.name.clone().unwrap_or_else(|| OWNER_NAME.into());
+    Person { peer, name, role: member.role, presence: member.presence.clone() }
 }
 
 const DAMAGED: &str = "the room is damaged: share the project again";

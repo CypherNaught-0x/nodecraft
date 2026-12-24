@@ -48,7 +48,7 @@ impl Net {
     fn enter(&mut self, mut person: Person) {
         let id = person.id;
         match person.collab.hello() {
-            Frame::Hello { .. } => self.queue.extend(self.room.join(id)),
+            Frame::Hello { name, .. } => self.queue.extend(self.room.join_as(id, name)),
             Frame::HelloLink { link, .. } => self.queue.extend(self.room.join_link(id, link.hash(), NOW)),
             other => panic!("not a first frame: {other:?}"),
         }
@@ -1416,7 +1416,10 @@ fn each_person_hears_where_the_others_are_until_they_go() {
     net.settle();
     let seen: Vec<_> = net.collab(2).people().cloned().collect();
     assert_eq!(seen, vec![nodecraft_sync::Person { peer: 1, name: "Owner".into(), role: Role::Owner, presence: here(3.0) }]);
-    assert_eq!(net.collab(1).people().count(), 0, "nobody else has said where they are");
+    // Whoever came is there at once, though it hasn't said where it is.
+    let nowhere = Presence::default();
+    let seen: Vec<_> = net.collab(1).people().cloned().collect();
+    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 2, name: "Owner".into(), role: Role::Owner, presence: nowhere }]);
     // On a new connection the place is said again, and who was there is forgotten until then.
     let collab = net.collab(1);
     collab.hello();
@@ -1601,4 +1604,39 @@ fn canvases_made_copied_and_removed_reach_everyone() {
     // An empty project is one to go on with.
     net.session(2).dispatch("canvas.create", &json!({"canvas": CanvasId::from_bytes([0x23; 16])})).unwrap();
     assert_eq!(same(&mut net).canvases().len(), 1);
+}
+
+#[test]
+fn a_link_that_ran_out_is_no_longer_listed_and_is_soon_taken_back_too() {
+    let owner = Some(Role::Owner);
+    let mut links = Links::default();
+    let made = links.request(owner, &json!({"op": "create", "role": "edit", "name": "Ana", "expires": NOW + 60}), NOW).unwrap();
+    links.request(owner, &json!({"op": "create", "role": "view", "name": "Bo"}), NOW).unwrap();
+    links.take();
+    assert!(links.expire(NOW + 59).is_empty());
+    // The relay says it has expired; for a moment the owner leaves that to it.
+    let listed = links.request(owner, &json!({"op": "list"}), NOW + 60).unwrap();
+    assert_eq!(listed["links"].as_array().unwrap().len(), 1);
+    assert!(links.expire(NOW + 60).is_empty() && links.take().is_empty());
+    let gone = links.request(owner, &json!({"op": "update", "id": made["id"], "role": "view", "name": "Ana"}), NOW + 60).unwrap_err();
+    assert_eq!(gone.kind, ErrorKind::NotFound);
+    let lapsed = links.expire(NOW + 65);
+    assert_eq!(lapsed.iter().map(|grant| grant.name.as_str()).collect::<Vec<_>>(), ["Ana"]);
+    assert!(matches!(&links.take()[..], [Frame::LinkRevoke(_)]));
+    assert!(links.expire(NOW + 66).is_empty());
+    assert!(matches!(&links.again()[..], [Frame::LinkPut { .. }]));
+}
+
+#[test]
+fn someone_with_the_join_link_goes_in_under_the_name_they_give_themselves() {
+    let hello = |collab: Collab| match collab.called(Some("Cleo".into())).hello() {
+        Frame::Hello { name, .. } => name,
+        Frame::HelloLink { .. } => None,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(hello(Collab::join(room_id())).as_deref(), Some("Cleo"));
+    // A link says who it is for.
+    assert_eq!(hello(Collab::join_link(LinkKey::from_bytes([1; 32]))), None);
+    let Frame::Hello { name, .. } = Collab::join(room_id()).called(Some("a\nb".into())).hello() else { panic!("a hello") };
+    assert_eq!(name, None);
 }

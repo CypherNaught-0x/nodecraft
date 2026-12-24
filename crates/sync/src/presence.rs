@@ -42,8 +42,9 @@ impl Presence {
     }
 }
 
-/// Another peer in the room, as the relay names it: the share link's name, or "Owner" for
-/// whoever joined by the room id. `peer` tells two people of the same name apart.
+/// Another peer in the room, as the relay names it: the share link's name, or for whoever joined
+/// by the room id ([`Role::Owner`]) the name they gave themselves, which nobody checked, and
+/// "Owner" if they gave none. `peer` tells two people of the same name apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Person {
@@ -53,7 +54,7 @@ pub struct Person {
     pub presence: Presence,
 }
 
-/// What the owner is called to the others: they joined by the room id, which names nobody.
+/// What someone who joined by the room id, which names nobody, is called if they gave no name.
 pub const OWNER_NAME: &str = "Owner";
 
 #[cfg(test)]
