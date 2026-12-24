@@ -54,6 +54,22 @@ pub struct NodeCraftSettings {
     pub budgets: BudgetSettings,
     pub automation: AutomationSettings,
     pub export: ExportSettings,
+    pub notices: NoticeSettings,
+}
+
+/// When NodeCraft speaks up by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoticeSettings {
+    /// Ask for the person at the dock or taskbar when a run ends, fails or needs a decision while
+    /// the window isn't in front.
+    pub runs: bool,
+}
+
+impl Default for NoticeSettings {
+    fn default() -> Self {
+        Self { runs: true }
+    }
 }
 
 /// What exported images hold besides the picture.

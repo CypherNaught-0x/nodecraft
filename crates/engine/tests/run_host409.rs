@@ -878,3 +878,6 @@ fn a_running_job_knows_its_time_and_the_usual_one() {
     drive(&mut f);
     assert!(kept.load_times().typical_ms("mock", "mock-text", None).is_some());
 }
+
+#[path = "run_host409/news1233.rs"]
+mod news1233;

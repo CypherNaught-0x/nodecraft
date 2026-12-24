@@ -461,6 +461,8 @@ mod recovery;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
+#[cfg(not(target_arch = "wasm32"))]
+mod run_attention;
 mod run_pictures;
 mod runs;
 mod search;
@@ -738,6 +740,9 @@ pub struct NodeCraftApp {
     key_changes: Option<Arc<key_changes::KeyChanges>>,
     /// The runs `run.start` hands over, and the providers they use (#409).
     runs: Option<runs::Runs>,
+    /// Asking for the person while the window isn't in front (#1233).
+    #[cfg(not(target_arch = "wasm32"))]
+    attention: run_attention::RunAttention,
     /// Fetches the option lists `options.refresh` asks for (#529).
     option_fetch: Option<option_fetch::OptionFetcher>,
     template_fetch: Option<template_fetch::TemplateFetcher>,
@@ -1547,6 +1552,8 @@ impl NodeCraftApp {
             #[cfg(any(test, target_arch = "wasm32"))]
             key_changes: None,
             runs: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            attention: Default::default(),
             option_fetch: None,
             template_fetch: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1585,6 +1592,8 @@ impl NodeCraftApp {
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
         next.settings.carry(&mut self.settings);
+        #[cfg(not(target_arch = "wasm32"))]
+        next.attention.carry(&self.attention);
         next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
@@ -3952,7 +3961,11 @@ impl eframe::App for NodeCraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Before anything else can reach the session (#367); a no-op once started.
         #[cfg(not(target_arch = "wasm32"))]
-        self.begin_startup_open();
+        {
+            self.begin_startup_open();
+            // Before the runs record what waited for a save.
+            self.take_in_files(ctx);
+        }
         self.tick_keys(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {

@@ -366,7 +366,7 @@ fn who_came_by_the_join_link_is_marked_as_naming_themselves_and_is_not_offered_f
     seen(&mut h, Is::Button, "Remove Ana");
     assert!(is_there(&h, "Bo") && is_there(&h, "Full control · chose this name themselves"));
     assert!(!is_there(&h, "Remove Bo"));
-    h.get_by_label_contains("Who came by the join link can't be removed");
+    h.get_by_label_contains("People who came by the join link can't be removed");
     // Someone whose link this window doesn't know is listed, and it says why they can't be removed here.
     let person = |peer, name: &str, link| nodecraft_sync::Person { peer, name: name.into(), role: Role::Edit, presence: Default::default(), link };
     live(h.state_mut()).status.people.extend([person(40, "Cy", None), person(41, "Di", Some("ab".repeat(32)))]);

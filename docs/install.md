@@ -220,10 +220,14 @@ when you first install.
 ## Settings
 
 **Settings** (⌘, or Ctrl+, or the project menu) has what you may want to change: theme, interface
-size, motion, scrolling and zoom speed, recipes in exports, update checks and the media tools. A
+size, motion, scrolling and zoom speed, recipes in exports, calls for attention, update checks and the media tools. A
 change counts at once, nothing needs a restart, and **Reset** beside a setting takes it back to
 what NodeCraft starts with. The browser version shows the settings that work there and keeps them in
 that browser.
+
+When a run ends, fails or needs a decision while you are in another app, the desktop app calls for attention: its dock icon bounces
+once on macOS, its taskbar entry flashes on Windows, and on Linux the desktop marks the window in its own way. **Call for attention**
+under Notices turns that off.
 
 The desktop app keeps its settings in `config.toml`, which you can edit by hand (comments and unknown
 keys are kept). Several windows can be open: each saves only what was changed in it, and takes over what the

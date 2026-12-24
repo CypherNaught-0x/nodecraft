@@ -67,12 +67,14 @@ mod estimates;
 mod held;
 #[cfg(test)]
 mod local_output_tests;
+mod news;
 mod partial;
 mod resume;
 mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use held::{HeldAction, HeldOutputs, HeldView};
+pub use news::{NewsKind, RunNews};
 
 /// Why the result of a job cancelled as it finished is held.
 const CANCELLED_HELD: &str = "cancelled while its finished result was being kept";
@@ -369,6 +371,8 @@ struct Active {
     cut_short: Vec<RunNotice>,
     /// The media files its unfinished jobs bring into the project at least.
     media: u64,
+    /// What it came to so far, for [`RunHost::news`].
+    story: news::Story,
 }
 
 /// A model job's paid result waiting for its step.
@@ -443,6 +447,10 @@ pub struct RunHost {
     video_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// `run.estimate` requests (#663).
     estimates: estimates::Estimates,
+    /// See [`Self::news`].
+    news: Vec<RunNews>,
+    /// What the restored jobs being followed came to so far.
+    followed: news::Story,
 }
 
 /// The journal's store and the submitted jobs as last saved, for the write-ahead: a runner saves
@@ -563,6 +571,8 @@ impl RunHost {
             preparation_hook: None,
             video_tools: None,
             estimates: estimates::Estimates::default(),
+            news: Vec::new(),
+            followed: news::Story::followed(resume::RESUMED_RUN),
         }
     }
 
@@ -686,6 +696,7 @@ impl RunHost {
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
                 settle_unresolved(&self.budget, &entry);
+                self.followed.lose(&entry);
                 self.held.push(RunNotice::Failed {
                     canvas: entry.canvas,
                     node: entry.node,
@@ -728,6 +739,7 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
+            self.followed.lose(&entry);
             self.held.push(RunNotice::Failed {
                 canvas: entry.canvas,
                 node: entry.node,
@@ -750,6 +762,7 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
+            self.followed.lose(&entry);
             let why = match entry.plugin {
                 Some(_) => "its plugin was updated or granted again since it was sent; it may have been charged",
                 None => "it was saved without the grant its plugin ran under, so it isn't followed under today's; it may have been charged",
@@ -1174,6 +1187,11 @@ impl RunHost {
         self.runs.iter().flat_map(|active| active.live.values().map(move |node| (active.canvas, *node))).chain(resumed).collect()
     }
 
+    /// What the last pump brought that a person who looks elsewhere may want to be called back for.
+    pub fn news(&self) -> &[RunNews] {
+        &self.news
+    }
+
     /// Every job: those that ended recently (oldest first), then those queued or running, in
     /// the order their runs started.
     pub fn jobs(&self) -> Vec<JobView> {
@@ -1192,11 +1210,15 @@ impl RunHost {
             if !self.resumes.cancel(key.job) {
                 return Err(gone());
             }
+            self.followed.stop();
             self.journal_changed = true;
             return Ok(());
         }
         let active = self.runs.iter_mut().find(|active| active.seq == key.run).ok_or_else(gone)?;
         let node = stop_job(active, key.job).ok_or_else(gone)?;
+        if node.is_some() {
+            active.story.stop();
+        }
         if let Some(node) = node
             && active.run.ends_step(key.job)
         {
@@ -1225,6 +1247,7 @@ impl RunHost {
             let progress = active.run.stop_card(node, CANCELLED);
             if progress != Progress::default() {
                 active.stops.push(progress);
+                active.story.stop();
                 any = true;
             }
         }
@@ -1295,6 +1318,7 @@ impl RunHost {
         for active in &mut self.runs {
             let progress = stop(active);
             active.stops.push(progress);
+            active.story.stop_all();
             for view in active.jobs.live.values_mut() {
                 view.cancel_requested = true;
             }
@@ -1302,6 +1326,7 @@ impl RunHost {
         let resumed: Vec<JobId> = self.resumes.live.keys().copied().collect();
         for job in resumed {
             self.journal_changed |= self.resumes.cancel(job);
+            self.followed.stop();
         }
     }
 
@@ -1319,6 +1344,7 @@ impl RunHost {
     }
     fn pump_with(&mut self, session: &mut Session, start: bool) -> Vec<RunNotice> {
         let mut notices = std::mem::take(&mut self.held);
+        self.news.clear();
         // Cancels asked through `run.cancel` (#167), as the queue panel's would be. One that ended
         // meanwhile has nothing left to stop.
         let (cancels, many) = {
@@ -1349,6 +1375,7 @@ impl RunHost {
                 let Some(prepared) = next else { break };
                 if let Err(error) = self.start(session, prepared, &mut notices) {
                     notices.push(RunNotice::Refused { reason: error.message });
+                    self.news.push(RunNews::refused());
                 }
             }
         }
@@ -1367,6 +1394,7 @@ impl RunHost {
         let finished = &mut self.finished;
         let times = &mut self.times;
         let mut timed = false;
+        let news = &mut self.news;
         let clock = self.runtime.now_ms();
         let project = session.document().id();
         self.runs.retain_mut(|active| {
@@ -1383,6 +1411,7 @@ impl RunHost {
             }
             // Read first: everything the driver reported before it returned is then absorbed.
             let ended = lock(&active.mailbox).ended;
+            let (told, held) = (notices.len(), lock(&self.results).last());
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
             journal_changed |= unfinished::stop_kept(active, project);
             journal_changed |= std::mem::take(&mut active.journal_changed);
@@ -1400,6 +1429,11 @@ impl RunHost {
                 let rest = take_by_step(active.seq, &mut active.awaiting, |_, _| true);
                 hold_all(&self.results, rest, |_| "the run stopped before it was recorded".into());
                 notices.push(RunNotice::Finished { canvas: active.canvas });
+            }
+            let holds = lock(&self.results).last() != held;
+            active.story.read(notices.get(told..).unwrap_or_default(), |node| active.run.is_stopped(node), holds, news);
+            if ended {
+                news.push(active.story.end(clock));
             }
             finished.extend(active.finished.drain(..).map(|(job, entry)| ((active.seq, job), entry)));
             if std::mem::take(&mut active.changed) {
@@ -1422,8 +1456,19 @@ impl RunHost {
             inbox.running = self.runs.len();
             inbox.media = self.runs.iter().fold(0u64, |files, run| files.saturating_add(run.media));
         }
+        let (told, held) = (notices.len(), lock(&self.results).last());
+        let (following, stopped) = self.resumes.stopped_cards();
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
+        if following || self.followed.lost() {
+            let holds = lock(&self.results).last() != held;
+            let told = notices.get(told..).unwrap_or_default();
+            self.followed.read(told, |node| stopped.contains(&node), holds, &mut self.news);
+            if self.resumes.live.is_empty() {
+                self.news.push(self.followed.end(clock));
+                self.followed = news::Story::followed(resume::RESUMED_RUN);
+            }
+        }
         journal_changed |= handled;
         for ended in resumed {
             settled = true;
@@ -1595,9 +1640,13 @@ impl RunHost {
             record_cut_short: self.record_cut_short,
             cut_short: Vec::new(),
             media,
+            story: news::Story::begun(seq, self.runtime.now_ms()),
         };
         // Queue before the driver runs, so a job that can't be prepared is never sent.
         let mut started = Vec::new();
+        if !stopped.is_empty() {
+            active.story.stop();
+        }
         let stops: Vec<Progress> = stopped.into_iter().map(|node| active.run.stop_card(node, CANCELLED)).collect();
         for progress in std::iter::once(progress).chain(stops) {
             advance(session, &mut active, progress, &mut started, &self.runtime, &self.budget, &self.results);
@@ -1607,6 +1656,7 @@ impl RunHost {
             self.charged.remove(&(canvas, *node));
         }
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
+        active.story.read(&started, |node| active.run.is_stopped(node), false, &mut self.news);
         notices.extend(started);
         keep_recent(&mut self.recent, &mut self.charged, active.jobs.ended.drain(..));
         self.charges_open = true;

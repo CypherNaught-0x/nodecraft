@@ -138,6 +138,28 @@ fn recover_brings_the_work_back_unsaved_at_its_file_and_saving_drops_the_copy() 
     assert!(!storage::location_file(&dir.journal().with_file_name("session.journal.unrecovered-1")).exists());
 }
 
+/// The window is minimised while it recovers: the work is there without a frame being drawn, and the
+/// person is told when they are back.
+#[test]
+fn work_recovered_out_of_sight_is_there_before_the_window_is_drawn() {
+    let dir = Scratch::new("recover-out-of-sight");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    h.get_by_label("Recover").click();
+    h.step();
+    assert!(h.state().files.owns_input() && !has_added(&h), "it is still being restored");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.state().files.owns_input() {
+        assert!(std::time::Instant::now() < deadline, "the recovery never ended");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let ctx = h.ctx.clone();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| eframe::App::logic(h.state_mut(), ctx, &mut eframe::Frame::_new_kittest()));
+    }
+    assert!(has_added(&h) && h.state().recovery.is_none());
+    h.run();
+    assert!(!asked(&h) && h.query_by_label_contains("Recovered a.ncraft").is_some());
+}
+
 #[test]
 fn recovered_work_not_yet_saved_survives_a_quit_and_is_offered_again() {
     let dir = Scratch::new("quit");

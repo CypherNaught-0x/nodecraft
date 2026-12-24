@@ -187,6 +187,7 @@ fn changes_count_at_once_are_kept_and_can_be_reset() {
     let check = h.state().store.as_ref().unwrap().get().updates.check;
     click(&mut h, Role::CheckBox, "Check at startup");
     click(&mut h, Role::Button, "Early too");
+    click(&mut h, Role::CheckBox, "Call for attention");
 
     let kept = saved(&mut h, dir.path());
     assert_eq!(kept.appearance.theme, nodecraft_engine::settings::Theme::Light);
@@ -195,12 +196,13 @@ fn changes_count_at_once_are_kept_and_can_be_reset() {
     assert_eq!((kept.canvas.scroll, kept.canvas.zoom_speed()), (nodecraft_engine::settings::ScrollAction::Zoom, 1.25));
     assert_eq!(kept.export.include_recipe, !recipe);
     assert_eq!((kept.updates.check, kept.updates.channel), (!check, UpdateChannel::Prerelease));
+    assert!(!kept.notices.runs, "on until it is turned off");
 
     // One Reset for each that differs, and each takes back its own.
-    assert_eq!(resets(&h), 8);
+    assert_eq!(resets(&h), 9);
     for (left, setting) in SETTINGS.iter().filter(|setting| !matches!(setting.control, Control::Program)).enumerate() {
         click(&mut h, Role::Button, &format!("Reset {}", setting.label.to_lowercase()));
-        assert_eq!(resets(&h), 7 - left, "{}", setting.name);
+        assert_eq!(resets(&h), 8 - left, "{}", setting.name);
     }
     let kept = saved(&mut h, dir.path());
     let fresh = NodeCraftSettings::default();
@@ -550,9 +552,10 @@ fn opening_another_project_keeps_the_panel_and_what_it_says() {
 fn pictures_of_the_settings() {
     let Some(root) = std::env::var_os("NODECRAFT_SHELL_SHOTS").map(PathBuf::from) else { return };
     let works = |name: &str| tool(name, Source::Computer, Some("7.1"));
-    let looks: [(&str, Vec2, Found, bool); 4] = [
+    let looks: [(&str, Vec2, Found, bool); 5] = [
         ("panel", Vec2::new(1200.0, 850.0), Found::default(), false),
         ("panel-small", Vec2::new(640.0, 400.0), Found::default(), false),
+        ("notices", Vec2::new(1200.0, 850.0), Found::default(), false),
         ("tools-found", Vec2::new(1200.0, 850.0), Found { ffmpeg: works("/tools/ffmpeg"), ffprobe: works("/tools/ffprobe") }, true),
         ("tools-not-found", Vec2::new(1200.0, 850.0), Found::default(), true),
     ];
@@ -572,6 +575,9 @@ fn pictures_of_the_settings() {
                 click(&mut h, Role::Button, "Check media tools");
                 checked(&mut h);
                 h.get_by_role_and_label(Role::Button, "Check media tools").scroll_to_me();
+            }
+            if *name == "notices" {
+                h.get_by_role_and_label(Role::CheckBox, "Call for attention").scroll_to_me();
             }
             h.hover_at(Pos2::new(size.x / 2.0, size.y - 2.0));
             h.run_steps(40);

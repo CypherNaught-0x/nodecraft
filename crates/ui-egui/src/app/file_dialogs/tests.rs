@@ -2015,3 +2015,149 @@ fn pictures_of_a_new_project() {
         most.render().unwrap().save(folder.join(format!("new-project-question-all{at}.png"))).unwrap();
     }
 }
+
+/// One turn of a window that isn't drawn (minimised or covered): only the app's logic runs.
+fn out_of_sight(h: &mut Harness<'static, NodeCraftApp>) {
+    let ctx = h.ctx.clone();
+    let input = egui::RawInput { focused: false, ..Default::default() };
+    let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(h.state_mut(), ctx, &mut eframe::Frame::_new_kittest()));
+}
+/// Every notice of the stack that says something about a save or an open, by its kind.
+fn told(h: &Harness<'static, NodeCraftApp>) -> Vec<(NoticeKind, String)> {
+    h.state().notices.visible().map(|notice| (notice.kind, notice.text.clone())).collect()
+}
+
+/// A change that lands right behind a finished save, before the window has heard of it (a request
+/// from the control channel does), doesn't hide how the save went, nor make a warning of it.
+#[test]
+fn a_change_right_behind_a_save_leaves_its_outcome_as_it_was() {
+    for (then_open, fail) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = Scratch::new("changed-behind");
+        let target = saved(&dir, "target.ncraft", 100);
+        let parent = dir.file("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("source.ncraft");
+        let mut app = dir.app("journal");
+        add(&mut app, 101);
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        stub(&mut app, vec![Some(file.clone())]);
+        let mut h = harness(app);
+        settle(&mut h);
+        let ctx = h.ctx.clone();
+        if then_open {
+            let stamp = Stamp::capture(h.state());
+            h.state_mut().save_then_open(target.clone(), stamp);
+        } else {
+            h.state_mut().begin_file("file.save_as", &ctx);
+        }
+        h.step();
+        assert!(h.state().session.file_status().saving);
+        if fail {
+            std::fs::remove_dir(&parent).unwrap();
+        }
+        runner.run();
+        h.state_mut().session.settle_finished();
+        add(h.state_mut(), 102);
+        settle(&mut h);
+
+        let told = told(&h);
+        let recent = h.state().files.projects.recent();
+        assert!(!h.state().files.owns_input() && holds(h.state(), 101) && holds(h.state(), 102), "nothing is lost");
+        if fail {
+            assert!(matches!(told.as_slice(), [(NoticeKind::Error, text)] if !text.contains("changed")), "why it failed, once: {told:?}");
+            assert!(recent.is_empty(), "{recent:?}");
+        } else {
+            let expected = then_open.then(|| (NoticeKind::Warning, "The project was saved, then changed again. Open the project again.".to_owned()));
+            assert_eq!(told, expected.into_iter().collect::<Vec<_>>());
+            assert_eq!(recent, vec![file.to_str().unwrap()], "it is saved there all the same");
+            assert!(h.state().session.file_status().dirty);
+        }
+    }
+}
+
+/// What is typed meanwhile doesn't end the wait for a save: how it went is still told, and once.
+#[test]
+fn a_draft_while_saving_leaves_the_save_to_say_how_it_went() {
+    for fail in [false, true] {
+        let dir = Scratch::new("draft-while-saving");
+        let parent = dir.file("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("source.ncraft");
+        let mut app = dir.app("journal");
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        let mut h = harness(app);
+        settle(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Text").click();
+        settle(&mut h);
+        h.event(egui::Event::Text(" typed meanwhile".into()));
+        settle(&mut h);
+        assert!(h.state().editors.values().any(EditorState::has_uncommitted));
+        let stamp = Stamp::capture(h.state());
+        h.state_mut().start_file_save(Some(file.clone()), None, stamp, false);
+        h.run_steps(3);
+        assert!(h.state().files.owns_input() && told(&h).is_empty(), "still saving: {:?}", told(&h));
+        if fail {
+            std::fs::remove_dir(&parent).unwrap();
+        }
+        runner.run();
+        settle(&mut h);
+        assert!(!h.state().files.owns_input());
+        assert_eq!(told(&h).iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), if fail { vec![NoticeKind::Error] } else { vec![] }, "{:?}", told(&h));
+        assert_eq!(h.state().files.projects.recent().len(), usize::from(!fail));
+    }
+}
+
+/// Opening a project ends without a drawn frame, too, whoever asked for it.
+#[test]
+fn an_open_that_ends_out_of_sight_shows_its_project_at_once() {
+    for by_command in [false, true] {
+        let dir = Scratch::new("open-out-of-sight");
+        let target = saved(&dir, "target.ncraft", 103);
+        let mut app = dir.app("journal");
+        app.session.dispatch("file.save_as", &json!({"location":dir.file("initial.ncraft").to_str().unwrap()})).unwrap();
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        stub(&mut app, vec![Some(target.clone())]);
+        let mut h = harness(app);
+        settle(&mut h);
+        if by_command {
+            let params = json!({"location":target.to_str().unwrap(),"background":true});
+            assert_eq!(h.state_mut().session.dispatch("file.open", &params).unwrap()["opening"], true);
+        } else {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+            h.run_steps(2);
+        }
+        out_of_sight(&mut h);
+        assert!(!holds(h.state(), 103) && h.state().session.file_status().operation.is_some());
+        runner.run();
+        let frames = h.ctx.cumulative_pass_nr();
+        out_of_sight(&mut h);
+        let app = h.state();
+        assert!(holds(app, 103) && app.session.document().canvases().contains_key(&app.canvas));
+        assert!(!app.files.owns_input() && app.session.file_status().operation.is_none());
+        assert_eq!(app.files.projects.recent().first().map(String::as_str), target.to_str());
+        assert_eq!(h.ctx.cumulative_pass_nr(), frames, "nothing was drawn");
+        settle(&mut h);
+        assert_eq!(told(&h), []);
+    }
+}
+
+/// A file saved to by command is in the recent list, though a change came right behind the save.
+#[test]
+fn a_file_saved_to_by_command_is_remembered_though_the_project_changed_since() {
+    let dir = Scratch::new("remembered");
+    let file = dir.file("agent.ncraft");
+    let mut app = dir.app("journal");
+    let runner = Arc::new(HeldSave::default());
+    app.session.set_save_runner(runner.clone());
+    let mut h = harness(app);
+    settle(&mut h);
+    h.state_mut().session.dispatch("file.save_as", &json!({"location":file.to_str().unwrap(),"background":true})).unwrap();
+    runner.run();
+    h.state_mut().session.settle_finished();
+    add(h.state_mut(), 104);
+    settle(&mut h);
+    assert_eq!(h.state().files.projects.recent(), vec![file.to_str().unwrap()]);
+}

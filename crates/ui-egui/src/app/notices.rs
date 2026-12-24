@@ -124,6 +124,9 @@ pub(crate) struct Notice {
     legacy: bool,
     /// Seconds left while visible, for a timed notice.
     remaining: f32,
+    /// It has been on screen. Until then its time doesn't run: the window may not have been drawn
+    /// for long when it is queued.
+    shown: bool,
 }
 
 impl Notice {
@@ -260,6 +263,7 @@ impl Notices {
         if let Some(index) = self.entries.iter().position(|entry| entry.text == text) {
             let mut entry = self.entries.remove(index);
             entry.remaining = TIMEOUT_SECS;
+            entry.shown = false;
             if !legacy {
                 entry.kind = kind;
                 entry.sticky = kind == NoticeKind::Error;
@@ -271,7 +275,7 @@ impl Notices {
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.entries.push(Notice { kind, text, action, sticky: kind == NoticeKind::Error, id, legacy, remaining: TIMEOUT_SECS });
+        self.entries.push(Notice { kind, text, action, sticky: kind == NoticeKind::Error, id, legacy, remaining: TIMEOUT_SECS, shown: false });
         while self.entries.len() > MAX_ENTRIES {
             let index = self.entries.iter().position(|entry| !entry.sticky).unwrap_or(0);
             if index >= self.entries.len() {
@@ -384,7 +388,10 @@ impl Notices {
         self.last_time = Some(now);
         let visible: Vec<u64> = self.visible().map(|entry| entry.id).collect();
         for entry in &mut self.entries {
-            if entry.timed() && visible.contains(&entry.id) && !self.paused.contains(&entry.id) {
+            if !visible.contains(&entry.id) {
+                continue;
+            }
+            if entry.timed() && std::mem::replace(&mut entry.shown, true) && !self.paused.contains(&entry.id) {
                 entry.remaining -= elapsed;
             }
         }

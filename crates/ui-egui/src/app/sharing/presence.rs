@@ -263,6 +263,6 @@ pub(super) fn section(ui: &mut egui::Ui, t: &Tokens, live: &Live, links: &[(Stri
         *all = true;
     }
     if owner && people.iter().any(|person| person.role == Role::Owner) {
-        controls::note(ui, t, "Who came by the join link can't be removed. To keep them out, stop and share the project in a new room.");
+        controls::note(ui, t, "People who came by the join link can't be removed. To keep them out, stop and share the project in a new room.");
     }
 }

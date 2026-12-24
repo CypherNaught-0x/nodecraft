@@ -2,11 +2,20 @@
 use super::NodeCraftApp;
 use std::time::Duration;
 
+fn waiting_id() -> egui::Id {
+    egui::Id::new("nodecraft.paid_result_close")
+}
+
+/// Whether the window was asked to close, now or when paid results still had to be saved.
+pub(super) fn is_closing(ctx: &egui::Context) -> bool {
+    ctx.input(|input| input.raw.viewport().close_requested()) || ctx.data(|data| data.get_temp::<bool>(waiting_id())).unwrap_or(false)
+}
+
 fn close_request(ctx: &egui::Context, busy: bool) -> bool {
     if ctx.viewport_id() != egui::ViewportId::ROOT {
         return false;
     }
-    let id = egui::Id::new("nodecraft.paid_result_close");
+    let id = waiting_id();
     let waiting = ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
     let requested = ctx.input(|input| input.viewport().close_requested());
     if busy && (requested || waiting) {
