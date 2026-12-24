@@ -93,6 +93,17 @@ impl VideoOpening {
         match *self {}
     }
 }
+pub enum NextFrame {
+    Frame(VideoFrame),
+    Wait,
+    End,
+}
+pub enum FrameStream {}
+impl FrameStream {
+    pub fn try_next(&mut self) -> Result<NextFrame> {
+        match *self {}
+    }
+}
 pub enum VideoService {}
 impl VideoService {
     pub fn begin_open(_: ServiceConfig) -> Result<VideoOpening> {
@@ -111,6 +122,15 @@ impl VideoService {
         Err((VideoError::Unsupported, rgba))
     }
     pub fn frame(&self, _: &VideoAsset, _: FrameRequest) -> Result<VideoJob<VideoFrame>> {
+        Err(VideoError::Unsupported)
+    }
+    pub fn frames(&self, _: &VideoAsset, _: FramesRequest) -> Result<FrameStream> {
+        Err(VideoError::Unsupported)
+    }
+    pub fn keyframes(&self, _: &VideoAsset) -> Result<VideoJob<Vec<u64>>> {
+        Err(VideoError::Unsupported)
+    }
+    pub fn with_sound(&self, _: &RenderedVideo, _: &VideoAsset, _: Backwards) -> Result<VideoJob<RenderedVideo>> {
         Err(VideoError::Unsupported)
     }
     pub fn render(&self, _: RenderSpec) -> Result<(FrameSender, VideoJob<RenderedVideo>)> {

@@ -45,7 +45,17 @@ fn settings_are_read_and_checked_before_any_video_is_imported() {
         Ok(Job::Exposure { blend: Blend::Lighten, start: 0, end: 2_000_000, frames: 32, size: 1280 })
     );
     assert!(job(LONG_EXPOSURE, &planned(LONG_EXPOSURE, &[("start", n(3.0)), ("end", n(2.0))]), 1).unwrap_err().contains("after the end"));
-    assert_eq!(job(REVERSE, &planned(REVERSE, &[("mode", text("boomerang"))]), 1), Ok(Job::Reverse { boomerang: true }));
+    let reverse = planned(REVERSE, &[("mode", text("boomerang"))]);
+    assert_eq!(job(REVERSE, &reverse, 1), Ok(Job::Reverse { boomerang: true, sound: true }));
+    let with = |sound: Option<&str>| {
+        let mut params = reverse.clone();
+        params.remove("sound");
+        params.extend(sound.map(|sound| ("sound".to_owned(), text(sound))));
+        job(REVERSE, &params, 1)
+    };
+    // One planned before there was a choice stays silent.
+    assert_eq!((with(None), with(Some("mute"))), (Ok(Job::Reverse { boomerang: true, sound: false }), Ok(Job::Reverse { boomerang: true, sound: false })));
+    assert!(with(Some("loud")).is_err());
     let motion = Motion { zoom_from: 1.0, zoom_to: 1.3, pan: Pan::None, smooth: true };
     assert_eq!(job(KEN_BURNS, &planned(KEN_BURNS, &[]), 1), Ok(Job::Pan { length_us: 5_000_000, fps: 30, size: 1280, motion }));
     assert!(job(KEN_BURNS, &planned(KEN_BURNS, &[]), 0).unwrap_err().contains("connect a picture"));
@@ -114,10 +124,10 @@ fn reverse_plays_every_frame_once_and_a_boomerang_turns_without_a_stutter() {
     assert_eq!(on_frame(1_049_999, (10, 1), 2_000_000), 1_000_000);
     assert_eq!(on_frame(u64::MAX, (10, 1), 2_000_000), 1_900_000);
     assert_eq!(on_frame(5, (30, 1), 10), 0);
-    assert_eq!(reversed(4, false), [3, 2, 1, 0]);
-    assert_eq!(reversed(4, true), [0, 1, 2, 3, 2, 1]);
-    assert_eq!(reversed(1, true), [0]);
-    assert_eq!(reversed(2, true), [0, 1]);
+    // What is shown on the way back; a boomerang shows them all forwards before.
+    assert_eq!(turned(4, false), 0..4);
+    assert_eq!(turned(4, true), 1..3);
+    assert!(turned(1, true).is_empty() && turned(2, true).is_empty() && turned(0, true).is_empty());
 }
 
 #[test]
@@ -271,4 +281,60 @@ fn reverse_decodes_fewer_frames_the_larger_they_are() {
     assert_eq!(reversible((1920, 1080)), 266);
     assert_eq!(reversible((2048, 2048)), 131);
     assert_eq!(reversible((0, 0)), MAX_REVERSED);
+}
+
+/// A hundred frames, each a little lighter than the one before, are more than Reverse holds at
+/// once; a tone plays under the second half of them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "runs a real ffmpeg"]
+fn reverse_turns_every_frame_and_the_sound_round_together() {
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("in.mp4");
+    let status = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "color=gray:s=64x48:r=10:d=10,geq=lum='20+2*N':cb=128:cr=128"])
+        .args(["-f", "lavfi", "-i", "sine=440:d=5:r=48000", "-af", "adelay=5000", "-c:v", "libx264", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&std::fs::read(&path).unwrap()).unwrap();
+    let video = Value::Media(AssetRef { hash, mime: "video/mp4".parse().unwrap(), meta: MediaMeta::default() });
+    let actions = LocalActions::new(assets).with_video_tools(Some((ffmpeg, ffprobe)));
+    let run = |action: &str, set: &[(&str, Value)], input: &Value| actions.execute(action, &planned(action, set), std::slice::from_ref(input)).unwrap();
+    // How light each of `n` frames spread over a video is.
+    let light = |video: &Value, n: u64| {
+        let Value::List(frames) = run(FRAMES, &[("frames", u(n)), ("size", u(16))], video) else { panic!("frames") };
+        let staged = actions.staged();
+        let light = |frame: &Value| {
+            let Value::Media(asset) = frame else { panic!("a picture") };
+            let (_, image) = nodecraft_media::decode_image(staged.get(&asset.hash).unwrap(), &nodecraft_media::Limits::default()).unwrap();
+            i32::from(image.into_rgba8().get_pixel(8, 6).0[0])
+        };
+        frames.iter().map(light).collect::<Vec<_>>()
+    };
+    let meta = |value: &Value| match value {
+        Value::Media(asset) => (asset.meta.duration_ms, asset.meta.channels),
+        other => panic!("{other:?}"),
+    };
+
+    let forwards = light(&video, 50);
+    assert!(forwards.windows(2).all(|w| w[0] < w[1]), "{forwards:?}");
+    let back = run(REVERSE, &[], &video);
+    assert_eq!(meta(&back), (Some(10_000), Some(2)));
+    let backwards = light(&back, 50);
+    for (there, here) in forwards.iter().rev().zip(&backwards) {
+        assert!((there - here).abs() <= 6, "{forwards:?} turned round is {backwards:?}");
+    }
+    let both = run(REVERSE, &[("mode", text("boomerang")), ("format", text("mp4"))], &video);
+    assert_eq!(meta(&both), (Some(19_800), Some(2)));
+    let both = light(&both, 40);
+    assert!(both[..20].windows(2).all(|w| w[0] < w[1]) && both[21..].windows(2).all(|w| w[0] > w[1]), "{both:?}");
+    // Silenced, or with nothing to hear, it has no sound at all.
+    let silent = run(REVERSE, &[("sound", text("mute"))], &video);
+    assert_eq!(meta(&silent), (Some(10_000), None));
+    assert_eq!(meta(&run(REVERSE, &[], &silent)), (Some(10_000), None));
 }

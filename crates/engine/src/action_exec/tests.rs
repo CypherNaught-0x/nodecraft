@@ -353,9 +353,10 @@ fn large_photo_timing() {
     let photo = nodecraft_media::encode_within(width, height, &pixels, &Default::default(), nodecraft_format::MAX_ASSET_BYTES).unwrap().unwrap();
     let mut assets = AssetStore::default();
     let hash = assets.insert(&photo.bytes).unwrap();
-    let actions = LocalActions::new(assets);
     let image = Value::Media(AssetRef { hash, mime: photo.mime.parse().unwrap(), meta: MediaMeta::default() });
     for action in ["image.resize", "image.crop", "image.grade", "image.filter", "image.tint", "image.key", "image.replace_color", "image.flip"] {
+        // Each on its own: together their results come to more than one run keeps.
+        let actions = LocalActions::new(assets.clone());
         let started = std::time::Instant::now();
         // A key makes the image transparent, which a JPEG can't hold: its PNG may be too large to keep.
         let said = match actions.execute(action, &defaults(&kinds, action), std::slice::from_ref(&image)) {

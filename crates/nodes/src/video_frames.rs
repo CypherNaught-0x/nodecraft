@@ -12,7 +12,7 @@ pub const FRAMES: &str = "video.frames";
 pub const CONTACT_SHEET: &str = "video.contact_sheet";
 /// Frames from a stretch of a video blended into one picture.
 pub const LONG_EXPOSURE: &str = "video.long_exposure";
-/// A video played backwards, or forwards then backwards.
+/// A video played backwards, with its sound, or forwards then backwards.
 pub const REVERSE: &str = "video.reverse";
 /// A still picture turned into a video that slowly zooms and pans across it.
 pub const KEN_BURNS: &str = "video.ken_burns";
@@ -31,6 +31,21 @@ pub const MAX_FRAME_SIDE: u64 = 2048;
 pub const MAX_PAN_SECONDS: f64 = 30.0;
 /// The longest side of a Ken Burns video.
 pub const MAX_PAN_SIDE: u64 = 1920;
+
+/// Whether Reverse plays the sound backwards too.
+pub const SOUND: &str = "sound";
+/// The value of [`SOUND`] that makes a silent video, which every Reverse made before there was a
+/// choice, and a card from then still does.
+pub(crate) const SILENT: &str = "mute";
+fn sound(default: &str) -> nodecraft_types::ParamSpec {
+    choice(SOUND, "Sound", &[("keep", "Keep, played the same way"), (SILENT, "Silence")], default)
+}
+/// Reverse's settings as a card made before it had a sound setting shows them: silent, as it is.
+pub(crate) fn silent_before(params: &mut [nodecraft_types::ParamSpec]) {
+    if let Some(spec) = params.iter_mut().find(|p| p.name == SOUND) {
+        *spec = sound(SILENT);
+    }
+}
 
 fn video_in() -> Vec<nodecraft_graph::Port> {
     vec![port("video", Modality::Video, false)]
@@ -89,7 +104,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
             "Reverse video",
             video_in(),
             vec![port("out", Modality::Video, false)],
-            vec![choice("mode", "Play", &[("reverse", "Backwards"), ("boomerang", "Forwards, then backwards")], "reverse"), quality(), format()],
+            vec![choice("mode", "Play", &[("reverse", "Backwards"), ("boomerang", "Forwards, then backwards")], "reverse"), sound("keep"), quality(), format()],
         ),
         kind(
             KEN_BURNS,
@@ -141,5 +156,28 @@ mod tests {
         assert!(registry.get(KEN_BURNS).unwrap().mode(&[image]).is_some());
         assert!(registry.get(KEN_BURNS).unwrap().mode(&[video]).is_none());
         assert!(registry.get(REVERSE).unwrap().mode(&[video]).is_some());
+    }
+
+    #[test]
+    fn a_new_reverse_keeps_the_sound_and_one_from_before_stays_silent_and_fresh() {
+        use nodecraft_types::{NodeId, Value};
+        let registry = crate::Registry::builtins().unwrap();
+        let kind = registry.get(REVERSE).unwrap();
+        let node = kind.instantiate_instance(NodeId::from_bytes([3; 16]), Default::default(), &Default::default()).unwrap();
+        let text = |t: &str| Some(Value::Text(t.into()));
+        assert_eq!(node.params.get(SOUND).cloned(), text("keep"));
+        // A card from before the setting: silent, says so, and at that has the identity it had.
+        let mut before = node.clone();
+        before.params.remove(SOUND);
+        let shown = kind.resolve_instance(&before).unwrap().params.params.iter().find(|p| p.name == SOUND).and_then(|p| p.default.clone());
+        assert_eq!(shown, text("mute"));
+        let resolved = |node| kind.validate_instance(node, true).unwrap();
+        assert_eq!(resolved(&before).values.get(SOUND).cloned(), text("mute"));
+        let names = |node| resolved(node).identity_values().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&before), ["mode", "quality"]);
+        assert_eq!(names(&node), ["mode", "quality", "sound"]);
+        let mut silenced = node.clone();
+        silenced.params.insert(SOUND.into(), Value::Text("mute".into()));
+        assert_eq!(names(&silenced), ["mode", "quality"], "silencing one makes what one from before makes");
     }
 }

@@ -283,6 +283,56 @@ impl FrameRequest {
         self
     }
 }
+/// Most times one [`FramesRequest`] names.
+pub const MAX_FRAMES_REQUEST: usize = 64;
+/// Several frames of one video, at times in order, each fitted within a size.
+#[derive(Clone, Debug)]
+pub struct FramesRequest {
+    pub(crate) times: Vec<u64>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+impl FramesRequest {
+    pub fn new(times: Vec<u64>, width: u32, height: u32) -> Result<Self> {
+        if times.is_empty() || times.len() > MAX_FRAMES_REQUEST || !times.is_sorted() || width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return Err(VideoError::Invalid);
+        }
+        Ok(Self { times, width, height })
+    }
+}
+/// The longest sound played backwards: all of it is held in memory meanwhile.
+pub const MAX_REVERSED_SOUND_US: u64 = 1200 * 1_000_000;
+/// How a video of `count` frames at `fps` is played: last frame to first or, with `there_first`,
+/// first to last and back without showing either end twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backwards {
+    count: u32,
+    fps: (u32, u32),
+    pub(crate) there_first: bool,
+}
+impl Backwards {
+    pub fn new(count: u32, fps: (u32, u32), there_first: bool) -> Result<Self> {
+        if count == 0 || fps.0 == 0 || fps.1 == 0 {
+            return Err(VideoError::Invalid);
+        }
+        Ok(Self { count, fps, there_first })
+    }
+    fn at(self, frame: u32) -> u64 {
+        u64::try_from(u128::from(frame) * u128::from(self.fps.1) * 1_000_000 / u128::from(self.fps.0)).unwrap_or(u64::MAX)
+    }
+    /// How long the video is, once.
+    pub(crate) fn shown_us(self) -> u64 {
+        self.at(self.count)
+    }
+    /// The part played on the way back, after it was played forwards.
+    pub(crate) fn back_us(self) -> (u64, u64) {
+        (self.at(1), self.at(self.count.saturating_sub(1)))
+    }
+    /// How long it is played in all.
+    pub(crate) fn total_us(self) -> u64 {
+        if self.there_first { self.at(self.count.saturating_add(self.count.saturating_sub(2))) } else { self.shown_us() }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSpec {
     pub(crate) width: u32,
@@ -409,8 +459,8 @@ impl<T> Drop for VideoJob<T> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AudioAsset, FramePacket, FrameSender, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket, ShutdownWaitError, StillAsset,
-    TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
+    AudioAsset, FramePacket, FrameSender, FrameStream, NextFrame, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket,
+    ShutdownWaitError, StillAsset, TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
 };
 #[cfg(target_arch = "wasm32")]
 mod unsupported;

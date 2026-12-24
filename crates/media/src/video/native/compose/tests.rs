@@ -157,8 +157,8 @@ fn maximum_timeline_command_stays_below_windows_limit_including_executable_and_q
     let mut largest = 0;
     let written: Vec<_> = output::H264
         .into_iter()
-        .map(|encoder| output::Output::mp4(encoder, Some("aac_at"), timeline::Quality::High, (4096, 4096), (120000, 1001)))
-        .chain([output::Output::webm(timeline::Quality::High, 4096, true)])
+        .map(|encoder| output::Output::mp4(encoder, output::stereo("aac_at", "192000"), timeline::Quality::High, (4096, 4096), (120000, 1001)))
+        .chain([output::Output::webm(timeline::Quality::High, 4096, output::stereo("libopus", "128000"))])
         .collect();
     for main in [&video, &picture] {
         for layer in [&video, &audio, &picture] {

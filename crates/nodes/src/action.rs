@@ -7,6 +7,7 @@ use crate::{Category, JobSpec, ModeId, NodeDescriptor, NodeKind, PlanCtx, Resolv
 use nodecraft_graph::Node;
 use nodecraft_graph::Port;
 use nodecraft_types::{Choice, Error, Modality, Number, ParamControl, ParamSchema, ParamSpec, PortType, Unsigned, Value, VisibleIf};
+use std::borrow::Cow;
 
 /// An action node kind.
 pub struct ActionKind {
@@ -18,7 +19,9 @@ pub struct ActionKind {
 impl ActionKind {
     /// The settings this kind got later, with the value that makes what it made without them.
     fn as_before(&self) -> &'static [(&'static str, &'static str)] {
-        if self.descriptor.params.params.iter().any(|p| p.name == crate::video_edit::FORMAT) && self.descriptor.id.starts_with("video.") {
+        if self.descriptor.id == crate::video_frames::REVERSE {
+            &[(crate::video_edit::FORMAT, crate::video_edit::WEBM), (crate::video_frames::SOUND, crate::video_frames::SILENT)]
+        } else if self.descriptor.id.starts_with("video.") && self.descriptor.params.params.iter().any(|p| p.name == crate::video_edit::FORMAT) {
             &[(crate::video_edit::FORMAT, crate::video_edit::WEBM)]
         } else {
             &[]
@@ -395,6 +398,17 @@ impl NodeKind for ActionKind {
         let mut resolved = crate::descriptor::validated(self, node, ready)?;
         keep_identity(&mut resolved, self.as_before());
         Ok(resolved)
+    }
+
+    fn instance<'a>(&'a self, node: &Node) -> Result<Cow<'a, NodeDescriptor>, Error> {
+        // A card being made has no settings yet; one from before the setting has the others.
+        let before = self.descriptor.id == crate::video_frames::REVERSE && !node.params.is_empty() && !node.params.contains_key(crate::video_frames::SOUND);
+        if !before {
+            return Ok(Cow::Borrowed(&self.descriptor));
+        }
+        let mut descriptor = self.descriptor.clone();
+        crate::video_frames::silent_before(&mut descriptor.params.params);
+        Ok(Cow::Owned(descriptor))
     }
 
     fn mode(&self, inputs: &[PortType]) -> Option<ModeId> {

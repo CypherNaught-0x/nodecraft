@@ -47,6 +47,11 @@ staged file and service budget; clones share the same pin. `frame` returns a pol
 normalizes format/stream start times, then uses output-side seeking. Returned metadata identifies
 the requested time, not an invented exact PTS or nearest VFR frame. End-of-stream yields NoFrame.
 
+`VideoService::frames` takes up to 64 times in order (`FramesRequest`) and gives a `FrameStream`:
+the same frame for each time as `frame`, decoded in one run and handed over as they come, at most
+two waiting. It reads everything from the first time to the last, so it is for times close together;
+a frame it couldn't give is asked for with `frame`. `keyframes` says where decoding can begin.
+
 Preview geometry respects SAR and exact supported quarter-turn display matrices. FFprobe display
 matrix rotation is counterclockwise; internal rotation is clockwise. Autorotation is disabled
 and the normalized transform applied once. A matrix may also move the picture, as phones write
@@ -242,9 +247,11 @@ Even a duplicate output needs provisional read-back capacity until its hash is k
 
 The frame-based kinds (`crates/nodes/src/video_frames.rs`, executor
 `crates/engine/src/action_exec/video_frames.rs`) work a frame at a time instead of through one
-composition. Pictures are decoded with `VideoService::frame` (at most 2048 a side) and staged as
-PNG. Videos are drawn here and pushed through `VideoService::render` with a `FrameSender`, so
-memory holds one frame, never the whole video; they have no sound. A frame is asked for by its
+composition. Pictures are decoded at most 2048 a side and staged as PNG: times within two seconds of
+each other share one FFmpeg run (`VideoService::frames`), others are looked up one by one. Videos
+are drawn here and pushed through `VideoService::render` with a `FrameSender`, so memory never holds
+the whole video. Reverse reads a stretch between two keyframes at a time, at most 128 MiB of frames,
+and shows it from its end. A frame is asked for by its
 start, rounded down to the video's frame rate, because the service returns the first frame at
 or after a time; a time past the last frame takes the last frame. Like the other video actions
 they never run live.
@@ -254,7 +261,7 @@ they never run live.
 | `video.frames` Extract frames | a video | One frame at a time, 2 to 64 evenly spaced, one every few seconds (at most 64), or one a scene (at most 64), as a list of pictures. |
 | `video.contact_sheet` Contact sheet | a video | Up to 64 evenly spaced frames in a grid of columns and rows, with a gap and a background, as one picture within the image limits. |
 | `video.long_exposure` Long exposure | a video | 2 to 64 frames from a stretch averaged (motion blur), or their lightest or darkest values kept (light trails). |
-| `video.reverse` Reverse video | a video | Plays it backwards, or forwards then backwards without showing either end twice. At most 600 source frames (20 s at 30 a second), and fewer above 720p (about 266 at 1080p); trim a longer video first. |
+| `video.reverse` Reverse video | a video | Plays it backwards, or forwards then backwards without showing either end twice, with its **Sound** played the same way or silenced (a video longer than 20 minutes has to be silenced). At most 600 source frames (20 s at 30 a second), and fewer above 720p (about 266 at 1080p); trim a longer video first. |
 | `video.ken_burns` Pan and zoom | a picture | 1 to 30 s at 24, 30 or 60 frames a second: zooms from one factor to another while panning across, steadily or easing in and out, at most 1920 a side. |
 
 Every run checks for a cancel between frames, and the settings are checked before any video is

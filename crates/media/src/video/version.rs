@@ -29,7 +29,7 @@ pub fn tool_version(tool: Tool, path: &Path) -> Result<String> {
     }
     let deadline = Instant::now().checked_add(PATIENCE).ok_or(VideoError::Timeout)?;
     let (cancel, closed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let watch = process::Watchdog { cancel: &cancel, closed: &closed, deadline, counters: None, status: &Arc::default(), progress: None };
+    let watch = process::Watchdog { cancel: &cancel, closed: &closed, deadline, counters: None, status: &Arc::default(), progress: None, sink: None };
     let reply = process::run(path, &process::args(&["-version"]), &std::env::temp_dir(), None, ANSWER, watch, &mut || {})?;
     parse(tool, &reply.bytes).ok_or(VideoError::Unsupported)
 }

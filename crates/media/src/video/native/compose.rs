@@ -63,9 +63,6 @@ impl Context {
         if !spec.layers.is_empty() {
             needs.extend(LAYER_NEEDS.iter().map(|(topic, required)| ((*topic).to_owned(), (*required).to_owned())));
         }
-        if spec.format == timeline::VideoFormat::WebM {
-            needs.push(("encoder=libopus".to_owned(), "Encoder libopus".to_owned()));
-        }
         let mut need = |topic: String, required: String| {
             if !needs.iter().any(|(t, _)| *t == topic) {
                 needs.push((topic, required));

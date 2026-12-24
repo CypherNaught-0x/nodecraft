@@ -488,6 +488,8 @@ mod mesh_turntable;
 mod shader_state;
 pub(crate) mod timeline;
 mod video;
+#[cfg(not(target_arch = "wasm32"))]
+mod video_batch;
 mod video_frames;
 mod video_look;
 #[cfg(not(target_arch = "wasm32"))]

@@ -77,31 +77,31 @@ pub(super) struct Output {
     pub format: VideoFormat,
 }
 impl Output {
-    pub fn webm(quality: Quality, width: u32, sound: bool) -> Self {
-        Self {
-            device: Vec::new(),
-            filter: None,
-            video: owned(&compose::encoding(quality, width)),
-            audio: if sound { owned(&["-c:a", "libopus", "-b:a", "128000", "-ar", "48000", "-ac", "2"]) } else { Vec::new() },
-            container: TAGS.iter().chain(&["-f", "webm"]).map(|a| (*a).to_owned()).collect(),
-            format: VideoFormat::WebM,
-        }
+    pub fn webm(quality: Quality, width: u32, sound: Vec<String>) -> Self {
+        let video = compose::encoding(quality, width).iter().chain(COLOR).map(|a| (*a).to_owned()).collect();
+        Self { device: Vec::new(), filter: None, video, audio: sound, container: container(VideoFormat::WebM), format: VideoFormat::WebM }
     }
-    /// An MP4 from `encoder`, with sound when an `aac` encoder is named. Its index comes first in
-    /// the file, so a website can start playing it before it has all of it.
-    pub fn mp4(encoder: H264Encoder, aac: Option<&str>, quality: Quality, size: (u32, u32), fps: (u32, u32)) -> Self {
-        Self {
-            device: encoder.device(),
-            filter: encoder.filter(),
-            video: encoder.options(quality, size, fps),
-            audio: aac.map(|name| owned(&["-c:a", name, "-b:a", "192000", "-ar", "48000", "-ac", "2"])).unwrap_or_default(),
-            container: TAGS.iter().chain(&["-movflags", "+faststart", "-f", "mp4"]).map(|a| (*a).to_owned()).collect(),
-            format: VideoFormat::Mp4,
-        }
+    pub fn mp4(encoder: H264Encoder, sound: Vec<String>, quality: Quality, size: (u32, u32), fps: (u32, u32)) -> Self {
+        let mut video = encoder.options(quality, size, fps);
+        video.extend(owned(COLOR));
+        Self { device: encoder.device(), filter: encoder.filter(), video, audio: sound, container: container(VideoFormat::Mp4), format: VideoFormat::Mp4 }
     }
     pub fn mov(&self) -> bool {
         self.format == VideoFormat::Mp4
     }
+}
+/// The file itself. An MP4's index comes first, so a website can start playing it before it has
+/// all of it.
+pub(super) fn container(format: VideoFormat) -> Vec<String> {
+    let muxer: &[&str] = match format {
+        VideoFormat::WebM => &["-f", "webm"],
+        VideoFormat::Mp4 => &["-movflags", "+faststart", "-f", "mp4"],
+    };
+    METADATA.iter().chain(muxer).map(|a| (*a).to_owned()).collect()
+}
+/// Stereo sound at 48 kHz from `encoder`.
+pub(super) fn stereo(encoder: &str, rate: &str) -> Vec<String> {
+    owned(&["-c:a", encoder, "-b:a", rate, "-ar", "48000", "-ac", "2"])
 }
 fn owned(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
@@ -119,26 +119,29 @@ impl Context {
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<Output> {
+        let audio = if sound { self.sound_encoder(format, cancel, deadline)? } else { Vec::new() };
         if format == VideoFormat::WebM {
-            return Ok(Output::webm(quality, size.0, sound));
+            return Ok(Output::webm(quality, size.0, audio));
         }
         if !self.offers("muxer=mp4", "Muxer mp4", cancel, deadline)? {
             return Err(VideoError::NoEncoder);
         }
-        let mut aac = None;
-        if sound {
-            for name in AAC {
-                if self.offers(&format!("encoder={name}"), &format!("Encoder {name} "), cancel, deadline)? {
-                    aac = Some(name);
-                    break;
-                }
-            }
-            if aac.is_none() {
-                return Err(VideoError::NoEncoder);
+        let encoder = self.h264(size, cancel, deadline)?;
+        Ok(Output::mp4(encoder, audio, quality, size, fps))
+    }
+
+    /// How a `format` file's sound is written.
+    pub(super) fn sound_encoder(&mut self, format: VideoFormat, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<Vec<String>> {
+        if format == VideoFormat::WebM {
+            let found = self.offers("encoder=libopus", "Encoder libopus", cancel, deadline)?;
+            return if found { Ok(stereo("libopus", "128000")) } else { Err(VideoError::Unsupported) };
+        }
+        for name in AAC {
+            if self.offers(&format!("encoder={name}"), &format!("Encoder {name} "), cancel, deadline)? {
+                return Ok(stereo(name, "192000"));
             }
         }
-        let encoder = self.h264(size, cancel, deadline)?;
-        Ok(Output::mp4(encoder, aac, quality, size, fps))
+        Err(VideoError::NoEncoder)
     }
 
     /// The first H.264 encoder that this FFmpeg has and that writes a `size` picture here: one it

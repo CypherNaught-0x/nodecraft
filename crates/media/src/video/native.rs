@@ -97,9 +97,27 @@ const VP9: &[&str] = &[
 ];
 /// What an encoder's arguments start with, so it writes how far it is to its output.
 const REPORT: &[&str] = &["-nostats", "-progress", "pipe:1"];
-/// No input metadata survives into an output, whatever its container; colour is always declared BT.709 limited range.
-const TAGS: &[&str] =
-    &["-map_metadata", "-1", "-map_chapters", "-1", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"];
+/// No input metadata survives into an output, whatever its container.
+const METADATA: &[&str] = &["-map_metadata", "-1", "-map_chapters", "-1"];
+/// What is encoded always declares BT.709 limited range.
+const COLOR: &[&str] = &["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"];
+/// What decoding frames for a picture starts with. With `-copyts -start_at_zero` a frame's time is
+/// its time in the asset plus what the stream starts after the file.
+const FRAME_ARGS: &[&str] = &[
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-nostdin",
+    "-max_alloc",
+    "134217728",
+    "-filter_threads",
+    "1",
+    "-filter_complex_threads",
+    "1",
+    "-copyts",
+    "-start_at_zero",
+    "-noautorotate",
+];
 #[derive(Default)]
 struct FrameCache {
     entries: VecDeque<Cached>,
@@ -917,10 +935,35 @@ impl Context {
             &dir,
             input,
             cap,
-            process::Watchdog { cancel, closed: &closed, deadline, counters: Some(Arc::clone(&self.control.counters)), status: &self.status, progress: None },
+            process::Watchdog {
+                cancel,
+                closed: &closed,
+                deadline,
+                counters: Some(Arc::clone(&self.control.counters)),
+                status: &self.status,
+                progress: None,
+                sink: None,
+            },
             &mut || {},
         )
         .map(|r| r.bytes)
+    }
+    /// [`Context::run`], with the tool's output handed to `sink` as it comes.
+    fn hand(&mut self, tool: &Path, args: &[std::ffi::OsString], sink: process::Sink, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
+        check_deadline(deadline)?;
+        let _capture = self.control.budget.reserve(Usage { bytes: 65536, ..Usage::default() })?;
+        let closed = Arc::clone(&self.control.closed);
+        let dir = self.dir.clone();
+        let watchdog = process::Watchdog {
+            cancel,
+            closed: &closed,
+            deadline,
+            counters: Some(Arc::clone(&self.control.counters)),
+            status: &self.status,
+            progress: None,
+            sink: Some(sink),
+        };
+        process::run(tool, args, &dir, None, 0, watchdog, &mut || {}).map(|_| ())
     }
     fn record(&mut self, bytes: u64) -> Result<(Arc<Pin>, PathBuf)> {
         let lease = self.control.budget.reserve(Usage { bytes: 4608, disk: bytes, records: 1, ..Usage::default() })?;
@@ -1063,51 +1106,15 @@ impl Context {
         }
         let cache_request = r;
         let m = &asset.metadata;
-        let mut r = r;
-        if !r.upscale {
-            let dw = (u64::from(m.width) * u64::from(m.sar.0)).div_ceil(u64::from(m.sar.1));
-            let dh = u64::from(m.height);
-            let (dw, dh) = if matches!(m.rotation, 90 | 270) { (dh, dw) } else { (dw, dh) };
-            r.width = r.width.min(u32::try_from(dw.min(2048)).map_err(|_| VideoError::Limit)?);
-            r.height = r.height.min(u32::try_from(dh.min(2048)).map_err(|_| VideoError::Limit)?);
-        }
-        let mut w = u64::from(m.width) * u64::from(m.sar.0);
-        let mut h = u64::from(m.height) * u64::from(m.sar.1);
-        if matches!(m.rotation, 90 | 270) {
-            std::mem::swap(&mut w, &mut h)
-        }
-        let (w, h) = if w * u64::from(r.height) > h * u64::from(r.width) {
-            (u64::from(r.width), (h * u64::from(r.width) / w).max(1))
-        } else {
-            ((w * u64::from(r.height) / h).max(1), u64::from(r.height))
-        };
-        let (w, h) = (u32::try_from(w).map_err(|_| VideoError::Limit)?, u32::try_from(h).map_err(|_| VideoError::Limit)?);
-        if u64::from(w) * u64::from(h) > self.config.limits.preview_pixels {
-            return Err(VideoError::Limit);
-        }
+        let (w, h) = fitted(m, r, self.config.limits.preview_pixels)?;
         let bytes = usize::try_from(u64::from(w) * u64::from(h) * 4).map_err(|_| VideoError::Limit)?;
         let lease = self.control.budget.reserve(Usage { bytes: bytes.saturating_add(128), ..Usage::default() })?;
-        let mut args = process::args(&[
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-max_alloc",
-            "134217728",
-            "-filter_threads",
-            "1",
-            "-filter_complex_threads",
-            "1",
-            "-copyts",
-            "-start_at_zero",
-            "-noautorotate",
-        ]);
+        let mut args = process::args(FRAME_ARGS);
         args.extend(probe::input_args(asset.mov));
         // Seeking on the input jumps to the keyframe before the time and decodes only from
         // there (still exactly to the time), so a late frame costs no more than an early one.
         let u = m.stream_start - m.format_start + i128::from(r.time_us);
-        let time = format!("{}.{:06}", u / 1_000_000, u % 1_000_000);
-        args.extend(process::args(&["-ss", &time, "-i"]));
+        args.extend(process::args(&["-ss", &frames::plain_seconds(u), "-i"]));
         args.push(self.path(asset)?.into_os_string());
         let map = format!("0:{}", m.stream);
         args.extend(process::args(&[
@@ -1195,6 +1202,7 @@ impl Context {
                 counters: Some(Arc::clone(&self.control.counters)),
                 status: &self.status,
                 progress: Some(process::Progress { unit, total, stall: STALLED }),
+                sink: None,
             },
             &mut || {
                 if cancel.load(Ordering::Acquire) {
@@ -1378,6 +1386,33 @@ impl Context {
         Ok(RenderedVideo { asset, frames: spec.count, bytes: size })
     }
 }
+/// The size `r` shows a video at: within the request, no larger than the video unless it asks for
+/// that, at most `most` pixels.
+fn fitted(m: &VideoMetadata, r: FrameRequest, most: u64) -> Result<(u32, u32)> {
+    let mut r = r;
+    if !r.upscale {
+        let dw = (u64::from(m.width) * u64::from(m.sar.0)).div_ceil(u64::from(m.sar.1));
+        let dh = u64::from(m.height);
+        let (dw, dh) = if matches!(m.rotation, 90 | 270) { (dh, dw) } else { (dw, dh) };
+        r.width = r.width.min(u32::try_from(dw.min(2048)).map_err(|_| VideoError::Limit)?);
+        r.height = r.height.min(u32::try_from(dh.min(2048)).map_err(|_| VideoError::Limit)?);
+    }
+    let mut w = u64::from(m.width) * u64::from(m.sar.0);
+    let mut h = u64::from(m.height) * u64::from(m.sar.1);
+    if matches!(m.rotation, 90 | 270) {
+        std::mem::swap(&mut w, &mut h)
+    }
+    let (w, h) = if w * u64::from(r.height) > h * u64::from(r.width) {
+        (u64::from(r.width), (h * u64::from(r.width) / w).max(1))
+    } else {
+        ((w * u64::from(r.height) / h).max(1), u64::from(r.height))
+    };
+    let (w, h) = (u32::try_from(w).map_err(|_| VideoError::Limit)?, u32::try_from(h).map_err(|_| VideoError::Limit)?);
+    if u64::from(w) * u64::from(h) > most {
+        return Err(VideoError::Limit);
+    }
+    Ok((w, h))
+}
 /// What came out instead of the video that was asked for.
 fn unexpected(m: &VideoMetadata, frames: u64, (width, height): (u32, u32)) -> String {
     let got = m.frames.unwrap_or(0);
@@ -1410,7 +1445,9 @@ fn composite(rgba: &[u8], rgb: &mut [u8], background: [u8; 3]) -> Result<()> {
 
 mod compose;
 mod extract;
+mod frames;
 mod output;
+pub use frames::{FrameStream, NextFrame};
 mod sound;
 #[cfg(test)]
 mod tests;
