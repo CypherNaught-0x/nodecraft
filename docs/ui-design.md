@@ -144,11 +144,11 @@ points across; the toolbar of a selected card is 36 high, 10 above it; the image
 its columns are laid out from `sheet_index_width` and `sheet_column_width` ([A sheet](#a-sheet)); its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
 the top-left corner (`panel_fill` behind the status colour) and an `accent` outline when its row is
-selected; the Sheets panel has the new sheet's title and its button in one row, and below it the project's canvases and sheets as rows with how much each holds. The Layer Editor's layers and
-properties panels are 250 wide; a dragged layer snaps within 6 points of a guide, and its rotate
+selected; the Sheets panel has the new sheet's title and its button in one row, and below it the project's canvases and sheets as rows with how much each holds. In the editors that take the whole window
+a list is at most 250 wide and the settings 280 ([their frame](#layers-slides-and-the-timeline)); a dragged layer snaps within 6 points of a guide, and its rotate
 handle sits 24 points above it. App mode's form is 640 wide, and its media and result
-thumbnails 120 across ([App mode](#app-mode)). The Timeline editor shares the Layer Editor's panel width; its clip track
-is 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
+thumbnails 120 across ([App mode](#app-mode)). The timeline's lanes
+are 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
 columns.
@@ -191,6 +191,8 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
 | `setting_row` | a setting on one line: its label left, its value right, or, muted, what having none means | 28 |
 | `slider_row` / `count_row` | a slider's row that leaves typing its number to the caller / a setting that is counted | 28 |
+| `number_row` / `text_row` / `text_block` | a number that is dragged or typed, a line of words (with a swatch where it is a colour), and several lines of them: the row is the field. A press beside the words writes on at their end | 28; `text_block` its lines |
+| `PartRow` with `part_head` | a layer, slide, clip or caption in the list of what something is put together from: a box that uses it, what it is, a second line about it. The head has small tools for the one that is picked | 32, or 44 with a second line |
 | `small_choice` | one of several where there is no room for a label: the value and an arrow | 24 |
 | `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
 | `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / something to choose, with what it does, what sort of thing it is and its key / something made or found, with a picture and two facts at the right, and an outline and a word when it is the one in use | 32 / 44 / 56, or 52 (`low`) in a long list |
@@ -1106,6 +1108,28 @@ An input's name has at its right that it still holds the Technique's example, or
 below its field. A result shows itself on the node when pressed; **Export…** is in its corner and **Send to canvas** below it. Pictures in tiles go through
 `card::show_tile_image`, which keeps their corners inside the tile's. Notices stand above the bottom line, never over the price.
 
+### Layers, slides and the timeline
+
+The Layer Editor, a deck's slides and the Timeline editor have the whole window and one frame (`app/editor_frame.rs`), so that what
+is learned in one holds in the others:
+
+- **One row at the top** (`editor_frame::head`): what is edited and the card's name; the tools that add or change something, in groups;
+  at the right what is done with the whole (**Export**, **Present**), then **Undo**, **Redo** (`Quiet`) and **Done**, which stand at the
+  same place in all three. There is no `Primary`: nothing here runs or costs anything. A message, or what is wrong with a clip, is a line below it.
+- What **adds** something is in that row. What **orders or removes** the picked thing is a small tool at the head of its list, under the
+  name it always had (**Raise**, **Up**, **Earlier**), and says on hover why it is off.
+- **Lists at the left, settings at the right**, the picture or the tracks between them on `canvas_bg`, from edge to edge. Settings are rows
+  that fill their column; the scroll bar stands in its margin, so a row keeps its width.
+- **A narrow window** cuts nothing off. In the row at the top the tools at the right lose their words first, then the others from the last
+  one on; then the last ones go to **More tools**. Where the lists, the picture and the settings have no room beside each other, one
+  column with tabs is left beside the picture, and in the smallest windows the picture is a tab too. A column with a field that is still being
+  typed in stays until the field has let go.
+- Escape in an open menu closes the menu, and nothing else.
+
+Each lane of the timeline starts with its name, or with its sign alone where there is little room. A clip has the colour of its wire at `tile_tint`, its
+name along the top and its picture under it; a fade is a shaded corner, and a line at the bottom says how far a clip crosses into the next. The ruler is
+a slider named **Playhead**: press or drag it, or move it by one frame of the output with the arrow keys.
+
 ## Starter templates in the Techniques panel
 
 The Starter templates section (#953, #954) says in a note what a template is, then offers
@@ -1527,6 +1551,7 @@ and no crossing controls inside their `Dialog` node.
 | Search | rail, Ctrl/⌘+F | pinned chrome | `menus959_tests` (open, Escape), `topbar_tests` (focus) |
 | Comments (Discussions) | rail | docked | `menus959_tests` (open, close), `comment_layout_tests` |
 | Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window), `shell::whole_tests` |
+| Layers, Slides, Timeline | their card's menu | full window | `editors_tests` (at every size from 1440 × 900 to 320 × 200 and at 200 %: Undo, Redo and Done at the same place, every tool in the row or in **More tools**, the tabs, still with full and with less motion) |
 | Quick-add, Turn into | canvas | menus | `palette_scroll_tests`, `palette1121_tests` (sections, ranking, unavailable commands, on screen from the bottom-right corner at 1440 × 900 and 640 × 400), `turn_into_tests` |
 
 Since #1116 there are no windows outside `floating.rs`: questions are modals sized to the window,
@@ -1540,7 +1565,7 @@ and settles inside once laid out; the checks run after placement settles. The im
 past the bottom of the window for a tall or square image; it now shows the image smaller, keeping
 its shape, so the panel fits (`floating::body_room`).
 
-**Not yet reviewed or covered:** Provider servers (browser only), every modal (app mode, deck editor and presenter, tag
+**Not yet reviewed or covered:** Provider servers (browser only), every modal (the deck presenter, tag
 definition, export, results save, file progress, unsaved-changes confirmation),
 card and field context menus, the inspector and bulk panels, notices, and the
 Tag filter (#958). The issue's per-surface checklist (focus order, Enter, empty and disabled

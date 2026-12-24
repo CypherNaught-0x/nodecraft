@@ -10,9 +10,11 @@
 mod blank;
 mod entry;
 mod field;
+mod part;
 mod price;
 mod rows;
 mod scrub;
+mod typed;
 
 use std::sync::Arc;
 
@@ -27,9 +29,12 @@ pub use blank::{cant_load, empty, loading};
 pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row, slider_row};
 pub(crate) use field::{select_all, typed_row};
+pub use part::{PartPress, PartRow, PartTool, part_head};
 pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
 pub use rows::{ChoiceRow, MenuRow, ObjectRow, StartRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
 pub use scrub::scrubber;
+pub(crate) use scrub::slides;
+pub(crate) use typed::{number_row, text_block, text_row};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

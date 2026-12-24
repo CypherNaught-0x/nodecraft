@@ -377,6 +377,7 @@ mod deck_presenter;
 mod deck_thumbnails;
 mod diagnostics;
 mod drop;
+mod editor_frame;
 mod element_library_view;
 mod elements;
 pub(crate) mod empty_canvas;
@@ -4095,6 +4096,8 @@ fn starter_id() -> [u8; 16] {
 }
 #[cfg(test)]
 mod centering_tests;
+#[cfg(test)]
+mod editors_tests;
 #[cfg(test)]
 mod empty_canvas1119_tests;
 #[cfg(test)]

@@ -3,10 +3,13 @@
 //! `timeline.caption_*` command, so one undo step.
 use super::{Commands, TimelineEditor, duration, micros, seconds};
 use crate::app::NodeCraftApp;
-use crate::app::layer_editor::{PICKS_FONTS, colour_field, font_choice, font_fallback, held_fonts, number, text_field, text_notes};
+use crate::app::editor_frame::{either, pair};
+use crate::app::layer_editor::{add_font, caution, colour_field, font_choice, font_fallback, held_fonts, number, text_field, text_notes};
 use crate::app::layer_fonts::HeldFont;
-use crate::stock::StockUi as _;
+use crate::controls::{self, PartRow, PartTool, Size, note, part_head, section_head};
+use crate::icons::Icon;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use egui::{Color32, Pos2, Rect};
 use nodecraft_actions::image::ImageLimits;
 use nodecraft_actions::layers::{self, Fonts, TextReport, caption as draw};
@@ -41,43 +44,56 @@ fn title(c: &Caption) -> &str {
     c.text.lines().next().unwrap_or("")
 }
 
+/// Puts a caption at the playhead and picks it.
+pub(super) fn add(editor: &mut TimelineEditor, captions: &[Caption], commands: &mut Commands) {
+    let id = Caption::fresh_id(captions);
+    let start = editor.playhead_us.min(MAX_US.saturating_sub(NEW_US));
+    let mut params = on(editor, &id);
+    for (field, value) in [("text", json!("Caption")), ("start_us", json!(start)), ("end_us", json!(start.saturating_add(NEW_US)))] {
+        params[field] = value;
+    }
+    commands.push(("timeline.caption_add", params));
+    editor.selected = None;
+    editor.caption = Some(id);
+}
+
+/// Why no caption can be added now.
+pub(super) fn full(captions: &[Caption]) -> Option<&'static str> {
+    (captions.len() >= MAX_CAPTIONS).then_some("A timeline has at most 64 captions")
+}
+
 /// The Captions section of the clips panel.
 pub(super) fn list(ui: &mut egui::Ui, editor: &mut TimelineEditor, captions: &[Caption], t: &Tokens, commands: &mut Commands) {
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Captions").color(t.text_muted));
-        let room = captions.len() < MAX_CAPTIONS;
-        let add = ui.add_enabled(room, egui::Button::new("Add caption").small());
-        let add = if room { add } else { add.on_disabled_hover_text("A timeline has at most 64 captions") };
-        if add.clicked() {
-            let id = Caption::fresh_id(captions);
-            let start = editor.playhead_us.min(MAX_US.saturating_sub(NEW_US));
-            let mut params = on(editor, &id);
-            for (field, value) in [("text", json!("Caption")), ("start_us", json!(start)), ("end_us", json!(start.saturating_add(NEW_US)))] {
-                params[field] = value;
-            }
-            commands.push(("timeline.caption_add", params));
-            editor.selected = None;
-            editor.caption = Some(id);
-        }
-    });
+    let delete = PartTool { icon: Icon::Trash, name: "Delete caption", about: "Undo brings it back", why_not: None };
+    let tools = if editor.caption.is_some() { std::slice::from_ref(&delete) } else { &[] };
+    ui.add_space(t.space_s);
+    if part_head(ui, t, "Captions", tools).is_some()
+        && let Some(id) = editor.caption.take()
+    {
+        commands.push(("timeline.caption_remove", on(editor, &id)));
+    }
+    if captions.is_empty() {
+        note(ui, t, "None yet. A caption is drawn over the picture.");
+    }
     for c in captions {
-        ui.horizontal(|ui| {
-            let label = title(c);
-            let mut enabled = c.enabled;
-            let r = ui.check(&mut enabled, "").on_hover_text("Draw in the output");
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, enabled, format!("Show caption {label}")));
-            if r.changed() {
-                commands.push(update(editor, &c.id, json!({"enabled": enabled})));
-            }
-            let text = if c.enabled { egui::RichText::new(label) } else { egui::RichText::new(label).color(t.text_muted) };
-            if ui.selectable_label(editor.caption.as_ref() == Some(&c.id), text).clicked() {
-                editor.selected = None;
-                editor.caption = Some(c.id.clone());
-            }
-            let when = format!("{} – {}", duration(c.start_us), duration(c.end_us));
-            ui.label(egui::RichText::new(when).color(t.text_muted).small());
-        });
+        let label = title(c);
+        let row = PartRow {
+            tick: (&format!("Show caption {label}"), "Draw in the output", c.enabled),
+            kind: (Icon::Text, t.wire_text),
+            name: label,
+            hint: &format!("{} – {}", duration(c.start_us), duration(c.end_us)),
+            locked: false,
+            faint: !c.enabled,
+            picked: editor.caption.as_ref() == Some(&c.id),
+        };
+        let press = ui.push_id(("caption", &c.id), |ui| row.show(ui, t)).inner;
+        if let Some(enabled) = press.ticked {
+            commands.push(update(editor, &c.id, json!({"enabled": enabled})));
+        }
+        if press.words.clicked() {
+            editor.selected = None;
+            editor.caption = Some(c.id.clone());
+        }
     }
 }
 
@@ -98,52 +114,80 @@ pub(super) fn properties(
         }
         return false;
     };
-    ui.label(crate::type_roles::Role::Name.text(format!("Caption · {}", title(c)), t.text));
-    if let Some(text) = text_field(ui, &mut editor.draft, &key(id, "text"), "Text", &c.text, true)
+    ui.add(egui::Label::new(Role::Name.text(format!("Caption · {}", title(c)), t.text)).truncate());
+    if let Some(text) = text_field(ui, t, &mut editor.draft, &key(id, "text"), "Text", &c.text, true)
         && !text.trim().is_empty()
     {
         commands.push(update(editor, id, json!({"text": text})));
     }
     let most = seconds(MAX_US);
     let step = seconds(super::MIN_US);
-    egui::Grid::new("timeline_caption").num_columns(2).show(ui, |ui| {
-        if let Some(v) = number(ui, &mut editor.draft, &key(id, "start"), "Starts at (s)", seconds(c.start_us), 0.0..=seconds(c.end_us) - step, 0.05, 2) {
-            commands.push(update(editor, id, json!({"start_us": micros(v).min(c.end_us.saturating_sub(1))})));
+    if let Some(v) = number(ui, t, &mut editor.draft, &key(id, "start"), "Starts at (s)", seconds(c.start_us), 0.0..=seconds(c.end_us) - step, 0.05, 2) {
+        commands.push(update(editor, id, json!({"start_us": micros(v).min(c.end_us.saturating_sub(1))})));
+    }
+    if let Some(v) = number(ui, t, &mut editor.draft, &key(id, "end"), "Ends at (s)", seconds(c.end_us), seconds(c.start_us) + step..=most, 0.05, 2) {
+        commands.push(update(editor, id, json!({"end_us": micros(v).max(c.start_us.saturating_add(1)).min(MAX_US)})));
+    }
+    let to_playhead = [("Start at playhead", true), ("End at playhead", false)];
+    let mut moves = |ui: &mut egui::Ui, (name, starts): (&str, bool)| {
+        if !controls::button(name).size(Size::Card).at_least(ui.available_width()).show(ui, t).clicked() {
+            return;
         }
-        ui.end_row();
-        if let Some(v) = number(ui, &mut editor.draft, &key(id, "end"), "Ends at (s)", seconds(c.end_us), seconds(c.start_us) + step..=most, 0.05, 2) {
-            commands.push(update(editor, id, json!({"end_us": micros(v).max(c.start_us.saturating_add(1)).min(MAX_US)})));
+        if starts && editor.playhead_us < c.end_us {
+            commands.push(update(editor, id, json!({"start_us": editor.playhead_us})));
+        } else if !starts && editor.playhead_us > c.start_us {
+            commands.push(update(editor, id, json!({"end_us": editor.playhead_us.min(MAX_US)})));
         }
-        ui.end_row();
-        let (low, high) = (f64::from(caption::MIN_CAPTION_SIZE), f64::from(caption::MAX_CAPTION_SIZE));
-        if let Some(v) = number(ui, &mut editor.draft, &key(id, "size"), "Size (px)", f64::from(c.size), low..=high, 1.0, 0) {
-            commands.push(update(editor, id, json!({"size": v.round().clamp(low, high) as u32})));
-        }
-        ui.end_row();
-        ui.label("Across");
-        ui.horizontal(|ui| {
-            for (choice, word, label) in [(Align::Left, "left", "Left"), (Align::Center, "center", "Centre"), (Align::Right, "right", "Right")] {
-                if ui.selectable_label(c.align == choice, label).clicked() && c.align != choice {
-                    commands.push(update(editor, id, json!({"align": word})));
-                }
-            }
-        });
-        ui.end_row();
-        ui.label("Up and down");
-        ui.horizontal(|ui| {
-            for (choice, word, label) in [(Position::Top, "top", "Top"), (Position::Middle, "middle", "Middle"), (Position::Bottom, "bottom", "Bottom")] {
-                if ui.selectable_label(c.position == choice, label).clicked() && c.position != choice {
-                    commands.push(update(editor, id, json!({"position": word})));
-                }
-            }
-        });
-        ui.end_row();
-        let widest = f64::from(caption::MAX_CAPTION_STROKE);
-        if let Some(v) = number(ui, &mut editor.draft, &key(id, "stroke_width"), "Outline (px)", f64::from(c.stroke_width), 0.0..=widest, 0.5, 0) {
-            commands.push(update(editor, id, json!({"stroke_width": v.round().clamp(0.0, widest) as u32})));
-        }
-        ui.end_row();
-    });
+    };
+    let half = (ui.available_width() - t.space_xs) / 2.0;
+    if to_playhead.iter().all(|(name, _)| controls::button(*name).size(Size::Card).width(ui, t) <= half) {
+        pair(ui, t, to_playhead, moves);
+    } else {
+        to_playhead.into_iter().for_each(|part| moves(ui, part));
+    }
+    section_head(ui, t, "Place", "");
+    let mut align = c.align;
+    if either(ui, t, "Across", &mut align, &[(Align::Left, "Left"), (Align::Center, "Centre"), (Align::Right, "Right")]) {
+        let word = match align {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        };
+        commands.push(update(editor, id, json!({"align": word})));
+    }
+    let mut position = c.position;
+    if either(ui, t, "Up and down", &mut position, &[(Position::Top, "Top"), (Position::Middle, "Middle"), (Position::Bottom, "Bottom")]) {
+        let word = match position {
+            Position::Top => "top",
+            Position::Middle => "middle",
+            Position::Bottom => "bottom",
+        };
+        commands.push(update(editor, id, json!({"position": word})));
+    }
+    note(ui, t, "Drawn over the picture from its start to its end, a twentieth of the frame from the edge it sits by; past the output's end it is cut.");
+    section_head(ui, t, "Look", "");
+    if let Some(font) = font_choice(ui, t, &c.font, held_by_card) {
+        commands.push(update(editor, id, json!({"font": font})));
+    }
+    if let Some(why) = font_fallback(&editor.font_files, held_by_card, &c.font) {
+        caution(ui, t, &why);
+    }
+    let report = report(editor, c, held_by_card);
+    text_notes(ui, &report, t);
+    if !report.missing.is_empty() && c.enabled {
+        caution(ui, t, "The timeline won't render until then.");
+    }
+    if add_font(ui, t) {
+        editor.add_font = Some(Some(id.to_owned()));
+    }
+    let (low, high) = (f64::from(caption::MIN_CAPTION_SIZE), f64::from(caption::MAX_CAPTION_SIZE));
+    if let Some(v) = number(ui, t, &mut editor.draft, &key(id, "size"), "Size (px)", f64::from(c.size), low..=high, 1.0, 0) {
+        commands.push(update(editor, id, json!({"size": v.round().clamp(low, high) as u32})));
+    }
+    let widest = f64::from(caption::MAX_CAPTION_STROKE);
+    if let Some(v) = number(ui, t, &mut editor.draft, &key(id, "stroke_width"), "Outline (px)", f64::from(c.stroke_width), 0.0..=widest, 0.5, 0) {
+        commands.push(update(editor, id, json!({"stroke_width": v.round().clamp(0.0, widest) as u32})));
+    }
     for (field, label, value) in [("color", "Colour", &c.color), ("stroke", "Outline colour", &c.stroke)] {
         if let Some(Some(v)) = colour_field(ui, &mut editor.draft, &key(id, field), label, Some(value), t)
             && caption::valid_color(&v)
@@ -151,34 +195,6 @@ pub(super) fn properties(
             commands.push(update(editor, id, json!({field: v})));
         }
     }
-    if let Some(font) = font_choice(ui, &key(id, "font"), &c.font, held_by_card) {
-        commands.push(update(editor, id, json!({"font": font})));
-    }
-    if let Some(why) = font_fallback(&editor.font_files, held_by_card, &c.font) {
-        ui.label(egui::RichText::new(why).color(t.stale).small());
-    }
-    let report = report(editor, c, held_by_card);
-    text_notes(ui, &report, t);
-    if !report.missing.is_empty() && c.enabled {
-        ui.label(egui::RichText::new("The timeline won't render until then.").color(t.stale).small());
-    }
-    if PICKS_FONTS && ui.button("Add font file…").clicked() {
-        editor.add_font = Some(Some(id.to_owned()));
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Start at playhead").clicked() && editor.playhead_us < c.end_us {
-            commands.push(update(editor, id, json!({"start_us": editor.playhead_us})));
-        }
-        if ui.button("End at playhead").clicked() && editor.playhead_us > c.start_us {
-            commands.push(update(editor, id, json!({"end_us": editor.playhead_us.min(MAX_US)})));
-        }
-        if ui.button("Delete caption").clicked() {
-            commands.push(("timeline.caption_remove", on(editor, id)));
-            editor.caption = None;
-        }
-    });
-    let help = "Drawn over the picture from its start to its end, a twentieth of the frame from the edge it sits by; past the output's end it is cut.";
-    ui.label(egui::RichText::new(help).color(t.text_muted).small());
     ui.push_id("caption_fonts", |ui| {
         let (removed, add) = held_fonts(ui, held_by_card, &editor.font_files, t);
         if let Some(name) = removed {

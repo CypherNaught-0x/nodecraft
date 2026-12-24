@@ -374,4 +374,4 @@ fn keys(ui: &egui::Ui, typing: bool, asks: &mut Vec<Ask>) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 mod view;
-pub(super) use view::notices;
+pub(super) use view::{band, line, margins, notices};

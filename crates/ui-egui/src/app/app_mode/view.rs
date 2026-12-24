@@ -400,7 +400,7 @@ impl View<'_> {
 }
 
 /// How far what is at the top and at the bottom keeps from the window's sides, and from its own.
-fn margins(size: Vec2, t: &Tokens) -> (f32, f32) {
+pub(in crate::app) fn margins(size: Vec2, t: &Tokens) -> (f32, f32) {
     // Small windows have no room to give away.
     if size.x < t.app_form_width || size.y < t.app_form_width / 2.0 { (t.space_m, t.space_s) } else { (t.space_l, t.space_m) }
 }
@@ -463,7 +463,7 @@ fn label(ui: &mut egui::Ui, words: std::sync::Arc<egui::Galley>, text: &str, col
 }
 
 /// Part of the window from edge to edge, with `margin` around it.
-fn band(ui: &mut egui::Ui, margin: Vec2, add: impl FnOnce(&mut egui::Ui)) {
+pub(in crate::app) fn band(ui: &mut egui::Ui, margin: Vec2, add: impl FnOnce(&mut egui::Ui)) {
     let width = ui.available_width();
     indented(ui, margin, width - margin.x * 2.0, add);
 }
@@ -488,7 +488,7 @@ fn indented(ui: &mut egui::Ui, margin: Vec2, width: f32, add: impl FnOnce(&mut e
 }
 
 /// What sets the head and the foot off from the form.
-fn line(ui: &mut egui::Ui, t: &Tokens) {
+pub(in crate::app) fn line(ui: &mut egui::Ui, t: &Tokens) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), t.stroke_hairline), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, t.hairline);
 }
