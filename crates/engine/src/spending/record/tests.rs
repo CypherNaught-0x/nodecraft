@@ -182,3 +182,45 @@ fn the_caps_are_read_again_and_must_be_readable() {
     assert!(guest.caps(&launch).is_err());
     assert_eq!(SpendingRecord::guest(dir.path(), false).unwrap().caps(&launch).unwrap(), launch, "they were asked to be ignored");
 }
+
+/// A window is told its caps by its own settings, which may be behind the file or ahead of it (#1239).
+#[test]
+fn a_window_is_held_to_what_another_one_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let usd = |micros| Some(Money::new(Currency::USD, micros));
+    let total = |micros| Budgets { project: usd(micros), ..Budgets::default() };
+    let save = |cents: u64| std::fs::write(dir.path().join("config.toml"), format!("schema_version = 2\n[budgets]\ntotal_usd_cents = {cents}\n")).unwrap();
+    let journal = app_journal(dir.path());
+    let first = SpendingRecord::app(dir.path(), &journal, &Outside::default(), false).unwrap();
+    for window in [first, SpendingRecord::window(dir.path()).unwrap()] {
+        let _ = std::fs::remove_file(dir.path().join("config.toml"));
+        assert_eq!(window.caps(&total(5)).unwrap(), total(5), "there is no file yet");
+        save(500);
+        assert_eq!(window.caps(&Budgets::default()).unwrap(), total(5_000_000));
+        // Lowered, raised and taken away in another window, while this one still has the old ones.
+        for cents in [100, 900] {
+            let before = window.caps(&window.caps(&total(5_000_000)).unwrap()).unwrap();
+            save(cents);
+            assert_eq!(window.caps(&before).unwrap(), total(cents * 10_000));
+            save(500);
+            window.caps(&total(cents * 10_000)).unwrap();
+        }
+        std::fs::write(dir.path().join("config.toml"), "schema_version = 2\n[budgets]\nper_call_usd_cents = 7\n").unwrap();
+        assert_eq!(window.caps(&total(5_000_000)).unwrap(), Budgets { per_call: usd(70_000), ..Budgets::default() });
+        save(500);
+        window.caps(&Budgets { per_call: usd(70_000), ..Budgets::default() }).unwrap();
+        // Changed here and not saved yet: that holds, and where both did the lower does.
+        assert_eq!(window.caps(&total(3)).unwrap(), total(3));
+        save(400);
+        assert_eq!(window.caps(&total(9_000_000)).unwrap(), total(4_000_000));
+        // One that can't be read any more refuses, and says what to do.
+        std::fs::write(dir.path().join("config.toml"), "[budgets\n").unwrap();
+        let error = window.caps(&total(4_000_000)).unwrap_err();
+        assert!(error.message.contains("config.toml") && error.message.ends_with("Save your spending caps again in Budgets"), "{}", error.message);
+        save(400);
+        assert_eq!(window.caps(&total(4_000_000)).unwrap(), total(4_000_000));
+    }
+    // One that never could be read, as of a newer NodeCraft: the window's own hold.
+    std::fs::write(dir.path().join("config.toml"), "schema_version = 999\n").unwrap();
+    assert_eq!(SpendingRecord::window(dir.path()).unwrap().caps(&total(0)).unwrap(), total(0));
+}

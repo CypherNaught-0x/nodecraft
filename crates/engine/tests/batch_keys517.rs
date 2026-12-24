@@ -1461,6 +1461,8 @@ fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
 
 #[path = "batch_keys517/exact_quotes.rs"]
 mod exact_quotes;
+#[path = "batch_keys517/free_jobs.rs"]
+mod free_jobs;
 
 #[path = "batch_keys517/stop_at.rs"]
 mod stop_at;

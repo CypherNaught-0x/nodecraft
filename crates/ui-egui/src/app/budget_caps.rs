@@ -1,6 +1,8 @@
 //! Spending caps (#201): the Budgets panel's caps, kept in settings and handed to the run host.
 use super::*;
 
+const NOT_KEPT: &str = "Runs are checked against these caps until this window closes; there is no settings file to keep them in.";
+
 impl NodeCraftApp {
     /// The caps runs are checked against now.
     pub fn budget_caps(&self) -> &nodecraft_engine::settings::BudgetSettings {
@@ -25,17 +27,28 @@ impl NodeCraftApp {
         }
         let Some(caps) = self.budgets.show(ctx, &self.budget_caps, spent.as_ref(), elsewhere.as_ref().map(|spent| &spent.total), t) else { return };
         #[cfg(not(target_arch = "wasm32"))]
-        let kept = if let Some(store) = &mut self.store {
-            store.update(|settings| settings.budgets = caps.clone());
-            true
-        } else {
-            false
+        let short = match &mut self.store {
+            Some(store) => {
+                store.update(|settings| settings.budgets = caps.clone());
+                // At once: other windows and programs that spend are held to what is saved.
+                match store.repair() {
+                    Ok(()) => None,
+                    Err(_) if store.is_read_only() => Some("Runs are checked against these caps until this window closes; the settings file can't be written."),
+                    Err(error) => {
+                        log::warn!("the spending caps couldn't be saved yet: {error}");
+                        Some("Runs here are checked against these caps. They couldn't be saved yet, so other windows don't have them.")
+                    }
+                }
+            }
+            None => Some(NOT_KEPT),
         };
         #[cfg(target_arch = "wasm32")]
-        let kept = false;
-        if !kept {
-            self.budgets.status = Some("Runs are checked against these caps until this window closes; there is no settings file to keep them in.".into());
+        let short = Some(NOT_KEPT);
+        if let Some(short) = short {
+            self.budgets.status = Some(short.into());
         }
         self.set_budget_caps(caps);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.use_merged();
     }
 }

@@ -626,7 +626,7 @@ impl Runs {
     pub(super) fn share_spending(&mut self, settings: &std::path::Path, journal: Option<&std::path::Path>) {
         let shared = match journal {
             Some(journal) => self.host.share_app_spending(settings, journal, self.journal_lost),
-            None => nodecraft_engine::spending::record::SpendingRecord::guest(settings, false).map(|record| self.host.share_spending(Arc::new(record))),
+            None => nodecraft_engine::spending::record::SpendingRecord::window(settings).map(|record| self.host.share_spending(Arc::new(record))),
         };
         if let Err(error) = shared {
             log::warn!("spending record: {}", error.message);

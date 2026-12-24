@@ -86,3 +86,35 @@ fn the_budgets_panel_says_what_other_programs_spent_and_keeps_it_once_they_end()
     let again = scene(settings.path());
     again.get_by_label(total);
 }
+
+/// Caps saved in one window hold for a run in another at once, and saving them repairs a settings file
+/// that can't be read (#1239).
+#[test]
+fn caps_are_saved_at_once_for_the_other_windows() {
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = scene(settings.path());
+    let location = nodecraft_engine::settings::Location::Dir(settings.path().to_path_buf());
+    h.state_mut().store = Some(nodecraft_engine::settings::open(location).0);
+    let other = SpendingRecord::window(settings.path()).unwrap();
+    let total = |cents: u64| nodecraft_engine::settings::BudgetSettings { total_usd_cents: Some(cents), ..Default::default() };
+    for (typed, cents) in [("5", 500), ("2", 200)] {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "In total").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").click();
+        h.run();
+        h.get_by_label("Runs are checked against these caps from now on.");
+        let known = if cents == 500 { Default::default() } else { total(500).budgets() };
+        assert_eq!(other.caps(&known).unwrap(), total(cents).budgets(), "without waiting for the next save");
+    }
+    std::fs::write(settings.path().join("config.toml"), "[budgets\n").unwrap();
+    let error = other.caps(&total(200).budgets()).unwrap_err();
+    assert!(error.message.contains("Save your spending caps again in Budgets"), "{}", error.message);
+    // The same ones again.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").click();
+    h.run();
+    assert_eq!(other.caps(&total(200).budgets()).unwrap(), total(200).budgets());
+}

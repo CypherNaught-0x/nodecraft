@@ -44,7 +44,7 @@ impl RunHost {
                 Ok(())
             }
             Err(error) => {
-                self.share_spending(Arc::new(SpendingRecord::guest(settings, false)?));
+                self.share_spending(Arc::new(SpendingRecord::window(settings)?));
                 Err(error)
             }
         }
@@ -58,14 +58,21 @@ impl RunHost {
     /// Hears what the others spent and which caps are saved, before prices are checked.
     pub(super) fn hear(&self) {
         let Some(shared) = &self.shared else { return };
-        let now = lock(&self.budget.budgets).clone();
-        if let Ok(caps) = shared.caps(&now) {
-            *lock(&self.budget.budgets) = caps;
-        }
+        self.hear_caps();
         match shared.hold(Wait::Short).and_then(|record| record.others()) {
             Ok(outside) => lock(&self.shown).outside = outside,
             Err(error) => shared.trouble(&error.message),
         }
+    }
+
+    /// Takes over the caps saved elsewhere. Whether that changed any.
+    fn hear_caps(&self) -> bool {
+        let Some(shared) = &self.shared else { return false };
+        let now = lock(&self.budget.budgets).clone();
+        // What can't be read refuses the job that would spend, and keeps the caps shown.
+        let Some(caps) = shared.caps(&now).ok().filter(|caps| *caps != now) else { return false };
+        *lock(&self.budget.budgets) = caps;
+        true
     }
 
     /// Tells and hears if there is reason to, without waiting for another program. Returns whether
@@ -83,7 +90,8 @@ impl RunHost {
                 return false;
             }
         }
-        let news = self.exchange(Wait::No);
+        let capped = self.hear_caps();
+        let news = self.exchange(Wait::No) || capped;
         let after = self.runtime.now_ms();
         let mut shown = lock(&self.shown);
         let pause = LOOK_EVERY_MS.checked_shl(shown.failed.saturating_sub(1).min(5)).map_or(LOOK_AT_MOST_MS, |pause| pause.min(LOOK_AT_MOST_MS));
@@ -225,5 +233,30 @@ mod tests {
         clock.0.store(242_001, Ordering::SeqCst);
         host.share(true);
         assert_eq!(shared.told.lock().unwrap().len(), 2);
+    }
+
+    /// Prices shown here follow the caps another window saves, without this one being touched.
+    #[test]
+    fn caps_saved_elsewhere_are_heard_of_in_time_and_only_once() {
+        let clock = Arc::new(Clock::default());
+        let budget = JobBudget { log: Default::default(), budgets: Default::default(), session: "share".into(), wall_clock_ms: Arc::new(|| 0) };
+        let mut host = RunHost::new(clock.clone(), budget.clone());
+        let shared = Fake::new();
+        host.share_spending(shared.clone());
+        assert!(!host.share(true));
+        let caps = Budgets { project: Some(nodecraft_types::Money::new(nodecraft_types::Currency::USD, 7)), ..Budgets::default() };
+        *shared.caps.lock().unwrap() = Some(Ok(caps.clone()));
+        clock.0.store(1_000, Ordering::SeqCst);
+        assert!(!host.share(false), "not in every frame");
+        clock.0.store(2_000, Ordering::SeqCst);
+        assert!(host.share(false), "prices are checked again");
+        assert_eq!(*budget.budgets.lock().unwrap(), caps);
+        clock.0.store(4_000, Ordering::SeqCst);
+        assert!(!host.share(false));
+        // What can't be read leaves the ones that were known.
+        *shared.caps.lock().unwrap() = Some(Err(Error::new(ErrorKind::Budget, "damaged")));
+        clock.0.store(6_000, Ordering::SeqCst);
+        assert!(!host.share(false));
+        assert_eq!(*budget.budgets.lock().unwrap(), caps);
     }
 }

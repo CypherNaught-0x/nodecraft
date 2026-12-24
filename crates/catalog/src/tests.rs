@@ -1702,3 +1702,25 @@ control = {{ type = "unsigned", min = "1", max = "20", step = "1" }}
         assert!(error.message.contains("hashed_params") && error.message.contains(why), "{hashed}: {}", error.message);
     }
 }
+
+/// What a price counts is a setting of the card, or comes from an input the quote waits for (#1239).
+/// A setting some mode doesn't send says nothing about what that mode costs: such a model may not be
+/// priced by it.
+#[test]
+fn no_price_counts_a_setting_that_isnt_sent() {
+    for model in Catalog::builtin().unwrap().models() {
+        let names: Vec<&String> = match &model.pricing {
+            Pricing::PerUnit { count, .. } => count.iter().collect(),
+            Pricing::PerSourceSecond { param, .. } => vec![param],
+            Pricing::PerUnitByChoice { count, param, .. } => count.iter().chain([param]).collect(),
+            Pricing::PerOutputMegapixel { width, height, images, .. } => [width, height].into_iter().chain(images).collect(),
+            Pricing::Free | Pricing::ByUsage { .. } | Pricing::PerCall { .. } | Pricing::ByTextLength { .. } => continue,
+        };
+        for mode in &model.modes {
+            for name in &names {
+                assert!(mode.inputs.iter().all(|input| input.role != **name), "{}: {name} comes from another card", model.id);
+                assert!(mode.params.as_ref().is_none_or(|sent| sent.contains(name)), "{}, {}: {name} isn't sent, and the price counts it", model.id, mode.id);
+            }
+        }
+    }
+}

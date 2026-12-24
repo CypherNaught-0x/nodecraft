@@ -14,7 +14,7 @@
 use super::{HeldRecord, Outside, SharedSpending, Told, Wait};
 use crate::run_journal::{FileJournal, JournalStore};
 use nodecraft_exec::cost::{Budgets, MAX_PROJECTS, MAX_TOTAL_MICROS, UsageLog};
-use nodecraft_types::{Error, ErrorKind};
+use nodecraft_types::{Error, ErrorKind, Money};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
@@ -60,6 +60,8 @@ struct LogFile {
 enum Role {
     /// The app's window that keeps the run journal.
     App,
+    /// Another window of the app.
+    Window,
     /// Any other. With `caps` it is held to the caps saved in the settings, read again for each job.
     Guest { caps: bool },
 }
@@ -79,6 +81,8 @@ pub struct SpendingRecord {
     read: Mutex<Option<(u64, Option<SystemTime>, Outside)>>,
     /// Ended programs whose log can't be taken over: their totals count, and the logs aren't read again.
     kept: Mutex<BTreeSet<String>>,
+    /// The caps as a window last read them in the settings, `None` until it could.
+    seen: Mutex<Option<Budgets>>,
     trouble: Mutex<Option<String>>,
 }
 
@@ -96,6 +100,25 @@ fn unreadable(name: &str, why: impl std::fmt::Display) -> Error {
     failed(format!(
         "what other NodeCraft programs spent isn't known: {name} in the {FOLDER} folder of NodeCraft's settings {why}. Move that file away to go on without counting it"
     ))
+}
+
+/// The lower of two caps; `None` is no cap.
+fn lower(one: Option<Money>, other: Option<Money>) -> Option<Money> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(if other.micros < one.micros { other } else { one }),
+        (one, other) => one.or(other),
+    }
+}
+
+/// The cap that holds: the one that changed since `base`, or the lower where both did.
+fn merged(mine: Option<Money>, base: Option<Money>, saved: Option<Money>) -> Option<Money> {
+    if mine == base {
+        saved
+    } else if saved == base {
+        mine
+    } else {
+        lower(mine, saved)
+    }
 }
 
 fn new_id() -> Result<String, Error> {
@@ -204,6 +227,7 @@ impl SpendingRecord {
             alive: Mutex::default(),
             read: Mutex::default(),
             kept: Mutex::default(),
+            seen: Mutex::default(),
             trouble: Mutex::default(),
         }
     }
@@ -212,6 +236,45 @@ impl SpendingRecord {
     /// `caps` it is held to the caps saved in `settings`.
     pub fn guest(settings: &Path, caps: bool) -> Result<Self, Error> {
         Ok(Self::with(settings, Role::Guest { caps }, new_id()?))
+    }
+
+    /// The record for a further window of the app, which has no run journal of its own.
+    pub fn window(settings: &Path) -> Result<Self, Error> {
+        Ok(Self::with(settings, Role::Window, new_id()?))
+    }
+
+    /// The caps that hold in a window told `now`: what another window or program saved since this one
+    /// last read them, and what was set here and isn't saved yet. Of one that was changed in both
+    /// places the lower counts, until the settings agree.
+    fn window_caps(&self, now: &Budgets) -> Result<Budgets, Error> {
+        let mut seen = lock(&self.seen);
+        // Without a file, or where it never could be read, only the window knows any.
+        if !self.settings.join(craft_settings::store::CONFIG_FILE).exists() {
+            return Ok(now.clone());
+        }
+        let saved = match crate::settings::budgets_at(&self.settings) {
+            Ok(saved) => saved.budgets(),
+            Err(_) if seen.is_none() => return Ok(now.clone()),
+            Err(error) => return Err(Error::new(error.kind, format!("{}. Save your spending caps again in Budgets", error.message))),
+        };
+        let caps = match seen.as_ref() {
+            Some(base) => Budgets {
+                per_call: merged(now.per_call, base.per_call, saved.per_call),
+                session: merged(now.session, base.session, saved.session),
+                project: merged(now.project, base.project, saved.project),
+                this_project: merged(now.this_project, base.this_project, saved.this_project),
+                launch: now.launch,
+            },
+            None => Budgets {
+                per_call: lower(now.per_call, saved.per_call),
+                session: lower(now.session, saved.session),
+                project: lower(now.project, saved.project),
+                this_project: lower(now.this_project, saved.this_project),
+                launch: now.launch,
+            },
+        };
+        *seen = Some(saved);
+        Ok(caps)
     }
 
     /// The record for the app's window that keeps its usage log in the run journal at `journal`.
@@ -359,12 +422,14 @@ impl SharedSpending for SpendingRecord {
         Ok(Box::new(self.take_folder(wait)?))
     }
     fn keeps_log(&self) -> bool {
-        matches!(self.role, Role::Guest { .. })
+        !matches!(self.role, Role::App)
     }
     fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
         match self.role {
             Role::Guest { caps: true } => crate::settings::budgets_at(&self.settings).map(|caps| Budgets { launch: now.launch, ..caps.budgets() }),
-            _ => Ok(now.clone()),
+            // `--ignore-budgets`.
+            Role::Guest { caps: false } => Ok(now.clone()),
+            Role::App | Role::Window => self.window_caps(now),
         }
     }
     fn trouble(&self, problem: &str) {

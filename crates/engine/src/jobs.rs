@@ -476,13 +476,19 @@ fn reserve_shared(
     let Some(shared) = shared.filter(|_| !resumed) else { return reserve(budget, attempt, price, resumed, at_ms, &nothing) };
     // The caps as they are saved now. Read outside the budgets' lock: a disk may be slow.
     let now = budget.budgets.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let caps = shared.caps(&now).map_err(|e| format!("{REFUSAL_PREFIX}{}", e.message))?;
+    // Free work and a job already written down take nothing more.
+    let known = lock_log(budget).has_recorded_target(&attempt.provider, &attempt.key).unwrap_or(false);
+    let costs = !known && price.estimate.is_none_or(|estimate| estimate.micros > 0);
+    let caps = match shared.caps(&now) {
+        Ok(caps) => caps,
+        Err(e) if costs => return Err(format!("{REFUSAL_PREFIX}{}", e.message)),
+        Err(_) => now.clone(),
+    };
     if caps != now {
         *budget.budgets.lock().unwrap_or_else(PoisonError::into_inner) = caps.clone();
     }
-    let known = lock_log(budget).has_recorded_target(&attempt.provider, &attempt.key).unwrap_or(false);
-    // Free work, a job without a price and one already written down take nothing more.
-    if known || price.estimate.is_none_or(|estimate| estimate.micros == 0) {
+    // Neither does a job without a price: any cap refuses it.
+    if !costs || price.estimate.is_none() {
         return reserve(budget, attempt, price, resumed, at_ms, &nothing);
     }
     let counted = caps.counts_everywhere();
@@ -1827,6 +1833,19 @@ mod tests {
         assert!(take(&shared, caps(None, None)).0.unwrap_err().contains("total budget"));
         *shared.caps.lock().unwrap() = Some(Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Budget, "the caps can't be read")));
         assert_eq!(take(&shared, caps(None, None)), (Err("budget: the caps can't be read".into()), 0));
+        // What costs nothing runs all the same, and so does one that was written down before.
+        let (_, budget) = budgeted(None);
+        let (attempt, price) = shared_job(1);
+        let free = JobPrice { estimate: Some(usd(0)), ..price.clone() };
+        assert!(reserve_shared(Some(shared.as_ref()), &budget, &attempt, &free, false, 1).is_ok());
+        let unknown = JobPrice { estimate: None, ..price.clone() };
+        let (attempt, _) = shared_job(2);
+        assert_eq!(reserve_shared(Some(shared.as_ref()), &budget, &attempt, &unknown, false, 1).unwrap_err(), "budget: the caps can't be read");
+        *shared.caps.lock().unwrap() = None;
+        let taken = reserve_shared(Some(shared.as_ref()), &budget, &attempt, &price, false, 1).unwrap();
+        assert!(taken.is_some());
+        *shared.caps.lock().unwrap() = Some(Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Budget, "the caps can't be read")));
+        assert!(reserve_shared(Some(shared.as_ref()), &budget, &attempt, &price, false, 1).is_ok(), "a retry of it is no new charge");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

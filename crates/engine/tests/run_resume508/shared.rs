@@ -96,3 +96,33 @@ fn a_log_that_cant_be_saved_stays_with_the_program_that_ended() {
     let look = SpendingRecord::look(dir.path()).unwrap();
     assert_eq!(look.total[&Currency::USD].micros, 4_000);
 }
+
+/// The caps were lowered in another window while this one, behind it, starts a run.
+#[test]
+fn a_window_that_is_behind_spends_no_more_than_was_saved_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = |cents: u64| std::fs::write(dir.path().join("config.toml"), format!("schema_version = 2\n[budgets]\ntotal_usd_cents = {cents}\n")).unwrap();
+    for second in [false, true] {
+        save(100);
+        let mock = MockProvider::new("mock", [("mock-text".to_owned(), MockModel::new(MockOutput::Text))]);
+        let (mut app, _) = launch(&mock, &MemoryJournal::default(), None, 0);
+        if second {
+            app.host.share_spending(std::sync::Arc::new(SpendingRecord::window(dir.path()).unwrap()));
+        } else {
+            app.host.share_app_spending(dir.path(), &dir.path().join("runs.json"), false).unwrap();
+        }
+        app.host.set_budgets(&mut app.session, Budgets { project: Some(Money::new(Currency::USD, 1_000_000)), ..Budgets::default() });
+        app.host.install(&mut app.session);
+        save(0);
+        start(&mut app);
+        let notices = pump_until(&mut app, "the run never ended", |f| !f.host.is_busy());
+        assert!(mock.requests().is_empty(), "nothing was sent: {notices:?}");
+        assert!(format!("{notices:?}").contains("total budget"), "{notices:?}");
+        // And raised again.
+        save(100);
+        app.host.install(&mut app.session);
+        start(&mut app);
+        pump_until(&mut app, "the run never ended", |f| !f.host.is_busy());
+        assert_eq!(mock.billed(), 1);
+    }
+}
