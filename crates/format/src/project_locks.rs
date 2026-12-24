@@ -217,9 +217,10 @@ impl ProjectLocks {
         let started = system.now();
         let path = self.root.join(name);
         loop {
-            let began = system.now();
             let file = self.open(name, passing)?;
             opened();
+            // Opening it has counted its own refusals already.
+            let began = system.now();
             if try_lock(system, &file, &path)? {
                 match place(system, &file, &path)? {
                     // The name is ours: nobody retires another file under it meanwhile.

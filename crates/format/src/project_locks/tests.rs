@@ -100,6 +100,38 @@ fn a_refused_step_says_which_and_the_systems_number() {
     }
 }
 
+/// A file that is refused at first and whose place is refused after, on the first one's clock.
+#[derive(Debug)]
+struct InTurn(Arc<Refusing>, Arc<Refusing>);
+impl System for InTurn {
+    fn open(&self, options: &OpenOptions, path: &Path) -> io::Result<File> {
+        self.0.open(options, path)
+    }
+    fn identify(&self, path: &Path) -> io::Result<same_file::Handle> {
+        self.1.identify(path)
+    }
+    fn in_passing(&self, error: &io::Error) -> bool {
+        self.0.in_passing(error)
+    }
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+    fn sleep(&self, time: Duration) {
+        self.0.sleep(time);
+    }
+}
+/// Half a second for the one and a third for the other fit in the second: neither counts twice.
+#[test]
+fn refusals_of_two_steps_are_counted_once_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let opening = Refusing::new(Step::Open, 100);
+    let system = Arc::new(InTurn(opening.clone(), Refusing::new(Step::Identify, 60)));
+    let locks = ProjectLocks::on(dir.path().join(FOLDER), system);
+    let name = ProjectLocks::name(Path::new("/a.ncraft"), "");
+    assert!(locks.lock(&name, SWEEP_WAIT, &mut Passing::default()).unwrap().is_some());
+    assert_eq!(opening.waited(), POLL * 160);
+}
+
 /// Another holder is waited for as before, whatever is left for refusals.
 #[test]
 fn waiting_for_a_holder_leaves_the_time_for_refusals_alone() {
