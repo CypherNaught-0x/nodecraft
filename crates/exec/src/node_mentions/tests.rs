@@ -256,3 +256,39 @@ fn components_group_exactly_the_nodes_on_a_cycle() {
     assert_ne!(c.get(&id(3)), c.get(&id(4)));
     assert!(c.contains_key(&id(4)));
 }
+
+/// Records the inputs `n` has now with the result it holds.
+fn stamp(p: &mut Project, n: u8) {
+    let hash = crate::staleness::input_hash(canvas(p), &kinds(), id(n)).unwrap();
+    let mut node = canvas(p).nodes().get(&id(n)).unwrap().clone();
+    node.history.last_mut().unwrap().input_hash = Some(hash);
+    Change::SetNode { canvas: C, node }.apply(p).unwrap();
+}
+
+/// A mention goes stale like a wire: with the card it reads out of date, one run makes both again.
+#[test]
+fn a_card_that_mentions_an_out_of_date_card_is_out_of_date_with_it() {
+    let mut p = project(vec![text_source(1, "a tale"), writer(2, ""), writer(3, &token(2, "Story"))], &[(1, "out", 2, "prompt")]);
+    for n in [2, 3] {
+        stamp(&mut p, n);
+    }
+    let stale = |p: &Project| crate::staleness::stale(canvas(p), &kinds()).unwrap();
+    assert!(stale(&p).is_empty());
+    Change::SetParam { canvas: C, id: id(1), name: "text".into(), value: Some(Value::Text("a saga".into())) }.apply(&mut p).unwrap();
+    assert_eq!(stale(&p), [id(2), id(3)].into_iter().collect());
+    let Planned::Ready(run) = plan(canvas(&p), &kinds(), &RunMode::Pending, &BTreeSet::new(), &stale(&p)).unwrap() else { panic!("blocked") };
+    assert_eq!(run.steps.iter().map(|step| step.node).collect::<Vec<_>>(), vec![id(2), id(3)]);
+    // 2's new result is what 3 is made from, so with both made again nothing is left to run.
+    let node = with_result(canvas(&p).nodes().get(&id(2)).unwrap().clone(), 20, Value::Text("a new answer".into()));
+    Change::SetNode { canvas: C, node }.apply(&mut p).unwrap();
+    for n in [2, 3] {
+        stamp(&mut p, n);
+    }
+    assert!(stale(&p).is_empty());
+    // A mentioned source is read for what it holds, as a wired one is: its own old result says nothing.
+    let mut p = project(vec![with_result(text_source(1, "a tale"), 1, Value::Text("a tale".into())), writer(3, &token(1, "Story"))], &[]);
+    stamp(&mut p, 1);
+    Change::SetParam { canvas: C, id: id(1), name: "text".into(), value: Some(Value::Text("a saga".into())) }.apply(&mut p).unwrap();
+    stamp(&mut p, 3);
+    assert_eq!(stale(&p), [id(1)].into_iter().collect());
+}

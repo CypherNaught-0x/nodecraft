@@ -816,3 +816,50 @@ fn a_card_behind_a_batch_settles_while_the_card_before_it_fails() {
         assert_eq!(results_until_settled(h, REPLACE), 1, "the split works again, and it follows");
     });
 }
+
+/// An Element whose reference sheet card has never run is made from its images. A card out of date
+/// before the sheet card used to have the Element made again from the same images without end.
+#[test]
+fn an_element_settles_while_what_its_unrun_sheet_card_reads_waits_for_a_run() {
+    use nodecraft_nodes::{element, generation};
+    let [picture, words, sheet, hero] = [85, 86, 87, 88].map(|n| NodeId::from_bytes([n; 16]));
+    let app = || {
+        let mut app = app();
+        let canvas = app.canvas;
+        let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().iter().find(|(_, node)| node.kind == "source.text").unwrap().0;
+        let png = nodecraft_media::encode_png(8, 6, &[90; 8 * 6 * 4], &nodecraft_media::Limits::default()).unwrap();
+        let hash = app.session.import_asset(&png).unwrap();
+        let asset = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+        for (id, kind) in [(picture, "source.image"), (sheet, generation::KIND), (hero, element::ID)] {
+            app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": {"x": 420, "y": 400}})).unwrap();
+        }
+        app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": picture, "name": "asset", "value": asset})).unwrap();
+        let model = app.session.generation_catalog().unwrap().models(generation::TEXT_KIND).next().unwrap().id.clone();
+        let supplied = [("model".to_owned(), Value::Text(model))].into();
+        let writer = app.session.kinds().get(generation::TEXT_KIND).unwrap().instantiate_instance(words, Default::default(), &supplied).unwrap();
+        app.session.dispatch("node.add", &json!({"canvas": canvas, "node": writer})).unwrap();
+        for (n, from, to, port) in [
+            (89u8, source, words, generation::PROMPT),
+            (90, words, sheet, generation::PROMPT),
+            (91, picture, hero, element::IMAGES),
+            (92, sheet, hero, element::SHEET),
+        ] {
+            let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": 0});
+            app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+        }
+        // The text model card ran before; its result matches the text it reads now.
+        let hash = nodecraft_exec::staleness::input_hash(app.session.document().canvases().get(&canvas).unwrap(), app.session.kinds(), words).unwrap();
+        let generation = json!({"id": nodecraft_types::GenerationId::from_bytes([93; 16]), "input_hash": hash, "outputs": [Value::Text("a sheet".into())]});
+        app.session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": words, "generation": generation}]})).unwrap();
+        app
+    };
+    both_ways(app, |h| {
+        results_until_settled(h, hero);
+        let graph = h.state().session.document().canvases().get(&h.state().canvas).unwrap();
+        assert_eq!(graph.nodes().get(&hero).unwrap().history.len(), 1, "made from its picture");
+        let source = graph.nodes().values().find(|node| node.kind == "source.text").unwrap().id;
+        set_text(h, source, "text", "a forest in the rain");
+        assert_eq!(results_until_settled(h, hero), 0, "it doesn't read that text");
+        assert_eq!(output(h.state()).unwrap(), "a sea in the rain", "the cards that do follow it");
+    });
+}

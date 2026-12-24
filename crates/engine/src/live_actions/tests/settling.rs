@@ -13,10 +13,11 @@ const BATCH: NodeId = NodeId::from_bytes([72; 16]);
 const HEAD: NodeId = NodeId::from_bytes([73; 16]);
 const WORDS: NodeId = NodeId::from_bytes([74; 16]);
 const MODEL: &str = "test.writer";
+const PAINTER: &str = "test.painter";
 /// More rounds than any canvas here needs: what an edit changed, one step at a time.
 const MOST_ROUNDS: usize = 6;
 
-/// A model card: text in, text out. It never runs live.
+/// A model card: text in, text or images out. It never runs live.
 struct Writer(NodeDescriptor);
 impl NodeKind for Writer {
     fn descriptor(&self) -> &NodeDescriptor {
@@ -38,21 +39,23 @@ impl NodeKind for Writer {
     }
 }
 
-/// An empty canvas that also knows the model card.
+/// An empty canvas that also knows the model cards.
 fn empty() -> Session {
     let text = PortType { modality: Modality::Text, many: false };
     let mut kinds = Registry::builtins().unwrap();
-    kinds
-        .register(Box::new(Writer(NodeDescriptor {
-            id: MODEL.into(),
-            label: "Writer".into(),
-            category: Category::Generation,
-            inputs: vec![Port { name: "text".into(), port_type: text }],
-            outputs: vec![Port { name: "out".into(), port_type: text }],
-            params: ParamSchema::default(),
-            quick_add: None,
-        })))
-        .unwrap();
+    for (id, label, out) in [(MODEL, "Writer", text), (PAINTER, "Painter", PortType { modality: Modality::Image, many: true })] {
+        kinds
+            .register(Box::new(Writer(NodeDescriptor {
+                id: id.into(),
+                label: label.into(),
+                category: Category::Generation,
+                inputs: vec![Port { name: "text".into(), port_type: text }],
+                outputs: vec![Port { name: "out".into(), port_type: out }],
+                params: ParamSchema::default(),
+                quick_add: None,
+            })))
+            .unwrap();
+    }
     let mut project = Project::new(nodecraft_types::ProjectId::from_bytes([2; 16]), "P").unwrap();
     Change::AddCanvas { canvas: Canvas::new(CANVAS, "C") }.apply(&mut project).unwrap();
     Session::with_registries(project, crate::commands::Registry::builtins().unwrap(), kinds).unwrap()
@@ -202,6 +205,47 @@ fn a_technique_with_a_batch_inside_waits_for_the_model_card_that_feeds_it() {
     set(&mut s, WORDS, "text", &text("two"));
     assert_eq!(rest(&mut s), 0, "the model card waits for a run, and so does what reads it");
     assert!(marked_stale(&s, FIRST));
+}
+
+/// An Element whose reference sheet card has never run is made from its images alone, so a card out
+/// of date before the sheet card has nothing to do with it.
+#[test]
+fn an_element_does_not_chase_what_is_before_its_unrun_sheet_card() {
+    use nodecraft_nodes::element;
+    let [picture, sheet, hero] = [90, 91, 92].map(|n| NodeId::from_bytes([n; 16]));
+    let mut s = empty();
+    let hash = s.import_asset(&png(8, 6)).unwrap();
+    let asset = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+    create(&mut s, picture, "source.image");
+    set(&mut s, picture, "asset", &asset);
+    create(&mut s, WORDS, "source.text");
+    set(&mut s, WORDS, "text", &text("one"));
+    create(&mut s, HEAD, MODEL);
+    wire(&mut s, (WORDS, "out"), (HEAD, "text"));
+    ran(&mut s, HEAD, vec![text("a sheet of a cat")]);
+    create(&mut s, sheet, PAINTER);
+    wire(&mut s, (HEAD, "out"), (sheet, "text"));
+    create(&mut s, hero, element::ID);
+    wire(&mut s, (picture, "out"), (hero, element::IMAGES));
+    wire(&mut s, (sheet, "out"), (hero, element::SHEET));
+    rest(&mut s);
+    let made = outputs(&s, hero);
+    assert_eq!((made.len(), node(&s, hero).history.len()), (1, 1));
+    set(&mut s, WORDS, "text", &text("two"));
+    assert_eq!(rest(&mut s), 0, "nothing it reads changed");
+    assert_eq!((outputs(&s, hero), node(&s, hero).history.len()), (made.clone(), 1));
+    assert!(marked_stale(&s, HEAD) && !marked_stale(&s, hero), "the Element is made from its picture as it is");
+    // The sheet, once made, takes the place of the images; until it is made again, the Element waits.
+    ran(&mut s, sheet, vec![Value::List(vec![asset.clone(), asset])]);
+    assert!(marked_stale(&s, hero));
+    assert_eq!(rest(&mut s), 0, "what the sheet is made from waits for a run");
+    ran(&mut s, HEAD, vec![text("a sheet of a dog")]);
+    let sheet_made = outputs(&s, sheet);
+    ran(&mut s, sheet, sheet_made);
+    assert_eq!(rest(&mut s), 1);
+    assert_ne!(outputs(&s, hero), made);
+    assert!(!marked_stale(&s, hero));
+    assert_eq!([HEAD, sheet, hero].map(|id| node(&s, id).history.len()), [2; 3], "no model card ran live");
 }
 
 /// The same with a local card that can't make its new result: it is tried once.

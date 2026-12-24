@@ -815,7 +815,9 @@ fn input_hash_within(canvas: &Canvas, kinds: &Registry, id: NodeId, budget: usiz
 /// Nodes whose active result is stale: its recorded input hash differs from the current one, or
 /// a node upstream of it is stale (it was built on out-of-date data), or it is partial (#480). Nodes without a result, or
 /// whose result recorded no hash (made before hashing), or that their kind rejects, are never
-/// stale themselves. The set is transitive, as `planner::plan` expects, except past a source: a
+/// stale themselves. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
+/// routers resolved and the cards a prompt mentions, but not an Element's sheet card that has no
+/// result yet. The set is transitive, as `planner::plan` expects, except past a source: a
 /// source is read for what it holds, never for a result a run left on it, so that result being
 /// out of date says nothing about the nodes it feeds (a change to what it holds changes their own
 /// hashes). `Err` when routers can't be resolved or the canvas is too large to check
@@ -883,9 +885,13 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
     }
     // Downstream of a stale node, every result is stale too, up to where the walk stops (seen-set
     // walk; graphs are acyclic but the walk doesn't rely on it).
+    // Along the resolved feeds, which are what a plan reads and runs: not a wire a plan leaves out
+    // (an Element's sheet card without a result), and a prompt's mentions as well as the wires.
     let mut downstream: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        downstream.entry(edge.from.node).or_default().push(edge.to.node);
+    for (to, feeds) in &query.feeds {
+        for (_, _, from, _) in feeds {
+            downstream.entry(*from).or_default().push(*to);
+        }
     }
     let mut seen: BTreeSet<NodeId> = stale.clone();
     let mut queue: Vec<NodeId> = stale.iter().copied().collect();

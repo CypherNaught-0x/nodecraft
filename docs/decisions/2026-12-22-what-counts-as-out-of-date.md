@@ -1,6 +1,6 @@
 ## 2026-12-22 · What an out-of-date result reaches, and what live recompute takes from it
 
-Live recompute (#88) runs until nothing is pending. Two sorts of card were pending for good, so
+Live recompute (#88) runs until nothing is pending. Three sorts of card were pending for good, so
 they were recomputed about 30 times a second, each round a new result in the history and a new
 document revision, and no quoted run could start.
 
@@ -17,6 +17,14 @@ document revision, and no quoted run could start.
   That is worth showing, so `stale` still says so, but recomputing it makes the same result.
   `staleness::refreshable`, which live recompute plans from, leaves such a card out until its
   inputs really change, which they do as soon as the card before the batch has a new result.
+- **Staleness follows what a plan reads.** It used to follow the canvas's wires, while a plan reads
+  the inputs `routing::incoming` resolves, and the two differ. An Element whose reference sheet
+  card has no result yet is made from its images, so its plan leaves the sheet card out (#104);
+  with a card out of date before the sheet card, the Element was stale through a wire its plan
+  didn't read. `stale` now walks the resolved inputs. Those include the cards a prompt mentions
+  (`@` cards and `#` Elements): a card that mentions an out-of-date card is out of date with it, as
+  if it were wired in, and **Run changed** quotes both at once. Before, it was only marked, and
+  offered as a second run, after the mentioned card had its new result.
 - **No limit on rounds.** A count of rounds would hide the next mistake of this sort. Instead
   `live_actions::tests::settling` checks every kind that refreshes live: one round after what it
   reads changed, nothing is pending. A new action kind is covered when it is registered.
