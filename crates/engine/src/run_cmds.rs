@@ -414,6 +414,25 @@ fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<r
     }
 }
 
+/// Plans `p` as it runs: nodes whose identical result is already in the project, or whose result it
+/// names to be kept, don't run, so the run is planned again from the project with those results in
+/// place. They are kept in `kept`, which the plan borrows from, and given back.
+fn plan_reusing<'a>(c: &'a Context<'_>, p: &RunParams, kept: &'a mut Option<reuse::Reuse>) -> Result<Reusing<'a>, Error> {
+    let (expanded, planned, waiting) = plan_on(c, c.document, p, &BTreeSet::new())?;
+    *kept = reusing(c, p, &planned)?;
+    let Some(reuse) = kept.as_ref() else { return Ok(Reusing { expanded, planned, waiting, reuse: None }) };
+    let (expanded, planned, waiting) = plan_on(c, reuse.project(c.document), p, reuse.settled())?;
+    Ok(Reusing { expanded, planned, waiting, reuse: Some(reuse) })
+}
+
+/// What [`plan_reusing`] planned.
+struct Reusing<'a> {
+    expanded: nodecraft_exec::technique::Expanded<'a>,
+    planned: Planned,
+    waiting: BTreeSet<NodeId>,
+    reuse: Option<&'a reuse::Reuse>,
+}
+
 /// The steps that ask for several variations while pinning a seed (#808): a model that honours
 /// its seed returns the same result each time, at the price of all of them. `{node, variations,
 /// seeds}` per step, for the first [`MAX_LISTED`].
@@ -447,24 +466,17 @@ pub(crate) fn up_to(catalog: &Catalog, steps: &[StepQuote], later: &BTreeSet<Nod
 }
 
 fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error> {
-    let document = c.document;
     let kinds = c.kinds;
     let catalog = c.resources.require::<RunCatalog>()?;
     let catalog = catalog.catalog();
     let budget = c.resources.require::<BudgetState>()?;
     let resources = c.resources;
-    let (expanded, planned, waiting) = plan_on(c, document, p, &BTreeSet::new())?;
-    // Nodes whose identical result is already in the project don't run: the run is planned again
-    // from the project with those results in place.
-    let reuse = reusing(c, p, &planned)?;
-    let (expanded, planned, waiting) = match &reuse {
-        Some(reuse) => plan_on(c, reuse.project(document), p, reuse.settled())?,
-        None => (expanded, planned, waiting),
-    };
+    let mut kept = None;
+    let Reusing { expanded, planned, waiting, reuse } = plan_reusing(c, p, &mut kept)?;
     // Nodes a whole-canvas run leaves for the next one, after a batch it feeds (#965).
     let waiting_total = waiting.len();
     let waiting: Vec<NodeId> = waiting.into_iter().take(MAX_LISTED).collect();
-    let reused = reuse.as_ref().map(reuse::Reuse::reused).unwrap_or_default();
+    let reused = reuse.map(reuse::Reuse::reused).unwrap_or_default();
     let run_plan = match planned {
         Planned::Ready(run_plan) => run_plan,
         Planned::Blocked(blockers) => {
@@ -817,20 +829,16 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if token != accept.token {
         return Err(invalid("the run changed since quotation; quote again"));
     }
-    let (expanded, planned, _) = plan_on(c, c.document, &run, &BTreeSet::new())?;
-    let reuse = reusing(c, &run, &planned)?;
-    let (expanded, planned, _) = match &reuse {
-        Some(reuse) => plan_on(c, reuse.project(c.document), &run, reuse.settled())?,
-        None => (expanded, planned, BTreeSet::new()),
-    };
+    let mut kept = None;
+    let Reusing { expanded, planned, reuse, .. } = plan_reusing(c, &run, &mut kept)?;
     // Preflight ALL snapshot ownership before the single snapshot clone.
     nodecraft_exec::admission::measure::canvas(&expanded.canvas)?;
     let plan = match planned {
         Planned::Ready(plan) => plan,
         Planned::Blocked(blockers) => return Err(invalid(blocked_reasons(&blockers).join("; "))),
     };
-    let reused = reuse.as_ref().map(reuse::Reuse::all).unwrap_or_default();
-    let applied = reuse.as_ref().filter(|reuse| !reuse.changes.is_empty()).map(|reuse| Changeset::new(reuse.changes.clone()));
+    let reused = reuse.map(reuse::Reuse::all).unwrap_or_default();
+    let applied = reuse.filter(|reuse| !reuse.changes.is_empty()).map(|reuse| Changeset::new(reuse.changes.clone()));
     // Every node reuses a result: there is nothing to run, only the results to apply, if any.
     if plan.steps.is_empty() && !reused.is_empty() {
         accepted_limits(&accept)?;
