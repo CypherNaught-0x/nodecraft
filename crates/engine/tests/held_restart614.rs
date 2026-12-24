@@ -479,7 +479,7 @@ fn a_new_record_never_takes_a_set_aside_ones_number() {
 #[test]
 fn a_record_from_a_newer_nodecraft_is_left_in_place() {
     let mut newer = a_record();
-    let at = newer.windows(11).position(|w| w == br#""version":1"#).unwrap();
+    let at = newer.windows(11).position(|w| w == br#""version":2"#).unwrap();
     newer[at + 10] = b'9';
     let store = MemoryHeld::default();
     store.put_raw(1, newer);

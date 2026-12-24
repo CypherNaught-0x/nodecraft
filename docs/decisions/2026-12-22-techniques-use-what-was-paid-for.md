@@ -36,3 +36,25 @@
 - **Not done.** What a technique inside a technique made isn't put on the card after a restart; the
   next run uses it. A paid step shared by all items of a batch keeps the technique from running only
   what is missing: it is run in full, and quoted so, and uses what is held.
+
+### Going back to an earlier release, and updating again
+
+Saved records refuse fields they don't know, so every field this adds was checked against what
+NodeCraft 0.6.0 does with it. Raising a version only for a technique's records wouldn't have been
+enough: a followed job, a batch item and a card with variations each save something new too.
+
+- **Held results** (`held/`). 0.6.0 reads the whole header before it looks at the version, takes a
+  field it doesn't know for damage and sets the record aside, where nothing brings it back. Records
+  now have version 2 and begin with a small header it can read: it sees that a newer NodeCraft wrote
+  them, says so and leaves them in place. After updating again they are all there. Version 1 is still
+  read. A later version changes only the number in the first header.
+- **The run journal** (`runs.json`: what was spent, and the jobs that are followed). 0.6.0 moves one
+  it can't read to `runs.json.damaged` and begins an empty one. That can't be avoided from here, since
+  it treats another version the same, and records without the new fields would lose what a job was for.
+  So the way back is what loses nothing: at the next start of this version a journal that was moved
+  aside, and that it can read, is put together with the one 0.6.0 began, and the charges, the spending
+  against a cap and the followed jobs are all there. One moved aside is never written over any more;
+  one that is really damaged stays where it is. **While 0.6.0 runs**, it knows neither the charges nor
+  the jobs of the time before it, so its caps count from zero.
+- **Settings and projects.** This adds no field to either. What the app, the CLI and `serve` share of
+  their spending is in files of its own (`spending/`), which 0.6.0 doesn't look at.

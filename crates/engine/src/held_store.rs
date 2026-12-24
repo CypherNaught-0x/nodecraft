@@ -2,9 +2,10 @@
 //!
 //! Each held result is one record, written once when it is held and removed when it is placed,
 //! recorded or discarded, so large media are never rewritten (the run journal, by contrast, is
-//! rewritten on every usage change). A record is a magic line, the length of a JSON header, the
-//! header (where the result goes, what recording it needs, its outputs with the length of each
-//! one's bytes) and then those bytes, back to back.
+//! rewritten on every usage change). A record is a magic line, two JSON headers, each after its
+//! length, and the bytes of the outputs, back to back. The first header only says the version, in a
+//! form that every NodeCraft reads; the second says where the result goes, what recording it needs,
+//! and its outputs with the length of each one's bytes.
 //!
 //! All the records together are bounded by [`MAX_HELD_STORE_BYTES`]: a result that would go over
 //! is still held, in memory only, and the queue panel says it won't survive a restart. A record
@@ -17,8 +18,12 @@ use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, Money, NodeId, 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// The record format's version.
-pub const HELD_RECORD_VERSION: u32 = 1;
+/// The record format's version. Version 1 has one header, and is still read.
+pub const HELD_RECORD_VERSION: u32 = 2;
+/// What stands before the header since version 2. NodeCraft 0.6.0 takes a header with a field it doesn't
+/// know for damage, and only then looks at the version: this one it can read, so it sees that a newer
+/// NodeCraft wrote the record and leaves it where it is. A later version changes the number alone.
+const FIRST_HEADER: &[u8] = br#"{"version":2,"project":"00000000-0000-0000-0000-000000000000","canvas":"00000000-0000-0000-0000-000000000000","node":"00000000-0000-0000-0000-000000000000","provider":"","model":"","reason":"","routes":[],"outputs":[]}"#;
 /// Most bytes all the saved records may take together; a single record is refused past it too.
 pub const MAX_HELD_STORE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Most outputs a record lists.
@@ -137,7 +142,6 @@ struct Header {
     part: Option<HeldPart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sent: Vec<String>,
-    /// Written only for a free one, so records of paid results stay readable by older NodeCraft.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     free: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -173,6 +177,13 @@ enum StoredOutput {
 
 fn damaged(why: &str) -> Error {
     Error::new(ErrorKind::InvalidInput, format!("the held result is damaged: {why}"))
+}
+
+/// The header `bytes` begin with, after its length, and what follows it.
+fn header_of(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let (len, rest) = bytes.split_first_chunk::<4>().ok_or_else(|| damaged("it is cut short"))?;
+    let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| damaged("its header is too large"))?;
+    rest.split_at_checked(len).ok_or_else(|| damaged("it is cut short"))
 }
 
 impl HeldRecord {
@@ -223,16 +234,19 @@ impl HeldRecord {
             outputs,
         };
         let header = serde_json::to_vec(&header).map_err(|e| Error::new(ErrorKind::Internal, format!("the held result can't be written: {e}")))?;
-        let header_len = u32::try_from(header.len()).map_err(|_| too_big())?;
-        let total = u64::try_from(MAGIC.len() + 4 + header.len()).unwrap_or(u64::MAX).saturating_add(payload);
+        let headers = [FIRST_HEADER, &header];
+        let sizes = headers.iter().fold(MAGIC.len(), |size, header| size.saturating_add(4).saturating_add(header.len()));
+        let total = u64::try_from(sizes).unwrap_or(u64::MAX).saturating_add(payload);
         if total > MAX_HELD_STORE_BYTES {
             return Err(too_big());
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(usize::try_from(total).map_err(|_| too_big())?).map_err(|_| too_big())?;
         bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&header_len.to_le_bytes());
-        bytes.extend_from_slice(&header);
+        for header in headers {
+            bytes.extend_from_slice(&u32::try_from(header.len()).map_err(|_| too_big())?.to_le_bytes());
+            bytes.extend_from_slice(header);
+        }
         for output in &self.completed.outputs {
             if let Output::Bytes { bytes: data, .. } = output {
                 bytes.extend_from_slice(data);
@@ -247,15 +261,14 @@ impl HeldRecord {
             return Err(damaged("it is too large to read"));
         }
         let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or_else(|| damaged("it isn't a held result"))?;
-        let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(|| damaged("it is cut short"))?;
-        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| damaged("its header is too large"))?;
-        let header = rest.get(..len).ok_or_else(|| damaged("it is cut short"))?;
-        let mut payload = rest.get(len..).ok_or_else(|| damaged("it is cut short"))?;
+        let (mut header, mut payload) = header_of(rest)?;
         // Read on its own first: a newer version's header may have fields this one doesn't know,
         // and its record is to be left alone, not taken for a damaged one.
         let Versioned { version } = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
-        if version != HELD_RECORD_VERSION {
-            return Err(Error::new(ErrorKind::Unsupported, format!("the held result has version {version}, which this NodeCraft can't read")));
+        match version {
+            1 => {}
+            HELD_RECORD_VERSION => (header, payload) = header_of(payload)?,
+            _ => return Err(Error::new(ErrorKind::Unsupported, format!("the held result has version {version}, which this NodeCraft can't read"))),
         }
         let header: Header = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
         if header.outputs.len() > MAX_OUTPUTS {
@@ -531,7 +544,6 @@ mod tests {
         let record = record();
         let bytes = record.to_bytes().unwrap();
         assert_eq!(HeldRecord::from_bytes(&bytes).unwrap(), record);
-        assert!(!String::from_utf8_lossy(&bytes).contains("\"free\""), "one paid for is saved as before, for older NodeCraft");
         let free = HeldRecord { free: true, ..record };
         assert_eq!(HeldRecord::from_bytes(&free.to_bytes().unwrap()).unwrap(), free);
         assert!(!String::from_utf8_lossy(&bytes).contains("\"items\""));
@@ -587,10 +599,40 @@ mod tests {
         let record = read(&earlier).unwrap();
         assert!(record.part.is_none() && record.sent.is_empty(), "a record saved before these were kept");
         // A newer version is told from damage, whatever fields it has.
-        let newer = earlier.replace(r#""version":1"#, r#""version":2,"added":true"#);
+        let newer = earlier.replace(r#""version":1"#, r#""version":3,"added":true"#);
         assert_eq!(read(&newer).unwrap_err().kind, ErrorKind::Unsupported);
         assert_eq!(read(&earlier.replace(r#""version":1"#, r#""version":1,"added":true"#)).unwrap_err().kind, ErrorKind::InvalidInput);
         assert!(HeldRecord::from_bytes(b"not a record at all").is_err());
+    }
+
+    /// NodeCraft 0.6.0 reads the whole header before its version, and sets a record aside whose header
+    /// has a field it doesn't know. One it takes for a newer version's it leaves where it is.
+    #[test]
+    fn the_release_before_this_leaves_records_where_they_are() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Header060 {
+            version: u32,
+            project: ProjectId,
+            canvas: CanvasId,
+            node: NodeId,
+            provider: String,
+            model: String,
+            reason: String,
+            routes: Vec<GenerateOutput>,
+            #[serde(default)]
+            recipe: Option<serde::de::IgnoredAny>,
+            #[serde(default)]
+            usage: Option<serde::de::IgnoredAny>,
+            outputs: Vec<StoredOutput>,
+        }
+        let bytes = record().to_bytes().unwrap();
+        let rest = bytes.strip_prefix(MAGIC.as_slice()).unwrap();
+        let (len, rest) = rest.split_first_chunk::<4>().unwrap();
+        let header = &rest[..usize::try_from(u32::from_le_bytes(*len)).unwrap()];
+        let read = serde_json::from_slice::<Header060>(header).unwrap();
+        assert!(read.version > 1, "it reads the header, and that the record isn't one of its own");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

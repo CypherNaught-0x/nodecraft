@@ -11,6 +11,8 @@
 //! sent again.
 use crate::jobs::sent_key;
 use crate::run_times::{MAX_BYTES as MAX_TIMES_BYTES, RunTimes};
+#[cfg(not(target_arch = "wasm32"))]
+use nodecraft_exec::cost::UsageEntry;
 use nodecraft_exec::cost::UsageLog;
 use nodecraft_exec::run::{JobRequest, ResumeRecipe};
 use nodecraft_nodes::GenerateOutput;
@@ -173,6 +175,31 @@ impl Journal {
         }
         Ok(bytes)
     }
+
+    /// This journal with `before` in it: an earlier release couldn't read that one, moved it away and
+    /// began this one, empty. `None` when they can't be put together without losing a charge.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn joined(self, before: Self) -> Option<Self> {
+        let known = |entry: &UsageEntry| {
+            let target = ProviderTarget::new(&entry.provider, entry.instance);
+            target.is_ok_and(|target| self.usage.charge_target(&target, &entry.idempotency_key).is_some())
+        };
+        // It is in here already, and was only not removed: what is known since stands.
+        if before.usage.entries().chain(before.usage.pending()).any(known) {
+            return Some(self);
+        }
+        let usage = if before.usage.is_empty() {
+            self.usage.clone()
+        } else {
+            // A log that let old charges go can only be the one that takes over.
+            let taken = |mut into: UsageLog, other: &UsageLog| into.take_over(other).is_ok().then_some(into);
+            taken(before.usage.clone(), &self.usage).or_else(|| taken(self.usage.clone(), &before.usage))?
+        };
+        let mut submitted = before.submitted;
+        submitted.retain(|job| !self.submitted.iter().any(|mine| mine.target == job.target && mine.sent_key() == job.sent_key()));
+        submitted.extend(self.submitted);
+        (submitted.len() <= MAX_SUBMITTED).then_some(Self { version: JOURNAL_VERSION, usage, submitted })
+    }
 }
 
 /// `kept`: a place on disk to keep a host's journal, held results or shared spending in. In the
@@ -225,17 +252,43 @@ impl JournalStore for MemoryJournal {
 }
 
 /// A journal in a file, replaced atomically on every save so a crash mid-write keeps the last one.
+///
+/// An earlier release that can't read it moves it aside and begins another, so that going back to one
+/// for a while would lose what was spent and the jobs that are followed. Loading puts what was moved
+/// aside and can be read back in, and the next save lets that file go.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct FileJournal {
     path: std::path::PathBuf,
+    /// The files moved aside whose journals are in what was loaded.
+    back: std::sync::Mutex<Vec<std::path::PathBuf>>,
 }
+
+/// Most journals moved aside that are kept; past it the last is replaced.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_ASIDE: u32 = 16;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FileJournal {
     /// A journal in `path`. One process at a time may use a path: the desktop keeps it beside
     /// its recovery journal, whose lock it holds.
     pub fn at(path: std::path::PathBuf) -> Self {
-        Self { path }
+        Self { path, back: Default::default() }
+    }
+    /// The names of journals moved aside, in order; every release uses the first.
+    fn aside(&self) -> impl Iterator<Item = std::path::PathBuf> {
+        (0..MAX_ASIDE).map(|n| self.path.with_extension(if n == 0 { "json.damaged".into() } else { format!("json.damaged-{n}") }))
+    }
+    fn read(path: &std::path::Path) -> Result<Option<Journal>, Error> {
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::new(ErrorKind::Internal, format!("the run journal can't be read: {e}"))),
+        };
+        let mut bytes = Vec::new();
+        let cap = u64::try_from(MAX_JOURNAL_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        file.take(cap).read_to_end(&mut bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be read: {e}")))?;
+        Journal::from_bytes(&bytes).map(Some)
     }
     /// The run times' file, beside the journal.
     fn times(&self) -> std::path::PathBuf {
@@ -246,23 +299,34 @@ impl FileJournal {
 #[cfg(not(target_arch = "wasm32"))]
 impl JournalStore for FileJournal {
     fn load(&self) -> Result<Option<Journal>, Error> {
-        use std::io::Read;
-        let file = match std::fs::File::open(&self.path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Error::new(ErrorKind::Internal, format!("the run journal can't be read: {e}"))),
-        };
-        let mut bytes = Vec::new();
-        let cap = u64::try_from(MAX_JOURNAL_BYTES).unwrap_or(u64::MAX).saturating_add(1);
-        file.take(cap).read_to_end(&mut bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be read: {e}")))?;
-        Journal::from_bytes(&bytes).map(Some)
+        let mut journal = Self::read(&self.path)?;
+        let mut back = Vec::new();
+        for path in self.aside() {
+            let Ok(Some(before)) = Self::read(&path) else { continue };
+            let joined = match journal.clone() {
+                Some(journal) => journal.joined(before),
+                None => Some(before),
+            };
+            if joined.is_some() {
+                (journal, _) = (joined, back.push(path));
+            } else {
+                log::warn!("a run journal that was moved aside can't be put back: {}", path.display());
+            }
+        }
+        *self.back.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = back;
+        Ok(journal)
     }
     fn save(&self, journal: &Journal) -> Result<(), Error> {
         let bytes = journal.to_bytes()?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal's folder can't be made: {e}")))?;
         }
-        craft_atomic::atomic_write(&self.path, &bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be saved: {e}")))
+        craft_atomic::atomic_write(&self.path, &bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be saved: {e}")))?;
+        for path in self.back.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+            // One that stays is known to be in here by its charges.
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
     }
     fn load_times(&self) -> RunTimes {
         use std::io::Read;
@@ -277,7 +341,8 @@ impl JournalStore for FileJournal {
         let _ = craft_atomic::atomic_write(&self.times(), &times.to_bytes());
     }
     fn set_aside(&self) -> Result<(), Error> {
-        let aside = self.path.with_extension("json.damaged");
+        // Never over one that may be read again.
+        let Some(aside) = self.aside().find(|path| !path.exists()).or_else(|| self.aside().last()) else { return Ok(()) };
         match std::fs::rename(&self.path, aside) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
