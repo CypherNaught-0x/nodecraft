@@ -795,6 +795,14 @@ the project. A final output-coordinate or transaction error can still reject dis
 Unavailable toolbar primary clicks are consumed by a one-pass, exact-focus and topmost-layer
 capability before widgets render; keyboard, scroll, other buttons and popup owners remain active.
 
+### Shared parameters
+
+With two or more cards of one kind selected, **Shared parameters** (a sheet calls it **Row settings**) shows what
+they have in common in the rows the cards themselves use (`card::shared`), the model by its name. At the right of
+each row a button puts the default back for all of them; it is off while none of them has set anything.
+Where they differ the row says **Mixed**: a choice offers its list, a switch **On for all** and **Off for all**, and
+anything typed **Edit for all…**, which starts empty and goes back to Mixed with Escape.
+
 ### Colour tags
 
 Colour tags use `Tokens::tag_colors` (eight named palette entries), `tag_marker_width`, `tag_panel_width`, `tag_panel_height` and `tag_row_height`. Dark and light colors are deliberately distinct; unknown/missing palette identifiers use `text_muted`. A marker before the card's tile, in its title row, identifies the tag independently of the selected border; zoomed out it is in the card's corner. Filter matches use the existing accent token plus dashed inset corners, while nonmatches use the quiet panel stroke without fading text. Selected-card borders remain intact. A row of a tag list is a checkbox, the tag's colour and its title; the end of its ID is shown only where another tag has the same title, and its accessible name always has the whole ID. Definition controls are on the row’s context menu. Behavior, command inventory and persistence compatibility are specified in [color-tags.md](color-tags.md).

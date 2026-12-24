@@ -414,6 +414,20 @@ fn two_makers() -> NodeCraftApp {
 fn pictures_of_the_selection() {
     let size = Vec2::new(1200.0, 850.0);
     for_both("bulk", size, two_makers, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
+    let differ = || {
+        let mut app = two_makers();
+        let (canvas, ids) = (app.canvas, app.selection.nodes().clone());
+        for (n, id) in ids.iter().enumerate() {
+            for (name, value) in [
+                ("prompt", serde_json::json!({"type": "text", "value": format!("Dunes, take {n}")})),
+                ("n", serde_json::json!(nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(n as u64 + 1)))),
+            ] {
+                app.session.dispatch("node.param_set", &serde_json::json!({"canvas": canvas, "id": id, "name": name, "value": value})).unwrap();
+            }
+        }
+        app
+    };
+    for_both("bulk-differ", size, differ, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
     for_both("bulk-small", SMALL, two_makers, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
     for_both("format-selection", size, two_makers, (Role::Button, "Dependency order"), |h| press(h, "Format selection"));
     let one = || {

@@ -217,14 +217,6 @@ impl Field for egui::DragValue<'_> {
     }
 }
 
-/// How many lines of body text fit in a field `height` tall with egui's own margin, at least one:
-/// a field asked for more would show a scroll bar before anything is typed.
-pub(crate) fn lines_in(ui: &Ui, height: f32) -> usize {
-    const MARGIN: f32 = 4.0;
-    let lines = (height - MARGIN) / ui.text_style_height(&egui::TextStyle::Body).max(1.0);
-    if lines.is_finite() { (lines.floor() as usize).max(1) } else { 1 }
-}
-
 /// The outline and fill of what takes a value, in every state.
 pub(crate) fn field_visuals(visuals: &mut egui::Visuals, t: &Tokens) {
     let widgets = &mut visuals.widgets;

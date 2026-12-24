@@ -302,17 +302,20 @@ fn model(ui: &mut egui::Ui, spec: &ParamSpec, settings: &Settings<'_>, value: Op
         _ => shown.clone(),
     };
     let fixed = format!("{about}\n\n{MODEL_FIXED}");
-    let response = controls::setting_row(ui, t, &spec.label, Setting::Choice { shown: &shown }, (!editable).then_some(fixed.as_str()));
-    // It opens the picker rather than a menu, and says so.
-    let name = if value.is_none() { "Choose model…" } else { "Change model…" };
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Button);
-        node.set_label(name);
-        node.set_value(shown.as_str());
-    });
-    if response.on_hover_text(about).clicked() {
+    if model_row(ui, &spec.label, &shown, value.is_none(), (!editable).then_some(fixed.as_str()), t).on_hover_text(about).clicked() {
         intents.push(Intent::Model);
     }
+}
+
+/// The row of the model that is `shown`. It opens the picker rather than a menu, and says so.
+pub(crate) fn model_row(ui: &mut egui::Ui, label: &str, shown: &str, unset: bool, why_not: Option<&str>, t: &Tokens) -> egui::Response {
+    let response = controls::setting_row(ui, t, label, Setting::Choice { shown }, why_not);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+        node.set_label(if unset { "Choose model…" } else { "Change model…" });
+        node.set_value(shown);
+    });
+    response
 }
 
 /// What stands above the rows: what is the matter with the card, and what a folder or an export does.
@@ -442,135 +445,9 @@ fn missing_plugin(lock: &nodecraft_engine::plugin_runtime::PluginLock) -> String
     }
 }
 
-/// Bulk Mixed numeric values have no meaningful slider position: enter an exact value instead.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn control_with_mode(
-    ui: &mut egui::Ui,
-    control: &ParamControl,
-    value: Option<&Value>,
-    name: &str,
-    editor: &mut EditorState,
-    label: egui::Id,
-    t: &Tokens,
-    numeric_text: bool,
-) -> Option<Option<Value>> {
-    match control {
-        ParamControl::Toggle => {
-            let mut checked = matches!(value, Some(Value::Bool(true)));
-            let response = ui.tick(checked, |ui| ui.add(egui::Checkbox::without_text(&mut checked))).labelled_by(label);
-            // An empty intrinsic checkbox label shadows its labelled-by relation.
-            ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
-            if response.changed() {
-                return Some(Some(Value::Bool(checked)));
-            }
-        }
-        ParamControl::Choice { options } => {
-            let current = match value {
-                Some(Value::Text(s)) => s.as_str(),
-                _ => "",
-            };
-            let mut selected = current.to_owned();
-            let width = ui.available_width();
-            let response = egui::ComboBox::from_id_salt("choice")
-                .width(width)
-                .height(t.card_preview_height)
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
-                .show_choice(ui, |ui| {
-                    ui.set_width((width - ui.spacing().menu_margin.sum().x).max(t.control_height));
-                    // ComboBox owns the popup's only vertical scroll area.
-                    for option in options {
-                        let row = controls::MenuRow { name: &option.label, chosen: Some(option.value == current), ..Default::default() };
-                        if row.show(ui, t).clicked() {
-                            selected = option.value.clone();
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .labelled_by(label);
-            if editor.draft_limit.is_some() {
-                editor.choices.insert(response.id);
-            }
-            if selected != current {
-                return Some(Some(Value::Text(selected)));
-            }
-        }
-        ParamControl::Slider { min: Some(min), max: Some(max), step } if !numeric_text => {
-            let original = match value {
-                Some(Value::Number(n)) => n.get(),
-                _ => min.get(),
-            };
-            if editor.sliders.get(name).is_some_and(|draft| draft.original != original) {
-                editor.sliders.remove(name);
-            }
-            let dragging = editor.sliders.contains_key(name);
-            let mut number = editor.sliders.get(name).map_or(original, |draft| draft.value);
-            // Separate the track from exact entry: both use the complete usable width, rather
-            // than egui's intrinsic slider width plus a variably-sized trailing DragValue.
-            ui.spacing_mut().slider_width = ui.available_width();
-            let r = ui.add(egui::Slider::new(&mut number, min.get()..=max.get()).step_by(step.get()).show_value(false)).labelled_by(label);
-            let mut committed = None;
-            if r.dragged() {
-                editor.sliders.insert(name.to_owned(), SliderDraft { original, value: number });
-            } else if r.changed() || r.drag_stopped() {
-                editor.sliders.remove(name);
-                // Only a finished drag or focused keyboard change sets a value: snapping a
-                // stored value to the step by a rounding error must not edit the document.
-                let by_user =
-                    !ui.input(|i| i.key_pressed(egui::Key::Escape)) && (r.drag_stopped() && dragging || r.changed() && (r.has_focus() || r.lost_focus()));
-                let moved = (number - original).abs() > (max.get() - min.get()).abs() * 1e-9;
-                if by_user
-                    && moved
-                    && let Ok(n) = Number::new(number)
-                {
-                    committed = Some(Some(Value::Number(n)));
-                }
-            }
-            // Show the live pointer value without replacing a dirty exact-entry draft. Always
-            // draw this row, including the release frame, so controls below it never jump.
-            let preview = r.dragged().then(|| Number::new(number).ok().map(Value::Number)).flatten();
-            let entry_value = if editor.text.contains_key(name) { value } else { preview.as_ref().or(value) };
-            let typed = control_with_mode(ui, control, entry_value, name, editor, label, t, true);
-            if let Some(value) = committed.or(typed) {
-                return Some(value);
-            }
-        }
-        ParamControl::Asset { modality } => {
-            let summary = match value {
-                Some(Value::Media(asset)) => match asset.meta.page_count {
-                    Some(1) if *modality == nodecraft_types::Modality::Document => "PDF, 1 page".to_owned(),
-                    Some(pages) if *modality == nodecraft_types::Modality::Document => format!("PDF, {pages} pages"),
-                    _ => format!("{} asset", asset.mime.essence()),
-                },
-                _ => format!(
-                    "No {} selected",
-                    match modality {
-                        nodecraft_types::Modality::Text => "text",
-                        nodecraft_types::Modality::Image => "image",
-                        nodecraft_types::Modality::Video => "video",
-                        nodecraft_types::Modality::Audio => "audio",
-                        nodecraft_types::Modality::Mesh => "3D asset",
-                        nodecraft_types::Modality::Document => "document",
-                        nodecraft_types::Modality::Style => "style",
-                    }
-                ),
-            };
-            ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(summary).truncate());
-            if value.is_some() && controls::button("Remove").size(controls::Size::Card).show(ui, t).clicked() {
-                return Some(None);
-            }
-        }
-        _ => return entry(ui, control, value, name, editor, Place::Below(label), t),
-    }
-    None
-}
-
 /// Where a value is shown and typed.
 #[derive(Clone, Copy)]
 pub(super) enum Place<'a> {
-    /// Under a label of its own, in a panel or a form.
-    Below(egui::Id),
     /// In the card's row for it. An empty value is said as `empty`.
     Row { label: &'a str, empty: &'a str, why_not: Option<&'a str> },
     /// In a block on the card that already has its ground, `height` tall. `hint` stands in an empty one.
@@ -579,23 +456,8 @@ pub(super) enum Place<'a> {
 
 impl Place<'_> {
     /// The value while it isn't being typed.
-    pub(super) fn show(self, ui: &mut egui::Ui, preview: String, multiline: bool, t: &Tokens) -> egui::Response {
+    pub(super) fn show(self, ui: &mut egui::Ui, preview: String, t: &Tokens) -> egui::Response {
         let response = match self {
-            Self::Below(label) => {
-                let (rows, height) = if multiline { (t.text_rows, t.body_size * t.text_rows as f32) } else { (1, t.control_row_height / 2.0) };
-                let (area, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-                let mut job = egui::text::LayoutJob::simple(preview, FontId::proportional(t.body_size), t.text, area.width());
-                job.wrap.max_rows = rows;
-                job.wrap.overflow_character = Some('…');
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                let at = if multiline { area.min } else { area.center() - galley.size() / 2.0 };
-                ui.painter().with_clip_rect(area.intersect(ui.clip_rect())).galley(at, galley, t.text);
-                crate::focus::ring_if_focused(ui, ui.painter(), &response, area, f32::from(t.control_radius), 1.0, t);
-                let response = response.labelled_by(label);
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, ui.is_enabled(), ""));
-                ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
-                return response;
-            }
             Self::Row { label, empty, why_not } => {
                 let line = preview.lines().next().filter(|line| !line.is_empty());
                 controls::setting_row(ui, t, label, line.map_or(Setting::Unset(empty), Setting::Text), why_not)
@@ -613,14 +475,13 @@ impl Place<'_> {
                 response.on_hover_cursor(egui::CursorIcon::Text)
             }
         };
-        if let Self::Row { label, .. } | Self::Block { label, .. } = self {
-            // To a screen reader it is the field it becomes.
-            response.widget_info(|| {
-                let mut info = egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, ui.is_enabled(), label);
-                info.current_text_value = Some(preview.clone());
-                info
-            });
-        }
+        let (Self::Row { label, .. } | Self::Block { label, .. }) = self;
+        // To a screen reader it is the field it becomes.
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, ui.is_enabled(), label);
+            info.current_text_value = Some(preview.clone());
+            info
+        });
         response
     }
 
@@ -637,42 +498,28 @@ impl Place<'_> {
         t: &Tokens,
     ) -> egui::Response {
         let on_card = matches!(self, Self::Block { .. });
-        let height = if let Self::Block { height, .. } = self { height } else { t.body_size * t.text_rows as f32 };
         let mut layouter =
             |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| chips::layout(ui, text.as_str(), wrap, on_card.then(|| Role::Body.format(t.text)), t);
-        let edit = if multiline {
-            egui::TextEdit::multiline(text).desired_rows(if on_card { 1 } else { crate::stock::lines_in(ui, height) })
-        } else {
-            egui::TextEdit::singleline(text)
-        };
+        let edit = if multiline { egui::TextEdit::multiline(text).desired_rows(1) } else { egui::TextEdit::singleline(text) };
         let edit = if chips || on_card { edit.layouter(&mut layouter) } else { edit };
         // TextEdit's desired_rows is a minimum, not a limit. Keep long drafts inside
         // their own bounded viewport, without changing the field's persistent identity
         // (prompt mentions and exact cursor restoration use that identity).
         let edit = edit.id(id).desired_width(f32::INFINITY).char_limit(limit);
-        if multiline {
-            let out = egui::ScrollArea::vertical().id_salt("text_scroll").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                if on_card { ui.add(edit.frame(egui::Frame::NONE).margin(egui::Margin::ZERO).min_size(Vec2::new(0.0, height))) } else { ui.add_field(edit) }
-            });
-            crate::scroll_chain::take(ui, out.inner.contains_pointer(), &out, [false, true]);
-            return self.named(ui, out.inner);
-        }
-        let response = match self {
-            Self::Row { label, .. } => crate::controls::typed_row(ui, t, label, words, edit),
-            Self::Below(_) | Self::Block { .. } => ui.field(|ui| ui.add_sized(Vec2::new(ui.available_width(), t.control_row_height / 2.0), edit)),
-        };
-        self.named(ui, response)
-    }
-
-    /// `response` with its name for a screen reader.
-    fn named(self, ui: &egui::Ui, response: egui::Response) -> egui::Response {
-        match self {
-            Self::Below(label) => response.labelled_by(label),
-            Self::Row { label, .. } | Self::Block { label, .. } => {
-                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
-                response
+        let (response, label) = match self {
+            Self::Row { label, .. } => (crate::controls::typed_row(ui, t, label, words, edit), label),
+            Self::Block { label, height, .. } => {
+                let out = egui::ScrollArea::vertical()
+                    .id_salt("text_scroll")
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| ui.add(edit.frame(egui::Frame::NONE).margin(egui::Margin::ZERO).min_size(Vec2::new(0.0, height))));
+                crate::scroll_chain::take(ui, out.inner.contains_pointer(), &out, [false, true]);
+                (out.inner, label)
             }
-        }
+        };
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+        response
     }
 }
 
@@ -705,7 +552,7 @@ pub(super) fn entry(
             preview = preview.chars().take(t.preview_chars).collect();
             preview.push('…');
         }
-        let response = place.show(ui, preview, matches!(control, ParamControl::Text { multiline: true, .. }), t);
+        let response = place.show(ui, preview, t);
         if response.clicked() || response.has_focus() {
             editor.text.insert(name.to_owned(), Draft { original: original.to_string(), text: original.to_string(), focus: true, was_focused: false });
             ui.ctx().request_repaint();
@@ -748,7 +595,7 @@ pub(super) fn entry(
     }
     if draft.focus {
         r.request_focus();
-        if !matches!(place, Place::Below(_)) && !matches!(control, ParamControl::Text { .. }) {
+        if !matches!(control, ParamControl::Text { .. }) {
             // Typing replaces a number.
             crate::controls::select_all(ui, r.id, &draft.text);
         }

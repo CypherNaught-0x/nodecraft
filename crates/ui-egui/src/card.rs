@@ -1,5 +1,5 @@
 //! Graph-backed cards. Widgets keep only drafts; all accepted edits become engine commands.
-use crate::stock::{StockChoice as _, StockUi as _};
+use crate::stock::StockUi as _;
 use crate::{
     canvas::CanvasView,
     history::{self, HistoryIntent},
@@ -45,9 +45,9 @@ pub(crate) use layout::{SLIDES, slide_width, slides_foot};
 pub use listed::Listed;
 pub(crate) use ports::dots_again;
 pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
-pub(crate) use rows::{setting, words};
-pub(crate) use settings::control_with_mode;
+pub(crate) use rows::{fact, setting, shared, words};
 pub use settings::folder_summary;
+pub(crate) use settings::model_row;
 pub use slot::grid_lines;
 pub(crate) use slot::{mat, nothing, show_image, show_tile_image};
 pub use title::title;
@@ -727,6 +727,10 @@ impl EditorState {
     }
     pub(crate) fn owns_popup(&self, ctx: &egui::Context) -> bool {
         self.choices.iter().any(|id| egui::ComboBox::is_open(ctx, *id))
+    }
+    /// Whether something is being typed for `name`, or was and couldn't be set.
+    pub(crate) fn is_typed(&self, name: &str) -> bool {
+        self.text.contains_key(name)
     }
     pub(crate) fn begin_empty(&mut self, name: &str) {
         self.text.insert(name.to_owned(), Draft { original: String::new(), text: String::new(), focus: true, was_focused: false });

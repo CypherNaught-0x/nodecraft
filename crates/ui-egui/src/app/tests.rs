@@ -3255,6 +3255,38 @@ fn bulk71_selection_change_never_commits_previous_draft() {
     assert_eq!(h.state().session.revision(), 0);
 }
 
+/// What the cards have in common reads as it does on each of them: the model by its name, and what is typed
+/// for all of them can be given up.
+#[test]
+fn shared_parameters_name_the_model_and_let_go_of_what_is_typed_for_all() {
+    let mut h = bulk71_real_model_harness();
+    let panel = |h: &Harness<'static, NodeCraftApp>, role, name: &str| {
+        h.get_by_role_and_label(Role::Window, "Shared parameters").query_by_role_and_label(role, name).map(|node| (node.value(), node.rect()))
+    };
+    assert_eq!(panel(&h, Role::Button, "Change model…").unwrap().0.as_deref(), Some("Mixed models"));
+    let before = h.state().session.document().clone();
+    let edit = panel(&h, Role::Button, "Edit for all…").unwrap().1.center();
+    click(&mut h, edit);
+    h.event(egui::Event::Text("Not this one".into()));
+    h.run();
+    assert_eq!(panel(&h, Role::MultilineTextInput, "Prompt").unwrap().0.as_deref(), Some("Not this one"));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(panel(&h, Role::Button, "Edit for all…").is_some(), "the cards still differ, and it says so again");
+    assert_eq!(h.state().session.document(), &before);
+    let (canvas, revision) = (h.state().canvas, h.state().session.revision());
+    let ids: Vec<_> = h.state().selection.nodes().iter().copied().collect();
+    let same = json!({"canvas": canvas, "ids": ids, "revision": revision, "name": "prompt", "value": null});
+    h.state_mut().session.dispatch("node.params_set_bulk", &same).unwrap();
+    h.run();
+    let resets = h
+        .get_by_role_and_label(Role::Window, "Shared parameters")
+        .query_all_by_label("Reset all to default")
+        .filter(|node| node.accesskit_node().is_disabled())
+        .count();
+    assert!(resets > 0, "a setting none of them has set has nothing to put back");
+}
+
 fn bulk71_custom_harness(params: Vec<ParamSpec>, second_params: BTreeMap<String, Value>) -> Harness<'static, NodeCraftApp> {
     let mut h = schema_harness(params);
     let canvas = h.state().canvas;
@@ -3701,7 +3733,7 @@ fn bulk71_real_catalog_media() {
     h.render().unwrap().save(out.join(if expected { "after.png" } else { "before.png" })).unwrap();
     if expected {
         let panel = h.get_by_role_and_label(egui::accesskit::Role::Window, "Shared parameters");
-        assert!(panel.query_by_label("Mixed models").is_some());
+        assert_eq!(panel.get_by_role_and_label(egui::accesskit::Role::Button, "Change model…").value().as_deref(), Some("Mixed models"));
         panel.get_by_role_and_label(egui::accesskit::Role::Button, "Change model…").click();
         h.run();
         h.event(egui::Event::Text("openai-images.flare".into()));
