@@ -1945,17 +1945,10 @@ impl NodeCraftApp {
                 || self.browser_providers.as_ref().is_some_and(|providers| providers.open);
             if !blocked {
                 // Keys are matched whatever else is held, so the one with Shift is asked for first.
-                let mut runs: Vec<_> =
-                    self.session.registry().specs().filter(|spec| matches!(spec.id, "run.changed" | "run.workflow" | bypass::RUN | bypass::SET)).collect();
-                runs.sort_by_key(|spec| std::cmp::Reverse(spec.shortcut.map_or(0, str::len)));
-                let pressed = ui.input_mut(|input| {
-                    runs.iter().find_map(|spec| {
-                        spec.shortcut
-                            .into_iter()
-                            .chain(spec.alternate_shortcuts.iter().copied())
-                            .any(|shortcut| consume_shortcut(input, shortcut))
-                            .then_some(spec.id)
-                    })
+                let pressed = [bypass::RUN, bypass::SET, "run.changed", "run.workflow"].into_iter().find(|id| {
+                    let spec = self.session.registry().get(id);
+                    let mut keys = spec.into_iter().flat_map(|spec| spec.shortcut.into_iter().chain(spec.alternate_shortcuts.iter().copied()));
+                    ui.input_mut(|input| keys.any(|shortcut| consume_shortcut(input, shortcut)))
                 });
                 if let Some(id) = pressed
                     && self.selected_run_command(id).is_none()
@@ -2197,12 +2190,9 @@ impl NodeCraftApp {
             let hidden = &membership.hidden;
             let field_shift = self.field_shift();
             // Folders chosen for Export to folder cards (#746): view state, never document data.
-            let export_folders: BTreeMap<NodeId, String> = canvas
-                .nodes()
-                .values()
-                .filter(|node| node.kind == nodecraft_nodes::export::ID)
-                .filter_map(|node| Some((node.id, self.card_export_folder(node.id)?)))
-                .collect();
+            let mut export_folders: BTreeMap<NodeId, String> = BTreeMap::new();
+            let exports = canvas.nodes().values().filter(|node| node.kind == nodecraft_nodes::export::ID);
+            export_folders.extend(exports.filter_map(|node| Some((node.id, self.card_export_folder(node.id)?))));
             self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))

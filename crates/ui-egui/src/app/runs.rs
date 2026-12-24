@@ -1187,11 +1187,9 @@ impl Runs {
     /// again with the card that failed or was stopped; `None` when there are none.
     pub(super) fn left_waiting(&self, canvas: &nodecraft_graph::Canvas) -> Option<LeftWaiting> {
         let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(&why.reason)));
-        let failed: BTreeMap<NodeId, bool> = failed
-            .chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent)))
-            .filter(|((on, _), _)| *on == canvas.id())
-            .map(|((_, node), waited)| (*node, waited))
-            .collect();
+        let here = failed.chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent))).filter(|((on, _), _)| *on == canvas.id());
+        let mut failed: BTreeMap<NodeId, bool> = BTreeMap::new();
+        failed.extend(here.map(|((_, node), waited)| (*node, waited)));
         if !failed.values().any(|skipped| *skipped) {
             return None;
         }
@@ -1449,18 +1447,15 @@ fn adapters_of(session: &Session, canvas: CanvasId, settings: &ProviderSettings)
     // only its own nodes.
     let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds())
         .unwrap_or_else(|_| nodecraft_exec::technique::Expanded::plain(canvas));
-    let adapters = expanded
-        .canvas
-        .nodes()
-        .iter()
-        .filter(|(_, node)| !nodecraft_nodes::bypass::is_on(session.kinds(), node))
-        .filter_map(|(id, node)| match node.params.get(nodecraft_nodes::generation::MODEL) {
-            Some(nodecraft_types::Value::Text(model)) => {
-                catalog.catalog().get(model).map(|descriptor| (*id, provider_setup::slot_for(&descriptor.provider, node, settings)))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut adapters = BTreeMap::new();
+    for (id, node) in expanded.canvas.nodes() {
+        if let Some(nodecraft_types::Value::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL)
+            && let Some(descriptor) = catalog.catalog().get(model)
+            && !nodecraft_nodes::bypass::is_on(session.kinds(), node)
+        {
+            adapters.insert(*id, provider_setup::slot_for(&descriptor.provider, node, settings));
+        }
+    }
     (adapters, expanded.inner)
 }
 

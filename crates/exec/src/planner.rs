@@ -400,7 +400,7 @@ pub fn plan_waiting(
                     waiting = after;
                     run
                 }
-                _ => graph.with_upstream(&graph.kept(requested), stale),
+                _ => graph.with_upstream(requested, stale),
             };
             // Decided before settled nodes are left out: a request whose other nodes all reuse a
             // result is a run with nothing left to do, not a request for these alone.
@@ -410,7 +410,7 @@ pub fn plan_waiting(
             run
         }
         RunMode::Field(field) => canvas.nodes().values().filter(|n| n.field == Some(*field)).map(|n| n.id).collect(),
-        RunMode::AllStale => graph.with_upstream(&graph.kept(&stale.iter().copied().filter(|id| canvas.nodes().contains_key(id)).collect()), stale),
+        RunMode::AllStale => graph.with_upstream(&stale.iter().copied().filter(|id| canvas.nodes().contains_key(id)).collect(), stale),
         RunMode::Pending | RunMode::Workflow => {
             let (run, after) = graph.whole(*mode == RunMode::Workflow, stale);
             waiting = after;
@@ -455,7 +455,8 @@ pub fn plan_waiting(
         return Ok((Planned::Blocked(blockers.into_iter().map(|blocker| owned(blocker, expanded)).collect()), waiting));
     }
     crate::partial::resume_partials(canvas, kinds, &mut steps);
-    let inner = steps.iter().filter_map(|step| Some((step.node, *expanded.inner.get(&step.node)?))).collect();
+    let mut inner = BTreeMap::new();
+    inner.extend(steps.iter().filter_map(|step| Some((step.node, *expanded.inner.get(&step.node)?))));
     crate::partial::resume_techniques(canvas, kinds, &mut steps, &inner);
     Ok((Planned::Ready(RunPlan { steps, edges: edges.into_iter().collect(), inner }), waiting))
 }
@@ -526,7 +527,7 @@ pub fn ready_alone_expanded(
     let canvas: &Canvas = &expanded.canvas;
     let graph = Graph::new(canvas, kinds, &nodecraft_types::EMPTY_TARGET_SELECTION, &expanded.collects, &expanded.inner, &nodecraft_types::NoOptions)?;
     let requested: BTreeSet<NodeId> = requested.iter().copied().filter(|id| canvas.nodes().contains_key(id) && !expanded.inner.contains_key(id)).collect();
-    let run = graph.with_inlined(graph.with_upstream(&graph.kept(&requested), stale), stale, &expanded.inner);
+    let run = graph.with_inlined(graph.with_upstream(&requested, stale), stale, &expanded.inner);
     let run: BTreeSet<NodeId> = run.into_iter().filter(|id| !graph.resolved_away(*id)).collect();
     let not_inlined: BTreeSet<NodeId> = expanded.blockers.iter().map(|b| b.node).collect();
     let mut state = State::default();
@@ -679,19 +680,18 @@ impl<'a> Graph<'a> {
     ) -> Result<Self, Error> {
         // Routers are resolved away: consumers read the routers' own sources.
         let mut routing = crate::routing::incoming(canvas, kinds)?;
-        let into = std::mem::take(&mut routing.feeds)
-            .into_iter()
-            .map(|(target, feeds)| (target, feeds.into_iter().map(|(port, position, from, from_port)| (port, from, from_port, position)).collect()))
-            .collect();
-        let pairing = canvas
-            .nodes()
-            .values()
-            .filter_map(|n| match n.kind.as_str() {
-                batch::ID => Some((n.id, batch::pairing(n).ok()?)),
-                folder::ID => Some((n.id, folder::pairing(n).ok()?)),
-                _ => None,
-            })
-            .collect();
+        let mut into: BTreeMap<NodeId, Vec<_>> = BTreeMap::new();
+        into.extend(
+            std::mem::take(&mut routing.feeds)
+                .into_iter()
+                .map(|(target, feeds)| (target, feeds.into_iter().map(|(port, position, from, from_port)| (port, from, from_port, position)).collect())),
+        );
+        let mut pairing = BTreeMap::new();
+        pairing.extend(canvas.nodes().values().filter_map(|n| match n.kind.as_str() {
+            batch::ID => Some((n.id, batch::pairing(n).ok()?)),
+            folder::ID => Some((n.id, folder::pairing(n).ok()?)),
+            _ => None,
+        }));
         Ok(Self { canvas, kinds, targets, options, into, routing, pairing, collects, inner })
     }
 
@@ -720,11 +720,6 @@ impl<'a> Graph<'a> {
         } else {
             "routers and batches pass inputs through and have nothing to run"
         }
-    }
-
-    /// `nodes` without the bypassed ones, so what feeds those isn't run for them.
-    fn kept(&self, nodes: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
-        nodes.iter().copied().filter(|id| !self.bypassed(*id)).collect()
     }
 
     /// Whether `node`, upstream of the run, runs too rather than giving its result as is.
@@ -850,13 +845,18 @@ impl<'a> Graph<'a> {
         // What a router or a bypassed card gives is read from its own sources, so what it feeds is
         // found along the wires.
         let past = crate::routing::consumers_past(self.canvas, &self.routing, requested);
-        let mut after = self.reach(&requested.union(&past).copied().collect(), true);
-        after.extend(past);
-        let outdated = after.into_iter().filter(|id| works(id) && self.canvas.nodes().get(id).is_some_and(|node| self.needs_run(node, stale)));
-        let starts: BTreeSet<NodeId> = requested.iter().copied().filter(works).chain(outdated).collect();
-        let mut run: BTreeSet<NodeId> = self.reach(&starts, true).into_iter().filter(works).collect();
+        let mut from = requested.clone();
+        from.extend(&past);
+        let mut starts = self.reach(&from, true);
+        starts.extend(past);
+        starts.retain(|id| self.canvas.nodes().get(id).is_some_and(|node| self.needs_run(node, stale)));
+        starts.extend(requested);
+        starts.retain(works);
+        let mut run = self.reach(&starts, true);
         run.extend(starts);
-        let waiting: BTreeSet<NodeId> = self.after_batches(&run).into_iter().filter(works).collect();
+        run.retain(works);
+        let mut waiting = self.after_batches(&run);
+        waiting.retain(works);
         run.retain(|id| !waiting.contains(id));
         Ok((run, waiting))
     }
@@ -886,7 +886,9 @@ impl<'a> Graph<'a> {
     /// and never become steps unless requested.
     fn with_upstream(&self, requested: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
         let mut run = requested.clone();
-        let mut stack: Vec<NodeId> = requested.iter().copied().collect();
+        // What feeds a bypassed card isn't run for it.
+        run.retain(|id| !self.bypassed(*id));
+        let mut stack: Vec<NodeId> = run.iter().copied().collect();
         while let Some(id) = stack.pop() {
             for up in self.upstream(id) {
                 let Some(node) = self.canvas.nodes().get(&up) else { continue };
@@ -917,7 +919,8 @@ impl<'a> Graph<'a> {
     /// The run's nodes in dependency order (Kahn's algorithm, smallest id first for a
     /// deterministic plan).
     fn order(&self, run: &BTreeSet<NodeId>) -> Result<Vec<NodeId>, Error> {
-        let mut waiting: BTreeMap<NodeId, usize> = run.iter().map(|id| (*id, 0)).collect();
+        let mut waiting: BTreeMap<NodeId, usize> = BTreeMap::new();
+        waiting.extend(run.iter().map(|id| (*id, 0)));
         let mut next: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
         for id in run {
             for up in self.upstream(*id).filter(|up| run.contains(up)) {
@@ -1132,7 +1135,7 @@ impl<'a> Graph<'a> {
                         || matches!(from.last(), Some(InputSource::Step { list: true, .. } | InputSource::Item { .. } | InputSource::Value(Value::List(_))))
                 };
                 // A bypassed card's mention gives another card's text; the prompt still names the first.
-                let mentioned = (port.name == mention::PORT).then(|| self.routing.mentioned_as.get(&(id, *position))).flatten().unwrap_or(up);
+                let mentioned = (port.name == mention::PORT).then(|| self.routing.mentioned_as(id, *position)).flatten().unwrap_or(up);
                 if port.name == mention::PORT && several() {
                     let title = crate::node_mentions::title_of(node, *mentioned);
                     let reason = crate::node_mentions::reason(title, crate::node_mentions::Problem::Several);

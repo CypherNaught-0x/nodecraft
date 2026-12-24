@@ -34,8 +34,7 @@ pub fn value_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint) 
         return Ok(vec![own]);
     }
     let routes = routes(canvas, kinds, true)?;
-    let sources = routes.memo.get(&(from.node, own.port.name.as_str())).map(Vec::as_slice).unwrap_or_default();
-    sources.iter().map(|(id, port)| stored(canvas, *id, port)).collect()
+    routes.gate((from.node, own.port.name.as_str())).into_iter().flat_map(|gate| &gate.sources).map(|(id, port)| stored(canvas, *id, port)).collect()
 }
 
 /// Ephemeral metadata resolver: prepare the bounded Router index at most once for a chooser.
@@ -70,15 +69,16 @@ impl<'a, 'k> OutputResolver<'a, 'k> {
             if !seen.insert(gate) {
                 continue;
             }
-            if routes.failures.contains_key(&gate) {
+            let found = routes.gate(gate);
+            if found.is_some_and(|gate| gate.failure.is_some()) {
                 return Err(invalid("the connected Router has an invalid configuration or source branch"));
             }
-            if routes.memo.get(&gate).is_none_or(Vec::is_empty) {
+            if found.is_none_or(|gate| gate.sources.is_empty()) {
                 return Err(invalid("the connected Router has no resolved source; connect its input and remove any Router cycle first"));
             }
             pending.extend(routes.raw.get(&gate.0).into_iter().flatten().filter(|feed| routes.routers.contains(&feed.2)).map(|feed| (feed.2, feed.3)));
         }
-        let sources = routes.memo.get(&(from.node, output.port.name.as_str())).ok_or_else(|| invalid("the connected Router could not be resolved"))?;
+        let sources = &routes.gate((from.node, output.port.name.as_str())).ok_or_else(|| invalid("the connected Router could not be resolved"))?.sources;
         if sources.len() >= MAX_FEEDS_PER_PORT {
             return Err(invalid("the connected Router exceeds the supported source count"));
         }

@@ -30,7 +30,7 @@ impl Read {
             };
             Some(Self { node: id(read, "node")?, from: id(read, "from")?, state })
         };
-        quote.get("reads").and_then(Json::as_array).into_iter().flatten().filter_map(read).collect()
+        quote.get("reads").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default().iter().filter_map(read).collect()
     }
 
     /// Whether `reason`, which names cards by their ids, says the same.

@@ -333,8 +333,8 @@ pub struct InputHasher {
     feeds: Feeds,
     /// Consumers whose inputs go through an invalid router, and the first such router.
     invalid: BTreeMap<NodeId, NodeId>,
-    /// Inputs wired to a bypassed card with nothing to pass on to them (#1258).
-    withheld: BTreeSet<(NodeId, String)>,
+    /// Inputs wired to a bypassed card with nothing to pass on to them (#1258), in order.
+    withheld: Vec<(NodeId, String)>,
     /// Bypassed cards: their results are neither used nor out of date.
     bypassed: BTreeSet<NodeId>,
     recipes: BTreeMap<NodeId, Recipe>,
@@ -380,13 +380,13 @@ impl InputHasher {
             feeds.insert(*target, owned);
         }
         let mut invalid = BTreeMap::new();
-        let mut withheld = BTreeSet::new();
+        let mut withheld = Vec::new();
         for ((target, port), failed) in &incoming.invalid {
             // A bypassed card with nothing to pass on leaves the input without a value, which is
             // another input than before: what was made with one is out of date, not unknown.
             if incoming.bypassed.contains(failed) {
                 meter.charge(VALUE_COST.saturating_add(port.len()))?;
-                withheld.insert((*target, (*port).to_owned()));
+                withheld.push((*target, (*port).to_owned()));
             } else {
                 invalid.entry(*target).or_insert(*failed);
             }
@@ -674,7 +674,7 @@ impl InputHasher {
             let mut list = feeds.remove(name).unwrap_or_default();
             list.sort();
             w.len(list.len());
-            if self.withheld.contains(&(id, name.to_owned())) {
+            if self.withheld.binary_search_by(|(node, port)| (*node, port.as_str()).cmp(&(id, name))).is_ok() {
                 w.text("withheld");
             }
             // A list port that runs once per item (#519) makes something else than one that
@@ -883,7 +883,10 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
     let mut stale = BTreeSet::new();
     let mut unknown_total = 0usize;
     let mut first_unknown = None;
-    for node in canvas.nodes().values().filter(|node| !query.bypassed.contains(&node.id)).collect::<Vec<_>>() {
+    for node in canvas.nodes().values() {
+        if query.bypassed.contains(&node.id) {
+            continue;
+        }
         let active = node.active.and_then(|active| node.history.iter().find(|g| g.id == active));
         // A partial result (#480) waits to be completed, whatever its inputs.
         if active.is_some_and(nodecraft_graph::Generation::is_partial) {

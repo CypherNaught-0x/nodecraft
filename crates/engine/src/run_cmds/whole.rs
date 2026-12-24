@@ -6,7 +6,7 @@
 //! paid work is always priced and confirmed first.
 use super::{enabled_quote, run_quote};
 use crate::commands::{CommandSpec, Context, Effect, params};
-use nodecraft_types::{CanvasId, Error, NodeId};
+use nodecraft_types::{CanvasId, Error};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,20 +23,15 @@ struct WholeParams {
     canvas: CanvasId,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FromHereParams {
-    canvas: CanvasId,
-    nodes: Vec<NodeId>,
-}
-
 fn from_here_request(value: &Value) -> Result<Value, Error> {
-    super::check_requested(value)?;
-    let p: FromHereParams = params(value)?;
-    if p.nodes.is_empty() {
+    let mut request = value.clone();
+    let given = request.as_object_mut().filter(|given| given.keys().all(|key| key == "canvas" || key == "nodes"));
+    let given = given.ok_or_else(|| super::invalid("a run from cards on takes `canvas` and `nodes`"))?;
+    if given.get("nodes").and_then(Value::as_array).is_none_or(Vec::is_empty) {
         return Err(super::invalid("name the cards to run from"));
     }
-    Ok(json!({"canvas": p.canvas, "nodes": p.nodes, "mode": FROM_HERE_MODE}))
+    given.insert("mode".into(), FROM_HERE_MODE.into());
+    Ok(request)
 }
 
 /// The `run.quote` request `value` stands for, in `mode`.
@@ -65,10 +60,18 @@ fn enabled_from_here(c: &Context<'_>, value: &Value) -> Result<(), Error> {
     enabled_quote(c, &from_here_request(value)?)
 }
 
+/// The schema of a command that takes these parameters as `run.quote` does.
+pub(crate) fn schema_of(names: &[&str], required: &[&str]) -> Value {
+    let all = super::run_schema_properties();
+    let mut properties = serde_json::Map::new();
+    for name in names {
+        properties.insert((*name).into(), all.get(name).cloned().unwrap_or_default());
+    }
+    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": required, "properties": properties})
+}
+
 fn from_here_schema() -> Value {
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas", "nodes"], "properties": {"canvas": {"type": "string", "format": "uuid"},
-            "nodes": {"type": "array", "minItems": 1, "maxItems": super::MAX_REQUESTED, "items": {"type": "string", "format": "uuid"}}}})
+    schema_of(&["canvas", "nodes"], &["canvas", "nodes"])
 }
 
 fn run_changed(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
@@ -88,8 +91,7 @@ fn enabled_workflow(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 }
 
 fn schema() -> Value {
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas"], "properties": {"canvas": {"type": "string", "format": "uuid"}}})
+    schema_of(&["canvas"], &["canvas"])
 }
 
 pub(super) fn specs() -> [CommandSpec; 3] {

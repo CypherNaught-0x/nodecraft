@@ -368,12 +368,18 @@ fn read_json(node: NodeId, from: NodeId, state: &str) -> Value {
 }
 fn unread(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<Value> {
     use nodecraft_exec::planner::Reason;
-    let state = |reason: &Reason| match reason {
-        Reason::NoResult => Some("missing"),
-        Reason::Bypassed => Some("bypassed"),
-        _ => None,
-    };
-    let found: BTreeSet<_> = blockers.iter().filter_map(|b| Some((b.node, b.upstream?, state(&b.reason)?))).collect();
+    let mut found: Vec<(NodeId, NodeId, &str)> = Vec::new();
+    for blocker in blockers {
+        let state = match blocker.reason {
+            Reason::NoResult => "missing",
+            Reason::Bypassed => "bypassed",
+            _ => continue,
+        };
+        // A card may read the same one at two inputs.
+        if let Some(read) = blocker.upstream.map(|from| (blocker.node, from, state)).filter(|read| !found.contains(read)) {
+            found.push(read);
+        }
+    }
     found.into_iter().take(MAX_LISTED).map(|(node, from, state)| read_json(node, from, state)).collect()
 }
 
@@ -481,6 +487,29 @@ pub(crate) fn up_to(catalog: &Catalog, steps: &[StepQuote], later: &BTreeSet<Nod
     steps.iter().filter(|step| matches!(step.per_job, Ok(Some(_))) && step.models.iter().any(|id| bounded(step, id))).map(|step| step.node).collect()
 }
 
+/// What a quote says whether or not the run can start.
+struct Told {
+    reused: Vec<NodeId>,
+    waiting: Vec<NodeId>,
+    waiting_total: usize,
+}
+
+impl Told {
+    /// The quote of a run that can't start, for these reasons.
+    fn refused(self, token: String, reasons: Vec<String>, reads: Vec<Value>, requests: Vec<Value>, requests_complete: bool) -> Priced {
+        let mut response = json!({"token": token, "blocked": reasons, "totals": {}, "reused": self.reused, "reads": reads, "waiting": self.waiting, "waiting_total": self.waiting_total, "requests": requests, "requests_complete": requests_complete});
+        if let Some(response) = response.as_object_mut() {
+            for no in ["complete", "allowed"] {
+                response.insert(no.into(), Value::Bool(false));
+            }
+            for none in ["steps", "blocks", "provisional", "estimated", "resumable", "quoted", "up_to"] {
+                response.insert(none.into(), Value::Array(Vec::new()));
+            }
+        }
+        Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token }
+    }
+}
+
 fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error> {
     let document = c.document;
     let kinds = c.kinds;
@@ -500,6 +529,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     let waiting_total = waiting.len();
     let waiting: Vec<NodeId> = waiting.into_iter().take(MAX_LISTED).collect();
     let reused = reuse.as_ref().map(reuse::Reuse::reused).unwrap_or_default();
+    let told = Told { reused, waiting, waiting_total };
     let run_plan = match planned {
         Planned::Ready(run_plan) => run_plan,
         Planned::Blocked(blockers) => {
@@ -507,8 +537,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             // separately; at most one hundred UUID/code records share the report byte cap.
             let reasons = blocked_reasons(&blockers);
             let reads = unread(&blockers);
-            let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "up_to": [], "reused": reused, "reads": reads, "waiting": waiting, "waiting_total": waiting_total, "requests": [], "requests_complete": false});
-            return Ok(Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token });
+            return Ok(told.refused(token, reasons, reads, Vec::new(), false));
         }
     };
     let reads = match mode_of(p)? {
@@ -540,8 +569,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             .chain(refused)
             .take(MAX_RUN_BLOCKS_LISTED)
             .collect();
-        let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "up_to": [], "reused": reused, "reads": reads, "waiting": waiting, "waiting_total": waiting_total, "requests": requests_json, "requests_complete": requests_complete});
-        return Ok(Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token });
+        return Ok(told.refused(token, reasons, reads, requests_json, requests_complete));
     }
     let scratch_headroom = request_scratch(p)?;
     let mut priced = match nodecraft_exec::admission::quote_with_scratch(
@@ -553,14 +581,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     ) {
         Ok(priced) => priced,
         Err(error) => {
-            let reason = admission_reason(&error);
-            return Ok(Priced {
-                response: json!({"token":token,"blocked":[reason],"steps":[],"totals":{},"complete":false,"allowed":false,"blocks":[],"provisional":[],"estimated":[],"resumable":[],"quoted":[],"up_to":[],"reused":reused,"reads":reads,"waiting":waiting,"waiting_total":waiting_total,"requests":requests_json,"requests_complete":requests_complete}),
-                totals: BTreeMap::new(),
-                complete: false,
-                allowed: false,
-                token,
-            });
+            return Ok(told.refused(token, vec![admission_reason(&error).into()], reads, requests_json, requests_complete));
         }
     };
     storage::check(&priced, catalog, canvas, c.assets.context().supports_large_assets())?;
@@ -574,7 +595,8 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     // A paid result needs a place in the project.
     let no_room = media_room::refusal(c, media_room::Known::of(&run_plan).with(&priced, catalog))?;
     let allowed = admission.allowed() && no_room.is_none();
-    let totals: BTreeMap<String, u64> = priced.totals.iter().map(|(currency, m)| (String::from(*currency), m.micros)).collect();
+    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    totals.extend(priced.totals.iter().map(|(currency, m)| (String::from(*currency), m.micros)));
     let mut totals_json = Map::new();
     for m in priced.totals.values() {
         totals_json.insert(String::from(m.currency), money(*m));
@@ -606,10 +628,10 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             |id| expanded.owner(id),
             |id| catalog.get(id).and_then(|model| model.pricing.currency()),
         ),
-        "reused": reused,
+        "reused": told.reused,
         "reads": reads,
-        "waiting": waiting,
-        "waiting_total": waiting_total,
+        "waiting": told.waiting,
+        "waiting_total": told.waiting_total,
         "alike": alike(catalog, canvas, &priced.steps, &p.variations),
         "requests": requests_json,
         "requests_complete": requests_complete,
@@ -1208,6 +1230,7 @@ pub use ahead::{from_here_steps, quote_ahead};
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};
 pub(crate) use media_room::of_job as media_of_job;
+pub(crate) use whole::schema_of;
 pub use whole::{CHANGED_MODE, FROM_HERE_MODE, WORKFLOW_MODE};
 
 #[cfg(test)]

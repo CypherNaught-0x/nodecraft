@@ -23,8 +23,8 @@ const NOTHING_TO_BYPASS: &str = "Select a card that makes or changes something f
 #[derive(Default)]
 pub(super) struct Stuck {
     bypassed: BTreeSet<NodeId>,
-    /// Bypassed cards something waits for: that card, how many more there are, and what it needs.
-    gives: BTreeMap<NodeId, (String, usize, Modality)>,
+    /// What bypassed cards say that something waits for.
+    gives: BTreeMap<NodeId, String>,
     /// Cards that wait, and the title of the bypassed card.
     gets: BTreeMap<NodeId, String>,
 }
@@ -36,19 +36,35 @@ impl Stuck {
             return Self::default();
         }
         let Ok(incoming) = nodecraft_exec::routing::incoming(canvas, kinds) else { return Self::default() };
-        let title = |id: &NodeId| canvas.nodes().get(id).map(|node| named(node, kinds)).unwrap_or_default();
-        let (mut gives, mut gets) = (BTreeMap::<NodeId, (String, usize, Modality)>::new(), BTreeMap::new());
-        for ((to, port), from) in incoming.invalid.iter().filter(|((to, _), from)| incoming.bypassed.contains(from) && !incoming.bypassed.contains(to)) {
+        let mut stuck = Self::default();
+        // Which cards wait for each bypassed one, and what the first of them needs.
+        let mut waits: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for ((to, port), from) in &incoming.invalid {
             // A card with several such inputs is named once.
-            if gets.contains_key(to) {
+            if !incoming.bypassed.contains(from) || incoming.bypassed.contains(to) || stuck.gets.contains_key(to) {
                 continue;
             }
-            gets.insert(*to, title(from));
-            let input = canvas.nodes().get(to).and_then(|node| node.inputs.iter().find(|input| input.name == *port));
-            let modality = input.map_or(Modality::Image, |input| input.port_type.modality);
-            gives.entry(*from).and_modify(|(_, more, _)| *more = more.saturating_add(1)).or_insert_with(|| (title(to), 0, modality));
+            let (Some(waiting), Some(up)) = (canvas.nodes().get(to), canvas.nodes().get(from)) else { continue };
+            stuck.gets.insert(*to, named(up, kinds));
+            let cards = waits.entry(*from).or_default();
+            cards.push(*to);
+            if cards.len() == 1 {
+                let what = waiting.inputs.iter().find(|input| input.name == *port).map_or("something", |input| thing(input.port_type.modality));
+                stuck.gives.insert(*from, format!("{what} from here, and no wire brings one in. Connect {what}, or switch bypass off."));
+            }
         }
-        Self { bypassed: incoming.bypassed, gives, gets }
+        for (from, cards) in &waits {
+            if let (Some(what), Some(first)) = (stuck.gives.get_mut(from), cards.first().and_then(|id| canvas.nodes().get(id))) {
+                let who = match cards.len().saturating_sub(1) {
+                    0 => " needs".to_owned(),
+                    1 => " and 1 more card need".to_owned(),
+                    more => format!(" and {more} more cards need"),
+                };
+                *what = format!("“{}”{who} {what}", named(first, kinds));
+            }
+        }
+        stuck.bypassed = incoming.bypassed;
+        stuck
     }
 
     pub(super) fn bypassed(&self, node: NodeId) -> bool {
@@ -57,19 +73,8 @@ impl Stuck {
 
     /// What a bypassed card says when something waits for what it doesn't have.
     pub(super) fn gives_nothing(&self, node: NodeId) -> Option<Message> {
-        let (first, more, modality) = self.gives.get(&node)?;
-        let who = match more {
-            0 => format!("“{first}” needs"),
-            1 => format!("“{first}” and 1 more card need"),
-            more => format!("“{first}” and {more} more cards need"),
-        };
-        let what = thing(*modality);
-        Some(Message {
-            title: "Nothing to pass on".into(),
-            about: format!("{who} {what} from here, and no wire brings one in. Connect {what}, or switch bypass off."),
-            main: Some((UNBYPASS, ABOUT_UNBYPASS, Act::Unbypass, None)),
-            more: None,
-        })
+        let about = self.gives.get(&node)?.clone();
+        Some(Message { title: "Nothing to pass on".into(), about, main: Some((UNBYPASS, ABOUT_UNBYPASS, Act::Unbypass, None)), more: None })
     }
 
     /// What a card says that waits for a bypassed one.
@@ -132,13 +137,15 @@ impl NodeCraftApp {
     /// The parameters the palette lists and runs `id` with; `None` for any other command.
     pub(super) fn selected_run_params(&self, id: &str) -> Option<serde_json::Value> {
         match id {
-            SET => {
-                Some(self.bypass_switch().map_or_else(|| json!({}), |(nodes, bypassed)| json!({"canvas": self.canvas, "nodes": nodes, "bypassed": bypassed})))
-            }
+            SET => Some(self.bypass_switch().map_or_else(|| json!({}), |(nodes, bypassed)| self.switch_params(nodes, bypassed))),
             RUN if self.selection.nodes().is_empty() => Some(json!({})),
             RUN => Some(json!({"canvas": self.canvas, "nodes": self.selection.nodes()})),
             _ => None,
         }
+    }
+
+    fn switch_params(&self, nodes: Vec<NodeId>, bypassed: bool) -> serde_json::Value {
+        json!({"canvas": self.canvas, "nodes": nodes, "bypassed": bypassed})
     }
 
     /// Does what the shortcut or the palette asked of the selection; `None` for any other command.
@@ -158,7 +165,7 @@ impl NodeCraftApp {
     }
 
     pub(super) fn set_bypass(&mut self, nodes: Vec<NodeId>, bypassed: bool) -> bool {
-        match self.session.dispatch(SET, &json!({"canvas": self.canvas, "nodes": nodes, "bypassed": bypassed})) {
+        match self.session.dispatch(SET, &self.switch_params(nodes, bypassed)) {
             Ok(_) => {
                 self.notice = None;
                 true

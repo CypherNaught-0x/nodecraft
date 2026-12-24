@@ -375,21 +375,14 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
     // Bypassed cards with nothing after them but others like them make nothing: what goes into them
     // is what ends here.
     let off = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(c.kinds, node));
-    let mut idle: BTreeSet<NodeId> = scope.iter().copied().filter(off).collect();
-    loop {
-        let read =
-            |id: &NodeId| canvas.edges().values().any(|e| e.from.node == *id && scope.contains(&e.to.node) && gives(e.to.node) && !idle.contains(&e.to.node));
-        let used: Vec<NodeId> = idle.iter().copied().filter(|id| read(id)).collect();
-        if used.is_empty() {
-            break;
-        }
-        idle.retain(|id| !used.contains(id));
-    }
+    let live = scope.iter().copied().filter(|id| gives(*id) && !off(id));
+    let used = upstream_of(canvas, live);
+    let idle = |id: &NodeId| off(id) && !used.contains(id);
     // Cards that only take something in, such as an export, don't use a result up.
     let goes_on: BTreeSet<NodeId> = canvas
         .edges()
         .values()
-        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node) && !idle.contains(&edge.to.node))
+        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node) && !idle(&edge.to.node))
         .map(|edge| edge.from.node)
         .collect();
     let fed: BTreeSet<NodeId> = canvas.edges().values().map(|edge| edge.to.node).collect();
