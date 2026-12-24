@@ -92,7 +92,8 @@ fn a_small_run_past_a_bypassed_card_starts_at_the_press() {
     press_for(&mut h, vec![POSTER], RunKind::Generate);
     assert!(!asks(&h), "{:?}", h.state().run_confirm.as_ref().map(|asked| asked.told()));
     assert_eq!(asked(&mock)[sent..], ["mock-edit"]);
-    assert!(says(&h, "Started “Poster” for 0.05 USD."), "{:?}", h.state().notice);
+    // Not looked for on the canvas: it leaves after a few seconds, which waiting for a slow preview can take.
+    assert_eq!(h.state().notice.as_deref(), Some("Started “Poster” for 0.05 USD."));
     assert_eq!(card(&h, POSTER).history.len(), 2);
 }
 
