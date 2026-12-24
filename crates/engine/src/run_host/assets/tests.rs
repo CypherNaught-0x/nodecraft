@@ -23,6 +23,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod chain;
+
 const C: CanvasId = CanvasId::from_bytes([137; 16]);
 const N: NodeId = NodeId::from_bytes([138; 16]);
 const IMAGE: NodeId = NodeId::from_bytes([139; 16]);

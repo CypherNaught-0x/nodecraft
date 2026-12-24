@@ -24,6 +24,12 @@ or Timeline left the font out and drew its text with Lato: a wrong result that l
 - **It says what happened.** After half a second the card says it is waiting. A step that gives up says
   the storage stayed busy and to run the card again. A live round doesn't mark such a card, or one
   that got nothing from it, as failed for its inputs.
+- **Money follows the cards that were sent.** A run reserves the price of a paid card just before it
+  sends it, so while a step waits only what is at the provider counts against a limit. When the step
+  gives up, the paid cards after it are never sent and nothing stays reserved or recorded for them.
+  Running again buys only what is missing: a finished paid card is reused, also inside a Technique.
+- **A limit on the run stops what costs, not a step that waits.** A step on this computer costs
+  nothing, so it goes on waiting and finishes while the run is stopped at its spending limit.
 - **Two steps work at once in the whole app** on pictures, PDFs and 3D conversions. The runtime's two
   threads used to see to that, and it matters: a step on a photo of 50 megapixels takes up to about
   1 GiB for a moment. A step takes its turn once everything is read, so one that waits for storage
@@ -39,6 +45,10 @@ or Timeline left the font out and drew its text with Lato: a wrong result that l
   four times a second. They don't ask for a font file that is there.
 
 The browser has one thread. Nothing can hold the storage while a step reads there, so nothing waits.
+
+A step also reads what a paid card before it in the same run made. A run used to read its files from
+the project as it was at the start, so an action after a generation in one run said its input image
+wasn't in the project (`LocalActions::see_inputs`).
 
 Not changed: a paid card's uploads. They go through `MediaSource`, which has its own rule for what
 may be sent and answers Busy before anything is submitted.

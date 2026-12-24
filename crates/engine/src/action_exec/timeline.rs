@@ -353,10 +353,10 @@ pub(super) mod native {
             if let Some(bytes) = self.videos.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash) {
                 return Ok(Arc::clone(bytes));
             }
-            if let Some(bytes) = self.assets.get(&source.hash) {
+            if let Some(bytes) = self.resident(&source.hash) {
                 return Ok(Arc::from(bytes));
             }
-            let input = self.assets.preview_read(source).map_err(|error| match error {
+            let input = self.stored(source).map_err(|error| match error {
                 nodecraft_format::PreviewReadError::Missing => format!("a connected {what} isn't in this project"),
                 _ => format!("a connected {what} can't be read"),
             })?;

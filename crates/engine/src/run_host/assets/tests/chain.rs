@@ -1,0 +1,293 @@
+//! Paid cards around a picture step that waits for the project's storage (#1256), under the limits a
+//! run has (#1239): a step that waited in vain leaves no money behind that nothing was sent for, and
+//! going on buys only what is missing.
+use super::*;
+use crate::{
+    commands::{Registry, Resources},
+    generation_catalog::GenerationCatalog,
+    run_cmds::RunCatalog,
+    run_jobs::is_limit_stop,
+};
+use nodecraft_exec::cost::{Budgets, Charge};
+use nodecraft_nodes::layers;
+use nodecraft_types::{Currency, Money, TechniqueId};
+
+const SEA: NodeId = NodeId::from_bytes([1; 16]);
+const FIRST: NodeId = NodeId::from_bytes([2; 16]);
+/// A Layer Editor with the picture on top of [`FIRST`]'s, so it reads a file from the project's storage.
+const LOCAL: NodeId = NodeId::from_bytes([3; 16]);
+const SECOND: NodeId = NodeId::from_bytes([4; 16]);
+const ASIDE: NodeId = NodeId::from_bytes([5; 16]);
+const PLACED: NodeId = NodeId::from_bytes([6; 16]);
+const MODEL: &str = "fixture.painter";
+const PRICE: u64 = 30_000;
+const PRICED: &str = r#"type = "per_call", price = "0.03 USD""#;
+/// It says what it cost once it has run.
+const METERED: &str = r#"type = "by_usage", currency = "USD""#;
+
+/// Paints at once, for [`PRICE`] each, and counts the keys it was sent.
+#[derive(Default)]
+struct Painter(Mutex<Vec<String>>);
+
+impl Provider for Painter {
+    fn id(&self) -> &str {
+        "mock"
+    }
+    fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        let mut keys = self.0.lock().unwrap();
+        assert!(!keys.contains(&job.idempotency_key), "nothing is sent twice");
+        keys.push(job.idempotency_key.clone());
+        let shade = u8::try_from(keys.len()).unwrap();
+        let png = nodecraft_media::encode_png(8, 6, &[shade, 80, 160, 255].repeat(48), &Default::default()).unwrap();
+        let mut made = Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: png.into() }]);
+        made.usage.cost = Some(Money::new(Currency::USD, PRICE));
+        Box::pin(async move { Ok(Submission::Finished(made)) })
+    }
+    fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+        Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::NotFound, "it answers at once")) })
+    }
+    fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct Chain {
+    session: Session,
+    host: RunHost,
+    painter: Arc<Painter>,
+    budget: JobBudget,
+    notices: Vec<RunNotice>,
+    _dir: tempfile::TempDir,
+}
+
+/// Text → [`FIRST`] (paid) → [`LOCAL`] → [`SECOND`] (paid), and [`ASIDE`] (paid) on the text alone.
+fn chain(pricing: &str) -> Chain {
+    let catalog = nodecraft_catalog::Catalog::from_toml(&format!(
+        r#"[[model]]
+id = "{MODEL}"
+provider = "mock"
+provider_model = "canned-image"
+label = "Fixture painter"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = {{ {pricing} }}
+[[model.modes]]
+id = "text-to-image"
+output = "image"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+[[model.modes]]
+id = "image-to-image"
+output = "image"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}, {{ role = "image", modality = "image", min = 1, max = 1 }}]
+"#
+    ))
+    .unwrap();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog).unwrap()).unwrap();
+    let kinds = snapshot.registry().unwrap();
+    let mut project = empty();
+    for id in [FIRST, SECOND, ASIDE] {
+        let model = [("model".into(), Value::Text(MODEL.into()))].into();
+        let node = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(id, Default::default(), &model).unwrap();
+        Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+    }
+    let text = [("text".into(), Value::Text("The sea at dusk".into()))].into();
+    for (id, kind, values) in [(SEA, "source.text", text), (LOCAL, layers::ID, Default::default())] {
+        let node = kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+        Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut resources = Resources::default();
+    resources.insert(snapshot.clone());
+    resources.insert(snapshot.run_catalog());
+    let budget = JobBudget { log: Arc::default(), budgets: Arc::default(), session: "chain".into(), wall_clock_ms: Arc::new(|| 0) };
+    let mut host = RunHost::new(Threads::new(), budget.clone());
+    host.storage_wait = Some(Duration::from_millis(100));
+    let mut services = Services::default();
+    host.register(&mut services).unwrap();
+    let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
+    session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    let png = nodecraft_media::encode_png(4, 4, &[250, 200, 90, 255].repeat(16), &Default::default()).unwrap();
+    import_files(&mut session, C, Position { x: -300., y: 0. }, 200., &[Incoming { name: "sun.png", bytes: &png }], &[IMAGE]).unwrap();
+    let wires = [
+        (SEA, "out", FIRST, "prompt", 0),
+        (SEA, "out", SECOND, "prompt", 0),
+        (SEA, "out", ASIDE, "prompt", 0),
+        (FIRST, "out", LOCAL, layers::INPUT, 0),
+        (IMAGE, "out", LOCAL, layers::INPUT, 1),
+        (LOCAL, "image", SECOND, "image", 0),
+    ];
+    for (n, (from, port, to, into, order)) in (40u8..).zip(wires) {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": port}, "to": {"node": to, "port": into}, "order": order});
+        session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    let painter = Arc::new(Painter::default());
+    host.install(&mut session);
+    let mut f = Chain { session, host, painter, budget, notices: Vec::new(), _dir: dir };
+    f.route(&[FIRST, SECOND, ASIDE]);
+    f
+}
+
+impl Chain {
+    fn route(&mut self, nodes: &[NodeId]) {
+        let mut routing = ProviderRouting::new();
+        let binding = routing.bind_default(Arc::<Painter>::clone(&self.painter)).unwrap();
+        for node in nodes {
+            routing.select(*node, "mock", binding.target()).unwrap();
+        }
+        self.session.set_provider_routing(routing).unwrap();
+    }
+    /// Runs `nodes`, which are to buy `jobs`, for that many prices at most.
+    fn start(&mut self, mode: &str, nodes: &[NodeId], jobs: u64) {
+        self.start_up_to(mode, nodes, jobs, jobs * PRICE);
+    }
+    fn start_up_to(&mut self, mode: &str, nodes: &[NodeId], jobs: u64, most: u64) {
+        let mut request = json!({"canvas": C, "mode": mode, "nodes": nodes});
+        let q = self.session.dispatch("run.quote", &request).unwrap();
+        assert_eq!(q["allowed"], true, "{q}");
+        request["accept"] = if q["complete"] == true {
+            assert_eq!(q["totals"]["USD"]["micros"], jobs * PRICE, "{q}");
+            json!({"token": q["token"], "amounts": {"USD": jobs * PRICE}, "partial": false, "unpriced_jobs": 0})
+        } else {
+            let unpriced: u64 = q["usual"].as_array().unwrap().iter().map(|usual| usual["jobs"].as_u64().unwrap()).sum();
+            assert_eq!(unpriced, jobs, "{q}");
+            json!({"token": q["token"], "amounts": {}, "partial": true, "unpriced_jobs": jobs, "stop_at": {"USD": most}})
+        };
+        self.session.dispatch("run.start", &request).unwrap();
+    }
+    fn until(&mut self, mut ready: impl FnMut(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready(self) {
+            self.notices.extend(self.host.pump(&mut self.session));
+            assert!(Instant::now() < deadline, "{:?} {:?}", self.notices, self.host.jobs());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    fn done(&mut self) {
+        self.until(|f| !f.host.is_busy());
+    }
+    fn hold(&self) -> crate::export::busy::Hold {
+        crate::export::busy::Hold::new(self.session.assets())
+    }
+    /// How many results each of `nodes` has.
+    fn results<const N: usize>(&self, nodes: [NodeId; N]) -> [usize; N] {
+        nodes.map(|node| self.session.document().canvases()[&C].nodes()[&node].history.len())
+    }
+    /// How many jobs were sent, and that the log has charged exactly those, with nothing open.
+    fn bought(&self) -> usize {
+        let log = self.budget.log.lock().unwrap();
+        let sent = self.painter.0.lock().unwrap().clone();
+        assert_eq!(log.pending().count(), 0, "nothing stays reserved");
+        let charged: Vec<_> = log.entries().map(|entry| (entry.idempotency_key.clone(), entry.cost.micros, entry.status)).collect();
+        assert_eq!(charged.len(), sent.len(), "{charged:?}");
+        assert!(sent.iter().all(|key| charged.contains(&(key.clone(), PRICE, Charge::Actual))), "{charged:?}");
+        let spent = log.spent_in("chain", None).session.get(&Currency::USD).map_or(0, |money| money.micros);
+        assert_eq!(spent, sent.len() as u64 * PRICE);
+        sent.len()
+    }
+    fn why(&self, node: NodeId) -> &str {
+        let said = self.notices.iter().rev().find_map(|notice| match notice {
+            RunNotice::Failed { node: failed, reason, .. } if *failed == node => Some(reason.as_str()),
+            _ => None,
+        });
+        said.unwrap_or_else(|| panic!("{:?}", self.notices))
+    }
+}
+
+/// A local step works from the project as it was when its run began, and a card before it has added to
+/// that since. It used to fail with "the input image isn't in this project", with the card before it
+/// paid for.
+#[test]
+fn a_picture_step_reads_what_a_paid_card_before_it_made() {
+    let mut f = chain(PRICED);
+    f.start("selected", &[FIRST, LOCAL, SECOND], 2);
+    f.done();
+    assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND])), (2, [1, 1, 1]), "{:?}", f.notices);
+}
+
+/// The second paid card was accepted with the first. Nothing of its price stays taken when the step
+/// between them gives up, or a cap that has room for exactly both would refuse the rest.
+#[test]
+fn a_chain_whose_picture_step_gave_up_goes_on_with_what_is_missing() {
+    for pricing in [PRICED, METERED] {
+        let mut f = chain(pricing);
+        if pricing == PRICED {
+            let caps = Budgets { session: Some(Money::new(Currency::USD, 2 * PRICE)), ..Budgets::default() };
+            f.host.set_budgets(&mut f.session, caps);
+        }
+        let hold = f.hold();
+        f.start("selected", &[FIRST, LOCAL, SECOND], 2);
+        f.done();
+        assert!(crate::action_exec::is_storage_busy(f.why(LOCAL)), "{}", f.why(LOCAL));
+        assert!(crate::run_jobs::is_skipped(f.why(SECOND)), "{}", f.why(SECOND));
+        assert!(!is_limit_stop(f.why(LOCAL)) && !is_limit_stop(f.why(SECOND)), "a higher limit wouldn't help");
+        assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND])), (1, [1, 0, 0]));
+        assert!(f.host.held_results().is_empty() && f.host.possibly_charged().is_empty());
+
+        // Storage in use still: giving up again costs nothing.
+        f.start("with_upstream", &[SECOND], 1);
+        f.done();
+        assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND])), (1, [1, 0, 0]));
+
+        // What the card's "Run again" does.
+        drop(hold);
+        f.start("with_upstream", &[SECOND], 1);
+        f.done();
+        assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND])), (2, [1, 1, 1]), "{:?}", f.notices);
+    }
+}
+
+/// The run's limit ends what costs something; a step that waits goes on, and what it feeds isn't sent.
+#[test]
+fn a_limit_reached_while_a_step_waits_ends_only_what_costs() {
+    let mut f = chain(METERED);
+    f.host.storage_wait = None;
+    // Without the first card, the step waits from the start.
+    f.start("selected", &[FIRST], 1);
+    f.done();
+    let hold = f.hold();
+    f.start_up_to("selected", &[LOCAL, SECOND, ASIDE], 2, PRICE);
+    let said = |f: &Chain, node: NodeId| f.host.jobs().iter().rev().find(|job| job.node == node).map(|job| job.status());
+    f.until(|f| f.results([ASIDE]) == [1] && said(f, LOCAL).is_some_and(|said| said == "Waiting for the project's storage"));
+    assert!(f.host.is_busy());
+    drop(hold);
+    f.done();
+    assert!(is_limit_stop(f.why(SECOND)), "{}", f.why(SECOND));
+    assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND, ASIDE])), (2, [1, 1, 0, 1]));
+    f.start("selected", &[SECOND], 1);
+    f.done();
+    assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND, ASIDE])), (3, [1, 1, 1, 1]));
+}
+
+/// Inside a technique the first card's result isn't on any card when the step gives up: it is held, and
+/// the next run uses it.
+#[test]
+fn a_technique_whose_picture_step_gave_up_uses_what_was_paid_for() {
+    let mut f = chain(PRICED);
+    let version = CanvasId::from_bytes([62; 16]);
+    f.session.dispatch("node.remove", &json!({"canvas": C, "id": ASIDE})).unwrap();
+    let publish = json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([7; 16]), "technique": TechniqueId::from_bytes([8; 16]), "name": "Sun",
+        "inputs": [{"node": SEA, "name": "Subject"}], "outputs": [{"node": SECOND, "name": "Sun"}]});
+    f.session.dispatch("technique.publish", &publish).unwrap();
+    f.session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": PLACED, "pos": {"x": 400.0, "y": 0.0}})).unwrap();
+    let edge = json!({"id": EdgeId::from_bytes([60; 16]), "from": {"node": SEA, "port": "out"}, "to": {"node": PLACED, "port": "subject"}, "order": 0});
+    f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    let document = f.session.document();
+    let expanded = nodecraft_exec::technique::expand(document.canvases(), &document.canvases()[&C], f.session.kinds()).unwrap();
+    let inner: Vec<_> = expanded.inner.keys().copied().collect();
+    drop(expanded);
+    f.route(&inner);
+
+    let hold = f.hold();
+    f.start("selected", &[PLACED], 2);
+    f.done();
+    assert!(crate::action_exec::is_storage_busy(f.why(PLACED)), "{}", f.why(PLACED));
+    assert!(f.why(PLACED).contains("running this card again uses it"), "{}", f.why(PLACED));
+    assert_eq!((f.bought(), f.results([PLACED]), f.host.held_results().len()), (1, [0], 1));
+
+    drop(hold);
+    // The quote can't know that a held result fits: it names the most the run may cost.
+    f.start("selected", &[PLACED], 2);
+    f.done();
+    assert_eq!((f.bought(), f.results([PLACED]), f.host.held_results().len()), (2, [1], 0), "{:?}", f.notices);
+}

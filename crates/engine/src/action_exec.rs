@@ -15,7 +15,8 @@
 use nodecraft_actions::image::{CpuExecutor, ImageLimits, ImageRequest, ImageResult, Raster};
 use nodecraft_actions::text::{self, ConcatOptions, MatchMode, ReplaceOptions, SplitMode, TextRequest, TextResult};
 use nodecraft_exec::run::{ActionExecutor, Watch};
-use nodecraft_format::AssetStore;
+use nodecraft_format::{AssetStore, PreviewAssetRead, PreviewReadError};
+use nodecraft_nodes::JobSpec;
 use nodecraft_types::{AssetRef, Blake3, MediaMeta, ParamValues, Value};
 use serde_json::{Map, Value as Json, json};
 use std::borrow::Cow;
@@ -27,6 +28,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// Actions run against a snapshot of the project's assets.
 pub struct LocalActions {
     assets: AssetStore,
+    /// A later snapshot, once an action was given media that came after the first
+    /// ([`Self::see_inputs`]).
+    later: Mutex<AssetStore>,
     staged: Mutex<AssetStore>,
     /// Rendered videos, by content hash.
     videos: Mutex<video_staging::Videos>,
@@ -50,6 +54,7 @@ impl LocalActions {
     pub fn new(assets: AssetStore) -> Self {
         Self {
             assets,
+            later: Mutex::default(),
             staged: Mutex::new(AssetStore::default()),
             videos: Mutex::default(),
             video: None,
@@ -79,6 +84,41 @@ impl LocalActions {
     pub fn with_video_tools(mut self, tools: Option<(PathBuf, PathBuf)>) -> Self {
         self.video = tools;
         self
+    }
+
+    /// Lets `work` read media that came to the project after these actions were made: what a model
+    /// made for a card before it, in the same run. `now` are the project's assets.
+    pub(crate) fn see_inputs(&self, work: &JobSpec, now: &AssetStore) {
+        let JobSpec::Action { params, inputs, .. } = work else { return };
+        let mut later = self.later.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut values: Vec<&Value> = params.values().chain(inputs).collect();
+        while let Some(value) = values.pop() {
+            match value {
+                Value::Media(asset) if !self.assets.contains(&asset.hash) && !later.contains(&asset.hash) && now.contains(&asset.hash) => {
+                    // Everything there is by now, so the next items of a batch find theirs in it.
+                    *later = now.clone();
+                    return;
+                }
+                Value::List(items) => values.extend(items),
+                _ => {}
+            }
+        }
+    }
+
+    /// The bytes of a project asset that is in memory.
+    fn resident(&self, hash: &Blake3) -> Option<Cow<'_, [u8]>> {
+        if let Some(bytes) = self.assets.get(hash) {
+            return Some(Cow::Borrowed(bytes));
+        }
+        self.later.lock().unwrap_or_else(PoisonError::into_inner).get(hash).map(|bytes| Cow::Owned(bytes.to_vec()))
+    }
+
+    /// A project asset, to be read from storage.
+    fn stored(&self, asset: &AssetRef) -> Result<PreviewAssetRead, PreviewReadError> {
+        match self.assets.preview_read(asset) {
+            Err(PreviewReadError::Missing) => self.later.lock().unwrap_or_else(PoisonError::into_inner).preview_read(asset),
+            read => read,
+        }
     }
 
     /// The videos rendered so far, kept for later actions in the run, for the host to import
@@ -311,12 +351,12 @@ impl LocalActions {
         // previews pins native sources and authenticates encoded bytes before decoding.
         let bytes = if let Some(staged) = staged {
             Cow::Owned(staged)
-        } else if let Some(resident) = self.assets.get(&source.hash) {
+        } else if let Some(resident) = self.resident(&source.hash) {
             self.charge_work(u64::try_from(resident.len()).unwrap_or(u64::MAX))?;
-            Cow::Borrowed(resident)
+            resident
         } else {
-            let input = self.assets.preview_read(source).map_err(|error| match error {
-                nodecraft_format::PreviewReadError::Missing => "the input image isn't in this project",
+            let input = self.stored(source).map_err(|error| match error {
+                PreviewReadError::Missing => "the input image isn't in this project",
                 _ => "the input image can't be read",
             })?;
             self.charge_work(input.byte_len())?;

@@ -467,6 +467,9 @@ pub struct RunHost {
     held_preparation: assets::Actions,
     #[cfg(test)]
     preparation_hook: Option<assets::Hook>,
+    /// How long a step waits for busy storage (#1256), instead of the usual half minute.
+    #[cfg(test)]
+    storage_wait: Option<std::time::Duration>,
     /// ffmpeg and ffprobe for timeline renders (#109), from the settings.
     video_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// `run.estimate` requests (#663).
@@ -603,6 +606,8 @@ impl RunHost {
             held_preparation: assets::Actions::default(),
             #[cfg(test)]
             preparation_hook: None,
+            #[cfg(test)]
+            storage_wait: None,
             video_tools: None,
             estimates: estimates::Estimates::default(),
             news: Vec::new(),
@@ -1679,7 +1684,10 @@ impl RunHost {
         self.next_run = self.next_run.saturating_add(1);
         let templates: Arc<Mutex<BTreeMap<JobId, Submitted>>> = Arc::default();
         let provider = provider.with_stage(self.stage(seq, &templates));
-        let actions = Arc::new(LocalActions::new(session.assets().clone()).with_video_tools(self.video_tools.clone()));
+        let actions = LocalActions::new(session.assets().clone()).with_video_tools(self.video_tools.clone());
+        #[cfg(test)]
+        let actions = actions.with_storage_wait(self.storage_wait);
+        let actions = Arc::new(actions);
         let plugins = (!session.plugins().is_empty()).then(|| Arc::clone(session.plugins()));
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
         let said = Arc::clone(&mailbox);
@@ -2208,6 +2216,7 @@ fn prepare(
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
             active.jobs.queue(spec.id, &spec.lane);
+            active.actions.see_inputs(work, session.assets());
             active.runner.sources.register(spec.id, work.clone());
             lock(&active.runner.local).insert(spec.id);
         }

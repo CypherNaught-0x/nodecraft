@@ -120,6 +120,13 @@ impl Unread {
 }
 
 impl LocalActions {
+    /// Has its steps wait for storage for `most` at most, where that is given.
+    #[cfg(test)]
+    pub(crate) fn with_storage_wait(mut self, most: Option<Duration>) -> Self {
+        self.patience.most = most.unwrap_or(self.patience.most);
+        self
+    }
+
     /// Ends `step` if it was stopped, its host is closing or its live round is over.
     pub(super) fn check_step(&self, step: &Step<'_>) -> Result<(), String> {
         self.check_work()?;

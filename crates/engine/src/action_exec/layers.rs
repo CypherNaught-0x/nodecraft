@@ -60,10 +60,10 @@ impl LocalActions {
 
     /// How large an asset is, without reading it; None when it isn't in this project.
     fn stored_len(&self, asset: &nodecraft_types::AssetRef) -> Option<u64> {
-        if let Some(resident) = self.assets.get(&asset.hash) {
+        if let Some(resident) = self.resident(&asset.hash) {
             return u64::try_from(resident.len()).ok();
         }
-        self.assets.preview_read(asset).ok().map(|read| read.byte_len())
+        self.stored(asset).ok().map(|read| read.byte_len())
     }
 
     pub(super) fn layers(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {

@@ -35,11 +35,11 @@ impl LocalActions {
             charge(staged.len())?;
             return Ok(staged.to_vec());
         }
-        if let Some(resident) = self.assets.get(&source.hash) {
+        if let Some(resident) = self.resident(&source.hash) {
             charge(resident.len())?;
-            return Ok(resident.to_vec());
+            return Ok(resident.into_owned());
         }
-        let input = self.assets.preview_read(source).map_err(Unread::Input)?;
+        let input = self.stored(source).map_err(Unread::Input)?;
         self.charge_work(input.byte_len()).map_err(Unread::Step)?;
         self.read_stored(&input, step)
     }
