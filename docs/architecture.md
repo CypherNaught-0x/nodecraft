@@ -814,6 +814,12 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
   editing; a real expansion is one changeset, adds at most 100 rows, and records each row's
   values under node config `nodecraft.sheet_expansion`, which the recipe hash leaves out. See
   [the template decision](decisions/2026-10-28-sheet-templates.md).
+- `sheet.rows_import` turns the rows of a table into sheet rows: each column goes to the prompt,
+  the model, a setting, or a `{{variable}}` of one template. Up to 1000 rows are one changeset. A
+  cell that can't be used is reported with its row and column. `dry_run` returns the counts, the
+  problems and the first rows. The table is read by `nodecraft_engine::table`, the one reader of
+  CSV, TSV and pasted cells, which `nodecraft-cli batch` uses too. See
+  [the decision](decisions/2026-12-24-rows-from-a-table.md).
 - `sheet.place` puts rows' active results on a plain canvas as source cards (as
   `history.extract` makes them), four across in row order, each recording its sheet, row, result,
   output, item and asset under node config `nodecraft.sheet_result`; one changeset. A row's
@@ -833,7 +839,8 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
 Commands that add nodes or wires take one `seed` and derive every new id from it with blake3, so
 replays are deterministic. Cells are card parameters, so bulk edits use
 `node.params_set_bulk`, and a run of rows uses `run.quote` and `run.start`. The row commands
-refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
+refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and, except for `sheet.rows_import`, add at most
+100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
 In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's
@@ -849,7 +856,9 @@ open keys act, and when a dialog takes the input; a project opens on its first p
 project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
-Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status
+Expand stays disabled until the expansion fits. Pasted cells and a dropped or chosen CSV or TSV file open "Rows from a table"
+(`sheet_view/import.rs`), which reads them off the UI thread, guesses where the columns go (`import/columns.rs`), keeps a dry run of
+`sheet.rows_import` beside the choices (`import/dialog.rs`) and then dispatches it. A prompt filter (ignoring case) and a status
 filter (not run, running, done, out of date, partial, failed) narrow the rows shown, keep each
 row's own number, and "Select shown" selects exactly the rows a filter shows. A template
 variable is Text (with an optional empty value) or Images (image sources on the sheet). The
@@ -865,7 +874,7 @@ become sources; the menu disables a source the row's model can't take), retry th
 it can without paying twice and cancel the running ones. Rows show Held for a paid result
 waiting in the queue, and "No mode fits" when their references leave the model no mode. The Aspect column is the
 row contract's aspect parameter, or "Not offered". The box over the first
-column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, and `tools`
+column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, `import`, and `tools`
 (what the tools work out: references, what to retry, row contracts).
 
 ## Official workflow templates (#953)

@@ -3,7 +3,7 @@ use crate::{
     inputs::{Binding, Files, Target},
     run::{Consent, Runner, Spend},
 };
-use nodecraft_engine::commands::Services;
+use nodecraft_engine::{commands::Services, table};
 use nodecraft_types::{Currency, Error, ErrorKind, Money, NodeId};
 use serde_json::{Value, json};
 use std::{
@@ -95,8 +95,8 @@ fn read_csv(path: &Path) -> Result<String, Error> {
     }
     let file = std::fs::File::open(path).map_err(|_| invalid("CSV file cannot be opened"))?;
     let mut text = String::new();
-    file.take((crate::csv::MAX_BYTES + 1) as u64).read_to_string(&mut text).map_err(|_| invalid("CSV must be readable UTF-8"))?;
-    if text.len() > crate::csv::MAX_BYTES {
+    file.take((table::MAX_BYTES + 1) as u64).read_to_string(&mut text).map_err(|_| invalid("CSV must be readable UTF-8"))?;
+    if text.len() > table::MAX_BYTES {
         return Err(invalid("CSV exceeds 8 MiB"));
     }
     Ok(text)
@@ -306,7 +306,7 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
 pub fn command(arguments: &[String]) -> ExitCode {
     let result = (|| {
         let args = args(arguments)?;
-        let records = crate::csv::parse(&read_csv(&args.csv)?)?;
+        let records = table::strict(&read_csv(&args.csv)?)?;
         let rows = rows(records, &args.options.inputs)?;
         let source = args.options.positional.first().ok_or_else(|| invalid("missing batch target"))?;
         let target = Target::open(source, &args.options)?;

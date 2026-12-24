@@ -1141,7 +1141,19 @@ the picture, so that every tile has its number and prompt below.
 
 **Row settings** opens at the right, below the tools; the table ends beside it where that leaves it six columns, and otherwise
 goes under it. **Rows from a template** opens between the tools and the rows, and has the sheet to itself in a window too low for
-both. An empty sheet says so and offers **Add row** and **From template**.
+both. An empty sheet says so and offers **Add row**, **From template** and **From a table…**, side by side or, where there is no room
+for that, under each other.
+
+**Rows from a table** (`sheet_view/import.rs`) is a question. It opens for cells pasted while no field has the keyboard, for one
+`.csv`, `.tsv` or `.tab` file dropped on the sheet, and for a file chosen with **From a table…** (or with Open files while a sheet is
+open). In a field, pasted text goes into the field. The dialog shows, from the top: what is read and how large it is; what separates the
+columns; whether the first row is headings; on an empty sheet, what the rows make; the template, if the prompts come from one; every
+column with its first values and the place it goes to; what can't be used, each with its row, column and reason; and the first rows as
+they will be. The columns are guessed from their headings, and a place takes one column; one that a person placed or left out stays so while
+the table is split the same way. The template of the last row is offered unless a column brings prompts of its own. **Add 12 rows** says how many are added, in one
+undo step; the rows that can't be used are left out, and a notice says so afterwards. The title and the answers stay in sight while the rest
+scrolls; the smallest windows scroll all of it. A press beside the dialog doesn't close it. A large table is read by a worker, and
+**Cancel** ends the wait. Files named in cells are never opened; a note says how to bring them. Nothing runs.
 
 `sheet_tests/place.rs` checks all of this in windows from 1440 × 900 to 320 × 200 and at 200 %.
 

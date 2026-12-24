@@ -1730,6 +1730,7 @@ impl NodeCraftApp {
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
         // Drawn after the results window, which can open it: it goes on top.
         let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
+        let file_owns_input = self.sheet_import_overlay(ui.ctx()) || file_owns_input;
         self.videos.poll(ui.ctx());
         self.audios.poll(ui.ctx());
         self.meshes.poll();
