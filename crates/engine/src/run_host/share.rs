@@ -7,6 +7,8 @@ use crate::spending::{HeldRecord, Outside, SharedSpending, Wait};
 
 /// How often the others are looked at while nothing happens here.
 const LOOK_EVERY_MS: u64 = 2_000;
+/// The longest pause after others that failed.
+const LOOK_AT_MOST_MS: u64 = 60_000;
 /// A look that took long, as on a slow disk, is followed by a pause this many times as long.
 const PAUSE: u64 = 50;
 
@@ -18,6 +20,8 @@ pub(super) struct Shown {
     /// The log changed since it was told.
     changed: bool,
     next_look: u64,
+    /// How many times in a row it couldn't be told; another program's turn isn't one.
+    failed: u32,
 }
 
 impl RunHost {
@@ -74,13 +78,17 @@ impl RunHost {
         {
             let mut shown = lock(&self.shown);
             shown.changed |= changed;
-            if !shown.changed && now < shown.next_look {
+            // What can't be told is tried again, but not in every frame.
+            if now < shown.next_look && (!shown.changed || shown.failed > 0) {
                 return false;
             }
         }
         let news = self.exchange(Wait::No);
         let after = self.runtime.now_ms();
-        lock(&self.shown).next_look = after.saturating_add(LOOK_EVERY_MS.max(after.saturating_sub(now).saturating_mul(PAUSE)));
+        let mut shown = lock(&self.shown);
+        let pause = LOOK_EVERY_MS.checked_shl(shown.failed.saturating_sub(1).min(5)).map_or(LOOK_AT_MOST_MS, |pause| pause.min(LOOK_AT_MOST_MS));
+        shown.next_look = after.saturating_add(pause.max(after.saturating_sub(now).saturating_mul(PAUSE)));
+        drop(shown);
         news
     }
 
@@ -96,6 +104,8 @@ impl RunHost {
             Ok(record) => record,
             Err(error) => {
                 if error.kind != ErrorKind::Busy || wait != Wait::No {
+                    let mut shown = lock(&self.shown);
+                    shown.failed = shown.failed.saturating_add(1);
                     shared.trouble(&error.message);
                 }
                 return false;
@@ -111,11 +121,14 @@ impl RunHost {
         // A program that spent nothing leaves no trace.
         if let Some(told) = told.filter(|_| !(empty && shared.keeps_log() && shown.told.is_none())) {
             match record.publish(&told) {
-                Ok(()) => (shown.told, shown.changed) = (Some(told.spent), false),
-                Err(error) => shared.trouble(&error.message),
+                Ok(()) => (shown.told, shown.changed, shown.failed) = (Some(told.spent), false, 0),
+                Err(error) => {
+                    shown.failed = shown.failed.saturating_add(1);
+                    shared.trouble(&error.message);
+                }
             }
         } else {
-            shown.changed = false;
+            (shown.changed, shown.failed) = (false, 0);
         }
         match record.others() {
             Ok(outside) if outside != shown.outside => {
@@ -163,5 +176,54 @@ impl RunHost {
     pub(super) fn refresh_budget(&self, session: &mut Session) {
         session.swap_resource(Some(self.spent_elsewhere()));
         refresh(session, &self.budget);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spending::tests::Fake;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[derive(Default)]
+    struct Clock(AtomicU64);
+    impl Runtime for Clock {
+        fn spawn(&self, _: nodecraft_exec::driver::TaskFuture<()>) {}
+        fn sleep(&self, _: u64) -> nodecraft_exec::driver::TaskFuture<()> {
+            Box::pin(async {})
+        }
+        fn now_ms(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// The window asks in every frame: a disk that can't be written isn't tried in each of them.
+    #[test]
+    fn what_cant_be_told_is_tried_again_after_a_growing_pause() {
+        let clock = Arc::new(Clock::default());
+        let budget = JobBudget { log: Default::default(), budgets: Default::default(), session: "share".into(), wall_clock_ms: Arc::new(|| 0) };
+        let mut host = RunHost::new(clock.clone(), budget);
+        let shared = Fake::new();
+        *shared.fails.lock().unwrap() = Some("write");
+        host.share_spending(shared.clone());
+        let tried = || shared.troubles.lock().unwrap().len();
+        let mut at = Vec::new();
+        for now in (0..200_000).step_by(100) {
+            clock.0.store(now, Ordering::SeqCst);
+            let before = tried();
+            host.share(now == 0);
+            if tried() > before {
+                at.push(now);
+            }
+        }
+        assert_eq!(at, [0, 2_000, 6_000, 14_000, 30_000, 62_000, 122_000, 182_000]);
+        // Once it can be, it is told, and the next change goes out at once.
+        *shared.fails.lock().unwrap() = None;
+        clock.0.store(242_000, Ordering::SeqCst);
+        host.share(false);
+        assert_eq!(shared.told.lock().unwrap().len(), 1);
+        clock.0.store(242_001, Ordering::SeqCst);
+        host.share(true);
+        assert_eq!(shared.told.lock().unwrap().len(), 2);
     }
 }
