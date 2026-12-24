@@ -174,6 +174,12 @@ fn fixture() -> Fixture {
 /// [`fixture`], or, `parallel`, with the editor beside the writer instead of after it: it reads
 /// the source with the other model, and the technique answers with both.
 fn fixture_with(parallel: bool) -> Fixture {
+    fixture_named(parallel, false)
+}
+
+/// [`fixture_with`], or, `untitled`, with the technique's output named as the editor's own is, which
+/// is what it gets when nobody titles the card.
+fn fixture_named(parallel: bool, untitled: bool) -> Fixture {
     let canned = Canned::default();
     let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
@@ -216,8 +222,11 @@ fn fixture_with(parallel: bool) -> Fixture {
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing(&canned, &[WRITER, EDITOR])).unwrap();
     host.install(&mut session);
-    let outputs =
-        if parallel { json!([{"node": WRITER, "name": "Answer"}, {"node": EDITOR, "name": "Aside"}]) } else { json!([{"node": EDITOR, "name": "Answer"}]) };
+    let outputs = if parallel {
+        json!([{"node": WRITER, "name": "Answer"}, {"node": EDITOR, "name": "Aside"}])
+    } else {
+        json!([{"node": EDITOR, "name": if untitled { out.as_str() } else { "Answer" }}])
+    };
     let publish = json!({"canvas": C, "published": VERSION, "seed": NodeId::from_bytes([7; 16]), "technique": TechniqueId::from_bytes([8; 16]), "name": "Describe",
         "inputs": [{"node": SOURCE, "name": "Subject"}], "outputs": outputs});
     session.dispatch("technique.publish", &publish).unwrap();
@@ -453,6 +462,42 @@ fn a_techniques_last_step_that_finishes_after_a_restart_is_its_result() {
     assert_eq!(f.canned.requests(), 0);
     let stale = nodecraft_exec::staleness::stale(&f.session.document().canvases()[&C], f.session.kinds()).unwrap();
     assert!(!stale.contains(&PLACED), "it was made from what the card has now");
+}
+
+/// The keys the calls behind each of the placed card's results were sent under.
+fn calls_behind(f: &Fixture) -> Vec<Option<usize>> {
+    f.session.document().canvases()[&C].nodes()[&PLACED].history.iter().map(|made| made.job_keys.as_ref().map(Vec::len)).collect()
+}
+
+/// A result of a technique whose inner card has no title of its own, so that its output has the name
+/// of that card's, still names the calls of its other cards.
+#[test]
+fn an_untitled_inner_cards_result_names_every_call_after_a_restart() {
+    let (store, journal) = Default::default();
+    let mut f = fixture_named(false, true);
+    f.host.open_held(Box::new(nodecraft_engine::held_store::MemoryHeld::clone(&store))).unwrap();
+    f.host.open_journal(Box::new(nodecraft_engine::run_journal::MemoryJournal::clone(&journal))).unwrap();
+    *f.canned.stuck.lock().unwrap() = Some("draft".into());
+    start(&mut f);
+    let sent = |_: &Fixture| journal.saved().is_some_and(|saved| saved.submitted.iter().any(|job| job.handle.remote_id.contains("draft")));
+    pump_until(&mut f, "the editor's handle was never saved", sent);
+    f.host.shut_down();
+    drop(f);
+
+    let f = relaunch(|| fixture_named(false, true), &store, &journal);
+    assert_eq!(calls_behind(&f), [Some(2)], "the writer's and the editor's: {:?}", f.host.held_results());
+}
+
+#[test]
+fn an_untitled_inner_cards_result_names_every_call_when_it_is_kept() {
+    let mut f = fixture_named(false, true);
+    run_then_remove_the_technique(&mut f);
+    f.session.dispatch("edit.undo", &json!({})).unwrap();
+    let held = f.host.held_results();
+    let editors = held.iter().find(|view| view.retry).unwrap_or_else(|| panic!("the editor's: {held:?}")).id;
+    f.session.dispatch("run.held_retry", &json!({"id": editors})).unwrap();
+    pump_until(&mut f, "it was never kept", |f| f.host.held_results().iter().all(|view| view.id != editors));
+    assert_eq!(calls_behind(&f), [Some(2)]);
 }
 
 /// The writer alone published as a technique, and run on a batch of two.

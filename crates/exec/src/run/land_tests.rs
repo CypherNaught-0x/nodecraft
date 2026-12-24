@@ -32,6 +32,7 @@ fn part(then: &Layout, step: u8, index: u32, made: &str) -> Part {
         later: Vec::new(),
         item: Some(RecipeItem { index, items: items_digest(&then.items) }),
         others: None,
+        technique: Some(false),
         variations: None,
     };
     let sent = [key(step, index)];
@@ -169,8 +170,36 @@ fn a_techniques_result_names_the_calls_of_its_other_cards() {
     let p = batched();
     let recipe = part(&card(&p), 7, 0, "FOX").recipe;
     let port = RecipePort { name: "out".into(), many: false, from: Some("inner".into()) };
-    let of_technique = ResumeRecipe { ports: vec![port], item: None, others: Some(vec![key(7, 3)]), ..recipe };
+    let of_technique = ResumeRecipe { ports: vec![port], item: None, technique: Some(true), others: Some(vec![key(7, 3)]), ..recipe };
     let made = |recipe: &ResumeRecipe| recipe.assemble(vec![("inner".into(), text("FOX"))], &[key(7, 4)], None, None).unwrap().job_keys;
     assert_eq!(made(&of_technique), Some(vec![key(7, 3), key(7, 4)]));
     assert_eq!(made(&ResumeRecipe { others: None, ..of_technique }), None);
+}
+
+/// A technique's output may have the name of the inner card's that gives it (an untitled card), so
+/// the names say nothing about whether the recipe is a technique's.
+#[test]
+fn a_recipe_says_itself_whether_it_is_a_techniques() {
+    let p = batched();
+    let recipe = part(&card(&p), 7, 0, "FOX").recipe;
+    let calls = |recipe: &ResumeRecipe| recipe.assemble(vec![("out".into(), text("FOX"))], &[key(7, 4)], None, None).unwrap().job_keys;
+    assert_eq!(calls(&recipe), Some(vec![key(7, 4)]), "a card's own");
+    let of_technique = ResumeRecipe { item: None, technique: Some(true), others: Some(vec![key(7, 3)]), ..recipe };
+    assert_eq!(calls(&of_technique), Some(vec![key(7, 3), key(7, 4)]));
+    assert_eq!(calls(&ResumeRecipe { others: None, ..of_technique.clone() }), None, "one of its calls isn't known");
+    // An output that the technique doesn't give is no mistake of the provider.
+    let more = vec![("out".into(), text("FOX")), ("aside".into(), text("more"))];
+    assert!(of_technique.assemble(more, &[key(7, 4)], None, None).is_ok());
+}
+
+/// A recipe that an earlier version saved doesn't say, so it only claims the calls it names.
+#[test]
+fn a_recipe_saved_without_that_loads_and_claims_no_cost_it_cannot_prove() {
+    let p = batched();
+    let mut saved = serde_json::to_value(part(&card(&p), 7, 0, "FOX").recipe).unwrap();
+    assert!(saved.as_object_mut().unwrap().remove("technique").is_some());
+    let old: ResumeRecipe = serde_json::from_value(saved).unwrap();
+    let calls = |recipe: &ResumeRecipe| recipe.assemble(vec![("out".into(), text("FOX"))], &[key(7, 4)], None, None).unwrap().job_keys;
+    assert_eq!(calls(&old), None, "it may be a technique's");
+    assert_eq!(calls(&ResumeRecipe { others: Some(vec![key(7, 3)]), ..old }), Some(vec![key(7, 3), key(7, 4)]), "only a technique's has others");
 }

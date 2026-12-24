@@ -502,6 +502,7 @@ mod tests {
             ports: vec![nodecraft_exec::run::RecipePort { name: "text".into(), many: false, from: Some("out".into()) }],
             later: Vec::new(),
             item: Some(nodecraft_exec::run::RecipeItem { index: 2, items: nodecraft_types::Blake3::from_bytes([5; 32]) }),
+            technique: Some(false),
             others: None,
             variations: None,
         };

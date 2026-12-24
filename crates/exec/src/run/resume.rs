@@ -33,6 +33,11 @@ pub struct ResumeRecipe {
     /// For the only job of a batch item (#1239): which item it made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<RecipeItem>,
+    /// Whether `node` is a technique node and the job one of a step inlined from it. `None` in a
+    /// recipe saved before this was written down: the ports then don't tell, for a technique's
+    /// output may have the name of the inner one it gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technique: Option<bool>,
     /// For a technique node: the keys of the other model calls behind its result (#1232). `None`
     /// when they aren't all known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +184,7 @@ impl Run {
             ports,
             later,
             item: item.map(|(index, items)| RecipeItem { index, items }),
+            technique: Some(owner != node),
             others,
             variations,
         })
@@ -240,9 +246,10 @@ impl ResumeRecipe {
         }
     }
 
-    /// The keys of every call behind the result of a job sent under `sent`, `None` when one isn't known.
-    fn keys_behind(&self, sent: &[String], technique: bool) -> Option<Vec<String>> {
-        let mut keys = if technique { self.others.clone()? } else { Vec::new() };
+    /// The keys of every call behind the result of a job sent under `sent`, `None` when one isn't
+    /// known: also when the recipe doesn't say whether there may be others.
+    fn keys_behind(&self, sent: &[String]) -> Option<Vec<String>> {
+        let mut keys = if self.technique == Some(false) { Vec::new() } else { self.others.clone()? };
         for key in sent {
             if !keys.contains(key) {
                 keys.push(key.clone());
@@ -265,7 +272,7 @@ impl ResumeRecipe {
         execution_ms: Option<u64>,
     ) -> Result<Generation, String> {
         let mut per_port: Vec<Vec<Value>> = vec![Vec::new(); self.ports.len()];
-        let technique = self.ports.iter().any(|port| port.from.is_some());
+        let technique = self.technique.unwrap_or_else(|| self.others.is_some() || self.ports.iter().any(|port| port.from.is_some()));
         for (port, value) in outputs {
             // A technique node may give one output under several names, or not at all.
             let mut known = technique;
@@ -303,7 +310,7 @@ impl ResumeRecipe {
             items: Vec::new(),
             settings: self.settings.iter().cloned().map(|settings| JobSettings { billable_units, execution_ms, ..settings }).collect(),
             source_versions: Vec::new(),
-            job_keys: self.keys_behind(sent, technique),
+            job_keys: self.keys_behind(sent),
             incomplete: None,
         };
         // An item is only ever recorded among the others ([`super::land`]).

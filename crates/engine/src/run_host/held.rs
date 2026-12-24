@@ -1303,6 +1303,7 @@ mod tests {
             ports: Vec::new(),
             later: Vec::new(),
             item: None,
+            technique: Some(false),
             others: None,
             variations: None,
         };
@@ -1333,6 +1334,7 @@ mod tests {
             ports: Vec::new(),
             later: Vec::new(),
             item: Some(nodecraft_exec::run::RecipeItem { index: job, items: nodecraft_types::Blake3::from_bytes([6; 32]) }),
+            technique: Some(false),
             others: None,
             variations: None,
         };
