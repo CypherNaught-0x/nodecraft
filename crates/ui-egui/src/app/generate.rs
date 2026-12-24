@@ -183,6 +183,8 @@ const NAMED: usize = 6;
 #[derive(Clone, Debug, PartialEq)]
 struct CardCost {
     node: NodeId,
+    /// How many jobs it runs, once that is known.
+    jobs: Option<u64>,
     models: Vec<String>,
     totals: std::collections::BTreeMap<nodecraft_types::Currency, u64>,
     /// Some of it is only known while it runs.
@@ -199,7 +201,14 @@ impl CardCost {
         for step in steps {
             let Some(node) = step.get("node").and_then(|node| serde_json::from_value(node.clone()).ok()) else { return Vec::new() };
             let at = cards.iter().position(|card| card.node == node).unwrap_or_else(|| {
-                cards.push(Self { node, models: Vec::new(), totals: Default::default(), unknown: estimated.contains(&node), up_to: up_to.contains(&node) });
+                cards.push(Self {
+                    node,
+                    jobs: Some(0),
+                    models: Vec::new(),
+                    totals: Default::default(),
+                    unknown: estimated.contains(&node),
+                    up_to: up_to.contains(&node),
+                });
                 cards.len().saturating_sub(1)
             });
             let Some(card) = cards.get_mut(at) else { return Vec::new() };
@@ -209,6 +218,7 @@ impl CardCost {
                 }
             }
             let jobs = step.get("jobs").and_then(Json::as_u64);
+            card.jobs = card.jobs.zip(jobs).and_then(|(sum, jobs)| sum.checked_add(jobs));
             // A step that runs nothing costs nothing, whatever its price would have been.
             card.unknown |= jobs != Some(0) && step.get("unpriced").is_some_and(Json::is_string);
             if let Some(price) = step.get("price").filter(|price| !price.is_null()) {
@@ -222,6 +232,12 @@ impl CardCost {
             }
         }
         cards
+    }
+
+    /// Its models, after how many jobs it runs when they are several.
+    fn work(&self) -> String {
+        let jobs = self.jobs.filter(|jobs| *jobs > 1).map(|jobs| format!("{jobs} jobs"));
+        jobs.into_iter().chain((!self.models.is_empty()).then(|| self.models.join(", "))).collect::<Vec<_>>().join(" · ")
     }
 
     fn price(&self) -> String {
@@ -354,6 +370,21 @@ impl Quote {
     /// Nothing runs and nothing is reused, and nothing is in the way: every result is current.
     pub(super) fn nothing(&self) -> bool {
         self.planned && self.allowed && self.listed && self.steps.is_empty() && self.reused == 0
+    }
+
+    /// Something runs, and nothing is in the way of it.
+    pub(super) fn runs(&self) -> bool {
+        self.planned && self.allowed && !self.cards.is_empty()
+    }
+
+    /// How many jobs run, once that is known.
+    pub(super) fn jobs(&self) -> Option<u64> {
+        self.cards.iter().filter(|_| self.listed).try_fold(0u64, |sum, card| sum.checked_add(card.jobs?)).filter(|jobs| *jobs > 0)
+    }
+
+    /// What is in the way, without the card it is about.
+    pub(super) fn refusal(&self) -> Option<&str> {
+        self.reasons.first().map(|reason| reason.split_once("]: ").map_or(reason.as_str(), |(_, why)| why))
     }
 
     /// Whether the quote can be accepted as shown, given the consent collected so far.
@@ -801,10 +832,10 @@ impl NodeCraftApp {
                 .unwrap_or_else(|| "A card that is gone".to_owned())
         };
         if quote.listed && (2..=NAMED).contains(&quote.cards.len()) {
-            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.models.join(", "), price: card.price() }).collect();
+            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.work(), price: card.price() }).collect();
         }
         let (name, model) = match (quote.cards.as_slice(), asked) {
-            ([card], _) if quote.listed => (named(&card.node), card.models.join(", ")),
+            ([card], _) if quote.listed => (named(&card.node), card.work()),
             ([], [card]) => (named(card), String::new()),
             (_, _) if !quote.listed => (format!("{} steps", quote.steps_total), String::new()),
             (cards, _) => (format!("{} cards", cards.len().max(asked.len())), String::new()),

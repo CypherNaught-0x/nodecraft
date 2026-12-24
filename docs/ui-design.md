@@ -507,8 +507,8 @@ Further out it is a poster. See the decisions on
   title row.
 - **Several results** are a chip on the result, "2 of 3" with an arrow either side (`card/results.rs`). Press
   the number for all of them, in one row under the picture and as wide as it, with **Details**
-  ([Result details](#result-details)) and **Clear**; ← and → step
-  through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
+  ([Result details](#result-details)), **Choose** ([going on with several](#going-on-with-several-results)) and
+  **Clear**; ← and → step through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
   opens what can be done with it. The chip never makes a card taller: it stands on the picture, beside the time
   of a sound, or, where a card has neither, on its first row of ports without an output (`layout::Chips`).
 - **A sound** says how long it is beside its waveform, and how far it has played while it plays.
@@ -1203,7 +1203,9 @@ per tab can be ticked across pages (the ticks are forgotten when the project or 
 and an entry the document no longer holds is unticked). The panel's
 footer then says in one row how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
-titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: **Export…** (the
+titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: in History
+**Continue with 4** ([going on with several](#going-on-with-several-results); a button in the row where the
+panel is wide enough), **Export…** (the
 workflow-result save with the ticked results as targets, to a folder or as a ZIP; disabled for an
 asset that is a card's own file rather than a result on this canvas) and **Save to My library**, or
 in My library **Remove from My library**. What is disabled says why.
@@ -1726,11 +1728,40 @@ History tab) stays.
 
 The rules are in the [decision](decisions/2026-12-22-show-and-reuse-settings.md).
 
+## Going on with several results
+
+Results are ticked wherever they are looked at, and **Continue with 4** goes on with all of them
+(`history.continue`, `app/chosen.rs`): each on a source card, a **Batch** that collects them, and the Batch in
+the place of the results' card in what comes next. One undo step, and nothing runs.
+
+| Where | Ticks |
+| --- | --- |
+| a card's results | **Choose** gives each number a box, five rows at once and the rest scrolling; **Cancel** lets go of every tick (`history/choose.rs`) |
+| the image viewer | **Choose this one** below the picture, `T`; in Compare **Choose A** and **Choose B**, `Shift`+`T` and `T` |
+| Batch items | **Choose this item** |
+| the Library's History tab | its own ticks, with **Continue with 4** among what can be done with them |
+
+- **The ticks are shared** by the first three and kept for each canvas until they went on or were let go. They are
+  view state. A ticked result that is deleted loses its tick. A result of several items counts each of them.
+- **At most 32** go on at once; the other boxes are off then and say why. Why the ticked ones can't go on as
+  they are (of two kinds, a file that is missing) stands above the button, which is off.
+- **One result** needs no ticks: **Continue with this result** in its menu, without a Batch.
+- **The new cards** go in a free place right of the results' card. The Batch is selected, and the viewer closes.
+- **A notice says what comes next**: "4 pictures go on into “Clip”: 4 jobs, 1.00 USD. Nothing has run yet.", with
+  **Review and run**, which opens the question every run asks. A card that takes several files gets them
+  all in one job, and the notice says that. What keeps the result in use is named with the reason. Where nothing was
+  connected yet it says to connect the Batch.
+- **The run question** says how many jobs a card runs beside its model, when it is more than one.
+- Who may not edit sees **Choose** switched off with the reason, and no boxes in the viewer.
+
+The rules are in the [decision](decisions/2026-12-24-continue-with-chosen-results.md).
+
 ## Image viewer
 
 The **Image viewer** (`app/viewer.rs`, `view.viewer`) shows a card's picture large and compares two. All of
-it is view state; only **Use this result** changes the project, by `history.select`, in one undo step. Who
-may not edit isn't offered that button.
+it is view state; only **Use this result** (`history.select`) and
+**Continue with 4** ([above](#going-on-with-several-results)) change the project, each in one undo step. Who
+may not edit isn't offered them.
 
 | Do | With |
 | --- | --- |
@@ -1740,6 +1771,7 @@ may not edit isn't offered that button.
 | **Fit** and **1:1** | their buttons, `0` and `1`; a double click goes from one to the other |
 | Go through the card's results, and the pictures of a batch one by one | the arrows at the top, Left and Right |
 | **Compare** on and off | its tick, `C` |
+| Tick what is shown, to go on with several | its box, `T`; for A in a comparison `Shift`+`T` |
 | Move the wipe | its handle; with the keyboard on it, Left and Right, with Shift further, Home and End |
 
 - **Zoom** goes from the whole picture to 16 screen pixels for one of its own. **1:1** is one for one, on a
