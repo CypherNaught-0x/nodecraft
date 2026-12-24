@@ -224,7 +224,14 @@ fn hostile_and_oversized_tables_are_refused_with_the_reason() {
         let error = refused(&mut s, &columns, rows);
         assert!(error.message.contains(says), "{says}: {}", error.message);
     }
-    assert!(import(&mut s, 10, prompt.clone(), json!([[["nested"]]]), json!({})).is_err());
+    for (rows, says) in [
+        (json!([["x"], [["nested"]]]), "params.rows[1]: a row is a list of texts"),
+        (json!([["x"], "y"]), "params.rows[1]"),
+        (json!({"0": ["x"]}), "params.rows: wrong type"),
+    ] {
+        let error = refused(&mut s, &prompt, rows);
+        assert!(error.kind == ErrorKind::InvalidInput && error.message.contains(says), "{says}: {}", error.message);
+    }
     assert!(import(&mut s, 10, prompt.clone(), json!([["x"]]), json!({"canvas": PLAIN})).unwrap_err().message.contains("isn't a sheet"));
     assert!(super::check_size(&json!({"rows": [["x".repeat(1024 * 1024)]]})).is_ok());
     for rows in [json!([["x".repeat(1024 * 1024 + 2048)]]), json!(vec![json!(vec!["x"; 20]); 1000])] {

@@ -48,7 +48,23 @@ pub(super) enum Target {
 
 /// Where a person put columns, by their place in the table; `Out` for one they left out, or whose place
 /// they gave to another.
-pub(super) type ByHand = BTreeMap<usize, Target>;
+#[derive(Clone, Debug, Default)]
+pub(super) struct ByHand(Vec<(usize, Target)>);
+
+impl ByHand {
+    pub(super) fn set(&mut self, at: usize, target: Target) {
+        self.0.retain(|(placed, _)| *placed != at);
+        self.0.push((at, target));
+    }
+
+    pub(super) fn get(&self, at: usize) -> Option<&Target> {
+        self.0.iter().find(|(placed, _)| *placed == at).map(|(_, target)| target)
+    }
+
+    pub(super) fn all(&self) -> &[(usize, Target)] {
+        &self.0
+    }
+}
 
 /// What a table can fill on this sheet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -75,10 +91,20 @@ impl Places {
     /// Every heading there is a place for, which tells headings from rows. Not those that mean files: a
     /// cell or a phrase that says `photo` is as often a style.
     pub(super) fn known(&self) -> BTreeSet<String> {
-        let words = PROMPT.into_iter().chain(MODEL).map(str::to_owned);
-        let settings = self.settings.iter().flat_map(|(name, label)| [normal(name), normal(label), short(label)]);
-        let variables = self.variables.iter().flatten().map(|name| normal(name));
-        words.chain(settings).chain(variables).filter(|name| !name.is_empty()).collect()
+        let mut known = BTreeSet::new();
+        for word in PROMPT.iter().chain(&MODEL) {
+            known.insert((*word).to_owned());
+        }
+        for (name, label) in &self.settings {
+            for word in [normal(name), normal(label), short(label)] {
+                known.insert(word);
+            }
+        }
+        for name in self.variables.iter().flatten() {
+            known.insert(normal(name));
+        }
+        known.remove("");
+        known
     }
 
     fn setting(&self, heading: &str) -> Option<&str> {
@@ -176,12 +202,12 @@ impl Places {
                 *target = place.clone();
             }
         };
-        by_hand.iter().filter(|(_, place)| self.holds(place)).for_each(|(at, place)| give(*at, place));
+        by_hand.all().iter().filter(|(_, place)| self.holds(place)).for_each(|(at, place)| give(*at, place));
         let mut seen: Vec<Target> = Vec::new();
         for (at, heading) in headings.into_iter().flatten().enumerate() {
             let place = self.place(heading);
             if matches!(place, Target::Variable(_) | Target::Setting(_)) && !seen.contains(&place) {
-                if by_hand.get(&at) != Some(&Target::Out) {
+                if by_hand.get(at) != Some(&Target::Out) {
                     give(at, &place);
                 }
                 seen.push(place);
@@ -284,7 +310,7 @@ mod tests {
         places.variables = Some(vec!["prompt".into()]);
         places.settings.clear();
         assert!(!places.has_prompts(Some(&headings)), "the template asks for that column");
-        places.keep(&mut targets, Some(&headings), &ByHand::new());
+        places.keep(&mut targets, Some(&headings), &ByHand::default());
         assert_eq!(targets, [Target::Variable("prompt".into()), Target::Out, Target::Out]);
         places.variables = Some(vec!["colour".into()]);
         assert!(places.has_prompts(Some(&headings)) && !places.has_prompts(Some(&head(&["Colour"]))) && !places.has_prompts(None));
@@ -296,7 +322,10 @@ mod tests {
     fn what_a_person_placed_or_left_out_stays_so() {
         let headings = head(&["Steps", "steps", "Idea", "cfg"]);
         let mut places = places();
-        let by_hand = ByHand::from([(0, Target::Out), (2, Target::Prompt)]);
+        let mut by_hand = ByHand::default();
+        for (at, target) in [(0, Target::Model), (2, Target::Prompt), (0, Target::Out)] {
+            by_hand.set(at, target);
+        }
         let mut targets = vec![Target::Out, Target::Out, Target::Prompt, Target::Out];
         places.keep(&mut targets, Some(&headings), &by_hand);
         assert_eq!(targets, [Target::Out, Target::Out, Target::Prompt, setting("cfg")], "nor does its double take the place");

@@ -7,7 +7,7 @@ use nodecraft_engine::sheet_cmds::{import as rows_import, template as rows_templ
 use nodecraft_engine::table::{self, Encoding, Record, Source, Split, Table};
 use nodecraft_nodes::generation;
 use std::collections::BTreeSet;
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 mod columns;
@@ -46,7 +46,8 @@ enum Wait {
     Reading {
         name: String,
         since: f64,
-        read: mpsc::Receiver<Read>,
+        /// Where the reader puts what it read. It holds this too, until it is done or has failed.
+        read: Arc<Mutex<Option<Read>>>,
     },
 }
 
@@ -222,19 +223,26 @@ impl Draft {
     /// The parameters of `sheet.rows_import`.
     fn params(&self) -> Json {
         let mapped = self.mapped();
-        let columns: Vec<Json> = self
-            .targets
-            .iter()
-            .filter_map(|target| match target {
-                Target::Out => None,
-                Target::Prompt => Some(json!({"to": "prompt"})),
-                Target::Model => Some(json!({"to": "model"})),
-                Target::Setting(name) => Some(json!({"to": "setting", "name": name})),
-                Target::Variable(name) => Some(json!({"to": "variable", "name": name})),
-            })
-            .collect();
-        let rows: Vec<Json> =
-            self.rows().iter().map(|row| mapped.iter().map(|at| Json::String(row.cells.get(*at).cloned().unwrap_or_default())).collect()).collect();
+        let mut columns = Vec::new();
+        for target in &self.targets {
+            let (to, name) = match target {
+                Target::Out => continue,
+                Target::Prompt => ("prompt", None),
+                Target::Model => ("model", None),
+                Target::Setting(name) => ("setting", Some(name)),
+                Target::Variable(name) => ("variable", Some(name)),
+            };
+            let mut column = json!({"to": to});
+            if let Some(name) = name {
+                column["name"] = json!(name);
+            }
+            columns.push(column);
+        }
+        let mut rows = Vec::new();
+        for row in self.rows() {
+            let cells: Vec<Json> = mapped.iter().map(|at| Json::String(row.cells.get(*at).cloned().unwrap_or_default())).collect();
+            rows.push(Json::Array(cells));
+        }
         let mut params = json!({"canvas": self.canvas, "seed": self.seed, "columns": columns, "rows": rows, "skip_unusable": true});
         if self.from_template {
             params["template"] = json!(self.template);
@@ -404,14 +412,15 @@ impl NodeCraftApp {
 
     /// Runs `read`, `aside` on a worker, and shows what comes of it.
     fn read_table(&mut self, ctx: &egui::Context, name: String, aside: bool, read: impl FnOnce() -> Read + Send + 'static) {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let repaint = ctx.clone();
+        let done = Arc::new(Mutex::new(None));
+        let (waits, repaint) = (Arc::clone(&done), ctx.clone());
         let work = move || {
-            let _ = tx.send(read());
+            let read = read();
+            *done.lock().unwrap_or_else(PoisonError::into_inner) = Some(read);
             repaint.request_repaint();
         };
         let since = ctx.input(|input| input.time);
-        self.sheet.import.waits = Some(Wait::Reading { name, since, read: rx });
+        self.sheet.import.waits = Some(Wait::Reading { name, since, read: waits });
         if !aside || cfg!(target_arch = "wasm32") {
             work();
         } else if std::thread::Builder::new().name("table".into()).spawn(work).is_err() {
@@ -440,12 +449,17 @@ impl NodeCraftApp {
                     Err(_) => self.notice = self.notices.error("The file picker failed; nothing was added."),
                 }
             }
-            Some(Wait::Reading { name, since, read }) => match read.try_recv() {
-                Ok(Ok(loaded)) => self.table_read(loaded),
-                Ok(Err(why)) => self.notice = self.notices.error(why),
-                Err(mpsc::TryRecvError::Empty) => self.sheet.import.waits = Some(Wait::Reading { name, since, read }),
-                Err(mpsc::TryRecvError::Disconnected) => self.notice = self.notices.error(format!("{name} can\u{2019}t be read; nothing was added.")),
-            },
+            Some(Wait::Reading { name, since, read }) => {
+                // Asked before looking: a reader that was gone then has left all it ever will.
+                let gone = Arc::strong_count(&read) == 1;
+                let got = read.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match got {
+                    Some(Ok(loaded)) => self.table_read(loaded),
+                    Some(Err(why)) => self.notice = self.notices.error(why),
+                    None if gone => self.notice = self.notices.error(format!("{name} can\u{2019}t be read; nothing was added.")),
+                    None => self.sheet.import.waits = Some(Wait::Reading { name, since, read }),
+                }
+            }
         }
     }
 
@@ -477,7 +491,7 @@ impl NodeCraftApp {
                 template: template.unwrap_or_default(),
                 places: Places::default(),
                 targets: Vec::new(),
-                by_hand: ByHand::new(),
+                by_hand: ByHand::default(),
                 names: Vec::new(),
                 files: false,
                 seed,
@@ -503,13 +517,13 @@ impl NodeCraftApp {
     fn guess_columns(&self, draft: &mut Draft, fresh: bool) {
         draft.places = self.places(draft);
         if fresh {
-            draft.by_hand.clear();
+            draft.by_hand = ByHand::default();
             let known = draft.places.known();
             draft.headings = table::guess_headings(draft.records(), draft.split, draft.source, &|heading| known.contains(&normal(heading)));
         }
         draft.targets = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
-        for (at, target) in draft.by_hand.clone() {
-            draft.put(at, target);
+        for (at, target) in draft.by_hand.clone().all() {
+            draft.put(*at, target.clone());
         }
         self.settle_columns(draft);
     }

@@ -37,7 +37,9 @@ struct ImportParams {
     #[serde(default)]
     kind: Option<String>,
     columns: Vec<ColumnParams>,
-    rows: Vec<Vec<Cell>>,
+    /// Read where they are ([`texts`]), not copied.
+    #[serde(rename = "rows")]
+    _rows: serde::de::IgnoredAny,
     /// The prompt of every row, with `{{name}}` for each `variable` column.
     #[serde(default)]
     template: Option<String>,
@@ -66,24 +68,18 @@ enum To {
     Variable,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Cell {
-    Empty,
-    Bool(bool),
-    Number(serde_json::Number),
-    Text(String),
-}
-
-impl Cell {
-    fn into_text(self) -> String {
-        match self {
-            Self::Empty => String::new(),
-            Self::Bool(value) => value.to_string(),
-            Self::Number(value) => value.to_string(),
-            Self::Text(text) => text,
-        }
+/// The cells of a row as text; `None` if it isn't a row of cells.
+fn texts(row: &Json) -> Option<Vec<String>> {
+    let mut cells = Vec::new();
+    for cell in row.as_array()? {
+        cells.push(match cell {
+            Json::Null => String::new(),
+            Json::Bool(_) | Json::Number(_) => cell.to_string(),
+            Json::String(text) => text.clone(),
+            Json::Array(_) | Json::Object(_) => return None,
+        });
     }
+    Some(cells)
 }
 
 /// Where a column goes.
@@ -367,20 +363,23 @@ pub fn check_size(params: &Json) -> Result<(), Error> {
     })
 }
 
-/// The parameters, once they are no more than a sheet holds.
-fn read(value: &Json) -> Result<ImportParams, Error> {
-    if value.get("rows").and_then(Json::as_array).is_some_and(|rows| rows.len() > MAX_ROWS) {
+/// The parameters and the rows, once those are no more than a sheet holds.
+fn read(value: &Json) -> Result<(ImportParams, &[Json]), Error> {
+    let rows = value.get("rows").and_then(Json::as_array).map(Vec::as_slice);
+    if rows.is_some_and(|rows| rows.len() > MAX_ROWS) {
         return Err(Error::new(ErrorKind::Overflow, format!("a sheet holds at most {MAX_ROWS} rows")));
     }
-    params(value)
+    let params = params(value)?;
+    match rows {
+        None => Err(invalid("params.rows: wrong type")),
+        Some([]) => Err(invalid("the table has no rows")),
+        Some(rows) => Ok((params, rows)),
+    }
 }
 
 fn import(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
-    let p = read(value)?;
+    let (p, table) = read(value)?;
     let canvas = sheet(c, p.canvas)?;
-    if p.rows.is_empty() {
-        return Err(invalid("the table has no rows"));
-    }
     let targets = targets(&p.columns)?;
     let pieces = pieces(p.template.as_deref(), &targets)?;
     let order = rows(canvas);
@@ -396,14 +395,14 @@ fn import(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let plain = importer.plain()?;
     let model_at = targets.iter().position(|target| *target == Target::Model);
     // Rows name few models, so each is prepared once.
-    let mut variants: BTreeMap<String, Result<Variant<'_>, String>> = BTreeMap::new();
+    let mut variants: Vec<(String, Result<Variant<'_>, String>)> = Vec::new();
     let mut problems: Vec<Json> = Vec::new();
     let mut preview: Vec<Json> = Vec::new();
     let (mut blank, mut unusable, mut bytes) = (0usize, 0usize, 0usize);
     let mut new = NewRows::new(p.canvas, p.seed, &base);
-    for (at, row) in p.rows.into_iter().enumerate() {
+    for (at, row) in table.iter().enumerate() {
         let number = at.saturating_add(1);
-        let cells: Vec<String> = row.into_iter().map(Cell::into_text).collect();
+        let cells = texts(row).ok_or_else(|| invalid(format!("params.rows[{at}]: a row is a list of texts, numbers, true or false, and null")))?;
         if cells.iter().all(|cell| cell.trim().is_empty()) {
             blank = blank.saturating_add(1);
             continue;
@@ -415,12 +414,13 @@ fn import(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             let variant = match named {
                 None => Ok(&plain),
                 Some((at, name)) => {
-                    if !variants.contains_key(name) {
-                        variants.insert(name.to_owned(), importer.named(name).map_err(|error| error.message));
+                    let known = variants.iter().position(|(known, _)| known == name);
+                    if known.is_none() {
+                        variants.push((name.to_owned(), importer.named(name).map_err(|error| error.message)));
                     }
-                    match variants.get(name) {
-                        Some(Ok(variant)) => Ok(variant),
-                        Some(Err(says)) => Err(vec![Problem { column: Some(at), says: says.clone() }]),
+                    match known.map_or(variants.last(), |known| variants.get(known)) {
+                        Some((_, Ok(variant))) => Ok(variant),
+                        Some((_, Err(says))) => Err(vec![Problem { column: Some(at), says: says.clone() }]),
                         None => Err(Vec::new()),
                     }
                 }
@@ -499,11 +499,8 @@ fn import(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
 
 /// What can be told without reading every cell, which `run` does.
 fn possible(c: &Context<'_>, value: &Json) -> Result<(), Error> {
-    let p = read(value)?;
+    let (p, _) = read(value)?;
     let canvas = sheet(c, p.canvas)?;
-    if p.rows.is_empty() {
-        return Err(invalid("the table has no rows"));
-    }
     pieces(p.template.as_deref(), &targets(&p.columns)?)?;
     base(c, canvas, &rows(canvas), p.after, p.kind.as_deref(), p.seed)?;
     c.editable()

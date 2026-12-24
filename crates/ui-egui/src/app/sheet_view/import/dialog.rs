@@ -118,7 +118,7 @@ impl NodeCraftApp {
                 && !draft.targets.contains(&Target::Prompt)
                 && let Some(prompt) = guess.iter().position(|target| *target == Target::Prompt)
                 && draft.targets.get(prompt) == Some(&Target::Out)
-                && !draft.by_hand.contains_key(&prompt)
+                && draft.by_hand.get(prompt).is_none()
             {
                 draft.put(prompt, Target::Prompt);
                 self.settle_columns(draft);
@@ -127,9 +127,9 @@ impl NodeCraftApp {
             self.settle_columns(draft);
         } else if let Some((at, target)) = pressed.target {
             if let Some(had) = draft.put(at, target.clone()) {
-                draft.by_hand.insert(had, Target::Out);
+                draft.by_hand.set(had, Target::Out);
             }
-            draft.by_hand.insert(at, target);
+            draft.by_hand.set(at, target);
             self.settle_columns(draft);
         } else {
             changed = false;
@@ -175,7 +175,7 @@ fn can_add(draft: &Draft) -> Result<u64, &'static str> {
 fn starting_template(draft: &Draft) -> String {
     let heads = draft.heads().unwrap_or_default().iter().enumerate();
     let free =
-        heads.zip(&draft.targets).filter(|((at, _), target)| matches!(target, Target::Out | Target::Prompt) && draft.by_hand.get(at) != Some(&Target::Out));
+        heads.zip(&draft.targets).filter(|((at, _), target)| matches!(target, Target::Out | Target::Prompt) && draft.by_hand.get(*at) != Some(&Target::Out));
     let mut seen = BTreeSet::new();
     let names = free.filter_map(|((_, heading), _)| columns::variable(heading)).filter(|name| seen.insert(name.to_lowercase()));
     names.take(8).map(|name| format!("{{{{{name}}}}}")).collect::<Vec<_>>().join(" ")
