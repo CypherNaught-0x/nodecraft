@@ -217,9 +217,10 @@ impl Sweep<'_> {
         }
         total
     }
-    /// Moves an unused lock file aside, holding its lock from before the check to after the move.
+    /// Moves an unused lock file aside, holding its lock from before the check to after the move. One
+    /// that is refused in passing is left for the next sweep: nothing here waits for a single file.
     fn retire_one(&self, path: &Path, name: &std::ffi::OsStr) -> Result<Outcome, Error> {
-        let Some(file) = open_lock(path, false)? else { return Ok(Outcome::Left) };
+        let Some(file) = open_lock(path, false, Duration::ZERO)? else { return Ok(Outcome::Left) };
         if !try_lock(&file)? {
             return Ok(Outcome::Held);
         }
@@ -234,13 +235,13 @@ impl Sweep<'_> {
         Ok(Outcome::Done)
     }
     fn redate(path: &Path) -> Result<Outcome, Error> {
-        if let Some(file) = open_lock(path, false)? {
+        if let Some(file) = open_lock(path, false, Duration::ZERO)? {
             file.set_modified(SystemTime::now()).map_err(|_| super::io_error("cannot date a lock file"))?;
         }
         Ok(Outcome::Left)
     }
     fn remove_one(&self, path: &Path, _name: &std::ffi::OsStr) -> Result<Outcome, Error> {
-        let Some(file) = open_lock(path, false)? else { return Ok(Outcome::Left) };
+        let Some(file) = open_lock(path, false, Duration::ZERO)? else { return Ok(Outcome::Left) };
         if !try_lock(&file)? {
             return Ok(Outcome::Held);
         }

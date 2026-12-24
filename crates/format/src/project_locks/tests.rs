@@ -46,10 +46,29 @@ fn an_older_copy_holding_a_retired_file_still_holds_the_project() {
     drop(older);
     let guard = locks.lock(&name, Duration::ZERO).unwrap().unwrap();
     // And the other way around: an older copy arriving late finds the retired file taken.
-    let late = open_lock(&locks.retired.join(&name), false).unwrap().unwrap();
+    let late = open_lock(&locks.retired.join(&name), false, Duration::ZERO).unwrap().unwrap();
     assert!(matches!(late.try_lock(), Err(TryLockError::WouldBlock)));
     drop(guard);
     late.try_lock().unwrap();
+}
+
+/// A virus scanner or a backup has the lock file to itself for a moment; the project still opens.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_has_open_for_a_moment_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let locks = locks(dir.path());
+    let name = ProjectLocks::name(Path::new("/a.ncraft"), "");
+    drop(locks.lock(&name, Duration::ZERO).unwrap().unwrap());
+    let alone = OpenOptions::new().read(true).share_mode(0).open(locks.root.join(&name)).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(alone);
+        });
+        assert!(locks.lock(&name, Duration::ZERO).unwrap().is_some());
+    });
 }
 
 /// Sessions and sweeps race over a few names with no idle time or grace, the hardest case: never
