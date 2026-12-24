@@ -491,13 +491,15 @@ fn hostile_names_are_refused_with_a_reason_and_shown_harmlessly() {
 #[test]
 fn a_link_that_runs_out_while_the_panel_is_open_is_gone_from_it() {
     let mut h = owner(&relay());
-    let (_, link) = make(&mut h, "Ana", "view", Some(now() + 2));
+    let (id, link) = make(&mut h, "Ana", "view", Some(now() + 3600));
     let mut ana = guest(&link);
     wait(&mut h, &mut [&mut ana], "Ana in the project", |owner, others| chip(others[0]) == "Live" && !people(owner).is_empty());
     press(&mut h, "Options for the link for Ana");
-    if is_there(&h, "Change…") {
-        answer(&mut h, Is::Button, "Change…");
-    }
+    answer(&mut h, Is::Button, "Change…");
+    seen(&mut h, Is::Button, "Save changes");
+    // Only now does its time run out, however slowly the rest went.
+    let soon = json!({"id": id, "role": "view", "name": "Ana", "expires": now() + 2});
+    h.state_mut().session.dispatch("share.link_update", &soon).unwrap();
     wait(&mut h, &mut [&mut ana], "Ana put out", |owner, others| chip(others[0]) == "Share" && people(owner).is_empty());
     wait(&mut h, &mut [], "word of it", |owner, _| owner.notice.as_deref().is_some_and(|said| said.contains("“Ana” has run out")));
     assert!(links_listed(&mut h).is_empty());
