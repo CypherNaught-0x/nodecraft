@@ -106,7 +106,13 @@ copy of anything and no single large piece. Waiting is already left out of the b
 thread. What remains is spread over planning, prices and the texts that explain them; the function that
 grew most, which runs a local step, mostly took in others that were separate before.
 
-The new budget has room for 975,902 bytes, about twenty changes like these seven or ten as large as the
-first ones. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
+The new budget had room for 975,902 bytes, about twenty changes like these seven or ten as large as the
+first ones. What has used some of it since:
+
+| With | Module, bytes | More |
+|---|---|---|
+| the way to a missing provider, and starting without asking (#1261) | 24,056,895 | 32,797 |
+
+That leaves 943,105 bytes. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
 the budget. The warning at 90 % of the cap (23,592,960 bytes) now shows on every build. Before the budget
 is raised a third time, take the next saving instead ("What is next" above).
