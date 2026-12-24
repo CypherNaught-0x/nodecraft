@@ -1,7 +1,8 @@
 //! The project files a storage session holds, through [`crate::project_locks`]. Only active and
 //! pending handles live in a session; a failed transition cannot release the active destination.
 use super::*;
-use crate::project_locks::{LockGuard, ProjectLocks, SWEEP_WAIT};
+use crate::project_locks::{LockGuard, Passing, ProjectLocks, Refused, SWEEP_WAIT};
+use crate::read_only::{Cause, ReadOnlyReason, Refusal};
 
 // Upstream's writability probe is named by PID. All this crate's calls must share
 // this mutex so independent sessions cannot mistake probe contention for read-only.
@@ -22,6 +23,43 @@ fn project_path(path: &Path) -> Result<PathBuf, Error> {
         },
     }
 }
+
+/// Why a lock wasn't taken.
+enum NotTaken {
+    /// Another session has it.
+    Held,
+    /// Its file can't be used.
+    Refused(Refused),
+}
+impl From<Refused> for NotTaken {
+    fn from(refused: Refused) -> Self {
+        Self::Refused(refused)
+    }
+}
+impl NotTaken {
+    /// As what a save or an open fails with; `held` is for another session.
+    fn error(self, held: &'static str) -> Error {
+        match self {
+            Self::Held => Error::new(ErrorKind::Busy, held),
+            Self::Refused(refused) => refused.into(),
+        }
+    }
+    /// A save that no lock can be had for. It says what is left to do, since there is no project open
+    /// read-only that would.
+    fn unsaved(self, held: &'static str) -> Error {
+        let reason = match &self {
+            Self::Held => None,
+            Self::Refused(refused) => Some(ReadOnlyReason::Lock(refused.why)),
+        };
+        let mut error = self.error(held);
+        if let Some(reason) = reason {
+            error.message = format!("{}. Nothing was saved. {}", error.message, reason.to_save());
+        }
+        error
+    }
+}
+const OPEN_ELSEWHERE: &str = "project is already open in another session";
+const FOLDER_BUSY: &str = "project directory admission is busy; retry";
 
 pub(super) struct Destination {
     pub(super) path: PathBuf,
@@ -69,61 +107,76 @@ impl Destinations {
         }
         Ok(path)
     }
-    fn lock(&self, path: &Path, namespace: &str, patience: Duration) -> Result<Option<LockGuard>, Error> {
-        let locks = self.locks.as_ref().ok_or_else(|| io_error("private project lock directory is unavailable"))?;
-        locks.lock(&ProjectLocks::name(path, namespace), patience)
+    fn lock(&self, path: &Path, namespace: &str, patience: Duration, passing: &mut Passing) -> Result<LockGuard, NotTaken> {
+        let locks = self.locks.as_ref().ok_or(Refused::found("private project lock directory is unavailable", Cause::Missing, true))?;
+        locks.lock(&ProjectLocks::name(path, namespace), patience, passing)?.ok_or(NotTaken::Held)
     }
-    fn acquire(&self, path: &Path) -> Result<Option<LockGuard>, Error> {
+    /// The project's lock; `None` when the active project holds it already.
+    fn acquire(&self, path: &Path, passing: &mut Passing) -> Result<Option<LockGuard>, NotTaken> {
         if self.active.as_ref().is_some_and(|active| active.path == path && active.guard.is_some()) {
             return Ok(None);
         }
         // Not to wait for another window, only for the lock folder's sweep.
-        self.lock(path, "", SWEEP_WAIT)?.map(Some).ok_or_else(|| Error::new(ErrorKind::Busy, "project is already open in another session"))
+        self.lock(path, "", SWEEP_WAIT, passing).map(Some)
     }
-    fn admission(&self, path: &Path) -> Result<LockGuard, Error> {
+    /// The canonical folder of `path`, which its admission lock is for.
+    fn parent(path: &Path) -> Result<PathBuf, Error> {
         let parent = path.parent().ok_or_else(|| invalid("project needs a parent directory"))?;
-        let parent = parent.canonicalize().map_err(|_| io_error("cannot resolve project directory"))?;
-        self.lock(&parent, "admission-", Duration::from_secs(2))?.ok_or_else(|| Error::new(ErrorKind::Busy, "project directory admission is busy; retry"))
+        parent.canonicalize().map_err(|_| io_error("cannot resolve project directory"))
     }
-    fn writable(path: &Path) -> bool {
-        let Some(parent) = path.parent() else { return false };
-        if std::fs::metadata(parent).map_or(true, |metadata| metadata.permissions().readonly())
-            || std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
-        {
-            return false;
+    fn admission(&self, parent: &Path, passing: &mut Passing) -> Result<LockGuard, NotTaken> {
+        self.lock(parent, "admission-", Duration::from_secs(2), passing)
+    }
+    /// What keeps a save from replacing the file at `path`; `None` when nothing does.
+    fn unwritable(path: &Path) -> Option<ReadOnlyReason> {
+        let folder = |error: &std::io::Error| Some(ReadOnlyReason::Folder(Refusal::of(error)));
+        let Some(parent) = path.parent() else { return Some(ReadOnlyReason::Unsaid) };
+        match std::fs::metadata(parent) {
+            Ok(metadata) if metadata.permissions().readonly() => return Some(ReadOnlyReason::FolderMarked),
+            Ok(_) => {}
+            Err(error) => return folder(&error),
         }
-        let Ok(_probe) = WRITABILITY_PROBE.lock() else { return false };
-        craft_settings::recovery::check_writable(parent).is_ok()
+        if std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()) {
+            return Some(ReadOnlyReason::FileMarked);
+        }
+        let Ok(_probe) = WRITABILITY_PROBE.lock() else { return Some(ReadOnlyReason::Unsaid) };
+        craft_settings::recovery::check_writable(parent).err().and_then(|error| folder(&error))
     }
     pub(super) fn prepare(&mut self, location: &StorageLocation, recovery: &Path, lock: &Path) -> Result<(PathBuf, ProjectAccess), Error> {
         self.pending = None;
+        // For both locks: a refusal that lasts holds an open up once, not for each.
+        let passing = &mut Passing::default();
         let path = self.path(location, recovery, lock)?;
-        let admission = match self.admission(&path) {
-            Ok(guard) => Some(guard),
-            Err(error) if error.kind == ErrorKind::Busy => return Err(error),
-            Err(_) => None,
+        // Without its folder's lock or its own the project can still be read. The first refusal is the
+        // one to tell.
+        let (_admission, refused) = match Self::parent(&path).map(|parent| self.admission(&parent, passing)) {
+            Ok(Ok(guard)) => (Some(guard), None),
+            Ok(Err(NotTaken::Held)) => return Err(NotTaken::Held.error(FOLDER_BUSY)),
+            Ok(Err(NotTaken::Refused(refused))) => (None, Some(ReadOnlyReason::Lock(refused.why))),
+            Err(_) => (None, Some(ReadOnlyReason::Unresolved)),
         };
         // Re-resolve only after admission: an absent alias may have been created
         // while this operation was waiting. Opens must name an existing file.
         let path = self.path(location, recovery, lock)?.canonicalize().map_err(|_| io_error("cannot resolve project location"))?;
-        let (guard, locked) = match self.acquire(&path) {
-            Ok(guard) => (guard, true),
-            Err(error) if error.kind == ErrorKind::Busy => return Err(error),
-            Err(_) => (None, false),
+        let (guard, unlocked) = match self.acquire(&path, passing) {
+            Ok(guard) => (guard, None),
+            Err(NotTaken::Held) => return Err(NotTaken::Held.error(OPEN_ELSEWHERE)),
+            Err(NotTaken::Refused(refused)) => (None, Some(ReadOnlyReason::Lock(refused.why))),
         };
-        let access = if admission.is_some() && locked && Self::writable(&path) { ProjectAccess::ReadWrite } else { ProjectAccess::ReadOnly };
+        let access = refused.or(unlocked).or_else(|| Self::unwritable(&path)).map_or(ProjectAccess::ReadWrite, ProjectAccess::ReadOnly);
         self.pending = Some(Destination { path: path.clone(), named: named(location), access, guard, admission: None, baseline: None });
         Ok((path, access))
     }
     pub(super) fn save_candidate(&self, location: &StorageLocation, recovery: &Path, lock: &Path) -> Result<Destination, Error> {
+        let passing = &mut Passing::default();
         let path = self.path(location, recovery, lock)?;
-        let admission = self.admission(&path)?;
+        let admission = self.admission(&Self::parent(&path)?, passing).map_err(|error| error.unsaved(FOLDER_BUSY))?;
         let path = self.path(location, recovery, lock)?;
-        if self.active.as_ref().is_some_and(|active| active.path == path && active.access == ProjectAccess::ReadOnly) {
-            return Err(io_error("source is read-only; use Save As to a different writable destination"));
+        if let Some(reason) = self.active.as_ref().filter(|active| active.path == path).and_then(|active| active.access.read_only()) {
+            return Err(crate::read_only::source(reason));
         }
-        let guard = if path.exists() { self.acquire(&path)? } else { None };
-        if !Self::writable(&path) {
+        let guard = if path.exists() { self.acquire(&path, passing).map_err(|error| error.unsaved(OPEN_ELSEWHERE))? } else { None };
+        if Self::unwritable(&path).is_some() {
             return Err(io_error("destination is read-only; choose a writable Save As destination"));
         }
         Ok(Destination { path, named: named(location), access: ProjectAccess::ReadWrite, guard, admission: Some(admission), baseline: None })
@@ -143,13 +196,13 @@ impl Destinations {
         }
     }
     pub(super) fn published(&self, destination: Destination) -> Destination {
-        self.published_with(destination, |path| path.canonicalize().map_err(|_| io_error("cannot resolve published project")), Self::acquire)
+        self.published_with(destination, |path| path.canonicalize(), |locks, path| locks.acquire(path, &mut Passing::default()))
     }
     fn published_with(
         &self,
         mut destination: Destination,
-        resolve: impl FnOnce(&Path) -> Result<PathBuf, Error>,
-        acquire: impl FnOnce(&Self, &Path) -> Result<Option<LockGuard>, Error>,
+        resolve: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+        acquire: impl FnOnce(&Self, &Path) -> Result<Option<LockGuard>, NotTaken>,
     ) -> Destination {
         // Publication has happened. No error from here may masquerade as an
         // unpublished save. Admission remains held until adoption below.
@@ -159,10 +212,11 @@ impl Destinations {
                 destination.path = path;
                 match guard {
                     Ok(guard) => destination.guard = guard,
-                    Err(_) => destination.access = ProjectAccess::ReadOnly,
+                    Err(NotTaken::Held) => destination.access = ProjectAccess::ReadOnly(ReadOnlyReason::OpenElsewhere),
+                    Err(NotTaken::Refused(refused)) => destination.access = ProjectAccess::ReadOnly(ReadOnlyReason::Lock(refused.why)),
                 }
             }
-            Err(_) => destination.access = ProjectAccess::ReadOnly,
+            Err(_) => destination.access = ProjectAccess::ReadOnly(ReadOnlyReason::Unresolved),
         }
         destination
     }
@@ -194,6 +248,127 @@ impl Destinations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_locks::refusing::{DENIED, Refusing, Step};
+    use crate::read_only::LockRefusal;
+    use std::sync::atomic::Ordering;
+
+    fn held(taken: Result<Option<LockGuard>, NotTaken>) -> bool {
+        matches!(taken, Err(NotTaken::Held))
+    }
+    /// A project in a folder of its own, and what its session needs.
+    struct Scene {
+        dir: tempfile::TempDir,
+        location: StorageLocation,
+    }
+    impl Scene {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("example.ncraft");
+            std::fs::write(&path, b"example").unwrap();
+            Self { dir, location: StorageLocation::Path(path) }
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+        fn on(&self, system: &Arc<Refusing>) -> Destinations {
+            Destinations { locks: Some(ProjectLocks::on(self.path("locks"), system.clone())), active: None, pending: None }
+        }
+        fn open(&self, destinations: &mut Destinations) -> Result<ProjectAccess, Error> {
+            destinations.prepare(&self.location, &self.path("recovery"), &self.path("recovery.lock")).map(|(_, access)| access)
+        }
+        fn save(&self, destinations: &Destinations, name: &str) -> Result<Destination, Error> {
+            destinations.save_candidate(&StorageLocation::Path(self.path(name)), &self.path("recovery"), &self.path("recovery.lock"))
+        }
+    }
+
+    /// Both lock files, the folder's and the project's, are refused for good: the open says why, and
+    /// waits once for both.
+    #[test]
+    fn a_refusal_that_lasts_makes_the_project_read_only_after_one_wait_for_all_its_lock_files() {
+        for made_before in [false, true] {
+            let scene = Scene::new();
+            if made_before {
+                let mut before = Destinations::new(Some(scene.path("locks")));
+                assert_eq!(scene.open(&mut before).unwrap(), ProjectAccess::ReadWrite);
+            }
+            let system = Refusing::new(Step::Open, u32::MAX);
+            let mut destinations = scene.on(&system);
+            let refusal = Refusal { cause: Cause::Denied, os_error: Some(DENIED) };
+            // A lock file that is there is refused by itself; one that can't be made is every project's trouble.
+            let reason = ReadOnlyReason::Lock(LockRefusal { refusal, everywhere: !made_before });
+            assert_eq!(scene.open(&mut destinations).unwrap(), ProjectAccess::ReadOnly(reason));
+            let files = system.files();
+            assert_eq!(files.len(), 2, "the folder's lock and the project's were both tried: {files:?}");
+            let waited = system.waited();
+            assert!((Duration::from_millis(900)..Duration::from_millis(1100)).contains(&waited), "{waited:?}");
+            // Read-only stays read-only, and nothing is written beside it without a lock.
+            destinations.commit();
+            let error = scene.save(&destinations, "example.ncraft").err().unwrap();
+            assert!(error.message.contains(&format!("(os error {DENIED})")) && error.message.contains("Nothing was saved"), "{}", error.message);
+            system.left.store(0, Ordering::SeqCst);
+            let error = scene.save(&destinations, "example.ncraft").err().unwrap();
+            assert_eq!(error.message, format!("this project is read-only. {}", reason.message()));
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_passes_in_time_leaves_the_project_writable() {
+        let scene = Scene::new();
+        let system = Refusing::new(Step::Open, 40);
+        let mut destinations = scene.on(&system);
+        assert_eq!(scene.open(&mut destinations).unwrap(), ProjectAccess::ReadWrite);
+        assert!(system.waited() < Duration::from_secs(1));
+        // It holds the project: another session is told so.
+        let error = scene.open(&mut Destinations::new(Some(scene.path("locks")))).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Busy, OPEN_ELSEWHERE));
+    }
+
+    /// Someone who can't use the lock of a project that is open elsewhere reads it, and never writes.
+    #[test]
+    fn a_refused_lock_never_lets_a_second_session_write() {
+        let scene = Scene::new();
+        let mut owner = Destinations::new(Some(scene.path("locks")));
+        assert_eq!(scene.open(&mut owner).unwrap(), ProjectAccess::ReadWrite);
+        owner.commit();
+        for step in [Step::Open, Step::Lock, Step::Identify] {
+            let mut second = scene.on(&Refusing::new(step, u32::MAX));
+            match scene.open(&mut second) {
+                Ok(access) => assert_eq!(access.read_only().unwrap().code(), "lock_refused", "{step:?}"),
+                Err(error) => assert_eq!(error.kind, ErrorKind::Busy, "{step:?}"),
+            }
+            second.commit();
+            assert!(scene.save(&second, "example.ncraft").is_err(), "{step:?}");
+        }
+    }
+
+    #[test]
+    fn what_keeps_the_folder_from_being_written_is_the_reason() {
+        let scene = Scene::new();
+        let path = &scene.path("example.ncraft");
+        let was = std::fs::metadata(path).unwrap().permissions();
+        let mut marked = was.clone();
+        marked.set_readonly(true);
+        std::fs::set_permissions(path, marked).unwrap();
+        let access = scene.open(&mut Destinations::new(Some(scene.path("locks"))));
+        std::fs::set_permissions(path, was).unwrap();
+        assert_eq!(access.unwrap(), ProjectAccess::ReadOnly(ReadOnlyReason::FileMarked));
+    }
+
+    /// The file a save made is one that another window still has open under that name.
+    #[test]
+    fn a_saved_file_that_another_window_holds_is_read_only_and_says_so() {
+        let scene = Scene::new();
+        let mut other = Destinations::new(Some(scene.path("locks")));
+        scene.open(&mut other).unwrap();
+        other.commit();
+        let path = &scene.path("example.ncraft");
+        std::fs::remove_file(path).unwrap();
+        let owner = Destinations::new(Some(scene.path("locks")));
+        let candidate = scene.save(&owner, "example.ncraft").unwrap();
+        std::fs::write(&candidate.path, b"saved").unwrap();
+        assert_eq!(owner.published(candidate).access, ProjectAccess::ReadOnly(ReadOnlyReason::OpenElsewhere));
+    }
+
     #[cfg(unix)]
     #[test]
     fn unresolved_links_are_rejected_before_admission_or_target_publication() {
@@ -239,12 +414,12 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
             entered_tx.send(()).unwrap();
-            done_tx.send(Destinations::writable(&path)).unwrap();
+            done_tx.send(Destinations::unwritable(&path)).unwrap();
         });
         entered_rx.recv().unwrap();
         assert!(matches!(done_rx.recv_timeout(Duration::from_millis(30)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
         drop(probe);
-        assert!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), None);
         worker.join().unwrap();
     }
     #[test]
@@ -261,23 +436,26 @@ mod tests {
             owner.adopt(owner.published(candidate));
             let candidate = owner.save_candidate(&next, &recovery, &lock).unwrap();
             // Deterministic protocol proof: gate remains locked across publication.
-            let gate = ProjectLocks::new(dir.path().join("locks")).open(&ProjectLocks::name(candidate.path.parent().unwrap(), "admission-")).unwrap();
+            let gate = ProjectLocks::new(dir.path().join("locks"))
+                .open(&ProjectLocks::name(candidate.path.parent().unwrap(), "admission-"), &mut Passing::default())
+                .unwrap();
             assert!(matches!(gate.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
             let old_path = owner.active.as_ref().unwrap().path.clone();
             let contender = Destinations::new(Some(dir.path().join("locks")));
-            assert_eq!(contender.acquire(&old_path).unwrap_err().kind, ErrorKind::Busy);
+            assert!(held(contender.acquire(&old_path, &mut Passing::default())));
             std::fs::write(&candidate.path, b"published").unwrap();
             let candidate = owner.published_with(
                 candidate,
-                |path| if fail_identity { Err(io_error("injected identity failure")) } else { path.canonicalize().map_err(|_| io_error("identity")) },
-                |_, _| Err(io_error("injected project guard failure")),
+                |path| if fail_identity { Err(std::io::Error::other("injected identity failure")) } else { path.canonicalize() },
+                |_, _| Err(Refused::found("injected project guard failure", Cause::Other, false).into()),
             );
-            assert_eq!(candidate.access, ProjectAccess::ReadOnly);
-            assert_eq!(contender.acquire(&old_path).unwrap_err().kind, ErrorKind::Busy);
+            let reason = candidate.access.read_only().unwrap();
+            assert_eq!(reason.code(), if fail_identity { "unresolved" } else { "lock_refused" });
+            assert!(held(contender.acquire(&old_path, &mut Passing::default())));
             owner.adopt(candidate);
             gate.try_lock().unwrap();
             drop(gate);
-            assert!(contender.acquire(&old_path).is_ok());
+            assert!(contender.acquire(&old_path, &mut Passing::default()).is_ok());
             assert_eq!(std::fs::read(dir.path().join("next.ncraft")).unwrap(), b"published");
             assert!(owner.save_candidate(&next, &recovery, &lock).is_err());
             assert!(owner.save_candidate(&StorageLocation::Path(dir.path().join("independent.ncraft")), &recovery, &lock).is_ok());
@@ -293,7 +471,8 @@ mod tests {
         let lock = dir.path().join("recovery.lock");
         let mut destinations = Destinations::new(None);
         let (_, access) = destinations.prepare(&location, &recovery, &lock).unwrap();
-        assert_eq!(access, ProjectAccess::ReadOnly);
+        let missing = LockRefusal { refusal: Refusal { cause: Cause::Missing, os_error: None }, everywhere: true };
+        assert_eq!(access, ProjectAccess::ReadOnly(ReadOnlyReason::Lock(missing)));
         destinations.commit();
         assert!(destinations.save_candidate(&location, &recovery, &lock).is_err());
         assert!(destinations.save_candidate(&StorageLocation::Path(dir.path().join("new.ncraft")), &recovery, &lock).is_err());

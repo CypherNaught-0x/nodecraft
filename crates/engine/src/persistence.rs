@@ -5,7 +5,8 @@ use crate::{
     session::guard,
 };
 use nodecraft_format::{
-    ArchivePlan, AssetStore, CheckpointPlan, FileBaseline, ProjectAccess, ProjectStorage, RecordedAssets, Snapshot, StorageCapability, StorageLocation,
+    ArchivePlan, AssetStore, CheckpointPlan, FileBaseline, ProjectAccess, ProjectStorage, ReadOnlyReason, RecordedAssets, Snapshot, StorageCapability,
+    StorageLocation,
     asset_source::{StreamMetrics, TransferCancel},
     space::SpaceInventory,
 };
@@ -339,7 +340,8 @@ pub(crate) struct Persistence {
     checkpoint_bytes: u64,
     recovery_required: bool,
     closed: bool,
-    read_only: bool,
+    /// Why the project's file can't be written, if it can't.
+    read_only: Option<ReadOnlyReason>,
     /// What the project's file held when it was last read or written, for the host to keep beside
     /// the recovery journal.
     baseline: Option<FileBaseline>,
@@ -400,7 +402,7 @@ impl Persistence {
             checkpoint_bytes: 0,
             recovery_required: true,
             closed: false,
-            read_only: false,
+            read_only: None,
             baseline: None,
             metrics,
             last: None,
@@ -438,7 +440,8 @@ impl Persistence {
             location: self.location.clone(),
             dirty: self.saved_state != Some(state),
             recovery_required: self.recovery_required,
-            read_only: self.read_only,
+            read_only: self.read_only.is_some(),
+            read_only_reason: self.read_only,
             saving: self.pending.as_ref().is_some_and(|pending| pending.kind == FileOperationKind::Save),
             operation: self.pending.as_ref().map(|pending| FileOperation {
                 kind: pending.kind,
@@ -525,8 +528,10 @@ impl Persistence {
         let SaveTarget { location, overwrite } = target;
         self.idle()?;
         self.stop_compacting();
-        if self.read_only && location.as_ref().is_none_or(|location| Some(location) == self.location.as_ref()) {
-            return Err(Error::new(ErrorKind::Conflict, "source is read-only; use Save As to a writable destination"));
+        if let Some(reason) = self.read_only
+            && location.as_ref().is_none_or(|location| Some(location) == self.location.as_ref())
+        {
+            return Err(nodecraft_format::read_only::source(reason));
         }
         let location = location.or_else(|| self.location.clone()).ok_or_else(|| Error::new(ErrorKind::Conflict, "save_as needs an explicit location"))?;
         let epoch = self.epoch.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "checkpoint epoch overflow"))?;
@@ -672,9 +677,18 @@ impl Persistence {
     pub fn cancel(&self) -> bool {
         self.pending.as_ref().map(|pending| pending.control.cancel.cancel()).is_some()
     }
+    /// Takes over whether the project's file can be written, and logs why not, without its name.
+    fn set_access(&mut self, how: &str, access: ProjectAccess) {
+        self.read_only = access.read_only();
+        match self.read_only {
+            Some(reason) if reason.expected() => log::info!("project {how} read-only: {}", reason.for_log()),
+            Some(reason) => log::warn!("project {how} read-only: {}", reason.for_log()),
+            None => {}
+        }
+    }
     fn publish(&mut self, location: StorageLocation, epoch: u64, state: u64, published: Published) -> bool {
         self.location = Some(location);
-        self.read_only = published.access == ProjectAccess::ReadOnly;
+        self.set_access("saved", published.access);
         self.saved_state = Some(state);
         self.file = Some(published.file);
         self.epoch = epoch;
@@ -778,7 +792,7 @@ impl Persistence {
     fn recovered(&mut self, location: Option<StorageLocation>, restored: Restored) -> OpenedDocument {
         self.adopt(restored.adopted);
         self.location = location;
-        self.read_only = false;
+        self.read_only = None;
         self.saved_state = None;
         self.file = None;
         self.epoch = restored.document.snapshot.epoch;
@@ -789,7 +803,7 @@ impl Persistence {
         self.file = opened.document.migration.is_none().then_some(opened.adopted.identity);
         self.adopt(opened.adopted);
         self.location = Some(location);
-        self.read_only = opened.access == ProjectAccess::ReadOnly;
+        self.set_access("opened", opened.access);
         self.saved_state = opened.document.migration.is_none().then_some(state);
         self.epoch = opened.document.snapshot.epoch;
         opened.document
@@ -1076,7 +1090,7 @@ impl Persistence {
         guard(|| self.store.get()?.checkpoint_plan(&checkpoint, &cancel, &self.metrics))?;
         self.adopt(adopted);
         self.location = location;
-        self.read_only = false;
+        self.read_only = None;
         self.saved_state = None;
         self.file = None;
         self.epoch = snapshot.epoch;

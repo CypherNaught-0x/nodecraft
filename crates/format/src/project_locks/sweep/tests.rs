@@ -1,5 +1,5 @@
 use super::*;
-use crate::project_locks::ProjectLocks;
+use crate::project_locks::{Passing, ProjectLocks};
 use std::fs::File;
 
 const NOW: Pace = Pace { delay: Duration::ZERO, idle: Duration::ZERO, grace: Duration::ZERO, batch: 32, pause: Duration::ZERO };
@@ -40,7 +40,7 @@ fn only_old_unused_lock_files_go() {
     for n in 0..200 {
         aged(&root.join(name(n)), DAYS);
     }
-    let held = ProjectLocks::new(root.clone()).lock(&name(7), Duration::ZERO).unwrap().unwrap();
+    let held = ProjectLocks::new(root.clone()).lock(&name(7), Duration::ZERO, &mut Passing::default()).unwrap().unwrap();
     // Open for days.
     date(&root.join(name(7)), DAYS);
     // New, in use, not empty, and names NodeCraft doesn't give.
@@ -67,7 +67,7 @@ fn a_lock_file_is_unused_from_when_it_was_last_taken_or_released() {
     let (path, locks) = (root.join(name(1)), ProjectLocks::new(root.clone()));
     let age = || SystemTime::now().duration_since(std::fs::metadata(&path).unwrap().modified().unwrap()).unwrap_or_default();
     aged(&path, DAYS);
-    let held = locks.lock(&name(1), Duration::ZERO).unwrap().unwrap();
+    let held = locks.lock(&name(1), Duration::ZERO, &mut Passing::default()).unwrap().unwrap();
     assert!(age() < Duration::from_secs(60), "taken just now");
     date(&path, DAYS);
     drop(held);
@@ -169,7 +169,7 @@ fn a_large_folder_is_swept_in_the_background_and_stops_at_once() {
     // A project can be locked and released while the folder is being swept.
     let locks = ProjectLocks::new(root.clone());
     let waited = std::time::Instant::now();
-    drop(locks.lock(&name(count + 1), Duration::ZERO).unwrap().unwrap());
+    drop(locks.lock(&name(count + 1), Duration::ZERO, &mut Passing::default()).unwrap().unwrap());
     println!("locked a project during the sweep in {:?}", waited.elapsed());
     let stopping = std::time::Instant::now();
     first.stop();

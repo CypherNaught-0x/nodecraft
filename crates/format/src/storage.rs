@@ -16,7 +16,16 @@ pub enum StorageLocation {
 pub enum ProjectAccess {
     #[default]
     ReadWrite,
-    ReadOnly,
+    ReadOnly(crate::ReadOnlyReason),
+}
+impl ProjectAccess {
+    /// Why it can't be written; `None` where it can.
+    pub fn read_only(self) -> Option<crate::ReadOnlyReason> {
+        match self {
+            Self::ReadWrite => None,
+            Self::ReadOnly(reason) => Some(reason),
+        }
+    }
 }
 
 #[derive(Debug)]

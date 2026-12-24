@@ -47,7 +47,7 @@ impl ProjectStorage for TypedOnly {
         let access = host.native.save_plan(l, p, c, m)?;
         if host.saved_readonly_once {
             host.saved_readonly_once = false;
-            Ok(ProjectAccess::ReadOnly)
+            Ok(ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::Unsaid))
         } else {
             Ok(access)
         }
