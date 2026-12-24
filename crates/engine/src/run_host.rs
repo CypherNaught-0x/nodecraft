@@ -56,7 +56,7 @@ use nodecraft_exec::run::{CardsLeft, Progress, RunOptions, SourceRunner, StepRes
 use nodecraft_exec::scheduler::{CancelScope, Event, JobId, Outcome, RetryPolicy, Scheduler, Start};
 use nodecraft_nodes::{GenerateOutput, JobSpec};
 use nodecraft_providers::{Completed, JobHandle, RunUpdate, StagedSubmit};
-use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, ProjectId};
+use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, NodeId, ProjectId};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -343,6 +343,9 @@ struct Active {
     /// Cards a job was queued for, and cards shown as never sent.
     queued: BTreeSet<NodeId>,
     skipped: BTreeSet<NodeId>,
+    /// The results it put on each card whose outcome it told since that was last read; none for one
+    /// that ended without any.
+    made: BTreeMap<NodeId, Vec<GenerationId>>,
     /// What the queue panel shows of its jobs.
     jobs: RunJobs,
     /// What each queued model job is saved as once the provider accepts it, less its handle;
@@ -413,6 +416,8 @@ pub struct RunHost {
     /// ([`JobView::may_have_been_charged`]), until the card runs again (#163). Kept apart from
     /// `recent`, which forgets old views, so "retry failed" never loses track of one.
     charged: BTreeSet<(CanvasId, NodeId)>,
+    /// See [`Self::made`].
+    made: BTreeMap<(CanvasId, NodeId), (u64, Vec<GenerationId>)>,
     /// Where the journal is saved, shared with the runners' write-ahead.
     journal: Arc<Mutex<Shared>>,
     /// Restored jobs waiting for their provider, or for their project to be open.
@@ -551,6 +556,7 @@ impl RunHost {
             next_run: 1,
             recent: VecDeque::new(),
             charged: BTreeSet::new(),
+            made: BTreeMap::new(),
             journal: Arc::default(),
             parked: Vec::new(),
             finished: BTreeMap::new(),
@@ -1304,6 +1310,12 @@ impl RunHost {
         &self.charged
     }
 
+    /// The results the run that last told how `node` fared put on it, and that run's number. A run
+    /// that ends short of all it was asked for (#480) both records a result and fails.
+    pub fn made(&self, canvas: CanvasId, node: NodeId) -> Option<(u64, &[GenerationId])> {
+        self.made.get(&(canvas, node)).map(|(run, results)| (*run, results.as_slice()))
+    }
+
     /// Stops every run: runs not yet started are dropped, queued jobs are cancelled, running ones
     /// are asked to cancel, and nothing they unlock is sent. A job that finishes anyway is still
     /// recorded. The notices arrive through [`Self::pump`].
@@ -1391,6 +1403,7 @@ impl RunHost {
         let recent = &mut self.recent;
         let mut any_ended = false;
         let charged = &mut self.charged;
+        let made = &mut self.made;
         let finished = &mut self.finished;
         let times = &mut self.times;
         let mut timed = false;
@@ -1413,6 +1426,7 @@ impl RunHost {
             let ended = lock(&active.mailbox).ended;
             let (told, held) = (notices.len(), lock(&self.results).last());
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
+            keep_made(made, active);
             journal_changed |= unfinished::stop_kept(active, project);
             journal_changed |= std::mem::take(&mut active.journal_changed);
             for view in &active.jobs.ended {
@@ -1627,6 +1641,7 @@ impl RunHost {
             changed: true,
             queued: BTreeSet::new(),
             skipped: BTreeSet::new(),
+            made: BTreeMap::new(),
             jobs: RunJobs::default(),
             templates,
             shared: Arc::clone(&self.journal),
@@ -1656,6 +1671,7 @@ impl RunHost {
             self.charged.remove(&(canvas, *node));
         }
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
+        keep_made(&mut self.made, &mut active);
         active.story.read(&started, |node| active.run.is_stopped(node), false, &mut self.news);
         notices.extend(started);
         keep_recent(&mut self.recent, &mut self.charged, active.jobs.ended.drain(..));
@@ -1750,6 +1766,17 @@ fn keep_recent(recent: &mut VecDeque<JobView>, charged: &mut BTreeSet<(CanvasId,
         if kept > MAX_KEPT_PARTIALS {
             view.partial = None;
         }
+    }
+}
+
+/// Adds what `active` put on its cards since the last time to `made`, in place of what an earlier run did.
+fn keep_made(made: &mut BTreeMap<(CanvasId, NodeId), (u64, Vec<GenerationId>)>, active: &mut Active) {
+    for (node, results) in std::mem::take(&mut active.made) {
+        let kept = made.entry((active.canvas, node)).or_default();
+        if kept.0 != active.seq {
+            *kept = (active.seq, Vec::new());
+        }
+        kept.1.extend(results);
     }
 }
 
@@ -1899,7 +1926,12 @@ fn advance(
                 Some(jobs) => take_by_step(active.seq, &mut active.awaiting, |job, _| jobs.contains(&job)),
                 None => take_by_step(active.seq, &mut active.awaiting, |_, a| run.owner(a.step) == node && (a.step == node || !run.is_running(a.step))),
             };
+            let id = result.generation.id;
             let notice = record(session, canvas, result, card);
+            let made = active.made.entry(node).or_default();
+            if card.is_none() && matches!(notice, RunNotice::Recorded { .. }) {
+                made.push(id);
+            }
             notices.push(match notice {
                 RunNotice::Failed { canvas, node, reason, unsent } => {
                     let kept = hold_all(held, awaiting, |_| reason.clone());
@@ -1916,6 +1948,7 @@ fn advance(
         // A step can still fail after its paid result was admitted (assembling or checking it):
         // that result is held too, and so are those of a failed technique node's inner steps.
         for failure in progress.failed {
+            active.made.entry(failure.node).or_default();
             let run = &active.run;
             let failed = |step: NodeId| run.owner(step) == failure.node && !run.is_running(step) && (run.has_failed(step) || run.has_failed(failure.node));
             let awaiting = take_by_step(active.seq, &mut active.awaiting, |_, a| failed(a.step));
@@ -1934,6 +1967,7 @@ fn advance(
             });
         }
         for node in progress.stopped {
+            active.made.entry(node).or_default();
             notices.push(stopped(active, node));
         }
         // A stopped card's jobs are never sent, whatever made them ready.

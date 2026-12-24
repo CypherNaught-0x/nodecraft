@@ -103,8 +103,8 @@ fn tone(ffmpeg: &std::path::Path) -> Vec<u8> {
 /// waveform has been made.
 #[cfg(not(target_arch = "wasm32"))]
 fn with_sound(builder: egui_kittest::HarnessBuilder<NodeCraftApp>) -> (Harness<'static, NodeCraftApp>, NodeId) {
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let bytes = tone(&ffmpeg);
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap());
     let mut settings = NodeCraftSettings::default();
@@ -198,8 +198,8 @@ fn render_audio_card_review_evidence() {
 #[test]
 #[ignore = "needs installed tools and a real default output device"]
 fn actual_sound_keeps_playing_without_ui_frames() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     // Authored silent 12 s PCM WAV: no subprocess, download or audible test tone.
     let frames = 12u32 * 48_000;
     let data = frames * 4;

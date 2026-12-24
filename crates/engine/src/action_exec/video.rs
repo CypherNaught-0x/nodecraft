@@ -116,6 +116,19 @@ pub(super) fn quality(params: &ParamValues) -> Result<nodecraft_media::video::Qu
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The kind of file the action makes; a job that doesn't say makes a WebM.
+pub(super) fn format(params: &ParamValues) -> Result<nodecraft_media::video::VideoFormat, String> {
+    use nodecraft_media::video::VideoFormat;
+    use nodecraft_nodes::video_edit::{FORMAT, MP4, WEBM};
+    match params.get(FORMAT) {
+        None => Ok(VideoFormat::WebM),
+        Some(nodecraft_types::Value::Text(f)) if f == WEBM => Ok(VideoFormat::WebM),
+        Some(nodecraft_types::Value::Text(f)) if f == MP4 => Ok(VideoFormat::Mp4),
+        Some(_) => Err("the file type is webm or mp4".into()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// The output picture for a video `width`×`height` pixels of aspect `sar`, turned `rotation`
 /// degrees, at `rate`: its upright shape, fitted within 4096 a side and rounded to even sides
 /// of at least 16, at its own rate when the renderer takes it and 30 a second otherwise.
@@ -166,7 +179,7 @@ impl LocalActions {
 mod native {
     use super::super::timeline::native::{service, staged};
     use super::super::timeline::seconds;
-    use super::{Edit, LocalActions, Watch, edit, frame_for, quality};
+    use super::{Edit, LocalActions, Watch, edit, format, frame_for, quality};
     use nodecraft_media::video::{AudioAsset, ColorPolicy, ComposeClip, ComposeSpec, VideoAsset, VideoError, VideoService, layer_room_us};
     use nodecraft_types::{ParamValues, Value};
 
@@ -188,7 +201,7 @@ mod native {
 
         pub(in crate::action_exec) fn video_edit(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
             let edit = edit(action, params, inputs.len())?;
-            let quality = quality(params)?;
+            let (quality, format) = (quality(params)?, format(params)?);
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
             let service = service(tools, watch.cancelled)?;
             let unconnected = if matches!(edit, Edit::Stitch { .. }) { "input 1 isn't a video" } else { "connect a video first" };
@@ -251,7 +264,8 @@ mod native {
                     VideoError::Limit => "the output would be longer than an hour".to_owned(),
                     _ => short.to_owned(),
                 })?
-                .with_quality(quality);
+                .with_quality(quality)
+                .with_format(format);
             self.render(&service, spec, size, watch)
         }
     }

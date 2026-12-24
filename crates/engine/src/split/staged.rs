@@ -6,7 +6,7 @@ use nodecraft_format::{
     asset_source::{AssetRange, MAX_LARGE_TOTAL_ASSET_BYTES, MemorySource, StreamMetrics, TransferCancel},
 };
 use nodecraft_graph::Position;
-use nodecraft_media::{Limits, decode_image, encode_png};
+use nodecraft_media::{Limits, encode_png};
 use nodecraft_types::{Blake3, MediaMeta, ParamValues};
 use serde_json::json;
 use std::{
@@ -238,7 +238,7 @@ pub(super) fn cut(job: SplitJob, cancel: &TransferCancel) -> Result<CutTiles, Er
         let verified = assets.open_verified(&asset, cancel, &metrics)?;
         let bytes = materialize(verified.reader(metrics), length, limits.max_input_bytes)?;
         cancel.check()?;
-        decode_image(&bytes, &limits).map_err(|error| invalid(format!("the image can't be read: {error}")))?
+        nodecraft_format::decode_image(&asset.meta, &bytes, &limits).map_err(|error| invalid(format!("the image can't be read: {error}")))?
     };
     let (width, height) = (image.width(), image.height());
     if width < placed.columns || height < placed.rows {

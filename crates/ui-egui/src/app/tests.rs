@@ -1691,7 +1691,7 @@ pub(super) fn pictures(h: &mut Harness<'static, NodeCraftApp>) {
 pub(super) fn cards_done(h: &mut Harness<'static, NodeCraftApp>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     h.step();
-    while !h.state().live.settled() {
+    while !h.state().live.done(h.state().canvas, h.state().session.revision()) {
         assert!(std::time::Instant::now() < deadline, "a card is still at work");
         std::thread::sleep(std::time::Duration::from_millis(1));
         h.step();

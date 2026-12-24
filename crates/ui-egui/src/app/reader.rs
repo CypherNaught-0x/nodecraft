@@ -19,12 +19,16 @@ const MAX_ZOOM: f32 = 4.0;
 /// What the tools take in one row with their words; with less, those that make cards are icons.
 const WIDE: f32 = 620.0;
 
+pub(super) const PANEL: &str = "pdf_reader";
+
 /// What the reader shows; view state only.
 pub(super) struct Reader {
     /// The PDF source node read.
     pub(super) node: NodeId,
     /// The PDF to images or PDF to text node whose page range the reader sets, if opened from one.
     pub(super) target: Option<NodeId>,
+    /// The PDF, when it is a result of the node rather than what it holds: that is only read here.
+    result: Option<AssetRef>,
     /// The page shown, from 0.
     pub(super) page: u32,
     pub(super) zoom: f32,
@@ -44,7 +48,12 @@ pub(super) struct Reader {
 
 impl Reader {
     pub(super) fn new(node: NodeId, target: Option<NodeId>, page: u32) -> Self {
-        Self { node, target, page, zoom: 1.0, region: None, drag: None, follow: true, shape: None, width: 0.0, area: None }
+        Self { node, target, result: None, page, zoom: 1.0, region: None, drag: None, follow: true, shape: None, width: 0.0, area: None }
+    }
+
+    /// To read `asset`, which `node` made.
+    pub(super) fn of_result(node: NodeId, asset: AssetRef) -> Self {
+        Self { result: Some(asset), ..Self::new(node, None, 0) }
     }
 
     /// Moves to page `page` (clamped to the document), dropping the selection when it changes.
@@ -145,7 +154,7 @@ impl NodeCraftApp {
         let t = *self.theme.tokens();
         let canvas = self.session.document().canvases().get(&self.canvas);
         let found = canvas.and_then(|canvas| canvas.nodes().get(&reader.node));
-        let Some((asset, origin)) = found.and_then(|node| pdf_of(node).map(|asset| (asset.clone(), node.pos))) else {
+        let Some((asset, origin)) = found.and_then(|node| reader.result.as_ref().or_else(|| pdf_of(node)).map(|asset| (asset.clone(), node.pos))) else {
             self.reader = None;
             return;
         };
@@ -155,8 +164,11 @@ impl NodeCraftApp {
         // The count comes from the project file: capped, so a hostile one can't stall the window.
         let pages = asset.meta.page_count.unwrap_or(1).clamp(1, u32::try_from(nodecraft_nodes::document::MAX_PAGE).unwrap_or(u32::MAX));
         reader.go(i64::from(reader.page), pages);
-        // Paging keys, unless another widget has the keyboard.
-        if ctx.memory(|m| m.focused()).is_none() {
+        let makes_cards = reader.result.is_none();
+        // Paging keys, unless another widget has the keyboard. Over a form that is a button of this window.
+        let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id));
+        let own = !makes_cards && focused.as_ref().is_some_and(|focused| focused.layer_id == crate::floating::drawn_in(ctx, egui::Id::new(PANEL)));
+        if focused.is_none() || own {
             let page = i64::from(reader.page);
             let to = ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::ArrowLeft) || i.consume_key(Modifiers::NONE, Key::PageUp) {
@@ -187,7 +199,7 @@ impl NodeCraftApp {
         };
         // With little height the tools scroll away, and the page can have all of it.
         let short = !crate::floating::roomy(ctx, &t);
-        let id = egui::Id::new("pdf_reader");
+        let id = egui::Id::new(PANEL);
         let room = crate::floating::body_room(ctx, id, &t);
         let top = t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap;
         // Opens centred below the toolbar, tall enough to read a page and within the screen.
@@ -229,7 +241,7 @@ impl NodeCraftApp {
                         (Icon::Text, text, "Drag over the page to select a part of it", Ask::Text),
                         (Icon::Document, "Extract page", "Copy this page into a new PDF node", Ask::Page),
                     ];
-                    for (icon, name, about, what) in makes {
+                    for (icon, name, about, what) in makes.into_iter().filter(|_| makes_cards) {
                         let pressed = if brief {
                             controls::tool_button(ui, &t, icon, name, None, about, None)
                         } else {
@@ -336,7 +348,7 @@ impl NodeCraftApp {
                             reader.shape = Some(size.y / size.x.max(1.0));
                             reader.follow = true;
                         }
-                        let (area, response) = ui.allocate_exact_size(size, if ready { Sense::drag() } else { Sense::hover() });
+                        let (area, response) = ui.allocate_exact_size(size, if ready && makes_cards { Sense::drag() } else { Sense::hover() });
                         reader.area = ready.then_some(area);
                         card::show_image(ui, area, &preview, None, &t);
                         ui.painter().rect_stroke(area, 0.0, egui::Stroke::new(t.stroke_hairline, t.card_stroke), egui::StrokeKind::Inside);

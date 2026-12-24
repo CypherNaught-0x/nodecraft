@@ -159,10 +159,10 @@ impl Exports {
 pub(super) struct Repaint(pub(super) egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -186,6 +186,13 @@ impl NodeCraftApp {
     /// Asks where to save Timeline node `id`'s interchange archive, suggesting `name`.
     pub(super) fn start_interchange_export(&mut self, canvas: CanvasId, id: NodeId, name: &str) {
         self.pick_export(Target::File("timeline.export_interchange", json!({"canvas": canvas, "id": id})), name);
+    }
+
+    /// Saves from now on as in a browser, which has no files of its own.
+    #[cfg(test)]
+    pub(super) fn saves_as_a_browser(&mut self) {
+        self.exports.runner = None;
+        self.exports.memory = Some(nodecraft_engine::zip_export::BROWSER_LIMIT);
     }
 
     /// Asks for a folder and saves each of `targets` (output port, item, suggested name) of

@@ -330,7 +330,7 @@ impl Meshes {
                 }))
                 .unwrap_or(Err(Failure::permanent("Can't read this 3D model")));
                 let _ = send.send((hash, result));
-                ctx.request_repaint();
+                crate::wake::wake(&ctx);
             });
             match spawned {
                 Ok(handle) => {
@@ -381,11 +381,13 @@ pub struct CardMesh<'a> {
     pub view: &'a mut MeshView,
     /// Whether [`install`] put a renderer in place.
     pub gpu: bool,
+    /// Whether cards can be made of the view it shows.
+    pub captures: bool,
 }
 
 /// Draws a card's model in `area` (world points, drawn at `zoom`), and turns it on drag.
 pub(crate) fn show(ui: &mut egui::Ui, area: Rect, zoom: f32, card: CardMesh<'_>, t: &Tokens) -> egui::Response {
-    let CardMesh { preview, view, gpu } = card;
+    let CardMesh { preview, view, gpu, captures } = card;
     let response = ui.interact(area, ui.id().with("mesh"), Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     painter.rect_filled(area, t.card_radius, t.canvas_bg);
@@ -450,7 +452,7 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, zoom: f32, card: CardMesh<'_>,
             } else {
                 text(&format!("3D model · {triangles} triangles"));
             }
-            tools(ui, area, view, t);
+            tools(ui, area, view, captures, t);
             if before != (view.orbit, view.style) {
                 view.changed(response.dragged());
                 ui.ctx().request_repaint();
@@ -472,20 +474,21 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, zoom: f32, card: CardMesh<'_>,
 
 /// The style toggle and reset at the preview's bottom left, the capture buttons at its bottom right; where
 /// they don't fit side by side, the first go above.
-fn tools(ui: &mut egui::Ui, area: Rect, view: &mut MeshView, t: &Tokens) {
+fn tools(ui: &mut egui::Ui, area: Rect, view: &mut MeshView, captures: bool, t: &Tokens) {
     let style = match view.style {
         Style::Shaded => "Shaded",
         Style::Unlit => "Unlit",
         Style::Wireframe => "Wireframe",
     };
     let looks = [(style, "Change how the model is drawn"), ("Reset", "Back to the starting view")];
-    let captures = [
+    let shots: &[(&str, &str)] = &[
         ("Photo", "Add a 3D photo card that draws the model from this view"),
         ("Views", "Add a 3D view sheet card: views round the model, starting from this one"),
         ("Turntable", "Add a 3D turntable video card starting from this view"),
     ];
+    let shots = if captures { shots } else { &[] };
     let room = area.shrink(t.space_s);
-    let [left, right] = [strip_width(ui, &looks, t), strip_width(ui, &captures, t)];
+    let [left, right] = [strip_width(ui, &looks, t), strip_width(ui, shots, t)];
     let above = if left + right + t.space_xs > room.width() { STRIP + t.space_xs } else { 0.0 };
     match strip(ui, Rect::from_min_size(room.left_bottom() - Vec2::new(0.0, STRIP + above), Vec2::new(left, STRIP)), "looks", &looks, t) {
         Some(0) => {
@@ -498,8 +501,11 @@ fn tools(ui: &mut egui::Ui, area: Rect, view: &mut MeshView, t: &Tokens) {
         Some(_) => view.orbit = Orbit::default(),
         None => {}
     }
+    if shots.is_empty() {
+        return;
+    }
     let at = Rect::from_min_size(room.right_bottom() - Vec2::new(right, STRIP), Vec2::new(right, STRIP));
-    if let Some(pressed) = strip(ui, at, "captures", &captures, t) {
+    if let Some(pressed) = strip(ui, at, "captures", shots, t) {
         view.capture = [Capture::Photo, Capture::Views, Capture::Turntable].get(pressed).copied();
         ui.ctx().request_repaint();
     }

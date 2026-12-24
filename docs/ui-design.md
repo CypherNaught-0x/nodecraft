@@ -146,8 +146,8 @@ review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with it
 the top-left corner (`panel_fill` behind the status colour) and an `accent` outline when its row is
 selected; the Canvases panel is described [below](#canvases-panel). In the editors that take the whole window
 a list is at most 250 wide and the settings 280 ([their frame](#layers-slides-the-timeline-and-a-mask)); a dragged layer snaps within 6 points of a guide, and its rotate
-handle sits 24 points above it. App mode's form is 640 wide, and its media and result
-thumbnails 120 across ([App mode](#app-mode)). The timeline's lanes
+handle sits 24 points above it. App mode's form is 640 wide, its media and older results are tiles
+120 across, and the pieces of one result tiles of 60 ([App mode](#app-mode)). The timeline's lanes
 are 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
@@ -1161,13 +1161,37 @@ scrolls; the smallest windows scroll all of it. A press beside the dialog doesn'
 
 A Technique as a form (`app/app_mode/view.rs`) has the whole window, in three parts with a hairline between them. At the top: its
 name, version and title, **Undo** and **Redo** (`Quiet`) and **Done**. In the middle one column, `app_form_width` (640) wide, that scrolls: the
-description, what is wrong with its settings, **Inputs**, **Settings** and **Results**, each under a `section_head`. At the bottom, always in sight: how its run
-stands, the price, and **Run**, the only `Primary`. In a window narrower than the form, how the run stands is a line above the price.
+description, what is wrong with its settings, **Inputs**, **Settings**, **Result** and **Results**, each under a `section_head`. At the bottom,
+always in sight: how its run stands, the price, and **Run**, the only `Primary`. In a window narrower than the form, how the run stands is a line
+above the price. A window twice as wide as the form or wider has the form at the left, three quarters of its width, and the results in the rest;
+each scrolls by itself, and the price and **Run** stay below the form.
 
 An input's name has at its right that it still holds the Technique's example, or **Use the example** once it doesn't. Text is a field
 (`card::words`), and a setting is the row a card has for it (`card::setting`) with **Reset** after it; what is wrong with something typed is said
-below its field. A result shows itself on the node when pressed; **Export…** is in its corner and **Send to canvas** below it. Pictures in tiles go through
-`card::show_tile_image`, which keeps their corners inside the tile's. Notices stand above the bottom line, never over the price.
+below its field. Pictures in tiles go through `card::show_tile_image`, which keeps their corners inside the tile's. Notices stand above the bottom
+line, never over the price.
+
+**Result** (`app/app_mode/view/stage.rs`) is one place for what a run does and what it made, from top to bottom:
+
+- What the run does now, with **Stop**, or how it ended and what to do next, in the words its card has (`card::states`). An older result stays
+  below it and is said to be older; what a run made before it failed or was stopped is said to be what it did finish.
+- Which result this is, when there are several, and whether it is the one in use.
+- Its pieces, when it has more than one: all outputs, and every item of a batch. **‹** and **›** go through them, and the tiles between go to one.
+  Tiles this small show a sign in place of a word that wouldn't fit. A window without room for them has only the arrows.
+- The piece itself, as large as the window allows: a picture, a video or a sound with the card's own players, a 3D model to turn, the first page of
+  a PDF, or a text to scroll, select and copy. Only the first 64 KiB of a text are laid out, and it says so. What can't be shown says why and what
+  to do; a missing FFmpeg offers **Set up media tools…**.
+- What can be done with it: **Use this result**, **View larger** or **Read**, **Export…**, **Copy**, **Send to canvas**, **Details**, **Export all…**.
+
+**Results** has every result as a tile, the newest first, with a check mark on the one in use. A press on a tile only looks at that result; **Use this
+result** is what changes the project. A tile shows a picture, the start of a text or a word such as "Sound", never a file type.
+
+The viewer, the PDF reader, Details and Settings open over the form (`app/app_mode/over.rs`, `floating::raise`), one at a time. Escape closes what is
+on top, then the form. The form has one player of its own (`app_mode::PLAYER`): what plays ends when another piece or result is
+shown, when a run begins and when the form closes, and what played on the canvas ends when the form opens.
+
+By keyboard, Tab goes through all of it and scrolls to what it is on; the arrow keys scroll a long text and turn a model, and **+** and **−** bring
+a model nearer.
 
 ### Layers, slides, the timeline and a mask
 

@@ -284,7 +284,7 @@ impl NodeCraftApp {
                     }
                     // Gone only if the person stopped meanwhile.
                     let _ = to.send(open(&rooms, &*keys, project, file, &relay));
-                    wake.request_repaint();
+                    crate::wake::wake(&wake);
                 })
                 .map_err(|e| Error::new(ErrorKind::Unsupported, format!("can't start live sharing: {e}")))?;
             sharing.disk.writing = Some(reading);

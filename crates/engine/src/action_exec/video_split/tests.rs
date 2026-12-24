@@ -206,8 +206,8 @@ fn hostile_lengths_and_rates_do_not_overflow() {
 #[test]
 #[ignore = "runs a real ffmpeg"]
 fn split_parts_add_up_and_extract_writes_the_sound() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("in.mp4");
     // 3 s at 10 a second: red, then blue from 1.2 s, with a tone throughout.

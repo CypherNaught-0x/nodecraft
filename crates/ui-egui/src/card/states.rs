@@ -15,7 +15,7 @@ pub const HAS_RESULT: &str = "Has a result";
 pub(crate) const SHOW_DETAILS: &str = "Show details";
 /// What stops a card's run, wherever its button stands.
 pub(crate) const STOP: &str = "Stop this card";
-const STOP_ABOUT: &str = "Stop this card for this run, and what waits for it. A job already sent may still be billed.";
+pub(crate) const STOP_ABOUT: &str = "Stop this card for this run, and what waits for it. A job already sent may still be billed.";
 const STOPPING: &str = "It was asked to stop";
 
 /// Whether a card that makes something has made it; `None` for a source, a note and the like.
@@ -108,6 +108,23 @@ pub enum Act {
     Queue,
     /// Record the held result with this number.
     Keep(u64),
+    /// Put a Resize card before the card, for a photo too large for it.
+    Reduce,
+    /// Convert the video the card holds, or can't work on.
+    #[cfg(not(target_arch = "wasm32"))]
+    Convert,
+}
+
+impl Act {
+    /// Whether what it does is seen on the canvas, or in a panel of it: App mode closes for it.
+    pub fn on_canvas(self) -> bool {
+        match self {
+            Self::Details | Self::Queue | Self::Mask | Self::Reduce => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Convert => true,
+            _ => false,
+        }
+    }
 }
 
 /// A state as the title row says it.

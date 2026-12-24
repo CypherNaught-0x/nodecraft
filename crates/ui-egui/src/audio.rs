@@ -922,6 +922,15 @@ mod native {
             }
         }
 
+        /// Stops whatever plays, and whatever would play on by itself.
+        pub fn quiet(&mut self) {
+            self.following.clear();
+            for player in self.players.values_mut() {
+                (player.resume, player.waiting) = (false, false);
+            }
+            self.stop();
+        }
+
         /// Stops whatever plays, releasing the sound device.
         pub fn stop(&mut self) {
             self.playback = None;
@@ -957,7 +966,7 @@ mod native {
                 Err(_) => Err("This sound can't be read"),
             };
             let _ = send.send(result);
-            ctx.request_repaint();
+            crate::wake::wake(&ctx);
         });
         match spawned {
             Ok(_) => Source::Reading { done, cancel },

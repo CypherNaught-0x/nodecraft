@@ -140,7 +140,7 @@ fn source_name(canvas: &Canvas, kinds: &Registry, id: NodeId) -> String {
 }
 
 /// A port's name as a person reads it: `image_text` is "Image text".
-fn readable(port: &str) -> String {
+pub(crate) fn readable(port: &str) -> String {
     let words = port.replace(['_', '-'], " ");
     let mut letters = words.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()

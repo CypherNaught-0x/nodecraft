@@ -482,6 +482,7 @@ pub fn examples() -> Vec<Example> {
     video_kinds.extend(nodecraft_nodes::video_frames::kinds().unwrap());
     video_kinds.extend(nodecraft_nodes::video_look::kinds().unwrap());
     video_kinds.extend(nodecraft_nodes::video_split::kinds().unwrap());
+    video_kinds.push(nodecraft_nodes::video_convert::video_kind());
     for kind in video_kinds {
         let d = kind.descriptor();
         let mut g = Graph::new(

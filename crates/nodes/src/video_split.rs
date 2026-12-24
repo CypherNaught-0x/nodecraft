@@ -1,9 +1,9 @@
 //! Cutting a video up and taking its sound (#108): split a video into parts (equal parts, parts
 //! of a set length, or at its scene changes) and write its sound out on its own. Each runs locally
-//! on the host's video service; the source is never changed. The parts are WebM (VP9 picture, Opus
-//! sound), the sound Ogg (Opus or Vorbis).
+//! on the host's video service; the source is never changed. The parts are WebM or MP4,
+//! the sound Ogg (Opus or Vorbis).
 use crate::action::{ActionKind, choice, count, kind, port, slider, when};
-use crate::video_edit::{MAX_SECONDS, quality};
+use crate::video_edit::{MAX_SECONDS, format, quality};
 use nodecraft_types::{Error, Modality};
 
 /// A video cut into parts, in time order.
@@ -30,6 +30,7 @@ pub fn kinds() -> Result<Vec<ActionKind>, Error> {
                 when(slider("threshold", "Scene change threshold (lower finds more)", 0.05, 1.0, 0.01, 0.3)?, "by", "scenes"),
                 when(slider("min_length", "Shortest part (s)", 0.0, 600.0, 0.1, 1.0)?, "by", "scenes"),
                 quality(),
+                format(),
             ],
         ),
         kind(EXTRACT_AUDIO, "Extract sound", vec![port("video", Modality::Video, false)], vec![port("out", Modality::Audio, false)], Vec::new()),

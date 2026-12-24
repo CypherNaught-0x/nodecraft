@@ -36,6 +36,24 @@ impl VideoService {
 }
 
 impl Context {
+    /// Whether FFmpeg's help on `topic` has `required` in it; each is asked for once.
+    pub(super) fn offers(&mut self, topic: &str, required: &str, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<bool> {
+        let key = format!("{topic} {required}");
+        if self.known(&key) {
+            return Ok(true);
+        }
+        let tool = self.config.tools.ffmpeg.clone();
+        let found = match self.run(&tool, &process::args(&["-hide_banner", "-h", topic]), None, 65536, cancel, deadline) {
+            Ok(reply) => reply.windows(required.len()).any(|b| b == required.as_bytes()),
+            // Some builds fail when asked about something they don't have.
+            Err(VideoError::Process) => false,
+            Err(error) => return Err(error),
+        };
+        if found {
+            self.remember(key);
+        }
+        Ok(found)
+    }
     fn needs(&mut self, needs: &[(String, String)], cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
         let tool = self.config.tools.ffmpeg.clone();
         for (topic, required) in needs {

@@ -676,7 +676,7 @@ impl NodeCraftApp {
                     let image = listing.inputs.iter().filter(|i| &i.origin == origin).nth(*nth as usize).and_then(|i| i.image.as_ref());
                     let texture = image.and_then(|asset| {
                         let assets = self.session.assets();
-                        match self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(asset)) {
+                        match self.previews.request_asset(&ctx, asset, edge, || assets.preview_read(asset)) {
                             crate::preview::Preview::Ready { texture, source_size, .. } => Some((texture, source_size)),
                             _ => None,
                         }

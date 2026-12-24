@@ -46,6 +46,7 @@ pub mod turn_into;
 pub mod type_roles;
 pub mod ui_ext;
 pub mod video;
+pub(crate) mod wake;
 #[cfg(target_arch = "wasm32")]
 mod web_storage;
 

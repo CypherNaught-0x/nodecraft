@@ -125,7 +125,7 @@ pub(super) fn transparent(c: &Context<'_>, asset: &AssetRef) -> bool {
     // Bytes not here yet may arrive later, so that isn't remembered; an image that won't decode
     // is remembered as opaque, so a stroke doesn't retry it.
     let Some(bytes) = c.assets.get(&asset.hash).or(native.as_deref()) else { return false };
-    let seen = nodecraft_media::decode_image(bytes, &crate::action_exec::decode_limits())
+    let seen = nodecraft_media::decode_image(bytes, &crate::action_exec::decode_limits(nodecraft_actions::image::ImageLimits::default()))
         .map(|(_, image)| image.color().has_alpha() && image.into_rgba8().pixels().any(|p| p.0[3] < 255))
         .unwrap_or(false);
     let mut remembered = TRANSPARENT.lock().unwrap_or_else(PoisonError::into_inner);
