@@ -70,6 +70,15 @@ impl Before {
         }
     }
 
+    /// What waits for this project, and that it needs a file for that.
+    fn waits(&self) -> Option<String> {
+        let mut waiting = waiting(self.left, "this project")?;
+        if !self.saved {
+            waiting.push_str(" It has no file yet: save it, or it can't be opened again.");
+        }
+        Some(waiting)
+    }
+
     /// What going on also means, when the words above don't say it.
     fn also(&self) -> Vec<String> {
         let mut also = Vec::new();
@@ -78,14 +87,17 @@ impl Before {
             Some(false) if self.unsaved => also.push("This project is shared with you live. A new one leaves it; the others keep working on it.".to_owned()),
             _ => {}
         }
-        if let Some(mut waiting) = waiting(self.left, "this project") {
-            if !self.saved {
-                waiting.push_str(" It has no file yet: save it, or it can't be opened again.");
-            }
-            also.push(waiting);
-        }
+        also.extend(self.waits());
         also
     }
+}
+
+/// A project that another one is about to take the place of.
+#[derive(Clone, Copy)]
+pub(super) struct Leaving {
+    project: nodecraft_types::ProjectId,
+    /// It has a file, so it can be opened again.
+    saved: bool,
 }
 
 impl NodeCraftApp {
@@ -110,9 +122,29 @@ impl NodeCraftApp {
         Before {
             unsaved,
             saved: self.session.file_status().location.is_some(),
-            left: self.runs.as_ref().map(|runs| runs.left_for(&self.session)).unwrap_or_default(),
+            left: self.runs.as_ref().map(|runs| runs.left_for(self.session.document().id())).unwrap_or_default(),
             shared: self.shared_from_here(),
         }
+    }
+
+    pub(super) fn leaving(&self) -> Leaving {
+        Leaving { project: self.session.document().id(), saved: self.session.file_status().location.is_some() }
+    }
+
+    /// Says in a question about opening another project what waits for this one. Its runs go on.
+    pub(super) fn remark_waiting(&self, ui: &mut egui::Ui, t: &Tokens) {
+        if let Some(waiting) = self.before_new(true).waits() {
+            remark(ui, t, Tone::Warning, waiting);
+        }
+    }
+
+    /// What waits for the project `left`, now that another is open in its place. The same one opened again
+    /// gets its results as they come.
+    pub(super) fn waits_for(&self, left: Leaving) -> Option<String> {
+        if !left.saved || self.session.document().id() == left.project {
+            return None;
+        }
+        waiting(self.runs.as_ref()?.left_for(left.project), "the project before")
     }
 
     /// Asks before a new project takes this one's place. Escape keeps this one; Enter answers nothing.

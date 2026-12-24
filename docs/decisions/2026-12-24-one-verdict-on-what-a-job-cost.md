@@ -50,3 +50,18 @@ charged" of a charge a person had released while the card still said "It may sti
   CLI's preview and agents get it from there. It covers every request that may have been charged, brought
   no result and isn't asked for again, whatever the reason, also after a restart (it is read off the usage
   log), and ends when a person settles the charge or the card has run again.
+- **A run keeps its own files, so opening another project doesn't break it.** The media of the open project
+  go when another takes its place, or the same one is opened again, and the next step of a Technique then
+  failed before anything was sent, although it was paid up to there. A run now has the project's media as
+  they were when it began and adds what its steps make (`run_host/run_files.rs`). They are shared, not copied.
+  Ending the run instead would have thrown away an order the person had confirmed, for nothing.
+- **Its results are its own project's.** While another project is open they are held, and nothing of them, not
+  even a file, goes into that one, also where both have a canvas with the same id. If its own project is open
+  again by the time the last step is done, the result goes on its card, with what earlier steps or batch
+  items made before. Anything sent after the switch belongs to the run's project as well: its charge, what is
+  followed after a restart, and what the next run takes up.
+- **While a project is being read, results wait.** The session takes nothing in then, and a result that came in
+  that moment was held as if it had been refused.
+- **Switching projects isn't asked about because a run is going.** Nothing is lost by it, and nothing is bought
+  that wasn't confirmed. It is said: in the question about unsaved changes, with the advice to save a project
+  that has no file yet, and after the other project has opened. Starting a new project said it already.

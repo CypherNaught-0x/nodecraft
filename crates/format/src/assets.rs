@@ -450,6 +450,11 @@ fn collect_node(node: &nodecraft_graph::Node, hashes: &mut BTreeSet<Blake3>) {
 }
 /// References retained in bounded undo/redo payloads. Does not require their target entities to
 /// exist in the current document: removed nodes/generations must remain restorable.
+pub fn assets_in_values<'a>(values: impl IntoIterator<Item = &'a Value>) -> BTreeSet<Blake3> {
+    let mut hashes = BTreeSet::new();
+    values.into_iter().for_each(|value| collect(value, &mut hashes));
+    hashes
+}
 pub fn assets_in_changes(changes: &nodecraft_graph::Changeset) -> Result<BTreeSet<Blake3>, Error> {
     use nodecraft_graph::Change;
     changes.validate_payload()?;

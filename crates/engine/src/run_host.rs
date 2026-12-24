@@ -76,6 +76,7 @@ mod made;
 mod news;
 mod partial;
 mod resume;
+mod run_files;
 pub use resume::RESUMED_RUN;
 mod share;
 mod unfinished;
@@ -347,6 +348,7 @@ struct Active {
     plugins: Option<Arc<crate::plugin_runtime::PluginSnapshot>>,
     mailbox: Arc<Mutex<Mailbox>>,
     asset_source: Arc<nodecraft_format::AssetStore>,
+    files: run_files::RunFiles,
     preparation: assets::Scope,
     handle: Option<Handle>,
     /// Model jobs, which settle when they end without a result.
@@ -1468,7 +1470,7 @@ impl RunHost {
         // or held for it. What touches no document still goes on: a submitted job's handle is
         // journalled (so a crash meanwhile follows it instead of sending it again) and progress
         // reports reach the queue panel.
-        let deferred = session.file_status().saving;
+        let deferred = session.file_status().operation.is_some();
         let recent = &mut self.recent;
         let mut any_ended = false;
         let charged = &mut self.charged;
@@ -1481,7 +1483,7 @@ impl RunHost {
         let project = session.document().id();
         self.runs.retain_mut(|active| {
             if deferred {
-                journal_changed |= unfinished::stop_kept(active, project);
+                journal_changed |= unfinished::stop_kept(active);
                 note_submitted(active);
                 let mut mailbox = lock(&active.mailbox);
                 // Absorbing again later is harmless: streamed text is taken as it is absorbed.
@@ -1496,7 +1498,7 @@ impl RunHost {
             let (told, held) = (notices.len(), lock(&self.results).last());
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
             keep_made(made, active);
-            journal_changed |= unfinished::stop_kept(active, project);
+            journal_changed |= unfinished::stop_kept(active);
             journal_changed |= std::mem::take(&mut active.journal_changed);
             for view in &active.jobs.ended {
                 if let (Some(provider), Some(model), Some(ms)) = (&view.provider, &view.model, view.took_ms(clock)) {
@@ -1718,6 +1720,7 @@ impl RunHost {
             plugins,
             mailbox,
             asset_source,
+            files: run_files::RunFiles::of(session),
             preparation,
             handle: Some(handle),
             provider_jobs: BTreeSet::new(),
@@ -2011,7 +2014,7 @@ fn advance(
             };
             let unused = run.unused_jobs(node, &result.generation);
             let id = result.generation.id;
-            let notice = record(session, canvas, result, card);
+            let notice = record(session, &active.files, canvas, result, card);
             let made = active.made.entry(node).or_default();
             if card.is_none() && matches!(notice, RunNotice::Recorded { .. }) {
                 made.push(id);
@@ -2158,7 +2161,7 @@ fn prepare(
             {
                 (view.sent, view.reported_sent) = (true, true);
             }
-            let queued = active.run.queued_job_with_media(spec.id, &spec.idempotency_key, session.assets()).map_err(|e| e.message)?;
+            let queued = active.run.queued_job_with_media(spec.id, &spec.idempotency_key, active.files.store()).map_err(|e| e.message)?;
             let price = queued.charged_price();
             let estimate = price.and_then(|price| price.estimate);
             if let Some(view) = active.jobs.live.get_mut(&spec.id) {
@@ -2169,7 +2172,7 @@ fn prepare(
                 view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {
-                project: session.document().id(),
+                project: active.project,
                 canvas,
                 node,
                 target: queued.provider.target().clone(),
@@ -2214,7 +2217,7 @@ fn prepare(
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
             active.jobs.queue(spec.id, &spec.lane);
-            active.actions.see_inputs(work, session.assets());
+            active.actions.see_inputs(work, active.files.store());
             active.runner.sources.register(spec.id, work.clone());
             lock(&active.runner.local).insert(spec.id);
         }
@@ -2236,7 +2239,7 @@ fn take_up(
     let Ok(target) = active.run.binding(spec.id).map(|binding| binding.target().clone()) else { return false };
     let Some(asks) = active.run.job_asks(spec.id).cloned() else { return false };
     let wanted = held::Wanted {
-        project: session.document().id(),
+        project: active.project,
         canvas: active.canvas,
         node,
         plugin: session.plugins().provider(target.adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
@@ -2505,50 +2508,18 @@ fn local_outputs(
     Ok(outputs)
 }
 
-/// Imports what a local job staged (images and rendered videos), and checks its plugin's grant.
-fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<(), String> {
-    // Staged images stay staged: a later action in the run may read them (chains).
-    let staged = active.actions.staged();
-    let seals = &active.runner.seals;
-    for (hash, bytes) in staged.iter() {
-        if session.assets().contains(hash) || seals.adopt(session, hash) {
-            continue;
-        }
-        let imported = session.import_asset(bytes).map_err(|e| e.message)?;
-        if imported != *hash {
-            return Err("an action's image changed while it was imported".into());
-        }
-    }
-    // Rendered videos may be over the resident limit: they stream in.
-    for (hash, bytes) in active.actions.staged_videos() {
-        if session.assets().contains(&hash) || seals.adopt(session, &hash) {
-            continue;
-        }
-        let length = bytes.len() as u64;
-        let range = nodecraft_format::asset_source::AssetRange::new(Arc::new(nodecraft_format::asset_source::MemorySource::new(bytes)), 0, length)
-            .map_err(|e| e.message)?;
-        let imported = session.import_asset_from(&range, &Default::default(), &Default::default()).map_err(|e| e.message)?;
-        if imported != hash {
-            return Err("a rendered video changed while it was imported".into());
-        }
-    }
-    // A plugin's result is recorded only while the grant it ran under stands (#173).
-    if let Some(JobSpec::Action { action, .. }) = active.run.work(job)
-        && crate::plugin_runtime::is_plugin(action)
-        && !active.plugins.as_ref().and_then(|p| p.get(action)).is_some_and(|a| !a.is_revoked())
-    {
-        return Err("this plugin's grant was revoked; its result was dropped".into());
-    }
-    Ok(())
-}
-
 /// A finished job's outputs, with any assets it made imported into the project. A model job's
 /// result that can't be converted, imported or fitted to its node's ports is held (#369); one
 /// that converts waits in `awaiting` until its step is recorded. One its provider cut short is
 /// held too, unless the host records those.
 fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<held::Held>) -> Result<Finished, String> {
     if !active.provider_jobs.contains(&job) {
-        let outputs = local_outputs(&active.runner.sources.outputs, job, || import_local(session, active, job))?;
+        let runner = Arc::clone(&active.runner);
+        let outputs = local_outputs(&runner.sources.outputs, job, || {
+            active.files.keep_staged(&runner.actions, &runner.seals)?;
+            run_files::check_grant(active, job)
+        })?;
+        active.files.share(session, outputs.iter().map(|(_, value)| value))?;
         return Ok((outputs, nodecraft_providers::Usage::default()));
     }
     let assets::Delivery { completion: mut delivery, prepared, .. } = lock(&active.mailbox).deliveries.remove(&job).ok_or("the model's result went missing")?;
@@ -2561,7 +2532,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     let (converted, notice) = match cut_short {
         Some(reason) if !active.record_cut_short => (Err(reason), None),
         cut_short => {
-            let converted = convert(session, &active.run, job, routes, &delivery.completed, prepared);
+            let converted = convert(session, &active.run, &mut active.files, job, routes, &delivery.completed, prepared);
             let notice = cut_short.clone().map(|reason| RunNotice::CutShort { canvas: active.canvas, node: active.run.owner(step), reason });
             // Kept with the result: if that ends up held after all, it still says so.
             delivery.completed.cut_short = cut_short;
@@ -2806,6 +2777,7 @@ fn let_go_of_ended(active: &mut Active, held: &Mutex<held::Held>) {
 fn convert(
     session: &mut Session,
     run: &AuthorizedRun,
+    files: &mut run_files::RunFiles,
     job: JobId,
     routes: &[GenerateOutput],
     completed: &Completed,
@@ -2813,7 +2785,7 @@ fn convert(
 ) -> Result<Vec<(String, nodecraft_types::Value)>, String> {
     let prepared = assets::ready(routes, completed, prepared)?;
     run.admit_outputs(job, prepared.outputs())?;
-    prepared.adopt(session)
+    files.keep(session, prepared)
 }
 
 /// Whether one of `runs` still works on `node`. Such a card gets nothing else meanwhile: the run
@@ -2898,8 +2870,11 @@ fn act_on_held(
 }
 
 /// Records one finished step on its card.
-fn record(session: &mut Session, canvas: CanvasId, result: StepResult, card: Option<NodeId>) -> RunNotice {
+fn record(session: &mut Session, files: &run_files::RunFiles, canvas: CanvasId, result: StepResult, card: Option<NodeId>) -> RunNotice {
     let node = result.node;
+    if let Err(reason) = files.admit(session, &result.generation) {
+        return RunNotice::Failed { canvas, node, reason, unsent: false };
+    }
     let mut entry = json!({"node": node, "generation": result.generation});
     if let (Some(card), Some(entry)) = (card, entry.as_object_mut()) {
         entry.insert("card".into(), json!(card));

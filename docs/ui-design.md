@@ -1702,7 +1702,7 @@ and no crossing controls inside their `Dialog` node.
 | Shared parameters | selecting two or more cards | pinned panel | `small_windows1115_tests` (on screen at 640 × 400, goes when Escape clears the selection) |
 | Rename field | a field's menu, Rename field… | question | `fields_tests` (with the question check; at 640 × 400, Enter saves, Escape cancels) |
 | Review model change, Model preview changed | the model picker, after a choice | question | `models::tests` (with the question check; at 640 × 400, Enter applies or refreshes, Escape cancels) |
-| Unsaved changes (browser) | File, Open… over unsaved changes | question | `web_files::tests` (on screen at 640 × 400, Escape keeps the project, Enter does nothing) |
+| Unsaved changes (browser) | File, Open… over unsaved changes; with jobs under way it also says how many still run and that opening this project again brings their results | question | `web_files::tests` (on screen at 640 × 400, Escape keeps the project, Enter does nothing) |
 | Search | rail, Ctrl/⌘+F | pinned chrome | `menus959_tests` (open, Escape), `topbar_tests` (focus) |
 | Comments (Discussions) | rail | docked | `menus959_tests` (open, close), `comment_layout_tests` |
 | Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window), `shell::whole_tests` |

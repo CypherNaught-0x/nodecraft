@@ -5,9 +5,10 @@
 //! a run is going (#1256), and the run host lets go of the rest after the last one.
 //!
 //! None of it reaches the project's file: an archive holds what the document refers to.
-use super::Session;
+use super::{Session, guard};
+use nodecraft_format::AssetStore;
 use nodecraft_types::{Blake3, Error};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 impl Session {
     /// What a save leaves in the session.
@@ -17,6 +18,27 @@ impl Session {
             kept.extend(self.assets.hashes().copied());
         }
         Ok(kept)
+    }
+
+    /// Takes over what the project lacks of `hashes`, which a run holds in `files`, its own store.
+    /// Like an import, it changes no document.
+    pub(crate) fn take_run_media(&mut self, files: &AssetStore, hashes: &BTreeSet<Blake3>) -> Result<(), Error> {
+        let lacks = |hash: &&Blake3| !self.assets.contains(hash) && files.contains(hash);
+        if !hashes.iter().any(|hash| lacks(&hash)) {
+            return Ok(());
+        }
+        self.settle_for_edit()?;
+        guard(|| {
+            let next = self.execution.next()?;
+            let mut assets = self.assets.clone();
+            for hash in hashes {
+                assets.take_over(files, hash)?;
+            }
+            self.assets = assets;
+            self.admission_identity = Arc::new(());
+            self.execution.advance(next);
+            Ok(())
+        })
     }
 
     /// Lets go of the media that was kept only because a run was going, once none is. Cheap

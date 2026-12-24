@@ -326,6 +326,7 @@ impl NodeCraftApp {
         let mut choice = keys.escape.then_some(false);
         crate::floating::ask(ctx, id, "Unsaved changes", t, |ui| {
             ui.label(egui::RichText::new(format!("Open {}? This project's unsaved changes will be lost.", kept.name)).color(t.text));
+            self.remark_waiting(ui, t);
             crate::floating::answers(ui, t, |ui| {
                 if controls::button("Discard and open").look(Look::DangerFinal).show(ui, t).clicked() {
                     choice = Some(true);

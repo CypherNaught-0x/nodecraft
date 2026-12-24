@@ -115,7 +115,7 @@ pub(super) fn on_its_way(session: &Session, active: &Active, node: NodeId, job: 
     let Some(asks) = active.run.job_asks(job) else { return false };
     let target = binding.target().clone();
     let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
-    let project = session.document().id();
+    let project = active.project;
     let shared = lock(&active.shared);
     let followed = |digest| {
         let asked = Asked { target: target.clone(), plugin: plugin.clone(), project, canvas: active.canvas, node, digest };
@@ -189,7 +189,7 @@ pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut 
 pub(super) fn recall(session: &Session, active: &mut Active, budget: &JobBudget, node: NodeId, spec: &mut Scheduled) -> Option<Unfinished> {
     let target = active.run.binding(spec.id).ok()?.target().clone();
     let asks = active.run.job_asks(spec.id)?.clone();
-    let project = session.document().id();
+    let project = active.project;
     let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
     let mut shared = lock(&active.shared);
     shared.unfinished.retain(|job| job.undecided(budget));
@@ -231,10 +231,10 @@ pub(super) fn never_asked(active: &mut Active, job: JobId, recalled: Option<Unfi
 /// for: one kept from an earlier job, whether or not this run got to asking for it, or one that is
 /// out ([`Shared::stop_kept`]). One that a later run of the card left isn't what was stopped here.
 /// Returns whether there was one.
-pub(super) fn stop_kept(active: &Active, project: ProjectId) -> bool {
+pub(super) fn stop_kept(active: &Active) -> bool {
     let mut shared = lock(&active.shared);
     let stopped = |entry: &Submitted| {
-        (entry.project, entry.canvas) == (project, active.canvas) && active.order.contains_key(&entry.node) && active.run.is_stopped(entry.node)
+        (entry.project, entry.canvas) == (active.project, active.canvas) && active.order.contains_key(&entry.node) && active.run.is_stopped(entry.node)
     };
     let mut any = shared.stop_kept(|job| job.run <= active.seq && stopped(&job.entry));
     for ((run, _), entry) in &mut shared.staging {

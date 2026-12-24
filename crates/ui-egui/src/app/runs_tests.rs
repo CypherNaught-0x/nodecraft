@@ -2234,6 +2234,7 @@ mod pictures;
 mod put_back;
 mod queue_costs;
 mod stop_at;
+mod switched;
 mod what_it_cost;
 mod whole965;
 

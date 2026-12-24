@@ -613,9 +613,9 @@ impl Runs {
         self.host.spent(Some(session.document().id()))
     }
 
-    /// What waits for the open project, if another took its place.
-    pub(super) fn left_for(&self, session: &Session) -> nodecraft_engine::run_host::LeftFor {
-        self.host.left_for(session.document().id())
+    /// What waits for `project`, if another took its place.
+    pub(super) fn left_for(&self, project: nodecraft_types::ProjectId) -> nodecraft_engine::run_host::LeftFor {
+        self.host.left_for(project)
     }
 
     /// Checks quotes against the open project's spending, after another project was opened.

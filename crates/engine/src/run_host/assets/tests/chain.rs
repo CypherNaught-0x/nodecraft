@@ -2,6 +2,7 @@
 //! run has (#1239): a step that waited in vain leaves no money behind that nothing was sent for, and
 //! going on buys only what is missing.
 use super::*;
+mod switched;
 use crate::{
     commands::{Registry, Resources},
     generation_catalog::GenerationCatalog,
@@ -25,9 +26,10 @@ const PRICED: &str = r#"type = "per_call", price = "0.03 USD""#;
 /// It says what it cost once it has run.
 const METERED: &str = r#"type = "by_usage", currency = "USD""#;
 
-/// Paints or models at once, for [`PRICE`] each, and counts the keys it was sent.
+/// Paints or models at once, for [`PRICE`] each, and counts the keys it was sent. With a second number
+/// it answers no more than that many until it is 0 again.
 #[derive(Default)]
-struct Painter(Mutex<Vec<String>>);
+struct Painter(Mutex<Vec<String>>, AtomicUsize);
 
 impl Provider for Painter {
     fn id(&self) -> &str {
@@ -43,6 +45,13 @@ impl Provider for Painter {
             "canned-mesh" => ("model/obj", format!("v 0 0 0\nv {shade} 0 0\nv 1 1 0\nf 1 2 3\n").into_bytes()),
             _ => ("image/png", png),
         };
+        let nth = keys.len();
+        drop(keys);
+        let waits = || (1..nth).contains(&self.1.load(Ordering::SeqCst));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while waits() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let mut made = Completed::new(vec![Output::Bytes { mime: mime.into(), bytes: bytes.into() }]);
         made.usage.cost = Some(Money::new(Currency::USD, PRICE));
         Box::pin(async move { Ok(Submission::Finished(made)) })
