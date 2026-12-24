@@ -313,7 +313,7 @@ impl NodeCraftApp {
                 ui.ctx().request_repaint();
             }
             let taken = area.response.rect.height() + t.space_s;
-            shell::notice_place::publish(ui.ctx(), shell::notice_place::Place { foot: place.foot - Vec2::new(0.0, taken), ..place });
+            shell::notice_place::publish(ui.ctx(), shell::notice_place::Place { foot: place.foot - Vec2::new(0.0, taken), ..place }, true);
             if dismiss_check {
                 self.stale_snapshot = None;
             }
@@ -333,7 +333,7 @@ impl NodeCraftApp {
             self.notices.idle();
             let tall = shell::notice_place::height_above(ui.ctx());
             let place = ground.beside(tall, 0.0, t).unwrap_or_else(|| ground.below(tall, t));
-            shell::notice_place::publish(ui.ctx(), place);
+            shell::notice_place::publish(ui.ctx(), place, false);
         }
     }
 }

@@ -426,7 +426,7 @@ pub(super) fn bar(ui: &egui::Ui, id: egui::Id, rect: Rect, t: &Tokens, add: impl
 
 #[cfg(test)]
 #[path = "shell/dock_tests.rs"]
-mod dock_tests;
+pub(in crate::app) mod dock_tests;
 #[cfg(test)]
 #[path = "shell/tests.rs"]
 mod tests;

@@ -9,6 +9,7 @@ use super::*;
 use crate::controls::{self, Look, Size, StartRow, Tile};
 use crate::icons::Icon;
 use crate::type_roles::Role;
+use nodecraft_engine::session::DocumentLineage;
 use nodecraft_nodes::generation;
 use std::{
     future::Future,
@@ -68,7 +69,10 @@ type Choosing = Pin<Box<dyn Future<Output = Vec<Picked>>>>;
 pub(super) struct FirstStart {
     pub(super) prompt: String,
     pub(super) make: Make,
-    choosing: Option<Choosing>,
+    /// The line it is described in.
+    field: Option<egui::Id>,
+    /// The files being chosen, and the project they are for.
+    choosing: Option<(DocumentLineage, Choosing)>,
     /// What a test's picker answers.
     #[cfg(test)]
     pub(super) answer: Vec<Picked>,
@@ -110,6 +114,11 @@ impl Fit {
         let height = t.control_height + t.space_m + own_row + t.bar_height + t.space_s + t.object_row_low + t.space_m + Role::Hint.line_height();
         Self { width, beside, small: width < LEAST_WIDTH || height > free.height() }
     }
+
+    /// How low it gets when it is small, in one line each.
+    fn least_height(t: &Tokens) -> f32 {
+        t.control_height * 2.0 + t.space_xs * 2.0 + t.space_s + t.card_row_height + Role::Hint.line_height()
+    }
 }
 
 /// The one text of the interface that is larger than a title.
@@ -128,12 +137,26 @@ impl NodeCraftApp {
             // A panel has the whole canvas.
             return;
         }
-        let free = self.clear_of_the_frame(viewport, t);
+        // It makes way for what lies on it, but never from under someone who is typing in it.
+        let field = self.first_start.field;
+        let typing = ctx.memory(|memory| field.is_some() && memory.focused() == field);
+        let mut free = self.clear_of_the_frame(viewport, t);
+        if let Some(top) = shell::notice_place::top(ctx).filter(|top| *top < free.bottom()) {
+            // It stands above what there is to say, and makes way where that leaves no room.
+            if top - free.top() >= Fit::least_height(t) {
+                free.set_bottom(top);
+            } else if !typing {
+                return;
+            }
+        }
         let id = egui::Id::new("nodecraft.empty_canvas");
         let size = super::empty_canvas::size_of(ctx, id);
         // In the middle of the window, unless a panel or a bar is there.
         let middle = Rect::from_center_size(viewport.center(), size);
         let place = if free.contains_rect(middle) { middle } else { Rect::from_center_size(free.center(), size) };
+        if !typing && crate::floating::reaches(ctx, place.shrink(1.0), true) {
+            return;
+        }
         let mut start = std::mem::take(&mut self.first_start);
         let mut way = None;
         egui::Area::new(id).order(egui::Order::Background).fixed_pos(super::empty_canvas::kept_in(free, place)).constrain(false).interactable(!blocked).show(
@@ -213,35 +236,40 @@ impl NodeCraftApp {
         if cfg!(not(target_arch = "wasm32")) && self.first_start.choosing.is_some() {
             return;
         }
+        let project = self.session.document_lineage();
         #[cfg(test)]
         {
-            self.first_start.choosing = Some(Box::pin(std::future::ready(std::mem::take(&mut self.first_start.answer))));
+            let answer = std::mem::take(&mut self.first_start.answer);
+            self.first_start.choosing = Some((project, Box::pin(std::future::ready(answer))));
         }
         #[cfg(all(not(test), not(target_arch = "wasm32")))]
         {
             // Built on the UI thread: AppKit finds its window here.
             match std::panic::catch_unwind(|| rfd::AsyncFileDialog::new().set_title("Open files").pick_files()) {
                 Ok(picked) => {
-                    self.first_start.choosing =
-                        Some(Box::pin(async move { picked.await.unwrap_or_default().iter().map(|file| file.path().to_path_buf()).collect() }));
+                    let files = async move { picked.await.unwrap_or_default().iter().map(|file| file.path().to_path_buf()).collect() };
+                    self.first_start.choosing = Some((project, Box::pin(files)));
                 }
                 Err(_) => self.notice = self.notices.error("The file picker could not be opened. Drop the files on the canvas instead."),
             }
         }
         #[cfg(all(not(test), target_arch = "wasm32"))]
         {
-            self.first_start.choosing = Some(Box::pin(super::web_files::pick_files()));
+            self.first_start.choosing = Some((project, Box::pin(super::web_files::pick_files())));
         }
     }
 
-    /// Takes the files once they are chosen, wherever the canvas is by then: they go where they would
-    /// had they been dropped in its middle.
+    /// Takes the files once they are chosen, whichever canvas of the project is open by then: they go
+    /// where they would had they been dropped in its middle.
     pub(super) fn poll_chosen_files(&mut self, ctx: &egui::Context, viewport: Rect, t: &Tokens) {
-        let Some(mut choosing) = self.first_start.choosing.take() else { return };
+        let Some((project, mut choosing)) = self.first_start.choosing.take() else { return };
         let waker = Waker::from(Arc::new(Repaint(ctx.clone())));
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| choosing.as_mut().poll(&mut Context::from_waker(&waker)))) {
-            Ok(Poll::Pending) => self.first_start.choosing = Some(choosing),
+            Ok(Poll::Pending) => self.first_start.choosing = Some((project, choosing)),
             Ok(Poll::Ready(files)) if files.is_empty() => {}
+            Ok(Poll::Ready(_)) if !self.session.is_current_document(&project) => {
+                self.notice = self.notices.warning("Another project was opened while the file picker was open, so nothing was added. Choose the files again.");
+            }
             Ok(Poll::Ready(files)) => {
                 // A project is opened, not put on the canvas; it asks about unsaved changes itself.
                 #[cfg(not(target_arch = "wasm32"))]
@@ -249,11 +277,14 @@ impl NodeCraftApp {
                     && file.extension().is_some_and(|end| end.eq_ignore_ascii_case("ncraft"))
                 {
                     if !self.open_picked(file, ctx) {
-                        self.first_start.choosing = Some(Box::pin(std::future::ready(files)));
+                        self.first_start.choosing = Some((project, Box::pin(std::future::ready(files))));
                     }
                     return;
                 }
-                self.add_files(ctx, files, viewport, t);
+                match self.files_refused() {
+                    Some(why) => self.notice = self.notices.warning(why),
+                    None => self.add_files(ctx, files, viewport, t),
+                }
             }
             Err(_) => self.notice = self.notices.error("The file picker failed; nothing was added."),
         }
@@ -324,6 +355,7 @@ impl FirstStart {
         let height = if fit.small { t.control_height } else { t.bar_height };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(fit.width, height), Sense::hover());
         let id = ui.id().with("prompt");
+        self.field = Some(id);
         let near = ui.ctx().read_response(id).is_some_and(|field| field.hovered());
         let typing = ui.memory(|memory| memory.has_focus(id));
         let edge = match (typing, near) {

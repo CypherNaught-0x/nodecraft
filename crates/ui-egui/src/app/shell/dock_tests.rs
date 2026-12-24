@@ -108,6 +108,33 @@ fn there_is_one_panel_at_a_time() {
     assert!(h.state().dockable_open(Dockable::Storage) && !h.state().sheet.open);
 }
 
+/// Opens `panel` in a window that has it; whether it has.
+pub(in crate::app) fn open_panel(app: &mut NodeCraftApp, panel: Dockable) -> bool {
+    match panel {
+        Dockable::Comments => app.comments.open = true,
+        Dockable::Techniques => app.library.open = true,
+        Dockable::Elements => app.element_library.open = true,
+        Dockable::Sheets => app.sheet.open = true,
+        Dockable::Budgets => app.budgets.open(),
+        Dockable::Keys => app.keys.open = true,
+        #[cfg(not(target_arch = "wasm32"))]
+        Dockable::Comfy => app.comfy_server.open = true,
+        Dockable::Plugins => app.plugin_panel.open = true,
+        Dockable::Storage => app.project_storage.open(),
+        Dockable::Spending => app.spending.toggle(),
+        Dockable::Versions => app.versions.toggle(),
+        Dockable::Details => app.open_details(None),
+        Dockable::Settings => app.settings.open = true,
+        Dockable::Shortcuts => app.shortcuts_open = true,
+        Dockable::Queue => app.queue_open = true,
+        Dockable::Share => app.sharing.iter_mut().for_each(|sharing| sharing.panel.open = true),
+        Dockable::Automation => app.automation.open = true,
+        Dockable::Providers => app.browser_providers.iter_mut().for_each(|providers| providers.open = true),
+    }
+    // Some have hosts that not every window has.
+    app.dockable_open(panel)
+}
+
 /// Nothing a person presses or types in is cut off at the side, however narrow the dock is.
 #[test]
 fn every_control_of_every_panel_is_inside_it() {
@@ -117,24 +144,8 @@ fn every_control_of_every_panel_is_inside_it() {
         let place = h.state().shell_frame().dock.unwrap();
         drag(&mut h, Pos2::new(place.left() + 2.0, place.center().y), Vec2::new(by, 0.0));
         for panel in Dockable::ALL {
-            match panel {
-                Dockable::Comments => h.state_mut().comments.open = true,
-                Dockable::Techniques => h.state_mut().library.open = true,
-                Dockable::Elements => h.state_mut().element_library.open = true,
-                Dockable::Sheets => h.state_mut().sheet.open = true,
-                Dockable::Budgets => h.state_mut().budgets.open(),
-                Dockable::Keys => h.state_mut().keys.open = true,
-                #[cfg(not(target_arch = "wasm32"))]
-                Dockable::Comfy => h.state_mut().comfy_server.open = true,
-                Dockable::Plugins => h.state_mut().plugin_panel.open = true,
-                Dockable::Storage => h.state_mut().project_storage.open(),
-                Dockable::Spending => h.state_mut().spending.toggle(),
-                Dockable::Versions => h.state_mut().versions.toggle(),
-                Dockable::Details => h.state_mut().open_details(None),
-                Dockable::Settings => h.state_mut().settings.open = true,
-                Dockable::Shortcuts => h.state_mut().shortcuts_open = true,
-                // Their hosts aren't in this one.
-                Dockable::Queue | Dockable::Share | Dockable::Providers | Dockable::Automation => continue,
+            if !open_panel(h.state_mut(), panel) {
+                continue;
             }
             h.run_steps(8);
             assert_eq!(holder(&h), Some(panel));

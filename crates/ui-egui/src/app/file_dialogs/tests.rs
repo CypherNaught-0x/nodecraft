@@ -1437,6 +1437,38 @@ fn a_refused_open_from_the_palette_is_not_remembered_as_recent() {
     assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.open")]);
 }
 
+/// A project picked among files for the canvas waits for a save as the File menu does, and says so; it
+/// asks about unsaved work before it is opened.
+#[test]
+fn a_picked_project_neither_overtakes_a_save_nor_drops_unsaved_work() {
+    let dir = Scratch::new("picked-while-saving");
+    let target = saved(&dir, "target.ncraft", 71);
+    let mut app = dir.app("journal");
+    app.session.dispatch("file.save_as", &json!({"location": dir.file("source.ncraft").to_str().unwrap()})).unwrap();
+    add(&mut app, 72);
+    let runner = Arc::new(HeldSave::default());
+    app.session.set_save_runner(runner.clone());
+    let mut h = harness(app);
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.step();
+    assert!(h.state().session.file_status().saving);
+    let project = h.state().session.document().id();
+    assert!(h.state_mut().open_picked(&target, &ctx));
+    assert_eq!(h.state().notice.as_deref(), Some("Another project is being saved or opened. Choose the file again once that is done."));
+    runner.run();
+    settle(&mut h);
+    assert_eq!(h.state().session.document().id(), project);
+
+    add(h.state_mut(), 73);
+    h.run();
+    assert!(h.state_mut().open_picked(&target, &ctx));
+    h.run();
+    assert!(matches!(&h.state().files.pending, Some(Pending { phase: Phase::Confirm(Next::File(path)), .. }) if *path == target));
+    assert_eq!(h.state().session.document().id(), project);
+}
+
 /// A shader that isn't applied isn't in the project: opening another one must not leave it behind
 /// unsaid, and a save says that it isn't in the file.
 #[test]

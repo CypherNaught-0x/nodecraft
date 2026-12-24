@@ -10,6 +10,7 @@
 use super::*;
 use crate::controls::{self, Size};
 use crate::icons::Icon;
+use crate::palette::sentence;
 
 /// Where the "nobody has set up a provider" flag is published for the cards each frame.
 pub(crate) fn providers_ready_id() -> egui::Id {
@@ -62,8 +63,21 @@ impl NodeCraftApp {
 
     /// Can this window add nodes? A shared-room viewer who isn't editing gets no prompts to.
     pub(super) fn can_add_nodes(&self) -> bool {
+        self.adding_forbidden().is_none()
+    }
+
+    fn adding_forbidden(&self) -> Option<String> {
         let probe = json!({"canvas": self.canvas, "id": NodeId::from_bytes([0; 16]), "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}});
-        !matches!(self.session.enabled("node.create", &probe), Err(error) if error.kind == ErrorKind::Forbidden)
+        self.session.enabled("node.create", &probe).err().filter(|error| error.kind == ErrorKind::Forbidden).map(|error| sentence(&error.message))
+    }
+
+    /// Why files can't be put on the open canvas, before any of them is read: what the share link allows,
+    /// or that there is no canvas.
+    pub(super) fn files_refused(&self) -> Option<String> {
+        if !self.session.document().canvases().contains_key(&self.canvas) {
+            return Some("This project has no canvas to put them on. Add one first.".into());
+        }
+        self.adding_forbidden()
     }
 
     /// One frame of the first-run guidance: what an empty canvas asks, or the callout beside a

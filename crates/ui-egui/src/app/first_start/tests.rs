@@ -271,6 +271,81 @@ fn it_makes_way_for_cards_and_for_who_cannot_add_any() {
     assert!(h.query_by_label(QUESTION).is_none(), "nor in a window without guidance");
 }
 
+/// Dropped or chosen, files are refused before one of them is read, and what was asked for is said.
+#[test]
+fn a_viewer_is_not_asked_and_their_files_are_refused_unread() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("note.txt");
+    std::fs::write(&path, "words").unwrap();
+    let mut h = window_with_files(folder.path());
+    // The picker was open when the link stopped letting them edit.
+    h.state_mut().first_start.answer = vec![path.clone()];
+    h.state_mut().choose_files();
+    h.state_mut().session.set_access(nodecraft_engine::access::Access::new(nodecraft_sync::Role::View, None).unwrap());
+    h.run_steps(4);
+    for name in [QUESTION, PUT, "Open files", "Use a template"] {
+        assert!(h.query_by_label(name).is_none(), "{name}");
+    }
+    let refused = |h: &mut Shell| {
+        assert!(!h.state().drop_pending() && cards(h).is_empty());
+        let said = h.state_mut().notice.take().unwrap_or_default();
+        assert!(said.contains("view"), "{said}");
+    };
+    refused(&mut h);
+    h.input_mut().dropped_files.push(Arc::new(Unread(path.clone())));
+    h.run_steps(2);
+    refused(&mut h);
+
+    // An editor of a shared project is asked like anyone else.
+    h.state_mut().session.set_access(nodecraft_engine::access::Access::new(nodecraft_sync::Role::Edit, None).unwrap());
+    h.run_steps(4);
+    h.state_mut().first_start.answer = vec![path];
+    h.get_by_label("Open files").click();
+    read(&mut h);
+    assert_eq!(cards(&h).len(), 1, "{:?}", h.state().notice);
+}
+
+#[derive(Debug)]
+struct Unread(std::path::PathBuf);
+impl egui::DroppedFile for Unread {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        panic!("nothing may be read")
+    }
+}
+
+#[test]
+fn files_have_nowhere_to_go_without_a_canvas() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("note.txt");
+    std::fs::write(&path, "words").unwrap();
+    // No command leaves a project without a canvas, but two people's removals can.
+    let mut h = shown(Vec2::new(1000.0, 700.0), super::super::canvases::tests::bare());
+    h.input_mut().dropped_files.push(Arc::new(Unread(path)));
+    h.run_steps(2);
+    assert_eq!(h.state().notice.as_deref(), Some("This project has no canvas to put them on. Add one first."));
+    assert!(!h.state().drop_pending());
+}
+
+/// The picker stays open while the window goes on: its files are for the project it was opened in.
+#[test]
+fn chosen_files_never_go_into_another_project() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("note.txt");
+    std::fs::write(&path, "words").unwrap();
+    let mut h = window_with_files(folder.path());
+    h.state_mut().first_start.answer = vec![path];
+    h.state_mut().choose_files();
+    assert!(h.state_mut().start_new_project(true));
+    let canvas = h.state().canvas;
+    read(&mut h);
+    assert!(h.state().canvas == canvas && cards(&h).is_empty());
+    let said = h.state().notice.clone().unwrap_or_default();
+    assert!(said.starts_with("Another project was opened while the file picker was open"), "{said}");
+}
+
 /// The last ones are 640 x 400 at 200 % and smaller still.
 #[test]
 fn all_of_it_fits_clear_of_the_bars_at_every_size() {
@@ -336,5 +411,34 @@ fn pictures_of_the_first_start() {
         h.get_by_label("Use a template").click();
         h.run_steps(30);
         save_both(&mut h, &folder, &format!("first-{name}-template"));
+    }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_first_start_beside_panels() {
+    use crate::app::shell::{dock::Dockable, dock_tests::open_panel};
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (name, size) in [("1000", (1000.0, 700.0)), ("640", (640.0, 400.0))] {
+        let mut app = started();
+        app.sharing = Some(crate::app::sharing::tests::crowd(&["Mara", "Jon"]));
+        let mut h = shell(app, size.into(), ThemeKind::Dark);
+        for (panel, called) in [(Dockable::Share, "share"), (Dockable::Settings, "settings"), (Dockable::Sheets, "canvases")] {
+            assert!(open_panel(h.state_mut(), panel));
+            h.run_steps(20);
+            save_both(&mut h, &folder, &format!("first-{name}-{called}"));
+        }
+        h.get_by_role_and_label(Kind::Button, "New canvas").click();
+        h.run_steps(20);
+        save_both(&mut h, &folder, &format!("first-{name}-new-canvas"));
+        h.state_mut().sheet.open = false;
+        let app = h.state_mut();
+        app.notice = app.notices.error("The provider is busy. Nothing was charged.");
+        app.notice = app.notices.error("The results folder is full. Nothing was written, and the results are still in the project.");
+        h.run_steps(20);
+        save_both(&mut h, &folder, &format!("first-{name}-notices"));
+        h.state_mut().session.set_access(nodecraft_engine::access::Access::new(nodecraft_sync::Role::View, None).unwrap());
+        h.run_steps(20);
+        save_both(&mut h, &folder, &format!("first-{name}-viewer"));
     }
 }

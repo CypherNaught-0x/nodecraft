@@ -1358,12 +1358,13 @@ starts with one. The question stands on the canvas itself, without a panel round
   and Enter does nothing.
 - **Open files** opens the system's picker. The files take the way of dropped ones, side by side in the middle. A single
   `.ncraft` file is opened as a project instead (desktop only), which asks about unsaved changes first and waits for
-  what isn't applied yet, as **Open project…** does.
+  what isn't applied yet, as **Open project…** does. Files chosen after another project was opened are not added.
 - **Use a template** opens the Library tab of the Techniques panel at the starter templates.
 - **Nothing runs until you confirm a price.** is always the last line. Nothing here starts a run.
 
 It is centred in the window, or in what the bars and the dock leave of it where the middle isn't free; a panel that
-fills the window hides it. Where the choice has no room beside the question it goes under it. In the smallest windows (640 × 400
+fills the window hides it. It moves up above notices, and is gone while they leave it no room or a panel that floats lies on
+it, except from under someone who is typing in it. Where the choice has no room beside the question it goes under it. In the smallest windows (640 × 400
 at 200 %) the choice goes, the two ways to begin are buttons without a second line, and **Put on the canvas** is a check: a `+` is the canvas' own button to add a card. The line isn't
 focused by itself: a blinking caret keeps an idle window drawing, and the canvas' shortcuts would end up as letters.
 The two ways to begin are `controls::StartRow`: a tile, a name, one line on what to know first and an arrow, on
@@ -1373,10 +1374,11 @@ While the canvas holds only a Text card with nothing wired, a tip beside it says
 model** until it is dismissed or something is wired; where the frame leaves it no room there it waits. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
 a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
 and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
-never see it, and a shared-room viewer who can't add nodes gets no prompt to.
+never see it, and a shared-room viewer who can't add nodes gets no prompt to. Files they drop are refused with
+that reason, which the drag already shows, before any of them is read.
 
-A project shared live can be left without any canvas, when two people each remove one of the last two (#1226). The same
-panel then says **This project has no canvas** and offers **New canvas**, or that someone who can edit has to add one.
+A project shared live can be left without any canvas, when two people each remove one of the last two (#1226). A
+panel in its middle then says **This project has no canvas** and offers **New canvas**, or that someone who can edit has to add one.
 
 ## Settings
 

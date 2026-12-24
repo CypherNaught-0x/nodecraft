@@ -292,10 +292,19 @@ impl NodeCraftApp {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("drop_hint")));
             painter.rect_filled(viewport, 0.0, t.marquee_fill);
             // On a sheet (#163) dropped files are sources to wire into rows, never rows.
-            let hint = if self.on_sheet() { "Drop to add as sources for the rows' references" } else { "Drop to add as nodes" };
-            painter.text(viewport.center(), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(t.heading_size), t.text);
+            let hint = match self.files_refused() {
+                Some(why) => why,
+                None if self.on_sheet() => "Drop to add as sources for the rows' references".into(),
+                None => "Drop to add as nodes".into(),
+            };
+            let words = painter.layout(hint, egui::FontId::proportional(t.heading_size), t.text, (viewport.width() - t.space_l * 2.0).max(1.0));
+            painter.galley(viewport.center() - words.size() / 2.0, words, t.text);
         }
         if ui.input(|i| i.raw.dropped_files.is_empty()) {
+            return;
+        }
+        if let Some(why) = self.files_refused() {
+            self.notice = self.notices.warning(why);
             return;
         }
         if self.comments.drag.is_some() || self.comments.gesture_cancelled {

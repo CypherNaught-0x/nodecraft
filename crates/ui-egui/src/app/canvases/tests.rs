@@ -36,7 +36,7 @@ fn app() -> NodeCraftApp {
 }
 
 /// A project without a canvas.
-fn bare() -> NodeCraftApp {
+pub(in crate::app) fn bare() -> NodeCraftApp {
     let project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([9; 16]), "Bare").unwrap();
     let mut app = NodeCraftApp::headless().unwrap();
     // As one that is joined comes in.

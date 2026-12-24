@@ -2,7 +2,7 @@
 //! people, a running job, a paid result nobody has kept, notices and a panel. Nothing lies on
 //! anything else, and what runs, what waits for a decision and what a run costs stay in sight.
 use super::*;
-use crate::app::shell::{Room, project_bar::Words, run_bar::Fold, zoom_pill};
+use crate::app::shell::{Room, dock::Dockable, project_bar::Words, run_bar::Fold, zoom_pill};
 use crate::app::topbar_tests::open_entry;
 use egui::accesskit::Role;
 
@@ -298,6 +298,130 @@ fn an_empty_canvas_says_how_to_begin_clear_of_the_bars_at_every_size() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Someone else's empty canvas in a shared project asks as well. Whatever is open over it, the question is
+/// whole and in reach beside it, or gone where a panel has the canvas.
+#[test]
+fn the_question_stands_beside_every_panel_and_notice_or_makes_way() {
+    let mut app = NodeCraftApp::headless().unwrap();
+    app.guidance = true;
+    app.shell.words = Some(words);
+    app.sharing = Some(crate::app::sharing::tests::crowd(&["Mara", "Jon", "Ida"]));
+    app.session.set_access(nodecraft_engine::access::Access::new(nodecraft_sync::Role::Edit, None).unwrap());
+    let full = app.canvas;
+    let empty = nodecraft_types::CanvasId::from_bytes([0x5e; 16]);
+    app.session.dispatch("canvas.create", &json!({"canvas": empty, "title": "Harbour"})).unwrap();
+    app.canvas = empty;
+    let mut h = Harness::builder().with_size(WINDOWS[0]).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    let mut wrong = Vec::new();
+    let check = |h: &Harness<'static, NodeCraftApp>, what: &str, wrong: &mut Vec<String>| {
+        let id = egui::Id::new("nodecraft.empty_canvas");
+        let app = h.state();
+        let frame = app.shell_frame();
+        let layer = egui::LayerId::new(egui::Order::Background, id);
+        if frame.dock.is_some() && !frame.beside {
+            if h.ctx.memory(|m| m.areas().is_visible(&layer)) {
+                wrong.push(format!("{what}: it lies below the panel"));
+            }
+            return;
+        }
+        if !h.ctx.memory(|m| m.areas().is_visible(&layer)) {
+            // Only where notices leave it no room, or a panel that floats lies there.
+            let floats = crate::floating::shown(&h.ctx).iter().any(|(panel, _)| Dockable::ALL.iter().all(|docked| docked.id() != *panel));
+            let said = surfaces(h).into_iter().find(|(name, _)| name.contains("notice")).map_or(app.viewport.bottom(), |(_, rect)| rect.top());
+            if !floats && said - app.usable_canvas(app.theme.tokens()).top() > 150.0 {
+                wrong.push(format!("{what}: it is not asked"));
+            }
+            return;
+        }
+        let hint = egui::AreaState::load(&h.ctx, id).unwrap().rect();
+        for (name, rect) in surfaces(h) {
+            if rect.shrink(0.6).intersects(hint.shrink(0.6)) {
+                wrong.push(format!("{what}: {name} {rect:?} lies on {hint:?}"));
+            }
+        }
+        for name in ["Put on the canvas", "Open files", "Use a template"] {
+            let button = h.get_by_role_and_label(Role::Button, name).rect();
+            if !app.viewport.contains_rect(button) || h.ctx.layer_id_at(button.center()) != Some(layer) {
+                wrong.push(format!("{what}: {name} {button:?} can't be pressed"));
+            }
+        }
+    };
+    for window in WINDOWS {
+        for scale in [1.0, 2.0] {
+            h.set_size(shown(window / scale));
+            h.run_steps(12);
+            for panel in Dockable::ALL {
+                if !crate::app::shell::dock_tests::open_panel(h.state_mut(), panel) {
+                    continue;
+                }
+                h.run_steps(20);
+                check(&h, &format!("{window:?} at {scale} with {panel:?}"), &mut wrong);
+                h.state_mut().close_dockable(panel);
+            }
+            for notices in 1..=3 {
+                let app = h.state_mut();
+                app.notice = app.notices.error("The provider is busy. Nothing was charged.");
+                if notices == 3 {
+                    say_a_lot(app);
+                }
+                h.run_steps(20);
+                check(&h, &format!("{window:?} at {scale} with {notices} notices"), &mut wrong);
+            }
+            h.state_mut().notices = Default::default();
+            // Filled in for the other canvas, and this one is gone to.
+            h.state_mut().canvas = full;
+            h.run_steps(4);
+            assert!(h.state_mut().publish_canvas(None), "{:?}", h.state().notice);
+            h.run_steps(4);
+            h.state_mut().show_canvas(empty);
+            h.run_steps(20);
+            check(&h, &format!("{window:?} at {scale} with the panel to publish with"), &mut wrong);
+            h.state_mut().publishing = None;
+            h.state_mut().notices = Default::default();
+            h.run_steps(8);
+            check(&h, &format!("{window:?} at {scale} with all of it closed again"), &mut wrong);
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+
+    // Someone who is typing keeps the line, whatever is said meanwhile.
+    h.set_size(shown(WINDOWS[1] / 2.0));
+    h.run_steps(12);
+    h.get_by_role_and_label(Role::TextInput, "What are we making?").click();
+    h.run_steps(4);
+    say_a_lot(h.state_mut());
+    h.run_steps(20);
+    h.event(egui::Event::Text("a harbour".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().first_start.prompt, "a harbour");
+}
+
+/// A canvas made in the Canvases panel is named there first: the question leaves the keyboard alone.
+#[test]
+fn a_new_canvas_is_named_before_its_question_is_answered() {
+    for window in WINDOWS {
+        let mut app = NodeCraftApp::headless().unwrap();
+        app.guidance = true;
+        let mut h = Harness::builder().with_size(shown(window)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.run_steps(8);
+        h.state_mut().sheet.open = true;
+        h.run_steps(12);
+        h.get_by_role_and_label(Role::Button, "New canvas").click();
+        h.run_steps(12);
+        h.event(egui::Event::Text("Harbour".into()));
+        h.run_steps(4);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(12);
+        let app = h.state();
+        let canvas = &app.session.document().canvases()[&app.canvas];
+        assert!(canvas.title().contains("Harbour") && canvas.nodes().is_empty(), "{window:?}: {}", canvas.title());
+        assert_eq!(app.first_start.prompt, "", "{window:?}");
+        h.state_mut().sheet.open = false;
+        h.run_steps(12);
+        assert!(h.query_by_role_and_label(Role::Button, "Put on the canvas").is_some(), "{window:?}");
+    }
 }
 
 /// How an editor is opened in its own tests, and whether it still is.
