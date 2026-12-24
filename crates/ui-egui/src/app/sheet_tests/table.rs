@@ -159,6 +159,30 @@ fn drop_on(h: &mut Harness<'static, NodeCraftApp>, paths: &[&std::path::Path]) {
     read(h);
 }
 
+/// Like any dropped file, a table is looked at outside of egui's input lock, which a release build would
+/// otherwise wait for without end.
+#[test]
+fn a_dropped_table_is_looked_at_with_egui_unlocked() {
+    #[derive(Debug)]
+    struct Asking(egui::Context, std::path::PathBuf);
+    impl egui::DroppedFile for Asking {
+        fn path(&self) -> &std::path::Path {
+            self.0.input(|i| i.time);
+            &self.1
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            panic!("a dropped file must not be read whole")
+        }
+    }
+    let mut h = table(&["first"]);
+    let (_folder, path) = file("a.csv", b"Prompt\na fox\n");
+    let ctx = h.ctx.clone();
+    h.input_mut().dropped_files.push(Arc::new(Asking(ctx, path)));
+    h.run_steps(1);
+    read(&mut h);
+    assert!(open(&h) && says(&h, "a fox"));
+}
+
 #[test]
 fn copied_cells_become_rows_in_one_undo_step_with_the_keyboard_alone() {
     let mut h = table(&["first"]);
@@ -175,6 +199,7 @@ fn copied_cells_become_rows_in_one_undo_step_with_the_keyboard_alone() {
     assert_eq!((param(&h, 1, "steps"), param(&h, 1, "aspect")), (unsigned(20), text("16:9")));
     assert_eq!((param(&h, 2, "steps"), param(&h, 2, "aspect")), (unsigned(40), text("1:1")));
     assert_eq!(h.state().notice.as_deref(), Some("Added 2 rows."));
+    assert_eq!(h.state().notices.kind_of("Added 2 rows."), Some(super::notices::NoticeKind::Success));
     // Nothing runs, and nothing asks to.
     assert!(h.state().run_confirm.is_none() && h.state().runs.as_ref().unwrap().jobs().is_empty());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -242,6 +267,8 @@ fn what_a_setting_does_not_take_is_named_with_its_row_and_column() {
     choose(&mut h, Role::Button, "Add 1 row");
     assert_eq!(prompts(h.state(), S), ["first", "a cat"]);
     assert!(h.state().notice.as_deref().unwrap().starts_with("Added 1 row."), "{:?}", h.state().notice);
+    let said = h.state().notice.clone().unwrap();
+    assert_eq!(h.state().notices.kind_of(&said), Some(super::notices::NoticeKind::Warning), "some were left out: {said}");
     // With none left there is nothing to add, and Enter doesn't.
     h.state_mut().notice = None;
     paste(&mut h, "Prompt\tSteps\na fox\t500\n");

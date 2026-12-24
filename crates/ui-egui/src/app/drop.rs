@@ -287,14 +287,15 @@ impl NodeCraftApp {
         }
     }
     pub(super) fn drop_files(&mut self, ui: &egui::Ui, viewport: Rect, t: &Tokens) {
-        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
-        if hovering {
+        // Out of egui first, as what is dropped is.
+        let hovered = ui.input(|i| i.raw.hovered_files.clone());
+        if !hovered.is_empty() {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("drop_hint")));
             painter.rect_filled(viewport, 0.0, t.marquee_fill);
             // On a sheet (#163) dropped files are sources to wire into rows; only a table is rows (#1251).
             let hint = match self.files_refused() {
                 Some(why) => why,
-                None if self.on_sheet() && ui.input(|i| super::sheet_view::import::hovers(&i.raw.hovered_files)) => "Drop to add its rows".into(),
+                None if self.on_sheet() && super::sheet_view::import::hovers(&hovered) => "Drop to add its rows".into(),
                 None if self.on_sheet() => "Drop to add as sources for the rows' references".into(),
                 None => "Drop to add as cards".into(),
             };

@@ -658,12 +658,13 @@ impl NodeCraftApp {
             Ok(added) => {
                 let count = added["count"].as_u64().unwrap_or(0);
                 let mut says = format!("Added {}.", rows_of(count));
-                match added["unusable"].as_u64().unwrap_or(0).saturating_add(added["blank"].as_u64().unwrap_or(0)) {
+                let left_out = added["unusable"].as_u64().unwrap_or(0).saturating_add(added["blank"].as_u64().unwrap_or(0));
+                match left_out {
                     0 => {}
                     1 => says.push_str(" 1 row was left out."),
                     left => says.push_str(&format!(" {left} rows were left out.")),
                 }
-                self.notice = self.notices.notify(NoticeKind::Info, says);
+                self.notice = self.notices.notify(if left_out == 0 { NoticeKind::Success } else { NoticeKind::Warning }, says);
                 true
             }
             Err(error) => {
