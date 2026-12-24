@@ -112,14 +112,7 @@ impl NodeCraftApp {
                 draft.template = starting_template(draft);
             }
             self.settle_columns(draft);
-            // What the template had is the prompt again; the other columns stay where they were put.
-            let guess = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
-            if !on
-                && !draft.targets.contains(&Target::Prompt)
-                && let Some(prompt) = guess.iter().position(|target| *target == Target::Prompt)
-                && draft.targets.get(prompt) == Some(&Target::Out)
-                && draft.by_hand.get(prompt).is_none()
-            {
+            if !on && let Some(prompt) = prompt_again(draft) {
                 draft.put(prompt, Target::Prompt);
                 self.settle_columns(draft);
             }
@@ -169,6 +162,18 @@ fn can_add(draft: &Draft) -> Result<u64, &'static str> {
         (_, Some(Ok(checked))) if checked.problem.is_none() && checked.count > 0 => Ok(checked.count),
         _ => Err("There is nothing to add yet; the dialog says why"),
     }
+}
+
+/// The column that is the prompt again when the template is switched off, if none is yet: one that has no
+/// place now, also if a person had put it on a variable. What they left out stays out.
+fn prompt_again(draft: &Draft) -> Option<usize> {
+    if draft.targets.contains(&Target::Prompt) {
+        return None;
+    }
+    let free = |at: &usize| draft.targets.get(*at) == Some(&Target::Out) && draft.by_hand.get(*at) != Some(&Target::Out);
+    let guess = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
+    let written = draft.by_hand.all().iter().filter(|(_, target)| matches!(target, Target::Variable(_))).map(|(at, _)| *at);
+    guess.iter().position(|target| *target == Target::Prompt).into_iter().chain(written).find(free)
 }
 
 /// A template to start from: a variable for each column that has a name one can have and no other place.

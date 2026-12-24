@@ -537,7 +537,10 @@ impl NodeCraftApp {
         }
         draft.targets = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
         for (at, target) in draft.by_hand.clone().all() {
-            draft.put(*at, target.clone());
+            // A place that is gone, as a variable is without its template, takes nothing from the guess.
+            if draft.places.holds(target) {
+                draft.put(*at, target.clone());
+            }
         }
         self.settle_columns(draft);
     }

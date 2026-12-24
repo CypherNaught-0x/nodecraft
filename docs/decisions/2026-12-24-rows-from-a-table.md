@@ -16,7 +16,8 @@
 - **What a person placed or left out stays so.** Editing the template, switching it, or a model that
   brings settings only fills columns nobody touched. Settings can change what a run costs, so one that
   was left out never comes back by itself. Reading the table with another separator starts afresh,
-  because its columns are others.
+  because its columns are others. A column that was put on a variable of the template is the prompt
+  again once the template is switched off.
 - **Limits.** 8 MiB of text (16 MiB of file), 1000 rows below the headings, 256 columns, 1 MiB per
   cell. One command holds 1 MiB of text and about 15,000 cells, like every command.
 - **A sibling command.** `sheet.rows_import` is new and `sheet.rows_add` stays as it is: a list of

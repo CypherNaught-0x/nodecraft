@@ -137,7 +137,8 @@ impl Places {
         headings.into_iter().flatten().any(|heading| PROMPT.contains(&normal(heading).as_str()) && !matches!(self.place(heading), Target::Variable(_)))
     }
 
-    fn holds(&self, target: &Target) -> bool {
+    /// Whether there is such a place.
+    pub(super) fn holds(&self, target: &Target) -> bool {
         match target {
             Target::Out | Target::Model => true,
             Target::Prompt => self.variables.is_none(),

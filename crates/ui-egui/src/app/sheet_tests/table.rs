@@ -339,6 +339,48 @@ fn a_column_that_was_left_out_stays_out() {
     assert_eq!((prompts(h.state(), S)[1].as_str(), param(&h, 1, "steps")), ("red snow fox", param(&h, 0, "steps")));
 }
 
+#[test]
+fn a_column_put_on_a_variable_is_the_prompt_again_without_the_template() {
+    let mut h = table(&["first"]);
+    paste(&mut h, "Idea\tNotes\tSteps\na fox\tfor the cover of the spring issue\t20\nan owl\tfor the back page\t25\n");
+    choose(&mut h, Role::ComboBox, "Notes goes to");
+    choose(&mut h, Role::RadioButton, "Leave out");
+    let switch = "Write the prompts from a template";
+    choose(&mut h, Role::CheckBox, switch);
+    h.get_by_role_and_label(Role::TextInput, "Template").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("{{subject}} asleep".into()));
+    h.run_steps(6);
+    choose(&mut h, Role::ComboBox, "Idea goes to");
+    choose(&mut h, Role::RadioButton, "{{subject}}");
+    assert!(says(&h, "a fox asleep"));
+    let places = |h: &Harness<'static, NodeCraftApp>| ["Idea", "Notes", "Steps"].map(|name| goes(h, name));
+    for _ in 0..2 {
+        choose(&mut h, Role::CheckBox, switch);
+        assert_eq!(places(&h), ["Prompt", "Leave out", "Steps"], "what was left out stays out, though it has more to say");
+        choose(&mut h, Role::CheckBox, switch);
+        assert_eq!(places(&h), ["{{subject}}", "Leave out", "Steps"]);
+    }
+    choose(&mut h, Role::CheckBox, switch);
+    choose(&mut h, Role::Button, "Add 2 rows");
+    assert_eq!(prompts(h.state(), S), ["first", "a fox", "an owl"]);
+}
+
+#[test]
+fn a_variable_that_is_gone_takes_nothing_from_a_new_guess() {
+    let mut h = table(&["first"]);
+    paste(&mut h, "Idea\tSteps\na fox\t20\nan owl\t25\n");
+    choose(&mut h, Role::CheckBox, "Write the prompts from a template");
+    choose(&mut h, Role::ComboBox, "Idea goes to");
+    choose(&mut h, Role::RadioButton, "{{Idea}}");
+    choose(&mut h, Role::CheckBox, "Write the prompts from a template");
+    for _ in 0..2 {
+        choose(&mut h, Role::CheckBox, "The first row is headings");
+    }
+    assert_eq!((goes(&h, "Idea"), goes(&h, "Steps")), ("Prompt".into(), "Steps".into()));
+}
+
 /// The form of App mode has the window: what is dropped then belongs to nothing behind it.
 #[test]
 fn a_table_dropped_on_an_open_form_changes_nothing() {
