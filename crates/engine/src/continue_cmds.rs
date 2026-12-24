@@ -10,7 +10,7 @@
 //! - **All or nothing.** A result that is gone, whose file is missing or that is of another kind
 //!   refuses the whole request.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
-use crate::history_cmds::{fan_of, list_items, result_value, source_kind, uuid};
+use crate::history_cmds::{list_items, result_value, source_kind, uuid};
 use crate::library_attach_cmds::{MAX_ITEMS, columns};
 use crate::library_browse_cmds::{kind_of, short_label};
 /// One result to go on with, or one value of it. Without an output it is the one that feeds other cards, else
@@ -78,34 +78,47 @@ pub fn output_of<'a>(canvas: &Canvas, node: &'a Node) -> Option<&'a str> {
 /// What `chosen` names of its card `node`, on the output it says.
 pub fn value_of<'a>(node: &'a Node, chosen: &Chosen) -> Option<&'a Value> {
     let result = node.history.iter().find(|result| result.id == chosen.generation)?;
-    let output = node.outputs.iter().position(|output| Some(&output.name) == chosen.port.as_ref())?;
-    match (result.outputs.get(output)?, chosen.item) {
+    match (output(node, result, chosen.port.as_deref()?)?, chosen.item) {
         (Value::List(items), Some(item)) => list_items(items, !result.items.is_empty()).nth(item),
         (value, None) => Some(value),
         _ => None,
     }
 }
 
+/// What `result` holds on output `port`.
+fn output<'a>(node: &Node, result: &'a Generation, port: &str) -> Option<&'a Value> {
+    result.outputs.get(node.outputs.iter().position(|output| output.name == port)?)
+}
+
 /// How many values a list holds on output `port` of `result`; `None` where it isn't a list. Counts no
 /// further than one more than can go on.
 fn count_of(node: &Node, result: &Generation, port: &str) -> Option<usize> {
-    match node.outputs.iter().position(|output| output.name == port).and_then(|at| result.outputs.get(at)) {
+    match output(node, result, port) {
         Some(Value::List(items)) => Some(list_items(items, !result.items.is_empty()).take(MAX_ITEMS + 1).count()),
         _ => None,
     }
 }
 
-/// Every value of `result` on output `port`, each on its own.
+/// Every value of `result` on output `port`, each on its own; no more than one past what can go on.
 pub fn values_of(node: &Node, result: &Generation, port: &str) -> Vec<Chosen> {
     let one = |item| Chosen { node: node.id, generation: result.id, port: Some(port.to_owned()), item };
     count_of(node, result, port).map_or_else(|| vec![one(None)], |count| (0..count).map(|item| one(Some(item))).collect())
 }
 
-/// The values one item of a batch made, on output `port` of `result`.
+/// The values item `item` of a batch made, on output `port` of `result`, wherever they are in it; no
+/// more than one past what can go on.
 pub fn values_of_item(node: &Node, result: &Generation, port: &str, item: usize) -> Vec<Chosen> {
-    let mut values = values_of(node, result, port);
-    values.retain(|value| value.item.is_some_and(|at| fan_of(node, result.id, port, at) == Some(item)));
-    values
+    let Some(Value::List(items)) = output(node, result, port).filter(|_| !result.items.is_empty()) else { return Vec::new() };
+    let mut start = 0usize;
+    for (at, value) in items.iter().enumerate() {
+        let count = if let Value::List(values) = value { values.len() } else { 1 };
+        if at == item {
+            let one = |place| Chosen { node: node.id, generation: result.id, port: Some(port.to_owned()), item: Some(start.saturating_add(place)) };
+            return (0..count.min(MAX_ITEMS + 1)).map(one).collect();
+        }
+        start = start.saturating_add(count);
+    }
+    Vec::new()
 }
 
 /// Every value the request names, in its order.

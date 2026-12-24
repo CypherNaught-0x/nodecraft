@@ -6,7 +6,7 @@ use nodecraft_engine::{
     Session,
     access::Access,
     commands::{Registry, Resources, Services},
-    continue_cmds::{ORIGIN_CONFIG, origin},
+    continue_cmds::{ORIGIN_CONFIG, origin, values_of_item},
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
     provider_routing::ProviderRouting,
@@ -592,5 +592,40 @@ fn a_recorded_origin_that_was_tampered_with_reads_as_none() {
     for value in [text("{"), text("{\"node\":3}"), Value::Bool(true)] {
         node.config.insert(ORIGIN_CONFIG.into(), value);
         assert_eq!(origin(&node), None);
+    }
+}
+
+/// Any item of a large batch can be gone on with, and all of what it made (Batch items ticks them).
+#[test]
+fn values_of_an_item_are_found_wherever_it_is_in_a_large_batch() {
+    let item = |k: usize| ItemKey { batch: n(0x29), item: ItemId::from_bytes([u8::try_from(k).unwrap(); 16]) };
+    let maker = |per_item: usize| {
+        let mut node = made(n(0x24), "Maker", vec![port("out", Modality::Text, per_item != 1)], Vec::new());
+        let words = |k: usize| text(&format!("line {k}"));
+        let lists = (0..50).map(|k| match per_item {
+            1 => words(k),
+            // One that failed made nothing.
+            _ if k == 7 => Value::List(Vec::new()),
+            _ => Value::List((0..per_item).map(|v| words(k * per_item + v)).collect()),
+        });
+        let mut result = Generation::new(g(0x24), vec![Value::List(lists.collect())]);
+        result.items = (0..50).map(|k| vec![item(k)]).collect();
+        node.active = Some(result.id);
+        node.history = vec![result];
+        node
+    };
+    let places = |node: &Node, item: usize| values_of_item(node, &node.history[0], "out", item).iter().map(|v| v.item.unwrap()).collect::<Vec<_>>();
+    let single = maker(1);
+    assert_eq!((places(&single, 0), places(&single, 40), places(&single, 49), places(&single, 50)), (vec![0], vec![40], vec![49], vec![]));
+    let several = maker(4);
+    assert_eq!((places(&several, 6), places(&several, 7), places(&several, 8)), (vec![24, 25, 26, 27], vec![], vec![28, 29, 30, 31]));
+    assert_eq!(places(&several, 40), [156, 157, 158, 159]);
+    assert_eq!(places(&maker(40), 1).len(), 33, "no more than one past what can go on");
+    for (node, item, line) in [(single, 40, 40), (several, 40, 160)] {
+        let picks = values_of_item(&node, &node.history[0], "out", item);
+        let mut f = fixture_with(|_| vec![node]);
+        let answer = go(&mut f.s, picks.iter().map(|pick| json!(pick)).collect());
+        let first = serde_json::from_value::<NodeId>(answer["sources"][0]["id"].clone()).unwrap();
+        assert_eq!(canvas(&f.s).nodes()[&first].params["text"], text(&format!("line {line}")));
     }
 }

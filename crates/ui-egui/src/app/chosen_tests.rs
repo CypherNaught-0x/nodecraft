@@ -427,6 +427,32 @@ fn items_of_a_batch_are_ticked_where_they_are_looked_through() {
     assert_eq!(titles, ["Fox · 6/6 · 1", "Fox · 6/6 · 3"].into());
 }
 
+/// A batch of fifty items of two pictures each: whichever item is looked at can be chosen, whole.
+#[test]
+fn items_far_into_a_large_batch_are_ticked_too() {
+    let (mut h, _) = window();
+    let fox = &canvas(&h).nodes()[&FOX];
+    let pictures = fox.history[..2].iter().flat_map(|result| result.outputs.clone()).flat_map(|value| match value {
+        Value::List(values) => values,
+        value => vec![value],
+    });
+    let mut result = Generation::new(g(30), vec![Value::List(vec![Value::List(pictures.collect()); 50])]);
+    result.items = (1..=50).map(|n: u8| vec![ItemKey { batch: WORDS, item: ItemId::from_bytes([n; 16]) }]).collect();
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": FOX, "generation": result}]})).unwrap();
+    let mut review = BatchReview::new(FOX);
+    review.item = 40;
+    h.state_mut().batch_review = Some(review);
+    settle(&mut h);
+    press(&mut h, Access::CheckBox, "Choose this item");
+    assert_eq!(h.state().chosen.shown.picks.iter().map(|pick| pick.item).collect::<Vec<_>>(), [Some(80), Some(81)]);
+    // All of it is too much for one Batch; the number isn't guessed at.
+    press(&mut h, Access::CheckBox, "Choose this item");
+    h.state_mut().tick_result(FOX, g(30));
+    settle(&mut h);
+    assert_eq!(ticks(&h), 0);
+    assert_eq!(told(&h), "At most 32 results go on at once, and this would be more. A batch’s items can be ticked one by one.");
+}
+
 #[test]
 fn the_history_tab_goes_on_with_ticked_results() {
     let (mut h, _) = window();

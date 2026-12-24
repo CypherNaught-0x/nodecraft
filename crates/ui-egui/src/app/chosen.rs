@@ -185,7 +185,9 @@ impl NodeCraftApp {
                 }
             }
             if ticks.len() > MAX_ITEMS {
-                self.notice = self.notices.warning(format!("{}. This would make it {}.", crate::history::choose::FULL, ticks.len()));
+                // Not how many it would be: what doesn't fit isn't counted to the end.
+                self.notice =
+                    self.notices.warning(format!("{}, and this would be more. A batch’s items can be ticked one by one.", crate::history::choose::FULL));
                 return;
             }
         }
