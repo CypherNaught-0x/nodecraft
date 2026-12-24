@@ -362,6 +362,9 @@ pub(super) struct Runs {
     waiting_cards: BTreeSet<(CanvasId, NodeId)>,
     holding: BTreeSet<(CanvasId, NodeId)>,
     running: BTreeSet<(CanvasId, NodeId)>,
+    /// The Convert for editing cards that a card runs after, once they have converted its videos.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) converting: Vec<(CanvasId, Vec<NodeId>, NodeId)>,
     /// Every job the host is running or recently ran, for the queue panel.
     jobs: Vec<JobView>,
     /// Paid results the host couldn't keep, waiting for a decision (#369).
@@ -525,6 +528,8 @@ impl Runs {
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
             running: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            converting: Vec::new(),
             jobs: Vec::new(),
             held: Vec::new(),
             cards: BTreeMap::new(),

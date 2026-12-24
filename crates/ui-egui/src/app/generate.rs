@@ -734,6 +734,10 @@ impl NodeCraftApp {
         for estimated in tick.estimated {
             self.estimated(estimated);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !deciding {
+            self.run_converted();
+        }
         // A new Soul ID can be picked once the list is fetched again; a fetch already running
         // refuses as busy and the person can refresh later.
         if tick.trained {

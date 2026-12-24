@@ -135,6 +135,8 @@ fn a_chosen_clip_that_needs_converting_is_converted_before_the_batch() {
     let writes = json!({"canvas": C, "id": n(0x76), "kind": nodecraft_nodes::export::ID, "pos": {"x": 0, "y": 0}});
     f.s.dispatch("node.create", &writes).unwrap();
     wire(&mut f.s, (NEW, "item"), (n(0x76), "video"), 0);
+    assert!(!convert_cmds::keeps_original(canvas(&f.s), cards[1]), "it isn't converted yet");
     assert_eq!(f.s.dispatch("video.convert", &ask(1)).unwrap()["moved"], 0);
+    assert!(convert_cmds::keeps_original(canvas(&f.s), cards[1]), "asking again changes nothing");
     assert_eq!(into(&f.s, NEW, "in").iter().map(|wire| wire.0).collect::<Vec<_>>(), cards);
 }

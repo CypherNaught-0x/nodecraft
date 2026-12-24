@@ -25,4 +25,4 @@ picture was bought twice.
   today's digest, and with the two an earlier version may have saved for it: of the reference as a result has it,
   and as it is now. Each of them is of the same file with the same profile, so no other request can match.
 - **One case is not covered:** a job kept by a development build between 0.6.0 and this change with a full
-  description, asked for again with a different, partial one. It is bought anew. No release saved such digests.
+  description, asked for again with a different one. It is bought anew. No release saved such digests.

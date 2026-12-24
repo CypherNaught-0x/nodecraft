@@ -34,6 +34,21 @@ fn first_conversion(canvas: &Canvas, of: impl Fn(&Endpoint) -> bool) -> Option<N
     canvas.edges().values().filter(converts).map(|edge| edge.to.node).min()
 }
 
+/// Whether converting the video of card `id` once more changes nothing: it has its Convert for editing card,
+/// and every connection that is left sends the original on, also to a card that edits it.
+pub fn keeps_original(canvas: &Canvas, id: NodeId) -> bool {
+    conversion(canvas, id).is_some() && !canvas.edges().values().any(|edge| edge.from.node == id && gets_converted(canvas, edge))
+}
+
+/// Whether `edge`, which carries a video, is to carry the converted one. What edits the video gets that. What sends it
+/// somewhere or writes it out keeps the original. Batches and routers only pass it on: they get the converted one
+/// where all that is behind them edits it.
+fn gets_converted(canvas: &Canvas, edge: &Edge) -> bool {
+    let (into, _) = crate::continue_cmds::reached(canvas, vec![(edge.to.node, &edge.to.port)]);
+    let edits = |id| canvas.nodes().get(id).is_some_and(|to| to.kind != CONVERT && crate::live_actions::renders_video(&to.kind));
+    !into.is_empty() && into.iter().all(|(id, _)| edits(id))
+}
+
 fn convert(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: ConvertParams = params(value)?;
     if !(p.pos.x.is_finite() && p.pos.y.is_finite() && p.pos.x.abs() <= MAX_COORDINATE && p.pos.y.abs() <= MAX_COORDINATE) {
@@ -57,15 +72,8 @@ fn convert(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         changes.extend([Change::AddNode { canvas: p.canvas, node: card }, Change::Connect { canvas: p.canvas, edge: wire }]);
     }
     let mut moved = 0usize;
-    // What edits the video gets the converted one, through the same connection. What sends it
-    // somewhere or writes it out keeps the original. Batches and routers only pass it on: they get
-    // the converted one where all that is behind them edits it.
-    let edits = |edge: &&Edge| {
-        let (into, _) = crate::continue_cmds::reached(canvas, vec![(edge.to.node, &edge.to.port)]);
-        let edits = |id| canvas.nodes().get(id).is_some_and(|to| to.kind != CONVERT && crate::live_actions::renders_video(&to.kind));
-        !into.is_empty() && into.iter().all(|(id, _)| edits(id))
-    };
-    for edge in canvas.edges().values().filter(|edge| edge.from == from).filter(edits) {
+    // Through the same connection.
+    for edge in canvas.edges().values().filter(|edge| edge.from == from).filter(|edge| gets_converted(canvas, edge)) {
         changes.push(Change::Disconnect { canvas: p.canvas, id: edge.id });
         let from = Endpoint { node: converted, port: "out".into() };
         changes.push(Change::Connect { canvas: p.canvas, edge: Edge { from, ..edge.clone() } });

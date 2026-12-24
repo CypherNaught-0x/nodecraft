@@ -68,7 +68,10 @@ fn a_video_is_converted_by_one_card_however_often_it_is_asked() {
     s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(3), "kind": "video.trim", "pos": {"x": 0, "y": 0}})).unwrap();
     let wire = json!({"id": edge(3), "from": {"node": id(1), "port": "out"}, "to": {"node": id(3), "port": "video"}, "order": 0});
     s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": wire})).unwrap();
+    let keeps = |s: &Session| keeps_original(&s.document().canvases()[&CANVAS], id(1));
+    assert!(!keeps(&s));
     assert_eq!(s.dispatch("video.convert", &again).unwrap(), json!({"id": id(9), "moved": 1}));
+    assert!(keeps(&s));
     let after = wires(&s);
     assert_eq!((after[&edge(3)].0, after[&edge(3)].1, after.len()), (id(9), id(3), 3));
     assert!(!s.document().canvases()[&CANVAS].nodes().contains_key(&id(8)));
