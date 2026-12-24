@@ -268,14 +268,19 @@ impl NodeCraftApp {
                 sheet_view::line(&title)
             })
         };
+        let names = |nodes: &[NodeId]| list(&nodes.iter().map(named).collect::<Vec<_>>());
         let nodes = once(feeds.iter().map(|(node, _)| *node));
+        // Batches and routers with nothing behind them yet.
+        let wired = once(cards(answer, "wired", "node", "port").into_iter().map(|(node, _)| node));
         let (mut kind, mut action) = (NoticeKind::Success, None);
-        let mut text = if nodes.is_empty() {
+        let mut text = if nodes.is_empty() && !wired.is_empty() {
+            format!("{what} {goes} on into {}. No card is connected behind that yet.", names(&wired))
+        } else if nodes.is_empty() {
             let them = if count == 1 { "it" } else { "them" };
             let are = if count == 1 { "is on a card of its own" } else { "are in a Batch" };
             format!("{what} {are} now. Connect it to the card that should go on with {them}.")
         } else {
-            let into = list(&nodes.iter().map(named).collect::<Vec<_>>());
+            let into = names(&nodes);
             let request = json!({"canvas": self.canvas, "mode": RunKind::Generate.mode(), "nodes": nodes});
             let quote = quote_ahead(&self.session, &request, &self.provider_settings()).ok().as_ref().and_then(Quote::read);
             match quote {
@@ -304,12 +309,12 @@ impl NodeCraftApp {
         let together = once(feeds.iter().filter(|(_, takes)| takes == "together").map(|(node, _)| *node));
         if count > 1 && !together.is_empty() {
             let takes = if together.len() == 1 { "takes" } else { "take" };
-            text.push_str(&format!(" {} {takes} all {count} together, in one job.", list(&together.iter().map(named).collect::<Vec<_>>())));
+            text.push_str(&format!(" {} {takes} all {count} together, in one job.", names(&together)));
         }
         if let Some((_, reason)) = kept.first() {
             kind = NoticeKind::Warning;
             let kept = once(kept.iter().map(|(node, _)| *node));
-            let names = list(&kept.iter().map(named).collect::<Vec<_>>());
+            let names = names(&kept);
             text.push_str(&if kept.len() == 1 { format!(" {names} keeps the result in use: {reason}.") } else { format!(" {names} keep the result in use.") });
         }
         self.notice = match action {

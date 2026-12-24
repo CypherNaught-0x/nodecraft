@@ -453,6 +453,25 @@ fn items_far_into_a_large_batch_are_ticked_too() {
     assert_eq!(told(&h), "At most 32 results go on at once, and this would be more. A batch’s items can be ticked one by one.");
 }
 
+/// A card wired into a Batch with nothing behind it yet: the new one is connected already.
+#[test]
+fn a_batch_that_feeds_nothing_yet_is_named_and_not_to_be_connected_again() {
+    let (mut h, _) = window();
+    let through = NodeId::from_bytes([0xa7; 16]);
+    let kind = h.state().session.kinds().get(nodecraft_nodes::batch::ID).unwrap();
+    let mut batch = kind.instantiate_instance(through, nodecraft_nodes::batch::config(Modality::Text), &Default::default()).unwrap();
+    batch.title = "Lines to read".into();
+    h.state_mut().session.dispatch("node.add", &json!({"canvas": C, "node": batch})).unwrap();
+    let from = Endpoint { node: WORDS, port: canvas(&h).nodes()[&WORDS].outputs[0].name.clone() };
+    let edge = Edge { id: EdgeId::from_bytes([9; 16]), from, to: Endpoint { node: through, port: "in".into() }, order: 0 };
+    h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(WORDS, g(8)), (WORDS, g(9))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    assert_eq!(told(&h), "2 texts go on into “Lines to read”. No card is connected behind that yet.");
+}
+
 #[test]
 fn the_history_tab_goes_on_with_ticked_results() {
     let (mut h, _) = window();

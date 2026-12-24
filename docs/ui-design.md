@@ -1753,7 +1753,7 @@ the place of the results' card in what comes next. One undo step, and nothing ru
 - **A notice says what comes next**: "4 pictures go on into “Clip”: 4 jobs, 1.00 USD. Nothing has run yet.", with
   **Review and run**, which opens the question every run asks. A card that takes several files gets them
   all in one job, and the notice says that. What keeps the result in use is named with the reason. Where nothing was
-  connected yet it says to connect the Batch.
+  connected yet it says to connect the Batch, and where only a Batch or router with nothing behind it was, it names that.
 - **The run question** says how many jobs a card runs beside its model, when it is more than one.
 - Who may not edit sees **Choose** switched off with the reason, and no boxes in the viewer.
 
