@@ -97,8 +97,10 @@ pub(in crate::app) struct Viewer {
     below: Option<f32>,
     /// Asked for by keys in this frame.
     keys: Vec<Act>,
-    /// What had the keyboard when it opened, and gets it back.
+    /// What had the keyboard when it opened.
     from: Option<Id>,
+    /// It was closed by a key, so that gets it back.
+    returns: bool,
     /// The picture is to get the keyboard, once it is drawn.
     takes: bool,
 }
@@ -121,12 +123,21 @@ impl Default for Viewer {
             below: None,
             keys: Vec::new(),
             from: None,
+            returns: false,
             takes: false,
         }
     }
 }
 
 impl Viewer {
+    /// Gives the keyboard back when a key closed it, and lets go of all it was opened on.
+    fn leave(&mut self, ctx: &egui::Context) {
+        if let Some(from) = self.from.filter(|_| self.returns) {
+            ctx.memory_mut(|m| m.request_focus(from));
+        }
+        self.close();
+    }
+
     /// Lets go of all it was opened on.
     fn close(&mut self) {
         if self.on.is_some() || self.first.is_some() || self.second.is_some() {
@@ -363,10 +374,7 @@ impl NodeCraftApp {
         let t = *self.theme.tokens();
         let mut v = std::mem::take(&mut self.viewing);
         if self.tool_escape.take_if(|tool| *tool == ToolEscape::Viewer).is_some() {
-            self.viewer = None;
-            if let Some(from) = v.from {
-                ctx.memory_mut(|m| m.request_focus(from));
-            }
+            (self.viewer, v.returns) = (None, true);
         }
         // Its canvas was left; opened there anew, it is on that one.
         if let (Some(id), Some((canvas, node))) = (self.viewer, v.on)
@@ -378,7 +386,7 @@ impl NodeCraftApp {
             v.close();
         }
         let Some(id) = self.viewer else {
-            v.close();
+            v.leave(ctx);
             self.viewing = v;
             return;
         };
@@ -403,7 +411,7 @@ impl NodeCraftApp {
             }
         };
         let Some(id) = self.viewer else {
-            v.close();
+            v.leave(ctx);
             self.viewing = v;
             return;
         };
@@ -566,7 +574,8 @@ impl NodeCraftApp {
         let mut acts = window.acts;
         acts.extend(foot);
         if !open {
-            self.viewer = None;
+            // A pointer that closed it needs no ring round what it was opened from.
+            (self.viewer, v.returns) = (None, !ctx.input(|i| i.pointer.any_released()));
         }
         // A press on a button of the viewer leaves the keyboard with the picture.
         let pressed = ctx.input(|i| i.pointer.any_released());

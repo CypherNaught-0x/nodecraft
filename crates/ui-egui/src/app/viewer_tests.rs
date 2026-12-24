@@ -401,6 +401,22 @@ fn the_keyboard_alone_goes_through_the_results_zooms_and_leaves() {
     assert_eq!(h.state().viewer, None);
     assert_eq!(h.get_by_role_and_label(Access::Button, "Expand").accesskit_node().id(), expand);
     assert!(h.get_by_role_and_label(Access::Button, "Expand").is_focused());
+    // So does its Close button, pressed with a key; a click on it puts no ring anywhere.
+    for by_key in [true, false] {
+        h.get_by_role_and_label(Access::Button, "Expand").focus();
+        settle(&mut h);
+        key(&mut h, Key::Enter);
+        assert_eq!(h.state().viewer, Some(LAKE));
+        if by_key {
+            h.get_by_label("Close window").focus();
+            settle(&mut h);
+            key(&mut h, Key::Enter);
+        } else {
+            press(&mut h, "Close window");
+        }
+        assert_eq!(h.state().viewer, None);
+        assert_eq!(h.get_by_role_and_label(Access::Button, "Expand").is_focused(), by_key);
+    }
 }
 
 #[test]
