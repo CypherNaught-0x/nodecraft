@@ -244,6 +244,18 @@ fn keys_and_generation_ids_are_deterministic_per_run() {
     assert_ne!(start([1; 16]).1, generation);
     assert_eq!(key, format!("nodecraft:{}:7", "ab".repeat(16)));
     assert!(key.len() < 64 && key.is_ascii());
+
+    // A charge's key leads back to the result its run made, and to no other card's or run's.
+    for form in [key.clone(), format!("{key}:retry2"), format!("{key}#3")] {
+        assert_eq!(job_behind(&form, id(2), generation), Some((RUN, 7)), "{form}");
+    }
+    assert_eq!(job_behind(&key, id(2), result_id(&RUN, id(2), 3)), Some((RUN, 7)), "a variation's too");
+    assert_eq!((job_behind(&key, id(1), generation), job_behind(&key, id(2), start([1; 16]).1)), (None, None));
+    for hostile in
+        ["", "nodecraft:", "nodecraft:ab:1", "other:key", &format!("nodecraft:{}:x", "ab".repeat(16)), &format!("nodecraft:{}:1", "\u{e9}".repeat(16))]
+    {
+        assert_eq!(job_behind(hostile, id(2), generation), None, "{hostile}");
+    }
 }
 
 #[test]
@@ -537,6 +549,7 @@ fn inputs_are_dropped_before_the_parameters_so_a_drawn_seed_survives() {
         billable_units: None,
         execution_ms: None,
         cut_short: false,
+        drawn: None,
     };
     let large = Generation { settings: (0..9).map(job).collect(), ..Generation::new(GenerationId::from_bytes([1; 16]), vec![Value::Text("made".into())]) };
     let kept = super::recordable(large.clone()).unwrap();
@@ -569,11 +582,13 @@ fn a_result_that_fits_beside_the_active_one_only_without_its_settings_is_recorde
         billable_units: None,
         execution_ms: None,
         cut_short: false,
+        drawn: None,
     };
-    let result = Generation { settings: (0..3).map(job).collect(), ..Generation::new(GenerationId::from_bytes([2; 16]), vec![text(9)]) };
+    let job_keys = Some(vec![format!("nodecraft:{}:1", "07".repeat(16))]);
+    let result = Generation { settings: (0..3).map(job).collect(), job_keys, ..Generation::new(GenerationId::from_bytes([2; 16]), vec![text(9)]) };
     let changes = record_changes(C, &node, result.clone()).unwrap();
     let recorded = changes.iter().find_map(|c| if let Change::AddGeneration { generation, .. } = c { Some(generation) } else { None }).unwrap();
-    assert!(recorded.settings.is_empty() && recorded.outputs == result.outputs, "the paid result is kept, its settings dropped");
+    assert!(recorded.settings.is_empty() && recorded.job_keys.is_none() && recorded.outputs == result.outputs, "the paid result is kept, its settings dropped");
     // A result that doesn't fit even without them still fails.
     let outputs = (0..4).map(text).collect();
     assert!(record_changes(C, &node, Generation { outputs, ..result }).is_err());
@@ -1098,6 +1113,7 @@ fn settings_too_large_to_keep_are_dropped_but_a_result_too_large_still_fails() {
         billable_units: None,
         execution_ms: None,
         cut_short: false,
+        drawn: None,
     };
     let small = Generation { settings: vec![job(0)], ..Generation::new(GenerationId::from_bytes([1; 16]), vec![Value::Text("made".into())]) };
     assert_eq!(super::recordable(small.clone()).unwrap(), small);

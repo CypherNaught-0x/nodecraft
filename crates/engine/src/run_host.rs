@@ -41,7 +41,7 @@
 use crate::Session;
 use crate::action_exec::LocalActions;
 use crate::billing_cmds::{self, BILLING_SERVICE};
-use crate::commands::Services;
+use crate::commands::{CanvasUse, Services};
 use crate::jobs::{CompletionAccounting, JobBudget, ProviderRunner, Sent, Stage, WriteAhead};
 use crate::ownership_cmds::{self, OWNERSHIP_SERVICE};
 use crate::provider_routing::RegisteredProvider;
@@ -67,12 +67,14 @@ mod estimates;
 mod held;
 #[cfg(test)]
 mod local_output_tests;
+mod news;
 mod partial;
 mod resume;
 mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use held::{HeldAction, HeldOutputs, HeldView};
+pub use news::{NewsKind, RunNews};
 
 /// Why the result of a job cancelled as it finished is held.
 const CANCELLED_HELD: &str = "cancelled while its finished result was being kept";
@@ -114,6 +116,8 @@ struct Inbox {
     media: u64,
     /// A run is going or a restored job is followed.
     going: bool,
+    /// The canvases runs are going on, and those jobs of an earlier session are followed for.
+    canvases: BTreeMap<(ProjectId, CanvasId), CanvasUse>,
 }
 
 /// An accepted run, and the cards stopped since: they are stopped in it before it sends anything.
@@ -302,9 +306,17 @@ impl JobRunner for Either {
     }
 }
 
+/// See [`RunHost::left_for`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftFor {
+    pub jobs: usize,
+    pub held: usize,
+}
+
 struct Active {
     /// The run's number in start order, for [`JobKey`]s.
     seq: u64,
+    project: ProjectId,
     canvas: CanvasId,
     run: AuthorizedRun,
     runner: Arc<Either>,
@@ -359,6 +371,8 @@ struct Active {
     cut_short: Vec<RunNotice>,
     /// The media files its unfinished jobs bring into the project at least.
     media: u64,
+    /// What it came to so far, for [`RunHost::news`].
+    story: news::Story,
 }
 
 /// A model job's paid result waiting for its step.
@@ -433,6 +447,10 @@ pub struct RunHost {
     video_tools: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// `run.estimate` requests (#663).
     estimates: estimates::Estimates,
+    /// See [`Self::news`].
+    news: Vec<RunNews>,
+    /// What the restored jobs being followed came to so far.
+    followed: news::Story,
 }
 
 /// The journal's store and the submitted jobs as last saved, for the write-ahead: a runner saves
@@ -553,6 +571,8 @@ impl RunHost {
             preparation_hook: None,
             video_tools: None,
             estimates: estimates::Estimates::default(),
+            news: Vec::new(),
+            followed: news::Story::followed(resume::RESUMED_RUN),
         }
     }
 
@@ -676,6 +696,7 @@ impl RunHost {
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
                 settle_unresolved(&self.budget, &entry);
+                self.followed.lose(&entry);
                 self.held.push(RunNotice::Failed {
                     canvas: entry.canvas,
                     node: entry.node,
@@ -718,6 +739,7 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
+            self.followed.lose(&entry);
             self.held.push(RunNotice::Failed {
                 canvas: entry.canvas,
                 node: entry.node,
@@ -740,6 +762,7 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
+            self.followed.lose(&entry);
             let why = match entry.plugin {
                 Some(_) => "its plugin was updated or granted again since it was sent; it may have been charged",
                 None => "it was saved without the grant its plugin ran under, so it isn't followed under today's; it may have been charged",
@@ -961,6 +984,20 @@ impl RunHost {
             let inbox = lock(&inbox);
             inbox.going || !inbox.waiting.is_empty()
         })?;
+        let (inbox, results) = (Arc::clone(&self.inbox), Arc::clone(&self.results));
+        services.register_run_host_canvas(move |project, canvas| {
+            let on = (project, canvas);
+            {
+                let inbox = lock(&inbox);
+                if inbox.waiting.iter().any(|run| (run.prepared.project(), run.prepared.canvas_id()) == on) {
+                    return Some(CanvasUse::Running);
+                }
+                if let Some(used) = inbox.canvases.get(&on) {
+                    return Some(*used);
+                }
+            }
+            lock(&results).on_canvas(project, canvas).then_some(CanvasUse::Held)
+        })?;
         held::register(&self.results, services)?;
         crate::run_job_cmds::register(&self.job_board, self.accepted(), services)
     }
@@ -1118,6 +1155,16 @@ impl RunHost {
             || self.held_preparation.is_busy()
             || lock(&self.results).is_saving()
     }
+    /// What another project taking `project`'s place would leave waiting for it: the jobs still
+    /// going or followed, and the results held.
+    pub fn left_for(&self, project: ProjectId) -> LeftFor {
+        let waiting = lock(&self.inbox).waiting.iter().filter(|run| run.prepared.project() == project).count();
+        // A run between two of its jobs has none, and still goes on.
+        let going = self.runs.iter().filter(|active| active.project == project).map(|active| active.live.len().max(1));
+        let followed = self.parked.iter().chain(self.resumes.live.values().map(|(entry, _)| entry)).filter(|entry| entry.project == project).count();
+        let jobs = going.fold(waiting.saturating_add(followed), usize::saturating_add);
+        LeftFor { jobs, held: lock(&self.results).count_for(project) }
+    }
     /// Local paid-result work must finish before a normal window close drops its runtime.
     /// Remote inference alone is resumable and does not require holding the window open.
     pub fn is_preparing_results(&self) -> bool {
@@ -1140,6 +1187,11 @@ impl RunHost {
         self.runs.iter().flat_map(|active| active.live.values().map(move |node| (active.canvas, *node))).chain(resumed).collect()
     }
 
+    /// What the last pump brought that a person who looks elsewhere may want to be called back for.
+    pub fn news(&self) -> &[RunNews] {
+        &self.news
+    }
+
     /// Every job: those that ended recently (oldest first), then those queued or running, in
     /// the order their runs started.
     pub fn jobs(&self) -> Vec<JobView> {
@@ -1158,11 +1210,15 @@ impl RunHost {
             if !self.resumes.cancel(key.job) {
                 return Err(gone());
             }
+            self.followed.stop();
             self.journal_changed = true;
             return Ok(());
         }
         let active = self.runs.iter_mut().find(|active| active.seq == key.run).ok_or_else(gone)?;
         let node = stop_job(active, key.job).ok_or_else(gone)?;
+        if node.is_some() {
+            active.story.stop();
+        }
         if let Some(node) = node
             && active.run.ends_step(key.job)
         {
@@ -1191,6 +1247,7 @@ impl RunHost {
             let progress = active.run.stop_card(node, CANCELLED);
             if progress != Progress::default() {
                 active.stops.push(progress);
+                active.story.stop();
                 any = true;
             }
         }
@@ -1261,6 +1318,7 @@ impl RunHost {
         for active in &mut self.runs {
             let progress = stop(active);
             active.stops.push(progress);
+            active.story.stop_all();
             for view in active.jobs.live.values_mut() {
                 view.cancel_requested = true;
             }
@@ -1268,6 +1326,7 @@ impl RunHost {
         let resumed: Vec<JobId> = self.resumes.live.keys().copied().collect();
         for job in resumed {
             self.journal_changed |= self.resumes.cancel(job);
+            self.followed.stop();
         }
     }
 
@@ -1285,6 +1344,7 @@ impl RunHost {
     }
     fn pump_with(&mut self, session: &mut Session, start: bool) -> Vec<RunNotice> {
         let mut notices = std::mem::take(&mut self.held);
+        self.news.clear();
         // Cancels asked through `run.cancel` (#167), as the queue panel's would be. One that ended
         // meanwhile has nothing left to stop.
         let (cancels, many) = {
@@ -1315,6 +1375,7 @@ impl RunHost {
                 let Some(prepared) = next else { break };
                 if let Err(error) = self.start(session, prepared, &mut notices) {
                     notices.push(RunNotice::Refused { reason: error.message });
+                    self.news.push(RunNews::refused());
                 }
             }
         }
@@ -1333,6 +1394,7 @@ impl RunHost {
         let finished = &mut self.finished;
         let times = &mut self.times;
         let mut timed = false;
+        let news = &mut self.news;
         let clock = self.runtime.now_ms();
         let project = session.document().id();
         self.runs.retain_mut(|active| {
@@ -1349,6 +1411,7 @@ impl RunHost {
             }
             // Read first: everything the driver reported before it returned is then absorbed.
             let ended = lock(&active.mailbox).ended;
+            let (told, held) = (notices.len(), lock(&self.results).last());
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
             journal_changed |= unfinished::stop_kept(active, project);
             journal_changed |= std::mem::take(&mut active.journal_changed);
@@ -1366,6 +1429,11 @@ impl RunHost {
                 let rest = take_by_step(active.seq, &mut active.awaiting, |_, _| true);
                 hold_all(&self.results, rest, |_| "the run stopped before it was recorded".into());
                 notices.push(RunNotice::Finished { canvas: active.canvas });
+            }
+            let holds = lock(&self.results).last() != held;
+            active.story.read(notices.get(told..).unwrap_or_default(), |node| active.run.is_stopped(node), holds, news);
+            if ended {
+                news.push(active.story.end(clock));
             }
             finished.extend(active.finished.drain(..).map(|(job, entry)| ((active.seq, job), entry)));
             if std::mem::take(&mut active.changed) {
@@ -1388,8 +1456,19 @@ impl RunHost {
             inbox.running = self.runs.len();
             inbox.media = self.runs.iter().fold(0u64, |files, run| files.saturating_add(run.media));
         }
+        let (told, held) = (notices.len(), lock(&self.results).last());
+        let (following, stopped) = self.resumes.stopped_cards();
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
+        if following || self.followed.lost() {
+            let holds = lock(&self.results).last() != held;
+            let told = notices.get(told..).unwrap_or_default();
+            self.followed.read(told, |node| stopped.contains(&node), holds, &mut self.news);
+            if self.resumes.live.is_empty() {
+                self.news.push(self.followed.end(clock));
+                self.followed = news::Story::followed(resume::RESUMED_RUN);
+            }
+        }
         journal_changed |= handled;
         for ended in resumed {
             settled = true;
@@ -1438,7 +1517,17 @@ impl RunHost {
     /// anything is going with the session.
     fn publish_following(&self) {
         let busy = !self.runs.is_empty() || !self.resumes.live.is_empty();
-        lock(&self.inbox).going = busy;
+        let followed = self.parked.iter().chain(self.resumes.live.values().map(|(entry, _)| entry));
+        // A run going on a canvas is what is said of it, whatever else is.
+        let canvases = followed
+            .map(|entry| ((entry.project, entry.canvas), CanvasUse::Followed))
+            .chain(self.runs.iter().map(|active| ((active.project, active.canvas), CanvasUse::Running)))
+            .collect();
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.going = busy;
+            inbox.canvases = canvases;
+        }
         let keys = self
             .parked
             .iter()
@@ -1519,6 +1608,7 @@ impl RunHost {
         let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
             seq,
+            project: session.document().id(),
             canvas,
             run,
             runner,
@@ -1550,9 +1640,13 @@ impl RunHost {
             record_cut_short: self.record_cut_short,
             cut_short: Vec::new(),
             media,
+            story: news::Story::begun(seq, self.runtime.now_ms()),
         };
         // Queue before the driver runs, so a job that can't be prepared is never sent.
         let mut started = Vec::new();
+        if !stopped.is_empty() {
+            active.story.stop();
+        }
         let stops: Vec<Progress> = stopped.into_iter().map(|node| active.run.stop_card(node, CANCELLED)).collect();
         for progress in std::iter::once(progress).chain(stops) {
             advance(session, &mut active, progress, &mut started, &self.runtime, &self.budget, &self.results);
@@ -1562,6 +1656,7 @@ impl RunHost {
             self.charged.remove(&(canvas, *node));
         }
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
+        active.story.read(&started, |node| active.run.is_stopped(node), false, &mut self.news);
         notices.extend(started);
         keep_recent(&mut self.recent, &mut self.charged, active.jobs.ended.drain(..));
         self.charges_open = true;
@@ -1848,6 +1943,7 @@ fn advance(
             .partition(|spec| active.cancelled || active.run.work(spec.id).is_some_and(|work| active.run.is_stopped(active.run.owner(node_of(work)))));
         for spec in unsent {
             active.run.job_unanswered(spec.id);
+            active.run.job_not_sent(spec.id);
             pending.push_back(active.run.job_cancelled(session.kinds(), spec.id, CANCELLED));
         }
         let Some(handle) = active.handle.as_ref() else { continue };
@@ -1863,7 +1959,7 @@ fn advance(
                     let recalled = active.recalled.remove(&spec.id);
                     unfinished::never_asked(active, spec.id, recalled);
                     active.live.remove(&spec.id);
-                    active.jobs.end(spec.id, JobState::Failed { reason: reason.clone(), cause: None });
+                    end_without_result(active, spec.id, JobState::Failed { reason: reason.clone(), cause: None });
                     pending.push_back(active.run.job_failed(session.kinds(), spec.id, &reason));
                 }
             }
@@ -2011,7 +2107,7 @@ fn absorb(
     active.jobs.absorb_reports(&mut reports);
     let mut settled = false;
     for (job, reason) in rejected {
-        active.jobs.end(job, JobState::Failed { reason: reason.clone(), cause: None });
+        end_without_result(active, job, JobState::Failed { reason: reason.clone(), cause: None });
         unfinished::let_go(active, job);
         settled |= finish(active, job);
         let progress = active.run.job_failed(session.kinds(), job, &reason);
@@ -2071,7 +2167,7 @@ fn absorb(
                     hold_completed(active, job, held, "its result worker ended before recording");
                     let left = unfinished::let_go(active, job);
                     settled |= finish(active, job);
-                    active.jobs.end(job, JobState::Failed { reason: error.clone(), cause: None });
+                    end_without_result(active, job, JobState::Failed { reason: error.clone(), cause: None });
                     let reason = match left {
                         Some(left) => format!("{error}; {}", left.note(active.headless)),
                         None => error,
@@ -2083,7 +2179,7 @@ fn absorb(
                 hold_completed(active, job, held, CANCELLED_HELD);
                 unfinished::let_go(active, job);
                 settled |= finish(active, job);
-                active.jobs.end(job, JobState::Cancelled);
+                end_without_result(active, job, JobState::Cancelled);
                 active.run.job_cancelled(session.kinds(), job, CANCELLED)
             }
             Event::Skipped { job, .. } => {
@@ -2091,11 +2187,11 @@ fn absorb(
                 settled |= finish(active, job);
                 if active.cancelled {
                     // Stopped by the run's own cancel, not by a failure.
-                    active.jobs.end(job, JobState::Cancelled);
+                    end_without_result(active, job, JobState::Cancelled);
                     active.run.job_cancelled(session.kinds(), job, CANCELLED)
                 } else {
                     let reason = format!("{} because an earlier job failed", nodecraft_exec::run::SKIPPED);
-                    active.jobs.end(job, JobState::Failed { reason: reason.clone(), cause: None });
+                    end_without_result(active, job, JobState::Failed { reason: reason.clone(), cause: None });
                     active.run.job_failed(session.kinds(), job, &reason)
                 }
             }
@@ -2135,6 +2231,15 @@ fn absorb(
         active.handle = None;
     }
     settled
+}
+
+/// Ends `job` for the panel, and tells the run when nothing was sent for it: then it is none of the
+/// calls its card's result took.
+fn end_without_result(active: &mut Active, job: JobId, state: JobState) {
+    active.jobs.end(job, state);
+    if active.jobs.ended.iter().rev().find(|view| view.key.job == job).is_some_and(|view| !view.sent) {
+        active.run.job_not_sent(job);
+    }
 }
 
 /// Moves the handles the provider issued into the run's journal.
@@ -2485,7 +2590,9 @@ fn act_on_held(
         };
         let outcome = match (action, &result.recipe) {
             _ if session.document().id() != result.project => Err("its project isn't open".to_owned()),
-            (HeldAction::Retry, Some(recipe)) => resume::record_prepared(session, canvas, node, &result.routes, recipe, &result.completed, prepared),
+            (HeldAction::Retry, Some(recipe)) => {
+                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared)
+            }
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
             (HeldAction::Place, _) => held::place_prepared(session, &result, prepared),
         };

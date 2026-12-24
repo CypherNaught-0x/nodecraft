@@ -91,7 +91,7 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
                     joined = true;
                     to.insert(peer, sender.clone());
                     match frame {
-                        Frame::Hello { .. } => room.join(peer),
+                        Frame::Hello { name, links, .. } => room.join_as(peer, name, links),
                         Frame::HelloLink { link, .. } => room.join_link(peer, link.hash(), now()),
                         _ => panic!("a connection starts with a hello"),
                     }
@@ -99,7 +99,12 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
                 deliver(outs, to);
             }
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                // As `nodecraft-cli relay` does every so often.
+                let mut peers = peers.lock().unwrap();
+                let (room, to) = &mut *peers;
+                deliver(room.expire(now()), to);
+            }
             Err(_) => {
                 let mut peers = peers.lock().unwrap();
                 let (room, to) = &mut *peers;
@@ -157,6 +162,10 @@ fn until(apps: &mut [&mut NodeCraftApp], done: impl Fn(&[&mut NodeCraftApp]) -> 
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn entered(app: &NodeCraftApp) -> bool {
+    app.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_some_and(|live| live.entered)
 }
 
 fn link(app: &NodeCraftApp) -> String {
@@ -651,7 +660,7 @@ pub(in crate::app) fn shared() -> NodeCraftApp {
 /// Robin points at `at` and has `selection` selected.
 pub(in crate::app) fn robin(app: &mut NodeCraftApp, at: [f32; 2], selection: Vec<NodeId>) {
     let presence = nodecraft_sync::Presence { canvas: Some(app.canvas), cursor: Some(at), selection };
-    live(app).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence }];
+    live(app).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence, link: None }];
 }
 
 /// Live sharing with these people in the room, for a window that never ticks it.
@@ -664,6 +673,7 @@ pub(in crate::app) fn crowd(names: &[&str]) -> Sharing {
         name: (*name).to_owned(),
         role: Role::Edit,
         presence: Default::default(),
+        link: None,
     };
     live(&mut owner).status.people = names.iter().enumerate().map(person).collect();
     owner.sharing.take().unwrap()
@@ -674,10 +684,12 @@ fn seen_by_owner(opened: &Rc<RefCell<Vec<String>>>, note: NodeId, at: [f32; 2]) 
     let mut owner = app(opened);
     owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
     until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    // The panel says who is here once the relay has taken the project in.
+    until(&mut [&mut owner], |apps| entered(apps[0]));
     text_note(&mut owner, note);
     let presence = nodecraft_sync::Presence { canvas: Some(owner.canvas), cursor: Some(at), selection: vec![note] };
     // The harness doesn't tick sharing, so nothing reported replaces this.
-    live(&mut owner).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence }];
+    live(&mut owner).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence, link: None }];
     owner
 }
 
@@ -693,13 +705,14 @@ fn another_persons_initial_takes_you_to_their_pointer() {
     h.run();
     use egui_kittest::kittest::Queryable;
     // In the bar, and in the panel, which sharing opened.
-    let faces: Vec<Rect> = h.query_all_by_label("Robin").map(|face| face.rect()).collect();
+    let button = egui::accesskit::Role::Button;
+    let faces: Vec<Rect> = h.query_all_by_role_and_label(button, "Robin").map(|face| face.rect()).collect();
     let bar = h.state().shell_frame().actions;
     assert!(faces.len() == 2 && faces.iter().filter(|face| bar.contains_rect(**face)).count() == 1, "{faces:?} in {bar:?}");
     for face in 0..faces.len() {
         h.state_mut().view = Default::default();
         h.run();
-        h.query_all_by_label("Robin").nth(face).unwrap().click();
+        h.query_all_by_role_and_label(button, "Robin").nth(face).unwrap().click();
         h.run();
         let app = h.state();
         let centre = app.view.to_screen(app.viewport.min, egui::pos2(at[0], at[1]));
@@ -1065,6 +1078,54 @@ fn a_shared_project_goes_back_into_its_room_after_a_restart() {
     owner.session.dispatch("share.start", &json!({"relay": self::relay()})).unwrap();
     until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
     assert_ne!(link(&owner), shared);
+}
+
+/// A window that stopped sharing keeps its links for going on. One that another window has revoked since
+/// isn't brought back by it.
+#[test]
+fn a_link_another_window_revoked_is_not_brought_back_by_resuming() {
+    let (relay, peers) = relay_peers();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let ctx = egui::Context::default();
+    let mut first = stored(dir.path(), "first", &keys, None);
+    text_note(&mut first, NodeId::from_bytes([0x91; 16]));
+    first.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut first], |apps| chip(apps[0]) == "Live" && entered(apps[0]));
+    let mut make = |name: &str| first.session.dispatch("share.link_create", &json!({"role": "edit", "name": name})).unwrap()["id"].clone();
+    let (ana, bo) = (make("Ana"), make("Bo"));
+    first.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    until(&mut [&mut first], |apps| chip(apps[0]) == "Live");
+    first.session.dispatch("share.stop", &json!({})).unwrap();
+
+    // Once the first has kept the room with the file, a window that opened a copy goes on from it.
+    let copy = dir.path().join("copy.ncraft");
+    std::fs::copy(&file, &copy).unwrap();
+    let started = Instant::now();
+    let mut second = (0..)
+        .find_map(|n| {
+            assert!(started.elapsed() < Duration::from_secs(20), "the room was never kept");
+            first.tick_sharing(&ctx);
+            let mut second = stored(dir.path(), &format!("second-{n}"), &keys, Some(&copy));
+            second.tick_sharing(&ctx);
+            std::thread::sleep(Duration::from_millis(20));
+            second.sharing.as_ref().unwrap().resumable().is_some_and(|room| room.goes_on).then_some(second)
+        })
+        .unwrap();
+    second.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut second], |apps| chip(apps[0]) == "Live" && entered(apps[0]));
+    second.session.dispatch("share.link_revoke", &json!({"id": ana})).unwrap();
+    until(&mut [&mut second], |_| peers.lock().unwrap().0.links().count() == 1);
+    second.close_sharing();
+    second.close_storage();
+    drop(second);
+
+    first.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut first], |apps| chip(apps[0]) == "Live" && entered(apps[0]));
+    let listed = first.session.dispatch("share.links", &json!({})).unwrap();
+    let ids: Vec<_> = listed["links"].as_array().unwrap().iter().map(|link| link["id"].clone()).collect();
+    assert_eq!(ids, [bo]);
 }
 
 /// Stop and resume in one window, never saved: what was changed between goes out, and what the
@@ -1717,3 +1778,40 @@ fn a_save_that_ends_while_the_room_is_being_opened_doesnt_stop_going_back() {
     assert_eq!(link(&owner), shared);
     until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
 }
+
+/// A new project ends live sharing (#1226): that is said before, the others keep theirs, nothing of
+/// the new one reaches them, and it is the person's own whatever the link let them do.
+#[test]
+fn a_new_project_says_it_ends_live_sharing_and_sends_nothing() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let relay = relay();
+    let mut owner = app(&opened);
+    owner.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut joiner = app(&opened);
+    joiner.join_live(&egui::Context::default(), &link(&owner)).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[1]) == "Live" && apps[0].session.document() == apps[1].session.document());
+    let shared = joiner.session.document().clone();
+    let full = |app: &mut NodeCraftApp| app.session.swap_resource::<nodecraft_engine::canvas_cmds::SharedLive>(None).is_some();
+    assert!(full(&mut owner) && full(&mut joiner), "canvases know the project is shared");
+
+    let before = owner.before_new(false);
+    assert!(before.asks() && before.shared == Some(true));
+    assert_eq!(joiner.before_new(false).shared, Some(false));
+    owner.session.set_access(Access::new(Role::View, None).unwrap());
+    assert!(owner.start_new_project(true), "{:?}", owner.notice);
+    assert_eq!(chip(&owner), "Share");
+    assert!(owner.notice.as_deref().is_some_and(|notice| notice.contains("Live sharing stopped")), "{:?}", owner.notice);
+    assert_ne!(owner.session.document().id(), shared.id());
+    owner.session.dispatch("canvas.create", &json!({"canvas": CanvasId::from_bytes([0x61; 16])})).expect("the new project is the person's own");
+    for _ in 0..20 {
+        owner.tick_sharing(&egui::Context::default());
+        joiner.tick_sharing(&egui::Context::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(joiner.session.document(), &shared);
+    assert!(!full(&mut owner));
+}
+
+mod panel;

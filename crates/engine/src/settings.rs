@@ -6,13 +6,15 @@
 //! platform folder (`~/.config/nodecraft`, `~/Library/Application Support/nodecraft`,
 //! `%APPDATA%\nodecraft`). Opening never fails: a damaged file is moved aside and defaults are
 //! used, a bad section falls back to its defaults, and the [`LoadReport`] says what happened.
-//! Hand edits, comments and unknown keys survive saves.
+//! Hand edits, comments and unknown keys survive saves, and so does what another open window
+//! changed ([`SettingsStore`]). What the Settings panel and the `settings.*` commands offer of
+//! them is in [`schema`].
 //!
 //! Values read from the file are hostile like any other input: use the accessor methods (such as
 //! [`CanvasSettings::zoom_speed`]), which clamp them, rather than the raw fields.
 //!
 //! This store is native only. Browser provider addresses and their salt use per-origin storage
-//! through `browser_providers`; other browser app settings still use in-memory defaults.
+//! through `browser_providers`, and the interface keeps the settings that work there the same way.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +22,9 @@ mod agent;
 mod budgets;
 mod interface;
 mod projects;
+pub mod schema;
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
 pub use agent::{AgentEndpoint, AgentMode, AgentSettings};
 pub use budgets::BudgetSettings;
 pub use interface::InterfaceSize;
@@ -29,9 +34,8 @@ pub use craft_settings::{DocumentMut, LoadReport, MigrateError, SaveStatus, Sett
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_settings::{Location, OpenOptions};
 
-/// The settings store for NodeCraft (native only).
 #[cfg(not(target_arch = "wasm32"))]
-pub type SettingsStore = craft_settings::SettingsStore<NodeCraftSettings>;
+pub use store::{KEYS, SettingsStore};
 
 /// Everything in `config.toml`. Every struct has `#[serde(default)]`, so missing keys fall back to
 /// their defaults and a newer file still loads in an older build.
@@ -50,6 +54,22 @@ pub struct NodeCraftSettings {
     pub budgets: BudgetSettings,
     pub automation: AutomationSettings,
     pub export: ExportSettings,
+    pub notices: NoticeSettings,
+}
+
+/// When NodeCraft speaks up by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoticeSettings {
+    /// Ask for the person at the dock or taskbar when a run ends, fails or needs a decision while
+    /// the window isn't in front.
+    pub runs: bool,
+}
+
+impl Default for NoticeSettings {
+    fn default() -> Self {
+        Self { runs: true }
+    }
 }
 
 /// What exported images hold besides the picture.
@@ -57,7 +77,7 @@ pub struct NodeCraftSettings {
 #[serde(default)]
 pub struct ExportSettings {
     /// Store how an image was made with it ([`crate::recipe`]). Off unless the person turns it on;
-    /// no command changes it.
+    /// agents can't.
     pub include_recipe: bool,
 }
 
@@ -367,6 +387,8 @@ pub struct ShareSettings {
     /// The relay `share.start` shares through when it isn't given one, such as
     /// `wss://relay.example`; `nodecraft-cli relay` runs one.
     pub relay: Option<String>,
+    /// What this person is called to the others in a room they own ([`crate::live_cmds`]).
+    pub name: Option<String>,
 }
 
 impl craft_settings::Settings for NodeCraftSettings {
@@ -592,22 +614,31 @@ pub fn peek() -> NodeCraftSettings {
 /// [`peek`] in `dir`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn peek_at(dir: &std::path::Path) -> NodeCraftSettings {
-    use std::io::Read;
-    let Ok(file) = std::fs::File::open(dir.join(craft_settings::store::CONFIG_FILE)) else {
-        return NodeCraftSettings::default();
-    };
-    let mut text = String::new();
-    if file.take(PEEK_LIMIT.saturating_add(1)).read_to_string(&mut text).is_err() || u64::try_from(text.len()).map_or(true, |n| n > PEEK_LIMIT) {
-        return NodeCraftSettings::default();
-    }
-    let Ok(mut doc) = craft_settings::document::parse(&text) else {
-        return NodeCraftSettings::default();
-    };
+    read_at(dir).map(|(settings, _)| settings).unwrap_or_default()
+}
+
+/// The settings saved in `dir`, and whether all of the file could be used: not when a section was
+/// invalid (its defaults are given), a newer build wrote it, or nothing is in it, as when an editor or
+/// a full disk cut it off. `None` without a readable file.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_at(dir: &std::path::Path) -> Option<(NodeCraftSettings, bool)> {
+    use craft_settings::migrate::Upgrade;
+    let mut doc = craft_settings::document::parse(&read_text(dir)?).ok()?;
+    let empty = doc.is_empty();
     // Upgraded in memory only; a failed step leaves a half-upgraded document, so use defaults.
-    if craft_settings::migrate::upgrade::<NodeCraftSettings>(&mut doc).is_err() {
-        return NodeCraftSettings::default();
-    }
-    craft_settings::document::deserialize_sections::<NodeCraftSettings>(&doc).0
+    let upgrade = craft_settings::migrate::upgrade::<NodeCraftSettings>(&mut doc).ok()?;
+    let (settings, errors) = craft_settings::document::deserialize_sections::<NodeCraftSettings>(&doc);
+    Some((settings, !empty && errors.is_empty() && !matches!(upgrade, Upgrade::Newer { .. })))
+}
+
+/// The text of the settings file in `dir`, unless there is none or it is far too long to be one.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_text(dir: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(dir.join(craft_settings::store::CONFIG_FILE)).ok()?;
+    let mut text = String::new();
+    file.take(PEEK_LIMIT.saturating_add(1)).read_to_string(&mut text).ok()?;
+    u64::try_from(text.len()).is_ok_and(|n| n <= PEEK_LIMIT).then_some(text)
 }
 
 /// Makes the install salt if `store` has none, saving it at once: ComfyUI prompt ids must stay

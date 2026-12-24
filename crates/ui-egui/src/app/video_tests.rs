@@ -57,8 +57,8 @@ fn tools_that_arent_there_say_so_without_panicking() {
     for _ in 0..400 {
         h.step();
         said = [
-            "The selected ffmpeg or ffprobe can't play videos; check the installed tools, environment overrides or [media] settings",
-            "Can't run ffmpeg or ffprobe; check the installed tools, environment overrides or [media] settings",
+            "This ffmpeg or ffprobe can't play videos; check them in Settings under Media tools",
+            "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
         ]
         .into_iter()
         .find(|label| h.query_by_label(label).is_some());

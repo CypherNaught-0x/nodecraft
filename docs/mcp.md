@@ -91,6 +91,20 @@ live-only (`mcp::LIVE_ONLY`): a standalone session lists them as not ready and r
 `view.theme.set {theme: "dark"|"light"}` and `view.motion.set {motion: "full"|"less"}` work the same
 way for the window's colours and how much of it moves; each returns the new value and `previous`.
 
+### Settings
+
+`settings.get {name?}` lists the settings of the app's Settings panel, or one: name, section, what it does,
+what it takes, its value and default, and `person_only`. `settings.set {name, value}` changes one, as live-only
+as the commands above, and returns `{name, value, previous}`. A number out of range is brought into it, a value of another
+kind is refused with what would do, and an unknown name with the names there are.
+
+An agent, an MCP client or the control channel may set `appearance.theme`, `appearance.motion`,
+`appearance.interface_size`, `canvas.scroll` and `canvas.zoom_speed`
+(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether exports hold their recipe, whether a run's
+end calls for attention, updates and the paths of FFmpeg and FFprobe are the person's: setting them is `forbidden`, and `settings.get` leaves out their
+values. Budgets, keys, servers and the automation settings aren't settings of this command at all.
+Opening the panel (`view.settings`) is human-only like every panel.
+
 ## Bridge to the running app
 
 ```sh
@@ -184,9 +198,10 @@ A generation card's typed `prompt` can mention another card on the same canvas w
 `@[Title](node id)`, for example `Retell @[Story](0a1b…-uuid) for children`. The title is for
 people (the app shows the token as `@Title`); the id is what counts, so retitling the mentioned
 card never breaks the mention. At plan time each mention is replaced by that card's single text
-output, and the card runs first if it is stale, as if it were wired in. A mention of a card that
-is gone, makes no single text, or is made from the mentioning card blocks the run with a message
-saying which. A wire into `prompt` replaces the typed prompt, so its mentions are then ignored.
+output, and the card runs first if it is stale, as if it were wired in; until it has, the
+mentioning card is stale too. A mention of a card that is gone, makes no single text, or is made
+from the mentioning card blocks the run with a message saying which. A wire into `prompt` replaces
+the typed prompt, so its mentions are then ignored.
 
 PDF extractions use `command_run` with `document.extract_page` or `document.extract_text`.
 Both take `{canvas, node, page, id?, at?: {x, y}}` for a PDF source already in the project;
@@ -201,6 +216,12 @@ opening the PDF, so corrupt content and empty text can still be refused when dis
 A command that fails comes back as a tool result with `isError: true` and a message the model can
 act on. Protocol mistakes (an unknown tool, malformed arguments) are JSON-RPC errors.
 
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` manage the project's canvases, each
+as one undo step (#1226); rename, copy and removal take a sheet's id too. A copy keeps the results without
+running anything. A removal is refused while a run, a followed job or a held result needs the canvas, and
+for the project's last canvas; the error says which. While one of the three needs a canvas, `edit.undo`,
+`edit.redo` and `version.restore` don't take it away either.
+
 **Every command is classified.** Commands in `mcp::AGENT_COMMANDS` are listed and run. Commands
 in `mcp::HUMAN_ONLY` are neither: `keys.set` would pass an API key through the agent's context,
 and `keys.remove` deletes a key with no undo. `keys.test` is human-only too (#237): in the app it
@@ -209,10 +230,14 @@ out and holds the keychain thread for up to 25 seconds. `providers.settings_set`
 provider requests and stored keys are sent, so it is human-only too; `providers.settings_get` can
 read the saved addresses without keys or the installation salt. `file.open`, `file.save`,
 `file.save_as` and `file.cancel` are agent commands, admitted only inside allowed folders (see
-the bridge section above, #423). `history.export` writes a result to a file anywhere on the
+the bridge section above, #423). `file.new` is human-only: it closes the project the person has
+open (#1226). `history.export` writes a result to a file anywhere on the
 machine, so it is human-only for the same reason (#557), as are `timeline.export_interchange` and
 `deck.export` (#692) with `deck.export_images`, and `file.save_copy`, which writes a copy of the whole project.
-`history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
+`history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831).
+Agents read what a result was made with through `history.settings` and put it back, or on a new card, with
+`history.restore_settings` (#1232); neither runs anything, and texts come without what looks like a key,
+address or file path. `library.history` finds results by their prompt or model. `run.record` writes results the host ran, and
 `usage.reconcile_ownership` records a person's judgement about historical charges against their
 own provider records (#325), as does `usage.resolve_charge` for what a reconciled charge was billed
 (#332), and `usage.resolve_unresolved` for what an ordinary unresolved charge was billed (#298);
@@ -254,11 +279,14 @@ imported from a file the person picked, and none of them can be granted or run.
 `share.link_create` and `share.link_update` decide who may come into a shared project, so only
 a person runs them; agents can list links with `share.links` and take one back with
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
-reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
+reaches everyone in the room, and undo can't take it back; for the same reason `edit.undo` and
+`edit.redo` refuse a step that would show a private canvas in a live session. The app's own window asks
+the person instead (#1237). `share.set_name`, the name others see, is the person's too. So is `project.remove_unused_media`,
 which shortens undo for good; agents can read how full a project is with `project.storage`.
 Agents keep, list, compare, rename and restore named versions (`version.save`, `version.list`,
 `version.compare`, `version.rename`, `version.restore`): each change is an undoable edit, and a
-restore first keeps the project as it is as a version of its own. `version.delete` and
+restore first keeps the project as it is as a version of its own. While the project is shared live, a
+canvas that a restore brings back is private, and `private` in the answer names it. `version.delete` and
 `version.open` are human only: a version is the person's way back from what an agent did, and
 opening one closes the project they have open. `file.versions` lists what the project's file held
 before each of its last saves; `file.restore_version` and `file.forget_versions` are human only for the same reasons.
@@ -421,7 +449,7 @@ JSON-RPC 2.0. Batches aren't accepted, since MCP removed them in 2025-06-18.
 `canvas.minimap_toggle`, `canvas.prompt_overlays_toggle`, `canvas.pan_to`), search (`canvas.search_*`), the tag filter
 (`canvas.tag_filter_*`), the discussions panel (`canvas.comments_toggle`, `comment.open`) and
 Format selection (`canvas.auto_format`), the interface size (`view.ui_scale.*`, #1107), and the theme and
-motion (`view.theme.set`, `view.motion.set`). `canvas.fit_selection` also accepts an optional `nodes`
+motion (`view.theme.set`, `view.motion.set`), and the settings (`settings.get`, `settings.set`). `canvas.fit_selection` also accepts an optional `nodes`
 list (2..=MAX_CHANGES unique IDs on the shown canvas); it frames those cards, using collapsed
 field headers for hidden cards, without changing the person's selection. Without it, the command
 frames the selection. Format selection takes an optional `nodes` list, so an agent can arrange

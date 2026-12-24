@@ -56,8 +56,7 @@ pub enum VideoIntent {
 }
 
 /// Shown when no tools are set.
-pub const UNCONFIGURED: &str =
-    "Install FFmpeg (ffmpeg and ffprobe), or set their absolute paths under [media] in settings or NODECRAFT_FFMPEG / NODECRAFT_FFPROBE";
+pub const UNCONFIGURED: &str = "Install FFmpeg (ffmpeg and ffprobe), or choose both programs in Settings under Media tools";
 
 /// `m:ss` (or `h:mm:ss`) for a time in microseconds.
 pub fn clock(us: u64) -> String {
@@ -290,7 +289,7 @@ mod native {
         match error {
             VideoError::Unsupported | VideoError::InvalidMetadata => "This video's format isn't supported",
             VideoError::Limit => "This video is too large to play here",
-            VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check the installed tools, environment overrides or [media] settings",
+            VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
             VideoError::Timeout => "This video took too long to load",
             _ => "Can't play this video",
         }
@@ -337,6 +336,12 @@ mod native {
             }
         }
 
+        /// Whether there are tools to play with.
+        #[cfg(test)]
+        pub(crate) fn has_tools(&self) -> bool {
+            self.tools.is_some()
+        }
+
         fn service(&self) -> Option<&VideoService> {
             match &self.service {
                 Service::Ready(service) => Some(service),
@@ -365,7 +370,7 @@ mod native {
                         None
                     }
                     Err(VideoError::Unavailable | VideoError::Unsupported | VideoError::Process) => {
-                        Some("The selected ffmpeg or ffprobe can't play videos; check the installed tools, environment overrides or [media] settings")
+                        Some("This ffmpeg or ffprobe can't play videos; check them in Settings under Media tools")
                     }
                     Err(error) => Some(message(error)),
                 };

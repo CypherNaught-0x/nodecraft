@@ -18,7 +18,12 @@ fn snapshot(used: u64) -> Snapshot {
         .unwrap();
     let (_, document) = Mirror::share(&project).unwrap();
     let bytes = b"pixels".to_vec();
-    Snapshot { document: Document::Whole(document), links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: vec![asset(bytes)], used }
+    Snapshot {
+        document: Document::Whole(document),
+        links: Links { open: vec![([9; 32], grant(Role::View, "Ana", None))], revoked: Vec::new() },
+        assets: vec![asset(bytes)],
+        used,
+    }
 }
 
 #[test]
@@ -44,6 +49,37 @@ fn a_kept_room_comes_back_after_the_store_is_opened_again() {
     assert_eq!(restored.assets().count(), 1);
     let out = restored.join_link(1, [9; 32], 200);
     assert!(out.iter().any(|o| matches!(o, nodecraft_sync::Out::Send(1, Frame::Welcome { role: Role::View, .. }))), "{out:?}");
+}
+
+/// The links taken back are kept with the room, so none comes back once the room was let go of. A
+/// store written before they were still opens, and one that names something else isn't believed.
+#[test]
+fn links_taken_back_are_kept_with_the_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Store::open(dir.path(), 3600, 1 << 30, 100).unwrap();
+    let mut store = open();
+    let mut kept = snapshot(100);
+    kept.links.revoked = (0..nodecraft_sync::MAX_REVOKED).map(|n| *blake3::hash(&n.to_le_bytes()).as_bytes()).collect();
+    let revoked = kept.links.revoked.clone();
+    store.save([1; 32], kept, &BTreeSet::new()).unwrap();
+    store.save([2; 32], snapshot(100), &BTreeSet::new()).unwrap();
+    store.save([3; 32], snapshot(100), &BTreeSet::new()).unwrap();
+    drop(store);
+    for (n, revoked) in [(2, None), (3, Some(json!("all of them")))] {
+        let file = dir.path().join(hex(&[n; 32])).join("links.json");
+        let mut links: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let fields = links.as_object_mut().unwrap();
+        fields.remove("revoked");
+        fields.extend(revoked.map(|revoked| ("revoked".to_owned(), revoked)));
+        fs::write(&file, serde_json::to_vec(&links).unwrap()).unwrap();
+    }
+    let mut store = open();
+    let room = store.load(&[1; 32]).unwrap();
+    assert!(room.revoked().eq(&revoked));
+    assert!(room.grant(&[9; 32]).is_some(), "the others still let people in");
+    let older = store.load(&[2; 32]).unwrap();
+    assert_eq!((older.links().count(), older.revoked().count()), (1, 0));
+    assert!(!store.has(&[3; 32]));
 }
 
 /// A document of `cards` cards with long texts, and the update each later card adds.
@@ -75,7 +111,7 @@ fn cards(room: &Room) -> usize {
 }
 
 fn saved(document: Document, used: u64) -> Snapshot {
-    Snapshot { document, links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: Vec::new(), used }
+    Snapshot { document, links: Links { open: vec![([9; 32], grant(Role::View, "Ana", None))], revoked: Vec::new() }, assets: Vec::new(), used }
 }
 
 /// An edit to a large room adds the edit to what is on disk and leaves the rest as it is; the
@@ -243,7 +279,7 @@ fn a_room_that_grows_takes_no_room_used_lately_and_keeps_what_the_store_had_of_i
     }
     let mut grown = snapshot(MIN_AGE);
     grown.assets.push(asset(vec![7; usize::try_from(one).unwrap()]));
-    grown.links.clear();
+    grown.links = Links { open: Vec::new(), revoked: vec![[9; 32]] };
     let (links, used) = (grown.links.clone(), grown.used);
     assert_eq!(store.save([3; 32], grown, &BTreeSet::new()), Err(NotKept::Full));
     store.keep_links(&[3; 32], &links, used);
@@ -254,6 +290,7 @@ fn a_room_that_grows_takes_no_room_used_lately_and_keeps_what_the_store_had_of_i
     assert_eq!(store.index().1.get(&[9; 32]).filter(|key| **key == [3; 32]), None);
     let room = store.load(&[3; 32]).unwrap();
     assert_eq!((room.assets().count(), room.links().count()), (1, 0));
+    assert_eq!(room.revoked().collect::<Vec<_>>(), [&[9; 32]], "nor may it come back");
     // One the store never had leaves nothing behind.
     store.keep_links(&[4; 32], &links, used);
     assert!(!store.has(&[4; 32]) && !path.join(hex(&[4; 32])).exists());
@@ -307,7 +344,7 @@ fn a_full_disk_costs_a_room_its_copy_only_if_its_links_changed() {
     let links = snapshot(0).links;
     store.keep_links(&[1; 32], &links, 60);
     let kept = store.load(&[1; 32]).map(|room| (room.assets().count(), room.links().count()));
-    store.keep_links(&[1; 32], &[], 70);
+    store.keep_links(&[1; 32], &Links::default(), 70);
     let forgotten = !store.has(&[1; 32]);
     writable(true);
     assert_eq!(kept, Some((1, 1)));

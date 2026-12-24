@@ -154,7 +154,7 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
   (`nodecraft-cli plugin pack|inventory|lint`, [`docs/plugin-authoring.md`](docs/plugin-authoring.md), #175),
   sign them with their own key (`plugin key new|trust`, `pack --sign`), and check them against a
   corpus of refused packages; a package may depend only on data packages (#866).
-- **Batch Generate sheets** (M5, #163): the Sheets panel makes, names and reopens sheets, tables
+- **Batch Generate sheets** (M5, #163): the Canvases panel makes, names and reopens sheets, tables
   of Generate rows with their own prompt, model, aspect, settings and references, run together
   under one quote within budgets. Model and settings apply to the selected rows (Mixed values
   shown); "Retry failed" reruns only the failed rows, and running rows can be cancelled. A started
@@ -232,9 +232,11 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
 - **Live sharing** lets people edit the same canvas through `nodecraft-cli relay` (#119).
   Open **Share** on desktop or in the browser to start a room or join with a link. Desktop Join
   opens a window, while browser Join uses the current tab and asks you to resolve unsaved work
-  first (#698, #699). Links grant view, comment or edit access with expiry and revocation (#121).
-  Private canvases stay out of the room. Named cursors, selection outlines and initials show
-  who is working where (#120). Desktop peers can transfer large assets in parts (#700).
+  first (#698, #699). In the panel you make a link for each person, to view, comment or edit, with an
+  expiry, and change or revoke it for whoever is already in (#121, #1237). It lists who is here, with
+  **Remove** for people who came by a link, and what others see; **Keep private** leaves a canvas out.
+  The join link is for your own other devices: it gives full control and can't be taken back. Named
+  cursors, selection outlines and initials show who is working where (#120). Desktop peers can transfer large assets in parts (#700).
   Browser peers keep assets within the tab's memory limits.
 
 ## What does not work yet

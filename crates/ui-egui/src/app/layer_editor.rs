@@ -614,6 +614,10 @@ impl NodeCraftApp {
     }
 
     pub(super) fn layer_dispatch(&mut self, command: &str, params: &Json) -> bool {
+        if let Some(why) = self.step_needs_asking(command) {
+            self.notice = self.notices.warning(why);
+            return false;
+        }
         match self.session.dispatch(command, params) {
             Ok(_) => {
                 self.notice = None;

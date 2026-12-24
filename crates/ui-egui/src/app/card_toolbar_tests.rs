@@ -270,6 +270,7 @@ fn record(h: &mut Harness<'static, NodeCraftApp>, n: u8, sides: [u32; 2]) -> [Ve
     let made = nodecraft_graph::Generation::new(nodecraft_types::GenerationId::from_bytes([n; 16]), vec![Value::List(made.to_vec())]);
     h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": N, "generation": made}]})).unwrap();
     h.run_steps(3);
+    super::tests::pictures(h);
     files
 }
 

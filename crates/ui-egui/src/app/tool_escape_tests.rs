@@ -108,24 +108,35 @@ fn escape_closes_a_tool_that_is_in_sight_whatever_is_docked() {
     assert!(!h.state().shortcuts_open);
 }
 
-/// Previews are decoded on another thread, which asks for a frame when one is done: at any moment of
-/// a frame. A frame that read the context inside a read of it would wait for that thread, and that
-/// thread for the frame.
+/// Which tool Escape would close is worked out in every frame one is open. Asking egui something from
+/// inside `ctx.memory(…)` waits for ever once a worker has asked for a frame in between. Debug builds
+/// give up after ten seconds, which fails this test; one built for release would hang.
 #[test]
-fn a_frame_asked_for_from_another_thread_never_holds_up_an_open_tool_panel() {
-    let mut h = with(ToolEscape::Publishing, SMALL);
-    let running = std::sync::Arc::new(());
-    let (ctx, watched) = (h.ctx.clone(), std::sync::Arc::downgrade(&running));
-    // Ends with `running`, so also when a step panics.
-    let asking = std::thread::spawn(move || {
-        while watched.strong_count() > 0 {
-            ctx.request_repaint();
+fn a_worker_can_ask_for_a_frame_while_a_tool_is_open() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
         }
-    });
-    for _ in 0..200 {
-        h.step();
     }
-    assert!(h.state().publishing.is_some());
-    drop(running);
-    asking.join().unwrap();
+    for tool in TOOLS {
+        let mut h = with(tool, WIDE);
+        let ctx = h.ctx.clone();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Also when a frame below panics, or the workers would never end.
+            let _done = Done(&done);
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        ctx.request_repaint();
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            h.run_steps(20);
+        });
+        assert!(open(h.state(), tool), "{tool:?}");
+    }
 }

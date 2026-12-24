@@ -58,6 +58,7 @@ fn a_zoomed_out_card_says_its_kind_and_whether_it_has_a_result() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     app.session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": chain_id(2), "generation": generation}]})).unwrap();

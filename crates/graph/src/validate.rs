@@ -19,7 +19,8 @@ pub const MAX_NODE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HISTORY: usize = 1024;
 pub const MAX_CHANGESET_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PROJECT_BYTES: usize = 256 * 1024 * 1024;
-pub(crate) const MAX_CANVASES: usize = 64;
+/// Most canvases a project holds: plain ones, sheets and Technique versions, removed ones too.
+pub const MAX_CANVASES: usize = 64;
 /// Most nodes on one canvas.
 pub const MAX_NODES: usize = 10_000;
 /// Most edges on one canvas.
@@ -93,6 +94,9 @@ fn generation_values(generation: &Generation) -> Result<(), Error> {
         value(output)?;
     }
     settings(generation)?;
+    if generation.job_keys.as_ref().is_some_and(|keys| keys.len() > crate::MAX_JOB_KEYS || !keys.iter().all(|key| crate::is_sent_key(key))) {
+        return Err(invalid("a result's job keys are short ASCII keys of NodeCraft's own, in a bounded number"));
+    }
     if generation.source_versions.len() > crate::MAX_SOURCE_VERSIONS {
         return Err(invalid("generation exceeds source version limit; render fewer batch items or Timeline clips"));
     }
@@ -144,10 +148,7 @@ fn sent_keys(missing: &crate::MissingItem) -> Result<(), Error> {
         return Ok(());
     }
     let ascending = missing.keys.windows(2).all(|pair| matches!(pair, [a, b] if a.job < b.job));
-    let well_formed = missing
-        .keys
-        .iter()
-        .all(|k| !k.key.is_empty() && k.key.len() <= crate::MAX_SENT_KEY && k.key.bytes().all(|b| b.is_ascii_graphic()) && k.key.starts_with("nodecraft:"));
+    let well_formed = missing.keys.iter().all(|k| crate::is_sent_key(&k.key));
     if missing.why != crate::Missing::Failed || missing.keys.len() > MAX_JOBS_PER_ITEM || !ascending || !well_formed {
         return Err(invalid("a missing item's sent keys are short ASCII keys of a failed item's jobs, once each, in order"));
     }
@@ -183,6 +184,13 @@ fn settings(generation: &Generation) -> Result<(), Error> {
         for (name, param) in &job.params {
             text(name, 256)?;
             value(param)?;
+        }
+        let drawn = job.drawn.iter().flatten();
+        if drawn.clone().count() > MAX_JOB_PARAMS {
+            return Err(invalid("job settings name too many chosen numbers"));
+        }
+        for name in drawn {
+            text(name, 256)?;
         }
         if job.inputs.len() > MAX_JOB_INPUTS {
             return Err(invalid("job settings exceed the input limit"));

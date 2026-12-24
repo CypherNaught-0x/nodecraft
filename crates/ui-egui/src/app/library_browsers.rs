@@ -22,6 +22,7 @@ use crate::preview::Preview;
 use crate::type_roles::Role;
 use nodecraft_engine::library_attach_cmds::MAX_ITEMS;
 use nodecraft_engine::library_browse_cmds::{MAX_QUERY_BYTES, kind_of};
+use nodecraft_engine::result_settings::Recorded;
 use nodecraft_engine::results_export::ResultSelector;
 use nodecraft_types::{AssetRef, Blake3, GenerationId, MediaMeta, Mime};
 use serde::Deserialize;
@@ -145,7 +146,10 @@ struct HistoryEntry {
     count: usize,
     active: bool,
     partial: bool,
-    model: Option<String>,
+    /// What its model is called.
+    model_name: Option<String>,
+    /// The start of its prompt, or the part that was searched for.
+    prompt: Option<String>,
     media: Option<Shown>,
     text: Option<String>,
     place: Option<Place>,
@@ -214,6 +218,8 @@ pub(super) struct Browsers {
     /// The kind of asset shown; every kind when `None`.
     pub(super) kind: Option<Modality>,
     pub(super) query: String,
+    /// What is looked for in the prompts of past results.
+    pub(super) prompts: String,
     /// Only the selected card's results.
     pub(super) card_only: bool,
     /// The first entry shown, per tab.
@@ -345,6 +351,11 @@ pub(super) enum Browse {
         asset: AssetRef,
         kind: String,
         param: String,
+    },
+    /// Show what the result was made with.
+    Details {
+        node: NodeId,
+        generation: GenerationId,
     },
     /// Make the result the card's active one.
     Restore {
@@ -615,6 +626,10 @@ impl NodeCraftApp {
                 {
                     params["node"] = json!(card);
                 }
+                let query = bounded(browsers.prompts.trim(), MAX_QUERY_BYTES);
+                if !query.is_empty() {
+                    params["query"] = json!(query);
+                }
                 ("library.history", params)
             }
             Tab::Styles => ("library.styles", json!({"offset": offset, "limit": PAGE})),
@@ -723,6 +738,11 @@ pub(super) fn show(
         Tab::Assets => assets_head(ui, t, browsers, &mut action),
         Tab::History => {
             controls::note(ui, t, "Past results on this canvas, newest first on each card.");
+            ui.add_space(t.space_xs);
+            let room = ui.available_width();
+            if controls::search_field(ui, t, &mut browsers.prompts, "Find a prompt, card or model", MAX_QUERY_BYTES, room).changed() {
+                *browsers.offset() = 0;
+            }
             // With nothing selected the whole canvas is listed, so the box isn't left ticked.
             if selected.is_none() {
                 browsers.card_only = false;
@@ -811,8 +831,14 @@ pub(super) fn show(
         }
         Ok(Listing::History(page)) => {
             if page.total == 0 {
-                controls::note(ui, t, "No results on this canvas yet. Run a card and its results show here.");
+                let empty = if browsers.prompts.trim().is_empty() {
+                    "No results on this canvas yet. Run a card and its results show here."
+                } else {
+                    "No result matches."
+                };
+                controls::note(ui, t, empty);
             }
+            let searched = !browsers.prompts.trim().is_empty();
             for entry in &page.entries {
                 let title = format!("{} · {}/{}", sheet_view::line(&entry.label), entry.index, entry.count);
                 let (picture, shows) = match &entry.media {
@@ -822,7 +848,7 @@ pub(super) fn show(
                     }
                     None => (kind_tile(t, entry.text.as_ref().map(|_| Modality::Text)), String::new()),
                 };
-                let picture = controls::entry(ui, t, picture, 0.0, |ui| history_words(ui, t, entry, &title, canvas, picked, &mut ticks, &mut action));
+                let picture = controls::entry(ui, t, picture, 0.0, |ui| history_words(ui, t, entry, &title, canvas, searched, picked, &mut ticks, &mut action));
                 if !shows.is_empty() {
                     picture.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, &shows));
                 }
@@ -935,6 +961,7 @@ fn history_words(
     entry: &HistoryEntry,
     title: &str,
     canvas: CanvasId,
+    searched: bool,
     picked: &std::collections::BTreeMap<String, Pick>,
     ticks: &mut Vec<(String, Option<Pick>)>,
     action: &mut Option<Browse>,
@@ -957,7 +984,7 @@ fn history_words(
         result: Some((entry.node, entry.generation)),
     };
     tick(ui, t, picked, format!("result:{}:{}", entry.node, entry.generation), title, pick, ticks);
-    let mut said: Vec<&str> = entry.model.as_deref().into_iter().collect();
+    let mut said: Vec<&str> = entry.model_name.as_deref().into_iter().collect();
     if entry.active {
         said.push("in use");
     }
@@ -967,7 +994,10 @@ fn history_words(
     if !said.is_empty() {
         facts(ui, t, said.join(" · "));
     }
-    if let Some(text) = &entry.text {
+    // A text result says itself what it is, unless its prompt was looked for.
+    if let Some(prompt) = entry.prompt.as_ref().filter(|_| searched || entry.text.is_none()) {
+        facts(ui, t, format!("\u{201c}{}\u{201d}", sheet_view::line(prompt)));
+    } else if let Some(text) = &entry.text {
         facts(ui, t, sheet_view::line(text));
     }
     controls::entry_buttons(ui, t, |ui| {
@@ -982,6 +1012,10 @@ fn history_words(
             && let Some(place) = &entry.place
         {
             *action = Some(Browse::Extract { node: entry.node, generation: entry.generation, port: place.port.clone(), item: place.item });
+        }
+        let details = controls::button("Details").name(&format!("Details of {title}")).size(Size::Card).show(ui, t);
+        if details.on_hover_text(crate::history::DETAILS_ABOUT).clicked() {
+            *action = Some(Browse::Details { node: entry.node, generation: entry.generation });
         }
     });
 }
@@ -1052,6 +1086,10 @@ impl NodeCraftApp {
             Browse::Insert { asset, kind, param } => self.browse_insert_asset(t, asset, &kind, &param),
             Browse::Restore { node, generation } => {
                 self.session.dispatch("history.select", &json!({"canvas": self.canvas, "id": node, "generation": generation})).map(|_| ())
+            }
+            Browse::Details { node, generation } => {
+                self.open_details(Some(Recorded { canvas: self.canvas, id: node, generation, call: 0 }));
+                return;
             }
             Browse::Extract { node, generation, port, item } => self.browse_extract(t, node, generation, port, item),
             Browse::UseStyle { style, target } => {

@@ -24,7 +24,11 @@ pub use timeline::{
 #[cfg(not(target_arch = "wasm32"))]
 mod process;
 mod quota;
+#[cfg(not(target_arch = "wasm32"))]
+mod version;
 use quota::Lease;
+#[cfg(not(target_arch = "wasm32"))]
+pub use version::{Tool, tool_version};
 
 /// Public-safe errors; tool stderr, paths and input metadata are never included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -643,9 +643,9 @@ fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, que
             Ok(_) => return false,
         }
     };
-    let (room, token, link) = match hello {
-        Ok(Frame::Hello { protocol: PROTOCOL, room, token }) => (Some(store::key(&room)), token, None),
-        Ok(Frame::HelloLink { protocol: PROTOCOL, link }) => (None, None, Some(link.hash())),
+    let (room, token, name, reads_links, link) = match hello {
+        Ok(Frame::Hello { protocol: PROTOCOL, room, token, name, links }) => (Some(store::key(&room)), token, name, links, None),
+        Ok(Frame::HelloLink { protocol: PROTOCOL, link }) => (None, None, None, false, Some(link.hash())),
         Ok(Frame::Hello { .. } | Frame::HelloLink { .. }) => return refuse(socket, "this relay speaks another version of the protocol"),
         _ => return refuse(socket, "a connection starts with a hello"),
     };
@@ -735,7 +735,7 @@ fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, que
     // A join of a room the relay has is a use. A new room counts once its owner sends something,
     // so a hello with a made-up id leaves nothing in the store.
     let used = rooms.rooms.get(&room).is_some_and(|room| !room.is_blank());
-    let outs = rooms.rooms.get_mut(&room).map(|state| state.join(peer)).unwrap_or_default();
+    let outs = rooms.rooms.get_mut(&room).map(|state| state.join_as(peer, name, reads_links)).unwrap_or_default();
     rooms.deliver(outs);
     if used {
         rooms.touch(room, false);
@@ -989,7 +989,7 @@ impl Rooms {
         let room = self.rooms.get_mut(key)?;
         let _ = room.take_log();
         self.rewrite.insert(*key);
-        Some((at, room.links().map(|(hash, grant)| (*hash, grant.clone())).collect()))
+        Some((at, store::Links::of(room)))
     }
 
     /// The rooms someone is in, or is about to be.
@@ -1043,7 +1043,7 @@ impl Rooms {
         let stored = self.stored_assets.get(key);
         let assets =
             room.assets().filter(|(hash, _)| stored.is_none_or(|stored| !stored.contains(*hash))).map(|(hash, asset)| (*hash, asset.clone())).collect();
-        let links = room.links().map(|(hash, grant)| (*hash, grant.clone())).collect();
+        let links = store::Links::of(room);
         Some((at, Snapshot { document, links, assets, used: now() }, self.busy()))
     }
 

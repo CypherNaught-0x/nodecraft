@@ -5,7 +5,7 @@ use nodecraft_types::{
     SkillId, TagId, Value, VersionId,
 };
 
-use crate::{Skill, Version};
+use crate::{Skill, Version, validate};
 use serde::{Deserialize, Serialize};
 
 /// World coordinates, independent of the UI toolkit. Validation rejects non-finite values.
@@ -62,6 +62,13 @@ pub struct Generation {
     /// Empty on older results and kinds that do not record source provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_versions: Vec<SourceVersion>,
+    /// The idempotency keys of every model call made for it, in job order, so that its charges are
+    /// found in the usage log: also the calls inside a Technique, and those of the earlier runs
+    /// whose items or lost jobs it completes. Empty for a Technique that called no model. Absent
+    /// when that isn't known (an older result, a copy of another card's, too many to keep) and for
+    /// a result of a local card, which calls none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_keys: Option<Vec<String>>,
     /// A fanned result some of whose items have no value (#480): which, and why each is
     /// missing. `None` for a complete result. A partial result never stands in for a
     /// complete one: it is stale, and nothing downstream reads it.
@@ -79,13 +86,26 @@ pub struct SourceVersion {
     pub item: Option<u32>,
 }
 
+/// Most keys kept in [`Generation::job_keys`].
+pub const MAX_JOB_KEYS: usize = 4096;
+
 /// Bounds source provenance independently of serialized node bytes (which also apply).
 pub const MAX_SOURCE_VERSIONS: usize = 65_536;
 
 impl Generation {
+    /// Forgets what the calls behind it were charged, for a copy of it on another card: that isn't the
+    /// copy's own. One made without a model still says so.
+    pub fn without_charges(mut self) -> Self {
+        self.job_keys = self.job_keys.filter(Vec::is_empty);
+        for job in &mut self.settings {
+            (job.billable_units, job.execution_ms) = (None, None);
+        }
+        self
+    }
+
     /// A result with no recorded input hash.
     pub fn new(id: GenerationId, outputs: Vec<Value>) -> Self {
-        Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), incomplete: None }
+        Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), job_keys: None, incomplete: None }
     }
 
     /// Whether some of its items have no value.
@@ -143,6 +163,11 @@ pub const MAX_SENT_SEEDS: usize = 256;
 /// The longest idempotency key a job is sent under.
 pub const MAX_SENT_KEY: usize = 64;
 
+/// Whether `key` is one NodeCraft sends jobs under: short visible ASCII, `nodecraft:…`.
+pub fn is_sent_key(key: &str) -> bool {
+    key.len() <= MAX_SENT_KEY && key.starts_with("nodecraft:") && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// Why an item of a partial result has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -188,6 +213,11 @@ pub struct JobSettings {
     /// they ask for. Absent for a whole result, and for one recorded before this was kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_short: bool,
+    /// The names of those `params` the run chose itself, because the card asked for a new number
+    /// each time. Absent on a result recorded before this was kept: whether its seed was the
+    /// card's own is then unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Vec<String>>,
 }
 
 /// Which catalog entry a job's model came from.
@@ -519,7 +549,44 @@ pub struct Canvas {
     pub(crate) card_layout: CardLayout,
 }
 
+/// What a canvas holds, for making one whole ([`Canvas::holding`]).
+#[derive(Clone, Debug, Default)]
+pub struct CanvasContents {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub fields: Vec<Field>,
+    pub comments: Vec<Comment>,
+    pub tags: Vec<Tag>,
+    pub private: bool,
+    pub variation_cards: bool,
+    pub card_layout: CardLayout,
+}
+
 impl Canvas {
+    /// A plain canvas or a sheet that already holds `contents`. Refused when two of them share an
+    /// id, or when together they aren't a canvas a project may hold.
+    pub fn holding(id: CanvasId, title: impl Into<String>, kind: CanvasKind, contents: CanvasContents) -> Result<Self, Error> {
+        let CanvasContents { nodes, edges, fields, comments, tags, private, variation_cards, card_layout } = contents;
+        let counts = [nodes.len(), edges.len(), fields.len(), comments.len(), tags.len()];
+        let canvas = Self {
+            kind,
+            nodes: nodes.into_iter().map(|node| (node.id, node)).collect(),
+            edges: edges.into_iter().map(|edge| (edge.id, edge)).collect(),
+            fields: fields.into_iter().map(|field| (field.id, field)).collect(),
+            comments: comments.into_iter().map(|comment| (comment.id, comment)).collect(),
+            tags: tags.into_iter().map(|tag| (tag.id, tag)).collect(),
+            private,
+            variation_cards,
+            card_layout,
+            ..Self::new(id, title)
+        };
+        if counts != [canvas.nodes.len(), canvas.edges.len(), canvas.fields.len(), canvas.comments.len(), canvas.tags.len()] {
+            return Err(validate::invalid("two things on the canvas have the same id"));
+        }
+        canvas.validate()?;
+        Ok(canvas)
+    }
+
     pub fn new(id: CanvasId, title: impl Into<String>) -> Self {
         Self {
             id,

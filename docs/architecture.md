@@ -504,6 +504,9 @@ the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
 `file_status()` plus `status_revision()` notify hosts of save/dirty/recovery changes independently
 of `DocChanged`; saving does not manufacture document edits.
+`file.new {discard_dirty?}` puts a new, untitled project with one empty canvas (`engine::starter`, also what a window starts
+with) in place of the open one, under the same refusals as Open and with a project id of its own
+([decision](decisions/2026-12-22-new-project-and-canvases.md)).
 A host that installs a `SaveRunner` (the native app) can pass `background: true` to `file.save`/
 `file.save_as`: the snapshot is taken on the calling thread, the file work runs as a `SaveJob` on
 the host's thread, and the result is `{saved:false,saving:true}` until `Session::poll_file`
@@ -781,6 +784,16 @@ Grid and whole-DAG dependency modes move selected nodes only, with one undo step
 
 The graph’s compact `SetNodeTags` operation stores only per-node tag IDs and their inverse. Its aggregate inner-assignment limit is independent of the outer changeset operation count, and generated inverses use the same validator. Engine `tag.put`, `node.tag_set` and `tag.remove` own document mutation through Session transactions. Scoped `canvas.tag_filter_*` commands delegate view state to the live host; headless persistent edits remain available. See [color-tags.md](color-tags.md) for strict command schemas, version3 persisted color metadata, filter/jump semantics and resource bounds.
 
+## Canvases (#1226)
+
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` (engine `canvas_cmds`) are one
+undo step each and work on sheets too. A copy gets ids of its own for everything on it, derived
+from the copy's id; `canvas_cmds::duplicate` rewrites what names something on the canvas. A removal asks the
+run host (`Services::run_host_canvas`) whether a run, a followed job or a held result still needs the canvas.
+Whatever adds a canvas goes through `canvas_cmds::with_room`, which keeps the project within
+`graph::MAX_CANVASES` and lets the stubs of removed Technique versions go when room is needed. See
+[the decision](decisions/2026-12-22-new-project-and-canvases.md).
+
 ## Batch Generate sheets (#163)
 
 A sheet is a canvas whose `kind` is `sheet` (`graph::CanvasKind`). Format v1 can't represent
@@ -820,16 +833,17 @@ replays are deterministic. Cells are card parameters, so bulk edits use
 refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
-In the desktop shell (`ui-egui` `app/sheet_view.rs`), the "Sheets" panel switches between the
-project's canvases and creates sheets. When the open canvas is a sheet, the shell draws it as a
-table in place of the node graph. Each row has an editable prompt, which is committed with
+In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's
+canvases and sheets and makes, opens, renames, copies and removes them. When the open canvas is a
+sheet, the shell (`app/sheet_view.rs`) draws it as a table in place of the node graph. Each row has an editable prompt, which is committed with
 `node.param_set` when the field loses focus, plus its model, references, result, live run status,
 and buttons to move and run it. One row of tools above it does the rest, with what has no room in a menu
 (`sheet_view/header.rs`; [how it gives way](ui-design.md#a-sheet)): it adds, duplicates, removes and runs rows. Running
 rows, whether selected, one or all, quotes them together in one price confirmation, the same one
 Generate uses (`request_runs`). A prompt still being typed is committed before the save and
 open keys act, and when a dialog takes the input; a project opens on its first plain canvas
-(`home_canvas`), and the view goes back to it if an undo removes the open sheet. The table lays
+(`home_canvas`). When the open canvas or sheet goes, by an undo, an agent or someone sharing the
+project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
 Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status
@@ -917,7 +931,10 @@ connection is the page's `WebSocket`, and the same work runs in the frame, a bat
 ([decision](decisions/2026-10-23-browser-live-sharing.md)).
 Each peer also says where it is (`Presence`: canvas, pointer, selection); the relay names it and
 passes that on, and the app draws the others over the canvas. Presence never enters the document
-([decision](decisions/2026-10-23-presence.md)).
+([decision](decisions/2026-10-23-presence.md)). The Share panel manages links, people and private
+canvases with the same commands everything else uses (`share.link_*`, `share.set_name`,
+`canvas.set_private`); a link's key exists only in memory in the window that made it
+([decision](decisions/2026-12-24-share-links-in-the-panel.md)).
 `nodecraft-cli relay [--listen <addr>] [--store <folder>]` hosts the rooms; with a store it keeps
 each room, its links and its media on disk, bounded and expired, so they survive a restart
 ([decision](decisions/2026-11-06-relay-room-store.md)), saving what changed rather than the whole

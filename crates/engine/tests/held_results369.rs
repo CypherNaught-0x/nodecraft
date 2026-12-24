@@ -12,7 +12,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     provider_routing::ProviderRouting,
     run_cmds::RunCatalog,
-    run_host::{HeldAction, MAX_HELD, RunHost, RunNotice},
+    run_host::{HeldAction, MAX_HELD, NewsKind, RunHost, RunNotice},
 };
 use nodecraft_exec::{
     cost::{Budgets, UsageLog},
@@ -195,7 +195,11 @@ fn fixture_of(limits: nodecraft_exec::run::RunLimits, catalog: Catalog) -> Fixtu
 
 /// Quotes and accepts a run of `node` alone.
 fn start(f: &mut Fixture, node: NodeId) {
-    let request = json!({"canvas":C,"mode":"selected","nodes":[node]});
+    start_on(f, C, node);
+}
+
+fn start_on(f: &mut Fixture, canvas: CanvasId, node: NodeId) {
+    let request = json!({"canvas":canvas,"mode":"selected","nodes":[node]});
     let q = f.session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
     let amounts: serde_json::Map<_, _> = q["totals"].as_object().unwrap().iter().map(|(currency, total)| (currency.clone(), total["micros"].clone())).collect();
@@ -297,6 +301,28 @@ fn a_result_that_fits_its_card_is_recorded_and_nothing_is_held() {
     assert_eq!(history(&f, PAINTER).len(), 1);
     assert!(f.host.held_results().is_empty());
     assert!(listed(&mut f).is_empty());
+}
+
+/// A result that is held needs a person (#1233): that is news of its own, before the run's end is.
+#[test]
+fn a_held_result_is_a_decision_and_the_end_comes_after_it() {
+    let mut f = fixture();
+    f.canned.answer(vec![text("not a picture")]);
+    start(&mut f, PAINTER);
+    let mut news = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.host.is_busy() {
+        f.host.pump(&mut f.session);
+        news.extend(f.host.news().iter().map(|news| (news.run, news.kind)));
+        assert!(Instant::now() < deadline, "the run never ended");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(news, [(Some(1), NewsKind::Decision), (Some(1), NewsKind::Failed)]);
+    let id = f.host.held_results()[0].id;
+    act(&mut f, "run.held_discard", id);
+    f.host.pump(&mut f.session);
+    assert!(f.host.held_results().is_empty(), "it was discarded");
+    assert!(f.host.news().is_empty(), "what a person does about it is no news to them");
 }
 
 /// A run whose images can't fit in the project is refused before the provider hears of it, not
@@ -601,4 +627,122 @@ fn a_paid_result_past_what_a_run_keeps_is_held_and_never_sent_again() {
     assert_eq!(f.canned.requests(), 1, "held, never sent again");
     assert_eq!(f.budget.log.lock().unwrap().entries().count(), 1, "charged once");
     assert!(f.host.held_results().is_empty());
+}
+
+/// Taking a canvas away would leave what was paid for nowhere to go (#1226).
+#[test]
+fn a_canvas_stays_while_its_run_goes_and_while_a_result_is_held_for_it() {
+    let mut f = fixture();
+    let other = CanvasId::from_bytes([70; 16]);
+    f.session.dispatch("canvas.create", &json!({"canvas": other})).unwrap();
+    f.canned.answer(vec![text("one"), text("two")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    let remove = json!({"canvas": C});
+    let refused = |f: &mut Fixture, says: &str| {
+        let error = f.session.dispatch("canvas.remove", &remove).unwrap_err();
+        assert_eq!(error.kind, nodecraft_types::ErrorKind::Busy);
+        assert!(error.message.contains(says), "{}", error.message);
+        f.session.enabled("canvas.remove", &json!({"canvas": other})).unwrap();
+    };
+    start(&mut f, WRITER);
+    refused(&mut f, "a run is still going");
+    until_sent(&mut f);
+    refused(&mut f, "a run is still going");
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    let held = f.host.held_results();
+    let [view] = held.as_slice() else { panic!("{held:?}") };
+    refused(&mut f, "results are held for this canvas");
+    f.session.dispatch("run.held_discard", &json!({"id": view.id})).unwrap();
+    f.session.dispatch("canvas.remove", &remove).unwrap();
+    assert!(!f.session.document().canvases().contains_key(&C));
+}
+
+/// The commands that go back or forth take no such canvas away either (#1226): undoing a copy, redoing
+/// a removal, and restoring a version from before the canvas.
+#[test]
+fn undo_redo_and_a_restored_version_leave_a_canvas_its_run_and_its_held_result() {
+    let mut f = fixture();
+    let (other, copy) = (CanvasId::from_bytes([70; 16]), CanvasId::from_bytes([71; 16]));
+    let version = "00000000-0000-0000-0000-0000000000a7";
+    f.session.dispatch("canvas.create", &json!({"canvas": other})).unwrap();
+    f.session.dispatch("version.save", &json!({"id": version, "name": "Before the copy", "at_ms": 1})).unwrap();
+    f.session.dispatch("canvas.duplicate", &json!({"canvas": C, "copy": copy, "title": "Second try"})).unwrap();
+    let writer = |canvas: &Canvas| *canvas.nodes().iter().find(|(_, node)| node.kind == TEXT_KIND).unwrap().0;
+    let on_copy = writer(&f.session.document().canvases()[&copy]);
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(f.canned.clone())).unwrap();
+    for node in [WRITER, on_copy] {
+        routing.select(node, "mock", binding.target()).unwrap();
+    }
+    f.session.set_provider_routing(routing).unwrap();
+    let refused = |f: &mut Fixture, command: &str, params: serde_json::Value, says: &str| {
+        let before = f.session.document().clone();
+        for error in [f.session.enabled(command, &params).err(), f.session.dispatch(command, &params).err()] {
+            // Whether a version can be restored is worked out in full only when it is.
+            let Some(error) = error else {
+                assert_eq!(command, "version.restore");
+                continue;
+            };
+            assert_eq!(error.kind, nodecraft_types::ErrorKind::Busy, "{command}: {}", error.message);
+            assert!(error.message.contains("“") && error.message.contains(says), "{command}: {}", error.message);
+        }
+        assert_eq!(f.session.document(), &before, "{command}");
+    };
+    let restore = json!({"id": version, "keep_current": false});
+
+    f.canned.answer(vec![text("one"), text("two")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    start_on(&mut f, copy, on_copy);
+    refused(&mut f, "edit.undo", json!({}), "“Second try” has to stay for now: a run is still going");
+    until_sent(&mut f);
+    refused(&mut f, "edit.undo", json!({}), "a run is still going");
+    refused(&mut f, "version.restore", restore.clone(), "a run is still going");
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    refused(&mut f, "edit.undo", json!({}), "results are held for this canvas");
+    refused(&mut f, "version.restore", restore, "results are held for this canvas");
+    let id = f.host.held_results()[0].id;
+    f.session.dispatch("run.held_discard", &json!({"id": id})).unwrap();
+    f.session.dispatch("edit.undo", &json!({})).unwrap();
+    assert!(!f.session.document().canvases().contains_key(&copy), "nothing needs it any more");
+
+    // A removal taken back, and a run started before it is made again.
+    f.session.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    f.session.dispatch("edit.undo", &json!({})).unwrap();
+    start(&mut f, WRITER);
+    refused(&mut f, "edit.redo", json!({}), "a run is still going");
+    drive(&mut f);
+    refused(&mut f, "edit.redo", json!({}), "results are held for this canvas");
+}
+
+/// A new project doesn't stop what the one before paid for, and never gets it (#1226): it is held
+/// for its own project, and placed there once that is open again.
+#[test]
+fn a_new_project_leaves_a_running_jobs_result_to_its_own_project() {
+    use nodecraft_engine::run_host::LeftFor;
+    let mut f = fixture();
+    f.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    f.session.dispatch("file.save_as", &json!({"location": "/projects/first.ncraft"})).unwrap();
+    let first = f.session.document().id();
+    f.canned.answer(vec![text("the sea")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    start(&mut f, WRITER);
+    assert_eq!(f.host.left_for(first), LeftFor { jobs: 1, held: 0 }, "accepted, and not yet begun");
+    until_sent(&mut f);
+    f.session.dispatch("file.new", &json!({})).unwrap();
+    let new = f.session.document().clone();
+    f.host.install(&mut f.session);
+    assert_eq!((f.host.left_for(first), f.host.left_for(new.id())), (LeftFor { jobs: 1, held: 0 }, LeftFor::default()));
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    assert_eq!(f.session.document(), &new, "nothing of the other project's lands here");
+    assert_eq!(f.host.left_for(first), LeftFor { jobs: 0, held: 1 });
+    assert_eq!(f.budget.log.lock().unwrap().entries().count(), 1, "charged once");
+
+    f.session.dispatch("file.open", &json!({"location": "/projects/first.ncraft", "discard_dirty": true})).unwrap();
+    let id = f.host.held_results()[0].id;
+    act(&mut f, "run.held_place", id);
+    assert_eq!(placed(&f), vec![("source.text".to_owned(), Value::Text("the sea".into()))]);
+    assert_eq!((f.canned.requests(), f.host.left_for(first)), (1, LeftFor::default()));
 }

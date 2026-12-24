@@ -15,12 +15,10 @@ impl NodeCraftApp {
         }
         if let Some(message) = self.file_unavailable_message() {
             self.notice = self.notices.error(message);
-        } else if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
-        } else if self.shaders_applied() && self.commit_mesh_views(ctx, true) {
+        } else {
             self.files.own_frame(ctx);
             self.notice = None;
-            self.choose_open(path.to_path_buf(), Stamp::capture(self));
+            self.open_another(path.to_path_buf(), ctx);
         }
         ctx.request_repaint();
         true

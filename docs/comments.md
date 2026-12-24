@@ -96,7 +96,8 @@ changes. A local project trusts its owner.
 ## Authors and roles in a shared project
 
 When a project is shared live, a share link gives its holder a role and a name
-([decision](decisions/2026-10-22-share-links.md)). Roots and replies carry an optional `author`
+([decision](decisions/2026-10-22-share-links.md)). Whoever shares the project chooses both in the
+Share panel and can change them while the person is here. Roots and replies carry an optional `author`
 (at most 128 bytes, not blank, no control characters): new messages are stamped with the
 session's share name, and an owner's own messages carry none.
 

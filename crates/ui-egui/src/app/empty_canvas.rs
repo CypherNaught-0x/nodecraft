@@ -16,9 +16,9 @@ pub(crate) fn providers_ready_id() -> egui::Id {
     egui::Id::new("nodecraft.providers_ready")
 }
 
-/// Whether a person dismissed the sample card's callout in this window.
+/// Whether a person dismissed the callout beside a lone Text card in this window.
 fn callout_dismissed_id() -> egui::Id {
-    egui::Id::new("nodecraft.sample_callout_dismissed")
+    egui::Id::new("nodecraft.connect_callout_dismissed")
 }
 
 /// What a generation card says when no provider is set up yet (#1119).
@@ -66,10 +66,13 @@ impl NodeCraftApp {
         !matches!(self.session.enabled("node.create", &probe), Err(error) if error.kind == ErrorKind::Forbidden)
     }
 
-    /// One frame of the first-run guidance: the empty-canvas hint or the sample card's callout,
-    /// and the providers flag the cards read.
+    /// One frame of the first-run guidance: what an empty canvas asks, or the callout beside a
+    /// lone Text card, and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
         self.poll_chosen_files(ui.ctx(), viewport, t);
+        if !self.session.document().canvases().contains_key(&self.canvas) {
+            return self.no_canvas_hint(ui.ctx(), viewport, blocked, t);
+        }
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
         if !self.guidance {
             return;
@@ -84,14 +87,14 @@ impl NodeCraftApp {
             self.first_start(ui.ctx(), viewport, blocked, t);
             return;
         }
-        let sample = canvas.edges().is_empty() && canvas.nodes().len() == 1;
-        let node = canvas.nodes().values().next().filter(|node| sample && node.kind == "source.text").map(|node| node.id);
+        let lone = canvas.edges().is_empty() && canvas.nodes().len() == 1;
+        let node = canvas.nodes().values().next().filter(|node| lone && node.kind == "source.text").map(|node| node.id);
         let dismissed = ui.ctx().data(|data| data.get_temp::<bool>(callout_dismissed_id())).unwrap_or(false);
         if let Some(node) = node
             && !dismissed
             && let Some(card) = self.painted.get(&node)
         {
-            self.sample_callout(ui.ctx(), viewport, *card, t);
+            self.connect_callout(ui.ctx(), viewport, *card, t);
         }
     }
 
@@ -124,15 +127,41 @@ impl NodeCraftApp {
         if free.width() >= t.field_min_width && free.height() >= t.bar_height { free } else { viewport }
     }
 
-    /// The one-time callout beside the sample card's +, while there is room for it there.
-    fn sample_callout(&mut self, ctx: &egui::Context, viewport: Rect, card: Rect, t: &Tokens) {
+    /// What stands in place of a canvas when the project has none left: several people sharing it can
+    /// each remove another one.
+    fn no_canvas_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
+        let document = self.session.document();
+        // Joining, the project itself is still on its way.
+        let arriving = self.shared_from_here() == Some(false) && nodecraft_engine::collab::joining(document.id()).is_ok_and(|blank| *document == blank);
+        if arriving || super::sheet_view::home_canvas(document).is_some() {
+            return;
+        }
+        let may = self.session.enabled("canvas.create", &self.palette_command_params("canvas.create")).is_ok();
+        let (hint, action) = if may { ("Add one to put cards on", Some("New canvas")) } else { ("Someone who can edit this project has to add one", None) };
+        let free = self.clear_of_the_frame(viewport, t);
+        let id = egui::Id::new("nodecraft.empty_canvas");
+        let place = kept_in(free, Rect::from_center_size(viewport.center(), size_of(ctx, id)));
+        let mut add = false;
+        egui::Area::new(id).order(egui::Order::Background).fixed_pos(place).constrain(false).interactable(!blocked).show(ctx, |ui| {
+            crate::theme::panel_frame(t).inner_margin(0.0).show(ui, |ui| {
+                ui.set_max_size(Vec2::new(free.width().min(t.file_menu_width), free.height()));
+                add = controls::empty(ui, t, Icon::Canvas, "This project has no canvas", hint, action);
+            });
+        });
+        if add {
+            self.create_canvas(false);
+        }
+    }
+
+    /// The one-time callout beside a lone Text card's +, while there is room for it there.
+    fn connect_callout(&mut self, ctx: &egui::Context, viewport: Rect, card: Rect, t: &Tokens) {
         // The + stands on the row of the card's first output.
         let plus = self.view.to_screen(viewport.min, crate::noodle::anchor(card, crate::noodle::Side::Output, 0, 1));
         let card = self.view.rect_to_screen(viewport.min, card);
         if !card.is_finite() || !viewport.intersects(card) {
             return;
         }
-        let id = egui::Id::new("nodecraft.sample_callout");
+        let id = egui::Id::new("nodecraft.connect_callout");
         let (free, size) = (self.clear_of_the_frame(viewport, t), size_of(ctx, id));
         let beside = plus + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0);
         if beside.x < free.left() || beside.x + size.x > free.right() || !free.y_range().contains(beside.y) {

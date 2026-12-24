@@ -24,6 +24,7 @@ pub(in crate::app) enum Dockable {
     Budgets,
     Spending,
     Versions,
+    Details,
     Keys,
     #[cfg(not(target_arch = "wasm32"))]
     Comfy,
@@ -31,13 +32,14 @@ pub(in crate::app) enum Dockable {
     Automation,
     Plugins,
     Storage,
+    Settings,
     Shortcuts,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const COUNT: usize = 16;
+const COUNT: usize = 18;
 #[cfg(target_arch = "wasm32")]
-const COUNT: usize = 15;
+const COUNT: usize = 17;
 
 impl Dockable {
     pub(in crate::app) const ALL: [Self; COUNT] = [
@@ -50,6 +52,7 @@ impl Dockable {
         Self::Budgets,
         Self::Spending,
         Self::Versions,
+        Self::Details,
         Self::Keys,
         #[cfg(not(target_arch = "wasm32"))]
         Self::Comfy,
@@ -57,6 +60,7 @@ impl Dockable {
         Self::Automation,
         Self::Plugins,
         Self::Storage,
+        Self::Settings,
         Self::Shortcuts,
     ];
 
@@ -72,6 +76,7 @@ impl Dockable {
             Self::Budgets => "nodecraft.budgets",
             Self::Spending => return crate::spending::panel_id(),
             Self::Versions => "nodecraft.versions",
+            Self::Details => super::super::result_details::PANEL,
             Self::Keys => "nodecraft.keys",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => "nodecraft.comfy_server",
@@ -79,6 +84,7 @@ impl Dockable {
             Self::Automation => "nodecraft.automation",
             Self::Plugins => "nodecraft.plugins",
             Self::Storage => "nodecraft.project_storage",
+            Self::Settings => super::super::settings_panel::PANEL_ID,
             Self::Shortcuts => super::super::shortcuts::PANEL_ID,
         })
     }
@@ -195,6 +201,7 @@ impl NodeCraftApp {
             Dockable::Budgets => self.budgets.open,
             Dockable::Spending => self.spending.open(),
             Dockable::Versions => self.versions.open,
+            Dockable::Details => self.details.open,
             Dockable::Keys => self.keys.open,
             #[cfg(not(target_arch = "wasm32"))]
             Dockable::Comfy => self.comfy_server.open,
@@ -202,6 +209,7 @@ impl NodeCraftApp {
             Dockable::Automation => self.automation.open && self.automation.installed(),
             Dockable::Plugins => self.plugin_panel.open,
             Dockable::Storage => self.project_storage.open,
+            Dockable::Settings => self.settings.open,
             Dockable::Shortcuts => self.shortcuts_open,
         }
     }
@@ -223,6 +231,7 @@ impl NodeCraftApp {
             Dockable::Budgets => self.budgets.open = false,
             Dockable::Spending => self.spending.close(),
             Dockable::Versions => self.versions.open = false,
+            Dockable::Details => self.details.open = false,
             Dockable::Keys => self.keys.open = false,
             #[cfg(not(target_arch = "wasm32"))]
             Dockable::Comfy => self.comfy_server.open = false,
@@ -234,6 +243,7 @@ impl NodeCraftApp {
             Dockable::Automation => self.automation.open = false,
             Dockable::Plugins => self.plugin_panel.open = false,
             Dockable::Storage => self.project_storage.open = false,
+            Dockable::Settings => self.settings.open = false,
             Dockable::Shortcuts => self.shortcuts_open = false,
         }
     }

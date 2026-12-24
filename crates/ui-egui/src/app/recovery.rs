@@ -891,7 +891,9 @@ impl NodeCraftApp {
         }
         self.selection.clear();
         self.editors.clear();
+        self.details.replaced();
         self.centred = false;
+        self.forget_places();
     }
 }
 

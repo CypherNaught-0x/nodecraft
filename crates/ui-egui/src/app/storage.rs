@@ -234,13 +234,13 @@ impl NodeCraftApp {
         let snapshot = Snapshot { project: document.clone(), assets: AssetStore::default(), epoch: 0 };
         let mut session = Session::new(document)?;
         session.set_save_runner(Arc::new(ThreadSaves));
-        // Nothing may change the sample project meanwhile, from any surface (the control
+        // Nothing may change the starter project meanwhile, from any surface (the control
         // channel, MCP, the agent): the startup open and the question come once it settles.
         session.hold_for_storage(true);
         let job = super::keep_aside::KeepAside::start(setup.recovery, storage, snapshot, spawn);
         Ok(Started::KeepingAside(Box::new(job), session, canvas, setup.open))
     }
-    /// A session over native storage, starting from the sample project, and the canvas to show,
+    /// A session over native storage, starting from the starter project, and the canvas to show,
     /// plus where an earlier session's unrecovered journal was kept and the file in `setup` still
     /// to open. That open is not made here (#367): it runs in the background from the window's
     /// first frame ([`Self::begin_startup_open`]), so a large project shows its progress and
@@ -261,7 +261,7 @@ impl NodeCraftApp {
         let progress = super::keep_aside::Progress::default();
         let kept = super::keep_aside::keep(&setup.recovery, &storage, &nodecraft_format::asset_source::TransferCancel::default(), &progress, false)?.kept;
         let snapshot = Snapshot { project: document, assets: AssetStore::default(), epoch: 0 };
-        // This first checkpoint is of the small sample project, so it stays inline.
+        // This first checkpoint is of the small starter project, so it stays inline.
         let mut session = Session::with_sendable_storage(snapshot, Box::new(storage))?;
         session.set_save_runner(Arc::new(ThreadSaves));
         Ok((session, canvas, kept, setup.open))
@@ -349,13 +349,27 @@ impl NodeCraftApp {
         format!("{name}{dirty}{busy}{full} — NodeCraft")
     }
 
-    /// Picks up a background save's outcome (#461): a failure becomes the notice, and while
-    /// one is writing the frames keep coming so its end is seen promptly.
-    pub(super) fn poll_save(&mut self, ctx: &egui::Context) {
+    /// Takes in a background save, open or recovery that has finished (#461), without waiting for one
+    /// that hasn't: what was to follow follows, and how it went is told. While one is writing the
+    /// frames keep coming so its end is seen promptly.
+    ///
+    /// Hosts call it first in their frame logic, which also runs for a window that isn't drawn: before
+    /// commands of another surface, and before the results of runs, which wait for a save that writes
+    /// (#367). Those change the project, and would else be taken for changes made during the save.
+    pub fn take_in_files(&mut self, ctx: &egui::Context) {
         match self.session.poll_file() {
             Some(result) => self.file_save_completed(ctx, result),
             None if self.session.file_status().operation.is_some() => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
             None => {}
+        }
+    }
+
+    /// [`Self::take_in_files`] as a frame is drawn, for hosts that draw without calling `logic` first
+    /// (tests). A frame in which something finished gives its input to nothing else.
+    pub(super) fn poll_save(&mut self, ctx: &egui::Context) {
+        self.take_in_files(ctx);
+        if self.files.completed_in(ctx) {
+            self.clear_file_input(ctx);
         }
     }
 }

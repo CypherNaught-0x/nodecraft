@@ -16,9 +16,9 @@ mod version;
 
 pub use changes::{Change, Changeset, NodeFieldAssignment, NodePosition, NodeTagAssignment, Replay, StagedChanges};
 pub use model::{
-    Canvas, CanvasKind, CardLayout, CatalogEntry, Comment, CommentPin, CommentReply, Edge, Endpoint, Field, FieldRect, Generation, Incomplete, ItemKey,
-    ItemTag, JobInput, JobSettings, MAX_CATALOG_VERSION, MAX_SENT_KEY, MAX_SENT_SEEDS, MAX_SOURCE_VERSIONS, Missing, MissingItem, Node, Port, Position,
-    Project, SentKey, SourceVersion, Tag,
+    Canvas, CanvasContents, CanvasKind, CardLayout, CatalogEntry, Comment, CommentPin, CommentReply, Edge, Endpoint, Field, FieldRect, Generation, Incomplete,
+    ItemKey, ItemTag, JobInput, JobSettings, MAX_CATALOG_VERSION, MAX_JOB_KEYS, MAX_SENT_KEY, MAX_SENT_SEEDS, MAX_SOURCE_VERSIONS, Missing, MissingItem, Node,
+    Port, Position, Project, SentKey, SourceVersion, Tag, is_sent_key,
 };
 pub use skill::{
     MAX_SKILL_DESCRIPTION_BYTES, MAX_SKILL_INSTRUCTIONS_BYTES, MAX_SKILL_NAME_BYTES, MAX_SKILL_ORIGIN_BYTES, MAX_SKILL_REQUIREMENTS, MAX_SKILLS, Requires,
@@ -29,7 +29,7 @@ pub use technique::{
     Technique, TechniqueParam, TechniquePort, upstream_of,
 };
 pub use validate::{
-    MAX_AUTHOR_BYTES, MAX_CHANGES, MAX_CHANGESET_BYTES, MAX_COMMENT_BYTES, MAX_COMMENT_REPLIES, MAX_EDGES, MAX_HISTORY, MAX_ITEM_AXES, MAX_NODE_BYTES,
-    MAX_NODES, MAX_PROJECT_BYTES, MAX_REPLY_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, validate_author,
+    MAX_AUTHOR_BYTES, MAX_CANVASES, MAX_CHANGES, MAX_CHANGESET_BYTES, MAX_COMMENT_BYTES, MAX_COMMENT_REPLIES, MAX_EDGES, MAX_HISTORY, MAX_ITEM_AXES,
+    MAX_NODE_BYTES, MAX_NODES, MAX_PROJECT_BYTES, MAX_REPLY_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, validate_author,
 };
 pub use version::{MAX_VERSION_NAME_BYTES, MAX_VERSION_NOTE_BYTES, MAX_VERSIONS, Version, validate_versions};

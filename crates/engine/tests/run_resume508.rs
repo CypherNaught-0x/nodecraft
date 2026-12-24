@@ -12,7 +12,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_cmds::RunCatalog,
-    run_host::{RunHost, RunNotice},
+    run_host::{NewsKind, RunHost, RunNews, RunNotice},
     run_journal::{JOURNAL_VERSION, Journal, JournalStore, MemoryJournal},
 };
 use nodecraft_exec::{
@@ -234,6 +234,8 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     let billed: Vec<_> = history[0].settings.iter().map(|s| s.billable_units.map(|u| u.to_string())).collect();
     assert_eq!(billed, [Some("3".to_owned())], "a result recorded after a restart keeps its billed units (#437)");
     assert_eq!(history[0].settings[0].execution_ms, Some(3456));
+    let charged = second.budget.log.lock().unwrap().entries().next().unwrap().idempotency_key.clone();
+    assert_eq!(history[0].job_keys, Some(vec![charged]), "and the key its charge is found by (#1232)");
     let log = second.budget.log.lock().unwrap().clone();
     let rows: Vec<(u64, Charge)> = log.entries().map(|e| (e.cost.micros, e.status)).collect();
     assert_eq!(rows, [(10_000, Charge::Actual)], "charged once, at the estimate the mock didn't replace");
@@ -241,6 +243,94 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
     assert_eq!(saved.usage, log);
+}
+
+/// The jobs of the last session are followed together, and are one piece of news when the last of
+/// them ends (#1233); one that was stopped is none.
+#[test]
+fn the_jobs_followed_after_a_restart_end_as_one() {
+    for stopped in [false, true] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let (mut first, opened) = launch(&mock, &journal, None, 50);
+        opened.unwrap();
+        start(&mut first);
+        start(&mut first);
+        pump_until(&mut first, "the jobs' handles were never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == 2));
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        let binding = second.binding.clone();
+        second.host.resume(&second.session, &binding);
+        if stopped {
+            second.host.cancel_all();
+        }
+        let mut news = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while second.host.is_busy() {
+            second.host.pump(&mut second.session);
+            news.extend_from_slice(second.host.news());
+            assert!(Instant::now() < deadline, "the followed jobs never ended: {news:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let kind = if stopped { NewsKind::Stopped } else { NewsKind::Ended };
+        assert_eq!(news, [RunNews { run: Some(0), kind, took_ms: None }]);
+        assert_eq!(history(&second.session).len(), if stopped { 0 } else { 2 });
+    }
+}
+
+/// A job of the last session that can't be followed any more may have cost money (#1233): that is
+/// news, told with the end of those that can. One that was stopped before the restart isn't.
+#[test]
+fn a_job_that_cannot_be_followed_after_a_restart_is_news() {
+    use nodecraft_engine::run_journal::PluginGrant;
+    let now = PluginGrant { package: "io.example.acme".into(), digest: format!("blake3:{}", "1".repeat(64)), epoch: 7 };
+    for (jobs, follows, stopped, expected) in [(2, false, false, &[NewsKind::Failed][..]), (2, true, false, &[NewsKind::Failed]), (1, false, true, &[])] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let (mut first, _) = launch(&mock, &journal, None, 50);
+        for _ in 0..jobs {
+            start(&mut first);
+        }
+        pump_until(&mut first, "the jobs' handles were never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == jobs));
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        // Every job but the first was sent under a grant that is gone.
+        let mut rewritten = journal.saved().unwrap();
+        for (index, entry) in rewritten.submitted.iter_mut().enumerate() {
+            entry.plugin = Some(PluginGrant { epoch: if index == 0 { 7 } else { 6 }, ..now.clone() });
+            entry.stopped = stopped;
+        }
+        journal.save(&rewritten).unwrap();
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        second.host.abandon_other_grants(PROJECT, "mock", &now);
+        if follows {
+            let binding = second.binding.clone();
+            second.host.resume(&second.session, &binding);
+        } else {
+            second.host.abandon(PROJECT, "mock", "its plugin is no longer enabled or granted");
+        }
+        let mut news = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            second.host.pump(&mut second.session);
+            news.extend_from_slice(second.host.news());
+            if !second.host.is_busy() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the followed job never ended: {news:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        second.host.pump(&mut second.session);
+        news.extend_from_slice(second.host.news());
+        let expected: Vec<_> = expected.iter().map(|kind| RunNews { run: Some(0), kind: *kind, took_ms: None }).collect();
+        assert_eq!(news, expected, "follows: {follows}, stopped: {stopped}");
+        assert_eq!(history(&second.session).len(), usize::from(follows));
+    }
 }
 
 #[test]

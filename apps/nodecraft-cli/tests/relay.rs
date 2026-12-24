@@ -121,6 +121,7 @@ impl Person {
 }
 
 /// Turns everyone until `done` holds.
+#[track_caller]
 fn until(people: &mut [Person], done: impl Fn(&[Person]) -> bool) {
     let started = Instant::now();
     while !done(people) {
@@ -307,7 +308,9 @@ fn a_relay_started_with_an_access_token_file_asks_for_the_token() {
     let answer = |token: Option<&str>| {
         let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
         let token = Some(token.map_or(nodecraft_sync::AccessToken::none(), |token| token.parse().unwrap()));
-        socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token }.encode().unwrap())).unwrap();
+        socket
+            .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token, name: None, links: false }.encode().unwrap()))
+            .unwrap();
         loop {
             if let Message::Binary(bytes) = socket.read().unwrap() {
                 break Frame::decode(&bytes).unwrap();
@@ -335,15 +338,21 @@ fn in_room(url: &str) -> Socket {
     if let MaybeTlsStream::Plain(tcp) = socket.get_ref() {
         tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     }
-    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
+    socket
+        .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap()))
+        .unwrap();
     assert!(matches!(frame(&mut socket), Frame::Step1(_)));
     socket
 }
 
+/// The next frame, but for who is in the room.
 fn frame(socket: &mut Socket) -> Frame {
     loop {
         if let Message::Binary(bytes) = socket.read().unwrap() {
-            return Frame::decode(&bytes).unwrap();
+            match Frame::decode(&bytes).unwrap() {
+                Frame::Person(_) | Frame::Gone(_) => {}
+                frame => return frame,
+            }
         }
     }
 }
@@ -481,7 +490,14 @@ fn a_room_and_its_links_survive_a_relay_restart() {
     let mut people = vec![Person::connect(&relay, Collab::join_link(comment_key.clone()), None)];
     until(&mut people, |p| same(p, 2));
     assert_eq!(people[0].collab.role(), Some(Role::Comment));
-    // The revoked one stays revoked.
+    // The revoked one stays revoked, also when a window that still has it sends it again.
+    let mut older = in_room(&relay.url);
+    let grant = nodecraft_sync::Grant { role: Role::View, name: "Bo".into(), expires: None };
+    for sent in [Frame::LinkPut { hash: view_key.hash(), grant }, Frame::Step1(vec![0])] {
+        older.send(Message::binary(sent.encode().unwrap())).unwrap();
+    }
+    // Answered in order, so the link was heard of too.
+    while !matches!(frame(&mut older), Frame::Step2(_)) {}
     people.push(Person::connect(&relay, Collab::join_link(view_key.clone()), None));
     until(&mut people, |p| p[1].ended.is_some());
 
@@ -598,7 +614,7 @@ fn a_hello_alone_leaves_nothing_in_the_store() {
     let relay = relay_with(&["--store", &path]);
     for n in 0..4u8 {
         let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
-        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]), token: None };
+        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]), token: None, name: None, links: false };
         socket.send(Message::binary(hello.encode().unwrap())).unwrap();
         let _ = socket.close(None);
     }
@@ -643,7 +659,9 @@ fn a_relay_with_a_certificate_serves_wss() {
     tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let tls = certificate.connect(tcp);
     let (mut socket, _) = tungstenite::client(format!("wss://localhost:{port}/"), tls).unwrap();
-    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
+    socket
+        .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap()))
+        .unwrap();
     let answer = loop {
         match socket.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),
@@ -656,7 +674,9 @@ fn a_relay_with_a_certificate_serves_wss() {
     // desktop app, and its peers share the same rooms.
     assert!(tungstenite::connect(format!("ws://{addr}/")).is_err());
     let (mut desktop, _) = tungstenite::connect(format!("ws://{plain}/")).unwrap();
-    desktop.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
+    desktop
+        .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap()))
+        .unwrap();
     let answer = loop {
         match desktop.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),
@@ -665,4 +685,59 @@ fn a_relay_with_a_certificate_serves_wss() {
     };
     assert!(matches!(answer, Frame::Step1(_)), "{answer:?}");
     drop(relay);
+}
+
+/// What a link lets its holder do is the relay's to say, and it says so again when the owner
+/// changes it, to someone who is in at the time.
+#[test]
+fn a_link_changed_or_run_out_counts_for_who_is_already_in() {
+    let relay = relay();
+    let mut project = Project::new(ProjectId::from_bytes([1; 16]), "Shared").unwrap();
+    Changeset::new(vec![Change::AddCanvas { canvas: Canvas::new(canvas(), "Main") }]).apply(&mut project).unwrap();
+    let session = Session::new(project).unwrap();
+    let mut owner = Person::connect(&relay, Collab::share(&session, room()).unwrap().called(Some("Cleo".into())), Some(session));
+    let here = Presence { canvas: Some(canvas()), cursor: None, selection: Vec::new() };
+    let said = owner.collab.set_presence(here).unwrap().unwrap();
+    owner.send(vec![said]);
+    let made = owner.collab.links_request(&json!({"op": "create", "role": "view", "name": "Ana"}), 0).unwrap();
+    let key: LinkKey = made["key"].as_str().unwrap().parse().unwrap();
+    let mut people = vec![owner];
+    until(&mut people, |p| same(p, 0));
+
+    // Once the relay has turned someone else away, it has heard of the link too.
+    people.push(Person::connect(&relay, Collab::join_link(LinkKey::from_bytes([9; 32])), None));
+    until(&mut people, |p| p[1].ended.is_some());
+    people.pop();
+
+    // A viewer sees everything, and who shares it under the name they gave themselves.
+    people.push(Person::connect(&relay, Collab::join_link(key.clone()), None));
+    until(&mut people, |p| same(p, 0));
+    assert_eq!(people[1].collab.role(), Some(Role::View));
+    until(&mut people, |p| p[1].collab.people().any(|person| person.name == "Cleo" && person.role == Role::Owner));
+    let card = |n: u8| json!({"canvas": canvas(), "node": Node::new(NodeId::from_bytes([n; 16]), "text")});
+    let note = json!({"canvas": canvas(), "id": CommentId::from_bytes([10; 16]), "text": "Hm", "pos": {"x": 0, "y": 0}});
+    for (command, params) in [("node.add", card(5)), ("comment.create", note)] {
+        let refused = people[1].session.as_mut().unwrap().dispatch(command, &params).unwrap_err();
+        assert_eq!(refused.kind, nodecraft_types::ErrorKind::Forbidden, "{command}");
+    }
+
+    // Given the edit role while in: put out for now, and back in with it through the same link.
+    let terms = |expires: Option<u64>| json!({"op": "update", "id": made["id"], "role": "edit", "name": "Ana", "expires": expires});
+    people[0].collab.links_request(&terms(None), 0).unwrap();
+    until(&mut people, |p| p[1].ended.is_some());
+    assert!(people[1].ended.as_deref().unwrap().contains("changed"), "{:?}", people[1].ended);
+    people.pop();
+    people.push(Person::connect(&relay, Collab::join_link(key.clone()), None));
+    until(&mut people, |p| same(p, 0));
+    assert_eq!(people[1].collab.role(), Some(Role::Edit));
+    add(&mut people[1], 5);
+    until(&mut people, |p| same(p, 1));
+
+    // It runs out by the relay's clock, and puts out who is in.
+    people[0].collab.links_request(&terms(Some(seconds() + 3)), seconds()).unwrap();
+    until(&mut people, |p| p[1].ended.is_some());
+    people.pop();
+    people.push(Person::connect(&relay, Collab::join_link(key.clone()), None));
+    until(&mut people, |p| p[1].ended.is_some());
+    assert!(people[1].ended.as_deref().unwrap().contains("expired"), "{:?}", people[1].ended);
 }

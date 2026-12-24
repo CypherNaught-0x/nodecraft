@@ -132,6 +132,9 @@ impl NodeCraftApp {
         }
     }
     pub(super) fn palette_command_params(&self, id: &str) -> serde_json::Value {
+        if let Some(params) = self.canvas_command_params(id) {
+            return params;
+        }
         if matches!(id, "canvas.stale" | "run.changed" | "run.workflow" | super::publish_technique::COMMAND) {
             json!({"canvas": self.canvas})
         } else {
@@ -143,6 +146,12 @@ impl NodeCraftApp {
         // A run of the whole canvas opens its price confirmation; nothing starts from here.
         if matches!(id, "run.changed" | "run.workflow") {
             return self.run_whole_command(id);
+        }
+        if let Some(done) = self.canvas_command(id) {
+            return done;
+        }
+        if id == "share.stop" && self.asks_before_stop() {
+            return true;
         }
         // The draft is filled in further in its panel.
         if id == super::publish_technique::COMMAND {
@@ -158,7 +167,11 @@ impl NodeCraftApp {
             return self.open_ownership_review();
         }
         let stamp = (id == "canvas.stale").then(|| StaleSnapshot::capture(self));
-        let result = self.session.dispatch(id, &self.palette_command_params(id));
+        let result = if matches!(id, "edit.undo" | "edit.redo") {
+            self.step_history(id).map(|()| serde_json::Value::Null)
+        } else {
+            self.session.dispatch(id, &self.palette_command_params(id))
+        };
         let Some(mut stamp) = stamp else {
             return match result {
                 Ok(_) => {

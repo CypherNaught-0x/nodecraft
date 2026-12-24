@@ -204,6 +204,7 @@ fn a_wire_carrying_several_images_lists_a_layer_for_each_like_a_run() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     let mut project = s.document().clone();

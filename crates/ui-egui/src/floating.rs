@@ -295,6 +295,13 @@ pub fn has_footer(ctx: &Context, id: Id, t: &Tokens) -> bool {
     place(ctx, id, t).height() - rest >= t.control_height
 }
 
+/// How much of [`body_room`] the footer of panel `id` takes, whose content fits itself to the rest. None
+/// in a window too short for one ([`roomy`]).
+pub fn footer_room(ctx: &Context, id: Id, t: &Tokens) -> f32 {
+    let footer = ctx.data(|data| data.get_temp::<f32>(footer_height_id(id))).unwrap_or(t.bar_height * 2.0);
+    if roomy(ctx, t) { footer + body_gap(ctx, t) } else { 0.0 }
+}
+
 /// The room between a panel's edge and its content, left and right. What is drawn there has to be the
 /// panel's own: a line across it, or the bar of a list.
 pub fn margin(ctx: &Context, t: &Tokens) -> f32 {

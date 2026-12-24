@@ -179,6 +179,12 @@ fn node(s: &Session, id: NodeId) -> nodecraft_graph::Node {
     s.document().canvases().get(&C).unwrap().nodes().get(&id).unwrap().clone()
 }
 
+/// What `history.settings` says about the technique node's last result (#1232).
+fn details(f: &Fixture) -> nodecraft_engine::result_settings::Details {
+    let generation = node(&f.session, PLACED).history.last().unwrap().id;
+    f.session.result_settings(nodecraft_engine::result_settings::Recorded { canvas: C, id: PLACED, generation, call: 0 }).unwrap()
+}
+
 #[test]
 fn a_draft_is_priced_before_it_is_published_and_nothing_is_sent() {
     let mut f = fixture();
@@ -226,6 +232,11 @@ fn a_placed_technique_runs_its_version_and_records_only_its_own_result() {
     let again = f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "all_stale"})).unwrap();
     let stale: Vec<NodeId> = again["steps"].as_array().unwrap().iter().map(|step| serde_json::from_value(step["node"].clone()).unwrap()).collect();
     assert!(!stale.contains(&PLACED), "{again}");
+    // Its charge is the inlined writer's, and is found all the same (#1232).
+    let said = details(&f);
+    assert!(!said.recorded && said.says[0].starts_with("Made by the cards inside this Technique."), "{:?}", said.says);
+    assert!(!said.says.iter().any(|said| said.contains("older") || said.contains("No settings were recorded")), "{:?}", said.says);
+    assert_eq!((said.cost.sent, said.cost.calls, said.cost.says.as_str()), (1, 1, "0.01 USD, estimated"));
 }
 
 #[test]
@@ -350,6 +361,43 @@ fn an_item_of_a_fanned_technique_that_ends_early_is_the_only_one_run_again() {
     for (text, subject) in texts.iter().zip(["a fox", "an owl", "a hare"]) {
         assert!(text.starts_with(&format!("mock-text: {subject} #")), "{texts:?}");
     }
+    // The two answers of the first run and the one of this run were each paid for (#1232).
+    let cost = details(&f).cost;
+    assert!(cost.traced && cost.amounts[0].micros >= 30_000 && cost.calls >= 3, "{cost:?}");
+}
+
+/// A provider works on a few calls at a time, so the others of a long batch wait. Those stopped while
+/// they waited were never sent: Details counts the calls that were made, in the partial result and in
+/// the one that completes it (#1232).
+#[test]
+fn calls_stopped_before_they_were_sent_are_none_of_the_results_calls() {
+    let mut slow = MockModel::new(MockOutput::Text);
+    // Half a second and more, so that no other call can start before the ones that wait are stopped.
+    slow.polls = 500;
+    let mut f = fixture_with(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+    batch_into_placed(&mut f, "a fox\nan owl\na hare\na deer\na crow\na wolf\na mole");
+    let request = json!({"canvas": C, "mode": "with_upstream", "nodes": [PLACED]});
+    start_quoted(&mut f, &request);
+    pump_until(&mut f, "the provider is as busy as it gets", |f| f.host.jobs().iter().filter(|view| view.sent).count() >= 4);
+    let waiting: Vec<_> =
+        f.host.jobs().into_iter().filter(|view| view.provider.is_some() && !view.sent && !view.state.is_final()).map(|view| view.key).collect();
+    for job in waiting {
+        f.host.cancel(job).unwrap();
+    }
+    drive(&mut f);
+    let sent = f.mock.requests().len();
+    assert!(sent < 7, "some calls were stopped before they were sent");
+    let partial = node(&f.session, PLACED).history.last().cloned().unwrap();
+    assert_eq!(partial.incomplete.as_ref().unwrap().missing.len(), 7 - sent, "{partial:?}");
+    let cost = details(&f).cost;
+    assert_eq!((cost.sent, cost.calls, cost.says), (sent, sent, format!("0.0{sent} USD, estimated")));
+
+    start_quoted(&mut f, &request);
+    drive(&mut f);
+    assert_eq!(f.mock.requests().len(), 7, "each item was sent once");
+    assert!(!node(&f.session, PLACED).history.last().unwrap().is_partial());
+    let cost = details(&f).cost;
+    assert_eq!((cost.sent, cost.calls, cost.says.as_str()), (7, 7, "0.07 USD, estimated"));
 }
 
 /// A batch inside the technique's own graph (#1073) runs the version's writer once per item: every

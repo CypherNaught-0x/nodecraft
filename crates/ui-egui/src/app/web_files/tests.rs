@@ -9,7 +9,7 @@ pub(in crate::app) struct Script {
     pub writes: VecDeque<Result<(), String>>,
     pub written: Vec<(Option<u64>, String, Vec<u8>)>,
     asked: Vec<String>,
-    /// The next open never answers, as a file field that doesn't report a cancel.
+    /// The next open answers only once there is one in `opens`: never, for a file field that doesn't report a cancel.
     hang: bool,
 }
 
@@ -18,7 +18,8 @@ pub(in crate::app) struct Fake(pub Rc<RefCell<Script>>);
 impl Port for Fake {
     fn open(&mut self, _max: u64) -> PickFuture<Option<Picked>> {
         if std::mem::take(&mut self.0.borrow_mut().hang) {
-            return Box::pin(std::future::pending());
+            let script = Rc::clone(&self.0);
+            return Box::pin(std::future::poll_fn(move |_| script.borrow_mut().opens.pop_front().map_or(Poll::Pending, Poll::Ready)));
         }
         let answer = self.0.borrow_mut().opens.pop_front().unwrap_or(Ok(None));
         Box::pin(std::future::ready(answer))
@@ -372,4 +373,106 @@ fn work_that_arrived_from_others_is_unsaved_work() {
         app.web_files_frame(ctx);
     });
     assert!(app.web_files.unsaved.get(), "so leaving the page asks");
+}
+
+/// A new project in the browser (#1226): unsaved changes and a save the browser didn't write are
+/// asked about, a saved project is not.
+#[test]
+fn a_new_project_in_the_browser_asks_about_what_would_be_lost() {
+    let ctx = egui::Context::default();
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    save_as(&mut app, &script, &ctx, "forest.ncraft", Some(7));
+    let first = app.session.document().id();
+    choose(&mut app, &ctx, "file.new");
+    let second = app.session.document().id();
+    assert_ne!(first, second);
+    assert_eq!((app.session.file_status().location, app.web_files.busy()), (None, false));
+    assert!(!app.web_files.unsaved.get(), "nothing in it to lose yet");
+
+    add_text(&mut app, 51);
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.web_files.busy(), "asks first");
+    small_frame(&mut app, &ctx, &[egui::Key::Enter]);
+    assert!(app.web_files.busy(), "Enter answers nothing");
+    assert!(!small_frame(&mut app, &ctx, &[egui::Key::Escape]), "Escape is the question's");
+    assert_eq!((app.session.document().id(), app.web_files.busy()), (second, false));
+
+    script.borrow_mut().writes.push_back(Err("The disk is full.".into()));
+    save_as(&mut app, &script, &ctx, "second.ncraft", Some(8));
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.web_files.busy(), "the file doesn't have it");
+    app.web_new();
+    app.web_files.phase = None;
+    frame(&mut app, &ctx, |app, ctx| assert!(!app.web_files_frame(ctx)));
+    assert_ne!(app.session.document().id(), second);
+    assert!(!app.web_files.unsaved.get());
+}
+
+/// The page stays usable while the browser asks for a file. What was typed there meanwhile is looked at
+/// again when the file comes (#1226).
+#[test]
+fn a_file_that_comes_later_doesnt_take_what_was_typed_meanwhile() {
+    let ctx = egui::Context::default();
+    let (mut source, script) = app();
+    let (_, _, bytes) = save_as(&mut source, &script, &ctx, "forest.ncraft", None);
+    let saved = source.session.document().clone();
+    let picked = || Ok(Some(Picked { name: "forest.ncraft".into(), bytes: bytes.clone(), target: None }));
+
+    let (mut app, script) = app();
+    let text = nodecraft_types::NodeId::from_bytes([61; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": text, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+    let start = app.session.document().clone();
+    let open_later = |app: &mut NodeCraftApp, meanwhile: &dyn Fn(&mut NodeCraftApp)| {
+        script.borrow_mut().hang = true;
+        choose(app, &ctx, "file.open");
+        assert!(app.web_files.busy(), "it waits: {:?}", app.notice);
+        meanwhile(app);
+        script.borrow_mut().opens.push_back(picked());
+        frame(app, &ctx, |app, ctx| {
+            app.web_files_frame(ctx);
+        });
+    };
+    open_later(&mut app, &|app| crate::app::publish_technique::tests::fill_in(app, "Forest words"));
+    assert_eq!(app.session.document(), &start, "still here");
+    assert_eq!(app.notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."));
+    assert!(app.publishing.is_some() && !app.web_files.busy());
+
+    app.publishing = None;
+    let shader = nodecraft_types::NodeId::from_bytes([62; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}})).unwrap();
+    let edited = app.session.document().clone();
+    open_later(&mut app, &|app| {
+        app.open_shader_editor(shader);
+        app.shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    });
+    assert_eq!(app.session.document(), &edited, "still here");
+    assert_eq!(app.notice.as_deref(), Some("A custom shader has changes that aren't applied. Apply or revert them first."));
+    app.shader_editor = None;
+
+    save_as(&mut app, &script, &ctx, "shaders.ncraft", None);
+    open_later(&mut app, &|_| ());
+    assert_eq!(app.session.document(), &saved, "nothing typed, nothing to wait for: {:?}", app.notice);
+}
+
+/// What a view-only link didn't allow is about the project that was shared, not about the one that
+/// takes its place once the sharing has ended (#1226).
+#[test]
+fn a_project_after_a_shared_one_is_the_persons_own() {
+    use nodecraft_engine::access::Access;
+    let left = || Access::left(nodecraft_sync::Role::View);
+    let ctx = egui::Context::default();
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    let (_, name, bytes) = save_as(&mut app, &script, &ctx, "forest.ncraft", Some(7));
+    app.session.set_access(left());
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.session.file_status().location.is_none(), "{:?}", app.notice);
+    app.session.access().copies().expect("a new project");
+
+    app.session.set_access(left());
+    script.borrow_mut().opens.push_back(Ok(Some(Picked { name, bytes, target: Some(7) })));
+    choose(&mut app, &ctx, "file.open");
+    assert!(app.session.file_status().location.is_some(), "{:?}", app.notice);
+    app.session.access().copies().expect("a file of their own");
 }

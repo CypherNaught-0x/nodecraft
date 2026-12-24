@@ -65,10 +65,11 @@ impl Session {
                     }
                     None => None,
                 };
-                let changes = version_cmds::restoring(&self.document, target, kept.as_ref().map(|kept| &kept.version))?;
+                let live = self.resources.get::<crate::canvas_cmds::SharedLive>().is_some();
+                let (changes, private) = version_cmds::restoring(&self.document, target, kept.as_ref().map(|kept| &kept.version), live)?;
                 // More than the undo history holds of one step: the copy can still be opened.
                 changes.validate_replay_budget(MAX_HISTORY_BYTES.saturating_sub(12)).map_err(|_| version_cmds::too_different())?;
-                let result = json!({"restored": version.id, "kept": kept.as_ref().map(|kept| kept.version.id)});
+                let result = json!({"restored": version.id, "kept": kept.as_ref().map(|kept| kept.version.id), "private": private});
                 Ok(VersionEdit { changes, state: kept.map(|kept| kept.state), result })
             }
             Request::Compare { .. } | Request::Open { .. } => Err(invalid("this version request is not an edit")),

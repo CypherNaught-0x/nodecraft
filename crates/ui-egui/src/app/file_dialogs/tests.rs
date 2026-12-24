@@ -54,6 +54,11 @@ fn add(app: &mut NodeCraftApp, n: u8) {
     let node = nodecraft_graph::Node::new(NodeId::from_bytes([n; 16]), "source.text");
     app.session.dispatch("node.add", &json!({"canvas":app.canvas,"node":node})).unwrap();
 }
+/// One made as a person makes it, so that its words can be typed in.
+fn add_text_card(app: &mut NodeCraftApp) {
+    let id = NodeId::from_bytes([45; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": id, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+}
 fn stub(app: &mut NodeCraftApp, outcomes: Vec<Option<PathBuf>>) -> Rc<Cell<usize>> {
     let calls = Rc::new(Cell::new(0));
     let count = calls.clone();
@@ -1596,6 +1601,17 @@ fn saving_out_of_a_changed_file_question_mentions_unapplied_shader_changes() {
         assert_eq!(h.state().unapplied_shader().map(|(_, node)| node), Some(shader), "{choice} keeps what was typed");
     }
 }
+/// Reload discards the project's unsaved changes, which it says, and not what is typed in a panel as well.
+#[test]
+fn reloading_a_changed_file_waits_for_what_is_being_filled_in() {
+    let dir = Scratch::new("changed-draft");
+    let (mut h, _, _) = changed_on_disk(&dir, vec![]);
+    crate::app::publish_technique::tests::fill_in(h.state_mut(), "Tides");
+    h.get_by_label("Reload").click();
+    settle(&mut h);
+    assert!(holds(h.state(), 61) && h.state().publishing.is_some(), "nothing is lost");
+    assert_eq!(h.state().notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."));
+}
 /// Enter takes the answer that loses nothing; Escape saves nothing and keeps the edits.
 #[test]
 fn enter_saves_a_copy_and_escape_leaves_a_changed_file_question() {
@@ -1731,4 +1747,419 @@ fn render_changed_on_disk_evidence() {
         shot.step();
     }
     shot.render().unwrap().save(output.join("save-changed-on-disk.png")).unwrap();
+}
+
+/// Whether the project is one a first start shows, with nothing to undo.
+fn is_new(app: &NodeCraftApp) -> bool {
+    let starter = nodecraft_engine::starter::project(app.session.document().id()).unwrap().0;
+    app.session.document() == &starter
+        && app.session.file_status().location.is_none()
+        && !app.session.can_undo()
+        && app.canvas == *starter.canvases().keys().next().unwrap()
+}
+
+/// New project (#1226) from its key, the menu and the palette: a saved project goes without a
+/// question, and the new one shows as at a first start.
+#[test]
+fn a_new_project_takes_a_saved_ones_place_from_every_way_in() {
+    for way in ["key", "menu", "palette", "sheet"] {
+        let dir = Scratch::new(&format!("new-{way}"));
+        let file = dir.file("first.ncraft");
+        let mut app = dir.app("journal");
+        add(&mut app, 41);
+        let calls = stub(&mut app, vec![]);
+        app.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+        if way == "sheet" {
+            let sheet = CanvasId::from_bytes([0x53; 16]);
+            app.session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Mugs"})).unwrap();
+            app.session.dispatch("file.save", &json!({})).unwrap();
+            app.open_canvas(sheet);
+        }
+        let id = app.session.document().id();
+        app.selection.only(NodeId::from_bytes([41; 16]));
+        let mut h = harness(app);
+        settle(&mut h);
+        match way {
+            "menu" => {
+                crate::app::topbar_tests::open_entry(&mut h, "File");
+                settle(&mut h);
+                let (new, open) = (h.get_by_label("New project (Ctrl+N)").rect(), h.get_by_label("Open… (Ctrl+O)").rect());
+                assert!(new.bottom() <= open.top(), "first in the menu");
+                h.get_by_label("New project (Ctrl+N)").click();
+            }
+            "palette" => {
+                h.state_mut().palette = Some(Palette::new(Pos2::ZERO, Pos2::new(200.0, 200.0)));
+                h.run();
+                h.event(egui::Event::Text("new project".into()));
+                h.run();
+                h.key_press(egui::Key::Enter);
+            }
+            _ => h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N),
+        }
+        settle(&mut h);
+        let app = h.state();
+        assert!(is_new(app), "{way}: {:?}", app.notice);
+        assert_ne!(app.session.document().id(), id, "{way}");
+        assert!(app.selection.is_empty() && app.notice.is_none() && app.files.pending.is_none(), "{way}: {:?}", app.notice);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(app.files.projects.recent(), vec![file.to_str().unwrap()], "the one before is easy to go back to");
+        if way == "palette" {
+            assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.new")]);
+        }
+    }
+}
+
+/// The settings are the window's, not the project's: with another project in it the panel stays open and
+/// says the same, what was changed a moment before is used and saved, and nothing is asked about it.
+#[test]
+fn another_project_leaves_the_settings_and_their_panel_as_they_are() {
+    use nodecraft_engine::settings::{Location, open as open_settings};
+    for key in [egui::Key::N, egui::Key::O] {
+        let dir = Scratch::new("settings");
+        let file = saved(&dir, "other.ncraft", 46);
+        let mut app = dir.app("journal");
+        app.store = Some(open_settings(Location::Dir(dir.file("config"))).0);
+        let calls = stub(&mut app, if key == egui::Key::O { vec![Some(file.clone())] } else { vec![] });
+        if key == egui::Key::O {
+            app.session.dispatch("file.save_as", &json!({"location": dir.file("first.ncraft").to_str().unwrap()})).unwrap();
+        }
+        let mut h = harness(app);
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        settle(&mut h);
+        let app = h.state_mut();
+        let before = app.session.document().clone();
+        app.session.dispatch("settings.set", &json!({"name": "canvas.zoom_speed", "value": 2.0})).unwrap();
+        app.session.dispatch("settings.set", &json!({"name": "appearance.theme", "value": "light"})).unwrap();
+        assert!(app.session.document() == &before && !app.session.can_undo(), "a setting is no change to the project");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        settle(&mut h);
+        let app = h.state();
+        assert_ne!(app.session.document(), &before, "{key:?}: {:?}", app.notice);
+        assert!(app.settings.open && app.files.pending.is_none(), "{key:?}");
+        assert_eq!((app.canvas_prefs.zoom_speed(), app.theme), (2.0, crate::theme::ThemeKind::Light), "{key:?}");
+        for name in ["Reset theme", "Reset zoom speed"] {
+            h.get_by_label(name);
+        }
+        // The panel goes on working, with the new project's session.
+        h.get_by_label("Raise zoom speed").click();
+        settle(&mut h);
+        assert_eq!(h.state().canvas_prefs.zoom_speed(), 2.25);
+        h.state_mut().store.as_mut().unwrap().flush().unwrap();
+        let kept = open_settings(Location::Dir(dir.file("config"))).0;
+        let kept = kept.get();
+        assert_eq!((kept.canvas.zoom_speed(), kept.appearance.theme), (2.25, nodecraft_engine::settings::Theme::Light), "{key:?}");
+        let recent = if calls.get() == 1 { vec![file.clone(), dir.file("first.ncraft")] } else { vec![] };
+        let recent: Vec<_> = recent.iter().map(|path| path.to_str().unwrap()).collect();
+        assert_eq!(kept.projects.recent, recent, "{key:?}");
+    }
+}
+
+/// While something is asked its answer comes first: the key of Settings opens nothing below it.
+#[test]
+fn the_key_of_settings_waits_while_a_question_is_open() {
+    let dir = Scratch::new("settings-question");
+    let mut app = dir.app("journal");
+    add(&mut app, 47);
+    stub(&mut app, vec![]);
+    let mut h = harness(app);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    settle(&mut h);
+    assert!(!h.state().settings.open && h.state().files.pending.is_some());
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    settle(&mut h);
+    assert!(h.state().settings.open && h.state().files.pending.is_none());
+}
+
+#[test]
+fn unsaved_changes_are_asked_about_before_a_new_project() {
+    for choice in ["Cancel", "Escape", "Discard", "Save"] {
+        let dir = Scratch::new(&format!("new-dirty-{choice}"));
+        let source = dir.file("source.ncraft");
+        let mut app = dir.app("journal");
+        add(&mut app, 45);
+        let expected = app.session.document().clone();
+        stub(&mut app, if choice == "Save" { vec![Some(source.clone())] } else { vec![] });
+        let mut h = harness(app);
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        settle(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before starting a new project?");
+        crate::app::panel_check::check_answers(&h, "Save", &["Cancel"], "Discard");
+        if choice == "Escape" {
+            h.key_press(egui::Key::Escape);
+        } else {
+            h.get_by_label(choice).click();
+        }
+        settle(&mut h);
+        assert!(h.state().files.pending.is_none(), "{choice}");
+        if matches!(choice, "Cancel" | "Escape") {
+            assert_eq!(h.state().session.document(), &expected);
+        } else {
+            assert!(is_new(h.state()), "{choice}: {:?}", h.state().notice);
+        }
+        assert_eq!(source.exists(), choice == "Save");
+        if choice == "Save" {
+            assert_eq!(nodecraft_format::decode(&std::fs::read(source).unwrap()).unwrap().project, expected);
+        }
+    }
+}
+
+/// A result or a colleague's edit that comes in while the question is up stays in the question.
+#[test]
+fn the_question_before_a_new_project_goes_on_about_the_project_as_it_is_now() {
+    let dir = Scratch::new("new-edited");
+    let source = dir.file("source.ncraft");
+    let mut app = dir.app("journal");
+    add(&mut app, 45);
+    stub(&mut app, vec![Some(source.clone())]);
+    let mut h = harness(app);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    add(h.state_mut(), 46);
+    settle(&mut h);
+    h.get_by_label_contains("those made since this question opened included");
+    let expected = h.state().session.document().clone();
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    assert!(is_new(h.state()), "{:?}", h.state().notice);
+    assert_eq!(nodecraft_format::decode(&std::fs::read(source).unwrap()).unwrap().project, expected);
+}
+
+/// What would hold back an open holds back a new project too, and a cancelled save starts none.
+#[test]
+fn a_new_project_waits_for_field_edits_and_for_a_save_that_worked() {
+    let dir = Scratch::new("new-held-back");
+    let mut app = dir.app("journal");
+    add_text_card(&mut app);
+    stub(&mut app, vec![None]);
+    let expected = app.session.document().clone();
+    let mut h = harness(app);
+    settle(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Text").click();
+    settle(&mut h);
+    h.event(egui::Event::Text("not yet on the card ".into()));
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("before starting a new project")), "{:?}", h.state().notice);
+    assert!(h.state().files.pending.is_none());
+    h.state_mut().editors.clear();
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.document(), &expected, "no place was picked, so nothing went");
+}
+
+/// A new window nobody touched is nothing to ask about, and stays an ordinary start.
+#[test]
+fn a_new_project_over_an_untouched_one_asks_nothing() {
+    let dir = Scratch::new("new-sample");
+    let mut h = harness(dir.app("journal"));
+    settle(&mut h);
+    let id = h.state().session.document().id();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    assert!(is_new(h.state()) && h.state().session.document().id() != id);
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_new_project() {
+    use crate::app::appearance::look_tests::{save_both, shell};
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(PathBuf::from) else { return };
+    for (size, percent, at) in [(Vec2::new(1280.0, 800.0), 100, ""), (Vec2::new(640.0, 400.0), 100, "-small"), (Vec2::new(640.0, 400.0), 200, "-small-200")] {
+        let dir = Scratch::new(&format!("new-pictures{at}"));
+        let mut app = dir.app("journal");
+        for (n, x, text) in [(45, -160.0, "A quiet forest at dawn, soft light through the trees."), (46, 220.0, "A river below it, still and dark.")] {
+            let (canvas, id) = (app.canvas, NodeId::from_bytes([n; 16]));
+            let create = json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": x, "y": -110.0}});
+            app.session.dispatch("node.create", &create).unwrap();
+            let words = json!({"canvas": canvas, "id": id, "name": "text", "value": {"type": "text", "value": text}});
+            app.session.dispatch("node.param_set", &words).unwrap();
+        }
+        let mut h = shell(app, size, crate::theme::ThemeKind::Dark);
+        h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
+        h.run_steps(8);
+        // The cards stand beside the menu, or out of sight where that takes up the whole window.
+        h.state_mut().view.pan += if at.is_empty() { Vec2::new(60.0, 0.0) } else { Vec2::new(0.0, 4000.0) };
+        h.run_steps(4);
+        crate::app::topbar_tests::open_entry(&mut h, "File");
+        h.run_steps(8);
+        save_both(&mut h, &folder, &format!("new-project-menu{at}"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.run_steps(8);
+        save_both(&mut h, &folder, &format!("new-project-question{at}"));
+        // As it says it with jobs under way in a project that is shared.
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        let mut before = h.state().before_new(true);
+        (before.left, before.shared) = (nodecraft_engine::run_host::LeftFor { jobs: 2, held: 1 }, Some(true));
+        let mut most = Harness::builder().with_size(size / (percent as f32 / 100.0)).with_pixels_per_point(2.0).wgpu().build_ui_state(
+            move |ui, app: &mut NodeCraftApp| {
+                crate::theme::apply(ui.ctx(), app.theme);
+                app.ask_before_new(ui.ctx(), &before, true, true);
+            },
+            h.into_state(),
+        );
+        most.run_steps(8);
+        most.render().unwrap().save(folder.join(format!("new-project-question-all{at}.png"))).unwrap();
+    }
+}
+
+/// One turn of a window that isn't drawn (minimised or covered): only the app's logic runs.
+fn out_of_sight(h: &mut Harness<'static, NodeCraftApp>) {
+    let ctx = h.ctx.clone();
+    let input = egui::RawInput { focused: false, ..Default::default() };
+    let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(h.state_mut(), ctx, &mut eframe::Frame::_new_kittest()));
+}
+/// Every notice of the stack that says something about a save or an open, by its kind.
+fn told(h: &Harness<'static, NodeCraftApp>) -> Vec<(NoticeKind, String)> {
+    h.state().notices.visible().map(|notice| (notice.kind, notice.text.clone())).collect()
+}
+
+/// A change that lands right behind a finished save, before the window has heard of it (a request
+/// from the control channel does), doesn't hide how the save went, nor make a warning of it.
+#[test]
+fn a_change_right_behind_a_save_leaves_its_outcome_as_it_was() {
+    for (then_open, fail) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = Scratch::new("changed-behind");
+        let target = saved(&dir, "target.ncraft", 100);
+        let parent = dir.file("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("source.ncraft");
+        let mut app = dir.app("journal");
+        add(&mut app, 101);
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        stub(&mut app, vec![Some(file.clone())]);
+        let mut h = harness(app);
+        settle(&mut h);
+        let ctx = h.ctx.clone();
+        if then_open {
+            let stamp = Stamp::capture(h.state());
+            h.state_mut().save_then_open(target.clone(), stamp);
+        } else {
+            h.state_mut().begin_file("file.save_as", &ctx);
+        }
+        h.step();
+        assert!(h.state().session.file_status().saving);
+        if fail {
+            std::fs::remove_dir(&parent).unwrap();
+        }
+        runner.run();
+        h.state_mut().session.settle_finished();
+        add(h.state_mut(), 102);
+        settle(&mut h);
+
+        let told = told(&h);
+        let recent = h.state().files.projects.recent();
+        assert!(!h.state().files.owns_input() && holds(h.state(), 101) && holds(h.state(), 102), "nothing is lost");
+        if fail {
+            assert!(matches!(told.as_slice(), [(NoticeKind::Error, text)] if !text.contains("changed")), "why it failed, once: {told:?}");
+            assert!(recent.is_empty(), "{recent:?}");
+        } else {
+            let expected = then_open.then(|| (NoticeKind::Warning, "The project was saved, then changed again. Open the project again.".to_owned()));
+            assert_eq!(told, expected.into_iter().collect::<Vec<_>>());
+            assert_eq!(recent, vec![file.to_str().unwrap()], "it is saved there all the same");
+            assert!(h.state().session.file_status().dirty);
+        }
+    }
+}
+
+/// What is typed meanwhile doesn't end the wait for a save: how it went is still told, and once.
+#[test]
+fn a_draft_while_saving_leaves_the_save_to_say_how_it_went() {
+    for fail in [false, true] {
+        let dir = Scratch::new("draft-while-saving");
+        let parent = dir.file("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("source.ncraft");
+        let mut app = dir.app("journal");
+        add_text_card(&mut app);
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        let mut h = harness(app);
+        settle(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Text").click();
+        settle(&mut h);
+        h.event(egui::Event::Text(" typed meanwhile".into()));
+        settle(&mut h);
+        assert!(h.state().editors.values().any(EditorState::has_uncommitted));
+        let stamp = Stamp::capture(h.state());
+        h.state_mut().start_file_save(Some(file.clone()), None, stamp, false);
+        h.run_steps(3);
+        assert!(h.state().files.owns_input() && told(&h).is_empty(), "still saving: {:?}", told(&h));
+        if fail {
+            std::fs::remove_dir(&parent).unwrap();
+        }
+        runner.run();
+        settle(&mut h);
+        assert!(!h.state().files.owns_input());
+        assert_eq!(told(&h).iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), if fail { vec![NoticeKind::Error] } else { vec![] }, "{:?}", told(&h));
+        assert_eq!(h.state().files.projects.recent().len(), usize::from(!fail));
+    }
+}
+
+/// Opening a project ends without a drawn frame, too, whoever asked for it.
+#[test]
+fn an_open_that_ends_out_of_sight_shows_its_project_at_once() {
+    for by_command in [false, true] {
+        let dir = Scratch::new("open-out-of-sight");
+        let target = saved(&dir, "target.ncraft", 103);
+        let mut app = dir.app("journal");
+        app.session.dispatch("file.save_as", &json!({"location":dir.file("initial.ncraft").to_str().unwrap()})).unwrap();
+        let runner = Arc::new(HeldSave::default());
+        app.session.set_save_runner(runner.clone());
+        stub(&mut app, vec![Some(target.clone())]);
+        let mut h = harness(app);
+        settle(&mut h);
+        if by_command {
+            let params = json!({"location":target.to_str().unwrap(),"background":true});
+            assert_eq!(h.state_mut().session.dispatch("file.open", &params).unwrap()["opening"], true);
+        } else {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+            h.run_steps(2);
+        }
+        out_of_sight(&mut h);
+        assert!(!holds(h.state(), 103) && h.state().session.file_status().operation.is_some());
+        runner.run();
+        let frames = h.ctx.cumulative_pass_nr();
+        out_of_sight(&mut h);
+        let app = h.state();
+        assert!(holds(app, 103) && app.session.document().canvases().contains_key(&app.canvas));
+        assert!(!app.files.owns_input() && app.session.file_status().operation.is_none());
+        assert_eq!(app.files.projects.recent().first().map(String::as_str), target.to_str());
+        assert_eq!(h.ctx.cumulative_pass_nr(), frames, "nothing was drawn");
+        settle(&mut h);
+        assert_eq!(told(&h), []);
+    }
+}
+
+/// A file saved to by command is in the recent list, though a change came right behind the save.
+#[test]
+fn a_file_saved_to_by_command_is_remembered_though_the_project_changed_since() {
+    let dir = Scratch::new("remembered");
+    let file = dir.file("agent.ncraft");
+    let mut app = dir.app("journal");
+    let runner = Arc::new(HeldSave::default());
+    app.session.set_save_runner(runner.clone());
+    let mut h = harness(app);
+    settle(&mut h);
+    h.state_mut().session.dispatch("file.save_as", &json!({"location":file.to_str().unwrap(),"background":true})).unwrap();
+    runner.run();
+    h.state_mut().session.settle_finished();
+    add(h.state_mut(), 104);
+    settle(&mut h);
+    assert_eq!(h.state().files.projects.recent(), vec![file.to_str().unwrap()]);
 }

@@ -125,6 +125,41 @@ fn in_assist_mode_a_change_waits_for_approve_and_then_lands_as_one_undoable_step
     assert_ne!(title(&app), "Sea", "the agent's change undoes like any other");
 }
 
+/// Only a run is worth calling a person back for (#1233); an edit waits until they look.
+#[test]
+fn a_run_that_waits_for_a_yes_is_told_from_an_edit() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf()));
+    let mut app = NodeCraftApp::with_settings(&ctx, store).unwrap();
+    let (canvas, node) = (app.canvas, add_card(&mut app));
+    let card = NodeId::from_bytes([0x78; 16]);
+    // It runs on this computer, so that no provider need be set up.
+    app.session.dispatch("node.create", &json!({"canvas": canvas, "id": card, "kind": "text.replace", "pos": {"x": 400.0, "y": 0.0}})).unwrap();
+    let port = |app: &NodeCraftApp, id: NodeId, out: bool| {
+        let node = &app.session.document().canvases()[&canvas].nodes()[&id];
+        if out { node.outputs[0].name.clone() } else { node.inputs[0].name.clone() }
+    };
+    let (from, to) = (port(&app, node, true), port(&app, card, false));
+    let edge = json!({"id": "79797979-7979-7979-7979-797979797979", "from": {"node": node, "port": from}, "to": {"node": card, "port": to}, "order": 0});
+    app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+    let request = json!({"canvas": canvas, "mode": "selected", "nodes": [node, card]});
+    let quote = app.session.dispatch("run.quote", &request).unwrap();
+    let mut start = request;
+    start["accept"] = json!({"token": quote["token"], "amounts": {}});
+    for (id, params, waits) in [("node.title", json!({"canvas": canvas, "id": node, "title": "Sea"}), false), ("run.start", start, true)] {
+        let (mut panel, script) = panel(AgentSettings::default());
+        panel.input = "Go on".into();
+        panel.apply(vec![Intent::Ask], &mut app, &ctx);
+        assert!(!panel.run_waits());
+        script.release.send(tool("command_run", json!({"id": id, "params": params}))).unwrap();
+        pump_until(&mut panel, &mut app, &ctx, |p| p.agent().status() == Status::Waiting);
+        assert_eq!(panel.run_waits(), waits, "{id}: {:?}", panel.agent().timeline().collect::<Vec<_>>());
+        panel.apply(vec![Intent::Decline], &mut app, &ctx);
+        assert!(!panel.run_waits(), "{id}: answered");
+    }
+}
+
 #[test]
 fn declining_tells_the_model_and_cancelling_ignores_the_late_reply() {
     let mut app = NodeCraftApp::headless().unwrap();

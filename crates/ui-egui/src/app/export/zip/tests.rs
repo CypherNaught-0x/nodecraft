@@ -104,6 +104,23 @@ fn many(count: u8) -> App {
     show(NodeCraftApp::from_session(session, canvas).unwrap())
 }
 
+/// The window comes first: the key of Settings opens nothing behind it.
+#[test]
+fn the_key_of_settings_waits_while_results_are_being_saved() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let mut h = show(app(&png(), "image/png", true));
+    open_results(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(4);
+    assert!(!h.state().settings.open && dialog(&h, "Save workflow results"));
+    press_top(&mut h, "Cancel");
+    h.run_steps(4);
+    assert!(!dialog(&h, "Save workflow results"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(4);
+    assert!(h.state().settings.open);
+}
+
 #[test]
 fn workflow_results_are_saved_as_one_zip_where_the_dialog_says() {
     let _serial = EXPORT_TESTS.lock().unwrap();
@@ -164,6 +181,67 @@ fn a_cancelled_zip_keeps_the_file_it_would_have_replaced() {
     h.get_by_label("Save cancelled; nothing was saved.");
     assert_eq!(std::fs::read(&path).unwrap(), b"an older file");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// A ZIP holds what was chosen when it was started, whatever becomes of the canvas or the project (#1226).
+#[test]
+fn a_running_zip_outlives_its_canvas_and_its_project() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    for new_project in [false, true] {
+        let (mut h, bytes) = with_image();
+        h.state_mut().session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+        let runner = Arc::new(Held::default());
+        h.state_mut().exports.runner = Some(runner.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.zip");
+        h.state_mut().exports.answer = Some(path.clone());
+        open_results(&mut h);
+        press_top(&mut h, "Save as ZIP…");
+        wait(&mut h, SAVING);
+        let app = h.state_mut();
+        let (project, canvas) = (app.session.document().id(), app.canvas);
+        if new_project {
+            assert!(app.start_new_project(true), "{:?}", app.notice);
+            assert_ne!(app.session.document().id(), project);
+        } else {
+            app.session.dispatch("canvas.create", &json!({"canvas": CanvasId::from_bytes([0xb7; 16]), "title": "Moods"})).unwrap();
+            assert!(app.remove_canvas(canvas), "{:?}", app.notice);
+        }
+        h.run_steps(3);
+        assert!(dialog(&h, SAVING), "it can still be seen and cancelled");
+        runner.0.lock().unwrap().take().unwrap().run();
+        wait(&mut h, DONE);
+        h.get_by_label("1 saved • 0 failed");
+        assert_eq!(files(&std::fs::read(&path).unwrap())[0].1, bytes);
+        press(&mut h, "Done");
+        assert!(!h.state().export_pending());
+    }
+}
+
+/// What was chosen to be saved is of one project. With another in its place nothing is saved under its
+/// name, though a new project's first canvas has the id that every first canvas has.
+#[test]
+fn results_chosen_in_one_project_are_not_looked_for_in_the_next() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let (mut h, _) = with_image();
+    h.state_mut().session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    h.state_mut().exports.answer = Some(dir.path().join("results.zip"));
+    open_results(&mut h);
+    assert!(h.state_mut().start_new_project(true));
+    h.run_steps(3);
+    h.get_by_label("The project was replaced; choose the results again.");
+    press(&mut h, "Cancel");
+    assert!(!h.state().export_pending());
+
+    // The same with the file dialog open: its answer comes too late.
+    let app = h.state_mut();
+    let params = json!({"canvas": app.canvas, "nodes": [], "history": "all"});
+    app.pick_export(super::super::Target::ResultsZip(params), "results.zip");
+    assert!(app.start_new_project(true));
+    h.run_steps(3);
+    assert_eq!(h.state().notice.as_deref(), Some("Another project opened while choosing where to save; nothing was exported."));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -294,6 +372,25 @@ fn a_cards_toolbar_downloads_its_results_in_the_browser() {
         assert_eq!(saved.iter().filter(|(name, _)| name.ends_with(".png")).count(), count, "{:?}", saved.iter().map(|(name, _)| name).collect::<Vec<_>>());
         press(&mut h, "Done");
     }
+}
+
+/// A Technique's form stays open while another canvas is shown, and saves from the one it is on.
+#[test]
+fn a_result_is_downloaded_from_its_own_canvas_whichever_is_open() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let _browser = NoFolders::new();
+    let mut h = show(app(&png(), "image/png", false));
+    h.state_mut().exports.runner = None;
+    h.state_mut().exports.memory = Some(nodecraft_engine::zip_export::BROWSER_LIMIT);
+    assert!(h.state_mut().create_canvas(false) && h.state().canvas != C);
+    let made = h.state().session.document().canvases()[&C].nodes()[&PICTURE].active.unwrap();
+    h.state_mut().start_export(C, PICTURE, made, None, None, "picture.png");
+    h.run_steps(4);
+    assert_eq!(h.state().notice, None);
+    press_top(&mut h, "Save as ZIP…");
+    wait(&mut h, DONE);
+    let (_, bytes) = h.state_mut().exports.downloaded.take().unwrap();
+    assert_eq!(files(&bytes).iter().filter(|(name, _)| name.ends_with(".png")).count(), 1);
 }
 
 #[test]

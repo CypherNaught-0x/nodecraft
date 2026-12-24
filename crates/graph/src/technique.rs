@@ -1,8 +1,9 @@
 //! Published Techniques (#93): a version of a workflow, frozen as a canvas of kind technique
 //! (`docs/decisions/2026-10-20-techniques.md`). The canvas holds a copy of the traced subgraph;
 //! its [`Technique`] names the nodes that take the technique's inputs and give its outputs. A
-//! published version is never edited: every change to its canvas is refused, so a new version is
-//! a new canvas. Removing a version leaves a retired stub of it in its place, so its number is
+//! published version is never edited: every change to its canvas is refused but whether it is
+//! private, which says who may see it and nothing about what it does, so a new version is a new
+//! canvas. Removing a version leaves a retired stub of it in its place, so its number is
 //! never given to different content; restoring it (undo) stays possible.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -357,6 +358,11 @@ mod tests {
         let redo = undo.apply(&mut project).unwrap();
         assert!(project.canvases().is_empty());
         redo.apply(&mut project).unwrap();
+        assert_eq!(project, before);
+        // Whether others see it can change; what it holds doesn't.
+        let undo = Change::SetCanvasPrivate { canvas: id, private: true }.apply(&mut project).unwrap();
+        assert!(project.canvases()[&id].is_private());
+        undo.apply(&mut project).unwrap();
         assert_eq!(project, before);
         // It survives a serde round trip with its description.
         let back: Project = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();

@@ -56,7 +56,7 @@ views! {
     Palette "view.palette" "Add a node or run a command" Some("Command+K"), "the quick-add palette in the middle of the open canvas";
     Shortcuts "view.shortcuts" "Keyboard shortcuts" None, "the list of keyboard shortcuts";
     ProjectMenu "view.project_menu" "File menu" None, "the project menu";
-    Sheets "view.sheets" "Sheets" None, "the list of canvases and batch Generate sheets";
+    Sheets "view.sheets" "Canvases" None, "the list of this project's canvases and Batch Generate sheets";
     Techniques "view.techniques" "Techniques" None, "the Techniques panel";
     Elements "view.elements" "Elements" None, "the Elements panel";
     App "view.app" "Open as app" None, "the selected Technique as a form";
@@ -65,10 +65,12 @@ views! {
     Budgets "view.budgets" "Budgets" None, "the spending limits";
     Spending "view.spending" "Spending" None, "what jobs cost by day, model, provider and project";
     Versions "view.versions" "Versions" None, "the versions kept of the project and its earlier saves";
+    Details "view.details" "Result details" None, "what the selected card's result was made with: prompt, model, settings, seed, inputs, time and cost";
     ApiKeys "view.api_keys" "API keys" None, "the provider keys panel; it shows no key";
     Comfy "view.comfyui" "ComfyUI" None, "the ComfyUI servers panel";
     Providers "view.providers" "Providers" None, "this site's provider server addresses";
     Automation "view.automation" "Automation" None, "the built-in MCP server's panel";
+    Settings "view.settings" "Settings" Some("Command+,"), "the settings of this installation";
     Plugins "view.plugins" "Plugins" None, "the plugin packages panel";
     Agent "view.agent" "Agent" None, "the agent beside the canvas";
 }

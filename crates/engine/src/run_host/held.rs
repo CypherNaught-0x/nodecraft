@@ -543,6 +543,16 @@ pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Ve
 }
 
 impl Held {
+    /// Whether a result is held for a card of this canvas.
+    pub(super) fn on_canvas(&self, project: ProjectId, canvas: CanvasId) -> bool {
+        self.entries.iter().any(|entry| (entry.result.project, entry.result.canvas) == (project, canvas))
+    }
+
+    /// How many results are held for cards of `project`.
+    pub(super) fn count_for(&self, project: ProjectId) -> usize {
+        self.entries.iter().filter(|entry| entry.result.project == project).count()
+    }
+
     pub(super) fn is_saving(&self) -> bool {
         self.saving > 0
     }
@@ -555,6 +565,11 @@ impl Held {
     fn push(&mut self, result: Arc<HeldResult>, spares: Vec<SpareKey>) -> u64 {
         self.next = self.next.saturating_add(1);
         self.entries.push(Entry { id: self.next, result, pending: None, writing: false, saved: Vec::new(), spares });
+        self.next
+    }
+
+    /// The number of the newest result held; it changes with each one.
+    pub(super) fn last(&self) -> u64 {
         self.next
     }
 
@@ -1069,6 +1084,7 @@ mod tests {
             billable_units: None,
             execution_ms: None,
             cut_short: false,
+            drawn: None,
         };
         let recipe = ResumeRecipe {
             node: id,

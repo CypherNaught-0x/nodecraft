@@ -2,7 +2,7 @@
 use super::{Session, guard};
 use crate::commands::Effect;
 use nodecraft_format::asset_source::{AssetRange, MemorySource, StreamMetrics, TransferCancel};
-use nodecraft_graph::{Change, Changeset};
+use nodecraft_graph::Change;
 use nodecraft_types::Error;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15,7 +15,8 @@ impl Session {
             let title = crate::templates::shown_title(canvas.title());
             (title != canvas.title()).then(|| Change::SetCanvasTitle { canvas: canvas.id(), title: title.to_owned() })
         });
-        let changes = Changeset::new(canvases.values().cloned().map(|canvas| Change::AddCanvas { canvas }).chain(retitled).collect());
+        let added = canvases.values().cloned().map(|canvas| Change::AddCanvas { canvas }).chain(retitled).collect();
+        let changes = crate::canvas_cmds::with_room(&self.context(crate::commands::Phase::Dispatch), added)?;
         let edit = Effect::Edit { changes, result: json!({"canvas":entry.canvas,"template":entry.id,"version":entry.version}), gesture: None };
         let sources = snapshot
             .assets

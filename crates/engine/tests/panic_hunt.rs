@@ -331,6 +331,44 @@ fn template(id: &str) -> (Session, Value) {
             let generation = nodecraft_graph::Generation::new(gen_id(n), vec![nodecraft_types::Value::Text(format!("take {n}"))]);
             nodecraft_graph::Change::AddGeneration { canvas: canvas(), id: node_id(1), index: usize::from(n - 0x21), generation }.apply(&mut document).unwrap();
         }
+        if matches!(id, "history.settings" | "history.restore_settings") {
+            // A model card with a recorded result, so a hunt reaches the reading, the fitting and
+            // the new card's wiring rather than stopping at a result without settings.
+            let asset = nodecraft_types::AssetRef {
+                hash: nodecraft_types::Blake3::from_bytes([0x74; 32]),
+                mime: "image/png".parse().unwrap(),
+                meta: Default::default(),
+            };
+            let (kinds, _) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+            let kind = kinds.get(nodecraft_nodes::generation::KIND).unwrap();
+            let values =
+                [("model".into(), nodecraft_types::Value::Text("comfyui.flux-dev".into())), ("prompt".into(), nodecraft_types::Value::Text("a cat".into()))]
+                    .into();
+            let mut card = kind.instantiate_instance(node_id(0x23), Default::default(), &values).unwrap();
+            let mut result = nodecraft_graph::Generation::new(gen_id(0x23), vec![nodecraft_types::Value::Media(asset.clone())]);
+            result.settings.push(nodecraft_graph::JobSettings {
+                provider: "fal".into(),
+                instance: None,
+                model: "gone".into(),
+                catalog: Some(nodecraft_graph::CatalogEntry { model: "comfyui.flux-dev".into(), version: "old".into() }),
+                params: [("seed".into(), nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(7))), ("odd".into(), nodecraft_types::Value::Bool(true))]
+                    .into(),
+                inputs: vec![
+                    nodecraft_graph::JobInput { role: "prompt".into(), value: nodecraft_types::Value::Text("a red fox".into()) },
+                    nodecraft_graph::JobInput { role: "image".into(), value: nodecraft_types::Value::Media(asset) },
+                ],
+                item: None,
+                billable_units: None,
+                execution_ms: Some(u64::MAX),
+                cut_short: true,
+                drawn: Some(vec!["seed".into()]),
+            });
+            // Keys come from the file too: no run, a number past any job, and nothing after the prefix.
+            result.job_keys = Some(["nodecraft:", "nodecraft:zz:1", "nodecraft:07070707070707070707070707070707:99999999999"].map(str::to_owned).into());
+            card.active = Some(result.id);
+            card.history.push(result);
+            nodecraft_graph::Change::AddNode { canvas: canvas(), node: card }.apply(&mut document).unwrap();
+        }
         let active = if id == "history.next" { 0x21 } else { 0x22 };
         nodecraft_graph::Change::SetActiveGeneration { canvas: canvas(), id: node_id(1), generation: Some(gen_id(active)) }.apply(&mut document).unwrap();
     }
@@ -460,6 +498,10 @@ fn template(id: &str) -> (Session, Value) {
             matches: 1,
         }));
         session.register_host_service(nodecraft_engine::tag_filter_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
+    }
+    if id == "canvas.remove" {
+        // The last canvas is refused, so the one to go needs company.
+        session.dispatch("canvas.create", &json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])})).unwrap();
     }
     // A Batch Generate sheet with two rows and a text source to wire into them.
     let sheet = nodecraft_types::CanvasId::from_bytes([0x51; 16]);
@@ -594,6 +636,12 @@ fn template(id: &str) -> (Session, Value) {
     if matches!(id, "view.theme.set" | "view.motion.set") {
         nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
     }
+    if id.starts_with("settings.") {
+        // As a window has it: with every setting there is.
+        let desk = nodecraft_engine::settings_cmds::Desk::new(Default::default(), Default::default());
+        desk.offer(|_| true);
+        nodecraft_engine::settings_cmds::install(&mut session, desk).unwrap();
+    }
     if id.starts_with("app.update_checks_") {
         let on = id == "app.update_checks_off";
         nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
@@ -644,6 +692,10 @@ fn template(id: &str) -> (Session, Value) {
         // The fixture's inputs take one noodle each, so this is refused; the hunt checks it never panics.
         "edge.reorder" => json!({"canvas":canvas(),"to":{"node":node_id(2),"port":"in"},"edges":[edge().id]}),
         "canvas.stale" => json!({"canvas":canvas()}),
+        "canvas.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x51; 16]),"title":"Second"}),
+        "canvas.rename" => json!({"canvas":canvas(),"title":"Renamed"}),
+        "canvas.duplicate" => json!({"canvas":canvas(),"copy":nodecraft_types::CanvasId::from_bytes([0x52; 16]),"title":"Copy"}),
+        "canvas.remove" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])}),
         "sheet.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x50; 16]),"title":"Sheet"}),
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
@@ -760,8 +812,8 @@ fn template(id: &str) -> (Session, Value) {
         }
         // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
         "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
-        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.api_keys" | "view.comfyui" | "view.providers" | "view.automation"
-        | "view.plugins" | "view.agent" => json!({}),
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.details" | "view.api_keys" | "view.comfyui" | "view.providers"
+        | "view.automation" | "view.settings" | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -772,6 +824,8 @@ fn template(id: &str) -> (Session, Value) {
         // And the frontend's theme and motion.
         "view.theme.set" => json!({"theme": "light"}),
         "view.motion.set" => json!({"motion": "less"}),
+        "settings.get" => json!({"name": "canvas.zoom_speed"}),
+        "settings.set" => json!({"name": "canvas.zoom_speed", "value": 2}),
         "edge.rewire" => {
             let moved = nodecraft_graph::Edge { id: nodecraft_types::EdgeId::from_bytes([9; 16]), ..edge() };
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
@@ -860,6 +914,10 @@ fn template(id: &str) -> (Session, Value) {
             json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"node":node_id(7),"pos":{"x":1,"y":2}})
         }
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "history.settings" => json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0}),
+        "history.restore_settings" => {
+            json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0,"what":"both","node":node_id(0x24),"pos":{"x":1,"y":2}})
+        }
         // A text result never writes, so the hunt leaves no files behind.
         "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png","recipe":true}),
         "export.status" => json!({}),
@@ -887,6 +945,7 @@ fn template(id: &str) -> (Session, Value) {
         // The keys service isn't registered here: dispatch must fail cleanly, never panic.
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
+        "file.new" => json!({"discard_dirty":true}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
         "file.save" => json!({"background":false,"overwrite":true}),
         "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
@@ -910,6 +969,7 @@ fn template(id: &str) -> (Session, Value) {
         "canvas.set_private" => json!({"canvas":canvas(),"private":true}),
         "share.start" => json!({"relay":"ws://127.0.0.1:9"}),
         "share.join" => json!({"link":format!("ws://127.0.0.1:9/#room={}", "0".repeat(64))}),
+        "share.set_name" => json!({"name":"Ana"}),
         "share.stop" | "share.status" | "share.resume" => json!({}),
         "node.shader_set" => json!({"canvas":canvas(),"id":node_id(1),"source":"fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color; }"}),
         "shader.write" => json!({"canvas":canvas(),"node":node_id(0x5a),"id":node_id(0x5b),"request":"Blur the image a little"}),
@@ -1174,6 +1234,8 @@ fn typed_template_panic_hunt() {
                             | "view.budgets"
                             | "view.spending"
                             | "view.versions"
+                            | "view.details"
+                            | "view.settings"
                             | "view.api_keys"
                             | "view.comfyui"
                             | "view.providers"
@@ -1226,6 +1288,12 @@ fn typed_template_panic_hunt() {
                     if id == "canvas.paste" {
                         assert_ne!(after, before, "a successful paste is a document edit");
                         assert_eq!(session.revision(), revision + 1);
+                    }
+                    if id == "file.new" {
+                        // The one that puts another project in this one's place, with nothing to undo.
+                        assert_ne!(after.id(), before.id());
+                        assert!(!session.can_undo() && !session.can_redo());
+                        continue;
                     }
                     if id.starts_with("file.") || id.starts_with("export.") {
                         // File and export commands write outside the project; neither edits it.

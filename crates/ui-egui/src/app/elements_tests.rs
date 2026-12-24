@@ -24,6 +24,8 @@ fn with_images() -> Harness<'static, NodeCraftApp> {
 }
 
 fn right_click(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) {
+    crate::app::tests::pictures(h);
+    crate::app::tests::cards_done(h);
     // In its left margin: its foot is under the minimap here.
     let pos = super::tests::card_on_screen(h.state(), id).left_center() + Vec2::new(4.0, 0.0);
     h.hover_at(pos);

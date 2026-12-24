@@ -15,6 +15,11 @@ fn flat(out: Vec<Out>) -> Vec<Out> {
     out.into_iter().flat_map(Out::apart).collect()
 }
 
+/// `out` without who came and went, which every other peer is always told.
+fn but_people(out: Vec<Out>) -> Vec<Out> {
+    out.into_iter().filter(|o| !matches!(o, Out::Send(_, Frame::Person(_) | Frame::Gone(_)))).collect()
+}
+
 fn sent(out: &[Out], to: Peer) -> Vec<&Frame> {
     out.iter()
         .filter_map(|o| match o {
@@ -173,7 +178,7 @@ fn when_a_sender_leaves_the_others_are_asked_for_the_rest() {
     room.handle(3, Frame::AssetGet(vec![[3; 32]]));
     room.handle(1, part(100, 0, 40));
     let again = Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 };
-    assert_eq!(room.leave(1), vec![Out::Send(2, again)]);
+    assert_eq!(but_people(room.leave(1)), vec![Out::Send(2, again)]);
     // Peer 2 sends from there on, and its parts reach the asker.
     assert_eq!(flat(room.handle(2, part(100, 40, 60))), vec![Out::Send(3, part(100, 40, 60))]);
     assert!(room.wanted.is_empty());
@@ -196,7 +201,7 @@ fn a_bad_copy_is_asked_of_everyone_else_and_its_sender_is_not_heard_again() {
     assert!(room.handle(1, part(100, 0, 40)).is_empty());
     assert_eq!(flat(room.handle(2, part(100, 0, 40))), vec![Out::Send(4, part(100, 0, 40))]);
     // When that sender leaves, the rest isn't asked of peer 1.
-    assert_eq!(room.leave(2), vec![Out::Send(3, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })]);
+    assert_eq!(but_people(room.leave(2)), vec![Out::Send(3, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })]);
     // Nor does an ask for more go to it.
     room.handle(4, Frame::AssetGet(vec![[3; 32]]));
     assert_eq!(
@@ -219,7 +224,7 @@ fn a_bad_copy_whose_sender_left_is_asked_of_the_rest_from_the_start() {
     room.handle(1, part(100, 0, 40));
     // The sender leaves before the asker's report: the rest was asked of peer 2, but the asker
     // has dropped what it had, so the report starts it over.
-    assert_eq!(room.leave(1), vec![Out::Send(2, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })]);
+    assert_eq!(but_people(room.leave(1)), vec![Out::Send(2, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })]);
     assert_eq!(room.handle(3, Frame::AssetBad([3; 32])), vec![Out::Send(2, Frame::AssetGet(vec![[3; 32]]))]);
     assert_eq!(flat(room.handle(2, part(100, 0, 40))), vec![Out::Send(3, part(100, 0, 40))]);
 }
@@ -243,7 +248,7 @@ fn a_newcomer_is_asked_for_the_rest_nobody_sends() {
     room.handle(3, Frame::AssetGet(vec![[3; 32]]));
     room.handle(1, part(100, 0, 40));
     // The only one who had it leaves; nobody is left to ask.
-    assert!(room.leave(1).is_empty());
+    assert!(but_people(room.leave(1)).is_empty());
     let out = room.join(2);
     assert!(out.contains(&Out::Send(2, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })), "{out:?}");
     assert!(!out.iter().any(|o| matches!(o, Out::Send(_, Frame::AssetGet(_)))), "{out:?}");
@@ -297,17 +302,17 @@ fn put(seq: u64, base: Option<nodecraft_graph::Comment>, comment: Option<nodecra
 fn a_link_lets_its_holder_in_with_its_role_and_only_while_it_lasts() {
     let (mut room, _) = shared();
     // A viewer is told its role and isn't asked for a document.
-    assert_eq!(room.join_link(10, [1; 32], 0), vec![Out::Send(10, Frame::Welcome { role: Role::View, name: Some("Vi".into()) })]);
+    assert_eq!(but_people(room.join_link(10, [1; 32], 0)), vec![Out::Send(10, Frame::Welcome { role: Role::View, name: Some("Vi".into()) })]);
     // An editor is asked, as the owner is.
     let out = room.join_link(11, [3; 32], 0);
-    assert!(matches!(sent(&out, 11)[..], [Frame::Welcome { role: Role::Edit, .. }, Frame::Step1(_)]), "{out:?}");
+    assert!(matches!(sent(&out, 11)[..], [Frame::Welcome { role: Role::Edit, .. }, Frame::Step1(_), Frame::Person(_), Frame::Person(_)]), "{out:?}");
     // An unknown link, or one that has run out, gets nobody in.
     assert!(matches!(room.join_link(12, [9; 32], 0)[..], [Out::Close(12, Frame::Refused(_))]));
     room.handle(1, Frame::LinkPut { hash: [4; 32], grant: Grant { expires: Some(100), ..grant(Role::View, "Late") } });
-    assert!(matches!(room.join_link(13, [4; 32], 99)[..], [Out::Send(13, Frame::Welcome { .. })]));
+    assert!(matches!(but_people(room.join_link(13, [4; 32], 99))[..], [Out::Send(13, Frame::Welcome { .. })]));
     assert!(matches!(room.join_link(14, [4; 32], 100)[..], [Out::Close(14, _)]));
     // When it runs out, whoever is in through it is put out, and the link is gone.
-    assert_eq!(room.expire(100), vec![Out::Close(13, Frame::Refused("the share link has expired".into()))]);
+    assert_eq!(but_people(room.expire(100)), vec![Out::Close(13, Frame::Refused("the share link has expired".into()))]);
     assert!(room.grant(&[4; 32]).is_none());
 }
 
@@ -317,9 +322,9 @@ fn a_viewer_or_commenter_cannot_write_the_document_or_manage_links() {
     let update = owner.update_for(&[0]).unwrap();
     for (peer, link) in [(10, [1; 32]), (11, [2; 32])] {
         room.join_link(peer, link, 0);
-        assert!(matches!(room.handle(peer, Frame::Update(update.clone()))[..], [Out::Close(p, Frame::Refused(_))] if p == peer));
+        assert!(matches!(but_people(room.handle(peer, Frame::Update(update.clone())))[..], [Out::Close(p, Frame::Refused(_))] if p == peer));
         room.join_link(peer, link, 0);
-        assert!(matches!(room.handle(peer, Frame::LinkRevoke([3; 32]))[..], [Out::Close(..)]));
+        assert!(matches!(but_people(room.handle(peer, Frame::LinkRevoke([3; 32])))[..], [Out::Close(..)]));
         room.join_link(peer, link, 0);
         // Its media is dropped, and nobody asks it for any.
         assert!(room.handle(peer, Frame::AssetPut { hash: *blake3::hash(b"x").as_bytes(), bytes: b"x".to_vec() }).is_empty());
@@ -328,9 +333,9 @@ fn a_viewer_or_commenter_cannot_write_the_document_or_manage_links() {
     assert!(out.is_empty(), "{out:?}");
     // An editor can't manage links either.
     room.join_link(12, [3; 32], 0);
-    assert!(matches!(room.handle(12, Frame::LinkPut { hash: [6; 32], grant: grant(Role::Edit, "Me") })[..], [Out::Close(12, _)]));
+    assert!(matches!(but_people(room.handle(12, Frame::LinkPut { hash: [6; 32], grant: grant(Role::Edit, "Me") }))[..], [Out::Close(12, _)]));
     // Nor can a link make anyone the owner.
-    assert!(matches!(room.handle(1, Frame::LinkPut { hash: [6; 32], grant: grant(Role::Owner, "Me") })[..], [Out::Close(1, _)]));
+    assert!(matches!(but_people(room.handle(1, Frame::LinkPut { hash: [6; 32], grant: grant(Role::Owner, "Me") }))[..], [Out::Close(1, _)]));
 }
 
 #[test]
@@ -339,13 +344,13 @@ fn revoking_or_changing_a_link_puts_its_holders_out() {
     room.join_link(10, [1; 32], 0);
     room.join_link(11, [1; 32], 0);
     room.join_link(12, [2; 32], 0);
-    let out = room.handle(1, Frame::LinkRevoke([1; 32]));
+    let out = but_people(room.handle(1, Frame::LinkRevoke([1; 32])));
     assert_eq!(out.len(), 2, "{out:?}");
     assert!(out.iter().all(|o| matches!(o, Out::Close(10 | 11, Frame::Refused(_)))));
     assert!(matches!(room.join_link(10, [1; 32], 0)[..], [Out::Close(10, _)]));
     // The same terms again change nothing; new ones put the holder out to come back on them.
     assert!(room.handle(1, Frame::LinkPut { hash: [2; 32], grant: grant(Role::Comment, "Cy") }).is_empty());
-    assert!(matches!(room.handle(1, Frame::LinkPut { hash: [2; 32], grant: grant(Role::View, "Cy") })[..], [Out::Close(12, _)]));
+    assert!(matches!(but_people(room.handle(1, Frame::LinkPut { hash: [2; 32], grant: grant(Role::View, "Cy") }))[..], [Out::Close(12, _)]));
 }
 
 #[test]
@@ -366,7 +371,7 @@ fn a_commenters_discussion_is_checked_written_and_sent_to_everyone() {
     assert_eq!(room.handle(10, put(3, None, Some(thread("Cy")))), vec![Out::Send(10, Frame::CommentDone { seq: 3, refused: None })]);
     // An editor writes discussions in the document instead.
     room.join_link(11, [3; 32], 0);
-    assert!(matches!(room.handle(11, put(4, None, Some(thread("Ed"))))[..], [Out::Close(11, _)]));
+    assert!(matches!(but_people(room.handle(11, put(4, None, Some(thread("Ed")))))[..], [Out::Close(11, _)]));
 }
 
 #[test]
@@ -443,24 +448,29 @@ fn here(x: f32) -> Presence {
 #[test]
 fn where_each_peer_is_goes_to_the_others_under_the_name_the_relay_knows() {
     let (mut room, _) = shared();
-    room.join_link(10, [1; 32], 0);
+    // Whoever comes in is there for the others at once, though it hasn't said where it is, and
+    // is told who is there.
+    let nowhere = |peer, name: &str, role| Frame::Person(Box::new(Person { peer, name: name.into(), role, presence: Presence::default(), link: None }));
+    let out = room.join_link(10, [1; 32], 0);
+    assert_eq!(sent(&out, 1), [&nowhere(10, "Vi", Role::View)]);
+    assert_eq!(sent(&out, 10)[1..], [&nowhere(1, OWNER_NAME, Role::Owner)]);
     // The owner moves: the viewer hears it as "Owner".
-    let owner = Person { peer: 1, name: OWNER_NAME.into(), role: Role::Owner, presence: here(1.0) };
+    let owner = Person { peer: 1, name: OWNER_NAME.into(), role: Role::Owner, presence: here(1.0), link: None };
     assert_eq!(room.handle(1, Frame::Presence(here(1.0))), vec![Out::Send(10, Frame::Person(Box::new(owner.clone())))]);
     // The same place again sends nothing.
     assert!(room.handle(1, Frame::Presence(here(1.0))).is_empty());
     // A viewer may say where it is too, under its link's name.
-    let viewer = Person { peer: 10, name: "Vi".into(), role: Role::View, presence: here(2.0) };
+    let viewer = Person { peer: 10, name: "Vi".into(), role: Role::View, presence: here(2.0), link: None };
     assert_eq!(room.handle(10, Frame::Presence(here(2.0))), vec![Out::Send(1, Frame::Person(Box::new(viewer.clone())))]);
     // A newcomer is told where everyone already is.
     let out = room.join_link(11, [2; 32], 0);
     let told = sent(&out, 11);
     assert!(told.contains(&&Frame::Person(Box::new(owner))) && told.contains(&&Frame::Person(Box::new(viewer))), "{out:?}");
-    // A peer that leaves is gone for the others; one that never said where it was leaves quietly.
+    // A peer that leaves is gone for the others; so is one that never said where it was.
     let mut gone = room.leave(10);
     gone.sort_by_key(|o| format!("{o:?}"));
     assert_eq!(gone, vec![Out::Send(1, Frame::Gone(10)), Out::Send(11, Frame::Gone(10))]);
-    assert!(room.leave(11).is_empty());
+    assert_eq!(room.leave(11), vec![Out::Send(1, Frame::Gone(11))]);
 }
 
 #[test]
@@ -471,9 +481,9 @@ fn a_bad_presence_or_a_relay_frame_from_a_peer_is_refused() {
     let nowhere = Presence { cursor: Some([f32::NAN, 0.0]), ..here(0.0) };
     let out = room.handle(10, Frame::Presence(nowhere));
     assert_eq!(out, vec![Out::Close(10, Frame::Refused("the presence isn't readable".into())), Out::Send(1, Frame::Gone(10))]);
-    for frame in [Frame::Gone(1), Frame::Person(Box::new(Person { peer: 2, name: "Me".into(), role: Role::Owner, presence: here(0.0) }))] {
+    for frame in [Frame::Gone(1), Frame::Person(Box::new(Person { peer: 2, name: "Me".into(), role: Role::Owner, presence: here(0.0), link: None }))] {
         room.join_link(10, [1; 32], 0);
-        assert!(matches!(room.handle(10, frame)[..], [Out::Close(10, Frame::Refused(_))]));
+        assert!(matches!(but_people(room.handle(10, frame))[..], [Out::Close(10, Frame::Refused(_))]));
     }
 }
 
@@ -701,4 +711,76 @@ fn a_room_is_blank_until_something_is_shared_in_it_and_takes_no_more_than_it_is_
     let bytes = vec![8; 600 << 10];
     room.handle(1, Frame::AssetPut { hash: *blake3::hash(&bytes).as_bytes(), bytes });
     assert_eq!(room.assets().count(), 1);
+}
+
+#[test]
+fn someone_with_the_room_id_is_called_what_they_say_and_shown_as_an_owner() {
+    let (mut room, _) = shared();
+    for (peer, name, called) in [(2, Some("Ana"), "Ana"), (3, None, OWNER_NAME), (4, Some("  "), OWNER_NAME), (5, Some("a\u{7}b"), OWNER_NAME)] {
+        room.join_as(peer, name.map(Into::into), false);
+        let out = flat(room.handle(peer, Frame::Presence(here(1.0))));
+        let [Frame::Person(person)] = sent(&out, 1)[..] else { panic!("{out:?}") };
+        assert_eq!((person.name.as_str(), person.role), (called, Role::Owner));
+    }
+}
+
+#[test]
+fn a_link_taken_back_does_not_come_back_from_another_window() {
+    let (mut room, _) = shared();
+    let link = [7; 32];
+    let terms = grant(Role::Edit, "Ana");
+    room.handle(1, Frame::LinkPut { hash: link, grant: terms.clone() });
+    room.handle(1, Frame::LinkRevoke(link));
+    room.join(2);
+    assert!(room.handle(2, Frame::LinkPut { hash: link, grant: terms }).is_empty());
+    assert_eq!(room.grant(&link), None);
+    // What it remembers is bounded, and forgets the oldest first.
+    for n in 0..=MAX_REVOKED {
+        let mut hash = [0; 32];
+        hash[..8].copy_from_slice(&n.to_le_bytes());
+        room.handle(1, Frame::LinkRevoke(hash));
+    }
+    assert_eq!(room.revoked.len(), MAX_REVOKED);
+}
+
+/// Which link someone came by is for the owners, and of those only for one that reads it.
+#[test]
+fn only_an_owner_who_reads_it_is_told_which_link_someone_came_by() {
+    let (mut room, _) = shared();
+    // Peer 1 owns the room with a NodeCraft from before this.
+    room.join_as(2, Some("Kim".into()), true);
+    room.join_link(3, [2; 32], 0);
+    let link_told = |out: &[Out], to: Peer| -> Vec<Option<String>> {
+        let person = |frame: &&Frame| if let Frame::Person(person) = frame { Some(person.link.clone()) } else { None };
+        sent(out, to).iter().filter_map(person).collect()
+    };
+    let vi = Some("01".repeat(32));
+    let entered = room.join_link(10, [1; 32], 0);
+    let moved = flat(room.handle(10, Frame::Presence(here(1.0))));
+    for (peer, told) in [(1, None), (2, vi.clone()), (3, None)] {
+        assert_eq!(link_told(&entered, peer), std::slice::from_ref(&told), "{peer}, on entry");
+        assert_eq!(link_told(&moved, peer), [told], "{peer}, on moving");
+    }
+    // Whoever comes later hears the same of who is there; an owner came by no link.
+    let mut told = link_told(&room.join_as(4, None, true), 4);
+    told.sort();
+    assert_eq!(told, [None, None, vi, Some("02".repeat(32))]);
+    assert!(link_told(&room.join_as(5, None, false), 5).iter().all(Option::is_none));
+}
+
+/// A relay that lets an empty room go, or restarts, still knows what was taken back.
+#[test]
+fn a_link_taken_back_does_not_come_back_after_the_room_was_restored() {
+    let (mut room, _) = shared();
+    room.handle(1, Frame::LinkRevoke([1; 32]));
+    let links: Vec<([u8; 32], Grant)> = room.links().map(|(hash, grant)| (*hash, grant.clone())).collect();
+    let revoked: Vec<[u8; 32]> = room.revoked().copied().collect();
+    assert_eq!(revoked, [[1; 32]]);
+    // Even if what was stored names it among the links that let people in.
+    let links = links.into_iter().chain([([1; 32], grant(Role::View, "Vi"))]);
+    let mut restored = Room::restore(&[room.document().unwrap()], links, []).unwrap().with_revoked(revoked);
+    assert!(restored.grant(&[1; 32]).is_none() && restored.grant(&[2; 32]).is_some());
+    restored.join(1);
+    restored.handle(1, Frame::LinkPut { hash: [1; 32], grant: grant(Role::View, "Vi") });
+    assert!(matches!(restored.join_link(2, [1; 32], 0)[..], [Out::Close(2, Frame::Refused(_))]));
 }

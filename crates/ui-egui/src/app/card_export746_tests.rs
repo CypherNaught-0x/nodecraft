@@ -131,6 +131,52 @@ fn card746_a_person_chooses_the_folder_and_export_writes_there() {
     assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("1 kept")), "{:?}", h.state().notice);
 }
 
+/// The switch on the card, the one in the results window and the one in Settings are one setting.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn card746_the_recipe_switch_is_the_one_in_settings() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let dir = tempfile::tempdir().unwrap();
+    let kept = || nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf())).0;
+    let mut h = scene();
+    h.state_mut().store = Some(kept());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(8);
+    assert!(h.state().settings.open);
+    // Out from under the panel.
+    h.state_mut().view.pan_by(Vec2::new(-300.0, 0.0));
+    h.run_steps(4);
+    let switches = |h: &Harness<'static, NodeCraftApp>| {
+        let mut found: Vec<_> = h
+            .query_all_by_role(Role::CheckBox)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some(INCLUDE_RECIPE))
+            .map(|node| (node.rect().center(), node.accesskit_node().toggled() == Some(Toggled::True)))
+            .collect();
+        found.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        found
+    };
+    let was = h.state().include_recipe();
+    assert_eq!(switches(&h).iter().map(|(_, on)| *on).collect::<Vec<_>>(), [was; 2]);
+    // On the card at the left, then in the panel at the right.
+    for (at, on) in [(0, !was), (1, was), (0, !was)] {
+        let pos = switches(&h)[at].0;
+        h.hover_at(pos);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(8);
+        assert_eq!(switches(&h).iter().map(|(_, on)| *on).collect::<Vec<_>>(), [on; 2], "switch {at}");
+        h.state_mut().store.as_mut().unwrap().flush().unwrap();
+        assert_eq!(kept().get().export.include_recipe, on);
+    }
+    h.state_mut().start_results_save(None);
+    h.run_steps(8);
+    assert_eq!(switches(&h).iter().map(|(_, on)| *on).collect::<Vec<_>>(), [!was; 3], "the results window starts with it");
+}
+
 #[test]
 fn card746_programmatic_callers_cannot_grant_or_open_a_dialog() {
     let mut h = scene();

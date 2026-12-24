@@ -93,7 +93,7 @@ fn plain() -> NodeCraftApp {
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_the_panels() {
     for (size, at) in [(WINDOW, ""), (SMALL, "small-")] {
-        for panel in ["API keys", "Budgets", "Techniques", "Sheets", "Comments", "File"] {
+        for panel in ["API keys", "Budgets", "Techniques", "Canvases", "Comments", "File"] {
             let shows = match panel {
                 "Comments" => (Role::Button, "Close comments"),
                 "File" => (Role::Button, "Save as…"),
@@ -224,7 +224,7 @@ fn pictures_of_the_questions_and_the_picker() {
         || super::super::sheet_tests::batch::full_sheet(3),
         (Role::CheckBox, ""),
         |h| {
-            press(h, "Sheets");
+            press(h, "Canvases");
             press(h, "Foxes (sheet)");
             h.run_steps(20);
         },

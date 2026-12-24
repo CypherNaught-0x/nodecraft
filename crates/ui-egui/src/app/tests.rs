@@ -1673,6 +1673,31 @@ fn minimap_owns_drag_started_over_a_covered_output_port() {
     assert_eq!(h.state().selection, selection);
 }
 
+/// Shows a frame and waits until the pictures in it are decoded. One that arrives later asks for a frame
+/// of its own: one too many for `Harness::run`, or enough time between press and release for a click
+/// not to count as one.
+pub(super) fn pictures(h: &mut Harness<'static, NodeCraftApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    h.step();
+    while h.state().previews.test_pending_and_failed().0 > 0 {
+        assert!(std::time::Instant::now() < deadline, "a picture is still being decoded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+}
+
+/// Shows a frame and waits until every card that works by itself has. One that is done later changes the
+/// project, and may change its height, in the middle of what a test does.
+pub(super) fn cards_done(h: &mut Harness<'static, NodeCraftApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    h.step();
+    while !h.state().live.settled() {
+        assert!(std::time::Instant::now() < deadline, "a card is still at work");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+}
+
 /// Let half a second pass, so the next clicks start a new click sequence (egui counts clicks
 /// within 0.3 s as one double- or triple-click).
 fn idle(h: &mut Harness<'static, NodeCraftApp>) {

@@ -71,6 +71,23 @@ fn a_version_is_kept_from_the_file_menu_and_restored() {
     assert_eq!((cards(&h), named(&h)), (before + 1, vec!["First cut".to_owned()]));
 }
 
+/// While the project is shared live, a canvas that a restore brings back is private, and it is said.
+#[test]
+fn restoring_while_shared_says_what_came_back_is_private() {
+    let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
+    let notes = CanvasId::from_bytes([0x71; 16]);
+    h.state_mut().session.dispatch("canvas.create", &json!({"canvas": notes, "title": "Notes"})).unwrap();
+    h.state_mut().versions.open();
+    h.run();
+    keep(&mut h, "First cut");
+    h.state_mut().session.dispatch("canvas.remove", &json!({"canvas": notes})).unwrap();
+    h.state_mut().session.swap_resource(Some(nodecraft_engine::canvas_cmds::SharedLive));
+    h.run();
+    press(&mut h, "Restore");
+    assert!(h.state().session.document().canvases()[&notes].is_private());
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("The canvas that came back is private.")), "{:?}", h.state().notice);
+}
+
 #[test]
 fn a_version_is_renamed_and_deleted_only_after_a_yes() {
     let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
@@ -231,7 +248,7 @@ fn settle(h: &mut Window) {
     h.run();
 }
 
-/// An opened copy may be the only place its state is in: nothing takes it for the sample project.
+/// An opened copy may be the only place its state is in: nothing takes it for the starter project.
 #[test]
 fn an_opened_copy_is_unsaved_work_when_something_else_opens_and_when_the_app_quits() {
     let dir = tempfile::tempdir().unwrap();

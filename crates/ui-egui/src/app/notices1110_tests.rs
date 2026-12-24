@@ -433,3 +433,21 @@ fn work_that_goes_on_stands_above_the_notices() {
     h.run_steps(4);
     assert_eq!(places(&h), [above, two], "it has come to rest");
 }
+
+/// A window that isn't drawn queues what it has to say. Its time runs from when it is first seen,
+/// however long after another notice that was.
+#[test]
+fn a_notice_queued_while_the_window_is_out_of_sight_is_shown_for_its_whole_time() {
+    let ctx = egui::Context::default();
+    let mut notices = super::notices::Notices::default();
+    let begin = |notices: &mut super::notices::Notices, time: f64| {
+        ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| notices.begin(ui.ctx())).textures_delta.clear();
+        notices.visible().map(|notice| notice.text.clone()).collect::<Vec<_>>()
+    };
+    notices.success("seen before");
+    assert_eq!(begin(&mut notices, 1.0), ["seen before"]);
+    notices.warning("queued out of sight");
+    assert_eq!(begin(&mut notices, 600.0), ["queued out of sight"]);
+    assert_eq!(begin(&mut notices, 600.0 + f64::from(TIMEOUT_SECS) - 1.0), ["queued out of sight"]);
+    assert_eq!(begin(&mut notices, 600.0 + f64::from(TIMEOUT_SECS) + 1.0), Vec::<String>::new());
+}

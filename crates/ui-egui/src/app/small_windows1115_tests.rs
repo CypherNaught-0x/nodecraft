@@ -149,14 +149,14 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
         let row = h.get_by_label(label).rect();
         assert_eq!((row.x_range(), row.height()), (open.x_range(), 32.0), "{label}");
     }
-    for label in ["Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)", "Versions…", shell::project_menu::COPIES, "Import folder…"] {
+    for label in ["New project (Ctrl+N)", "Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)", "Versions…", shell::project_menu::COPIES] {
         h.get_by_label(label);
     }
     let screen = h.ctx.content_rect();
     // What is needed rarely has a menu of its own, which stays inside this window too.
     h.get_by_label(shell::project_menu::COPIES).click();
     h.run_steps(4);
-    for label in ["Save a copy…", "Save workflow results…", "Back up…", "Restore a backup…", "Recovery copies…"] {
+    for label in ["Save a copy…", "Save workflow results…", "Import folder…", "Back up…", "Restore a backup…", "Recovery copies…"] {
         let rect = h.get_by_label(label).rect();
         assert!(screen.contains_rect(rect), "{label} {rect:?} leaves the window");
     }

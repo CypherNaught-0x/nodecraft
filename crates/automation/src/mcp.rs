@@ -73,6 +73,8 @@ pub const LIVE_ONLY: &[&str] = &[
     "view.ui_scale.set",
     "view.theme.set",
     "view.motion.set",
+    "settings.get",
+    "settings.set",
 ];
 const NEEDS_LIVE_APP: &str = "needs the running app's canvas: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`";
 const NEEDS_USAGE_LOG: &str = "needs the running app's usage log: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` has no usage log";
@@ -121,6 +123,10 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "edit.undo",
     "edit.redo",
     "canvas.stale",
+    "canvas.create",
+    "canvas.rename",
+    "canvas.duplicate",
+    "canvas.remove",
     "sheet.create",
     "sheet.list",
     "sheet.rows",
@@ -197,12 +203,18 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "view.ui_scale.set",
     "view.theme.set",
     "view.motion.set",
+    // The settings of the Settings panel. The command refuses what only a person sets: money, keys,
+    // access, programs and updates (`nodecraft_engine::settings::schema::PERSON_ONLY`).
+    "settings.get",
+    "settings.set",
     "history.select",
     "history.previous",
     "history.next",
     "history.delete",
     "history.clear",
     "history.extract",
+    "history.settings",
+    "history.restore_settings",
     "export.status",
     "canvas.fit_all",
     "canvas.fit_selection",
@@ -410,6 +422,9 @@ pub const HUMAN_ONLY: &[&str] = &[
     "file.forget_versions",
     "recovery.open_copy",
     "recovery.delete",
+    // It closes the project the person has open, for one no file holds yet. An agent that needs a
+    // project of its own runs in a session of its own (`nodecraft-cli mcp`).
+    "file.new",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.
@@ -464,10 +479,12 @@ pub const HUMAN_ONLY: &[&str] = &[
     "view.budgets",
     "view.spending",
     "view.versions",
+    "view.details",
     "view.api_keys",
     "view.comfyui",
     "view.providers",
     "view.automation",
+    "view.settings",
     "view.plugins",
     "view.agent",
     "keys.set",
@@ -517,6 +534,8 @@ pub const HUMAN_ONLY: &[&str] = &[
     "share.start",
     "share.resume",
     "share.join",
+    // What the person is called to the others is theirs to say.
+    "share.set_name",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).
     "comment.compose",

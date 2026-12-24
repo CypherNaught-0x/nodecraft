@@ -40,6 +40,7 @@ fn scalar_parameters_and_generation_outputs_survive_serialized_apply_undo_redo()
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         },
     });

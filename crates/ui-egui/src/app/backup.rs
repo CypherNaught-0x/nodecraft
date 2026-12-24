@@ -500,7 +500,7 @@ impl NodeCraftApp {
             });
         });
         if open && let Some(path) = single {
-            self.open_restored(path);
+            self.open_another(path, ctx);
         } else if !close {
             if reveal
                 && let Some(path) = single

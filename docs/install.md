@@ -118,6 +118,36 @@ it, with its current share links. Folders are named by a hash of the room id; th
 written. A relay from NodeCraft 0.6.0 or older doesn't read all that a newer one keeps there: keep a
 copy of the folder before you go back.
 
+### Sharing with other people
+
+Once a project is shared, **Share** has a **Links** section. Make a link for each person: give it their
+name, choose whether they look, comment or edit, and how long it works (1 hour to 30 days, or until you
+revoke it). **Create and copy link** puts it on the clipboard; they paste it under **Share › Join** in
+their NodeCraft. A link's menu changes its name, role or time, or revokes it. That counts at once for
+people who are already in: a new role applies while they stay, and a revoked or expired link puts them
+out. What they already received stays with them. Only the window that made a link can copy it again,
+until it closes; make a new one if you need it later.
+
+**People** lists who is here and what they may do. **Remove** revokes the link someone came with, which
+also puts out anyone else using that link. It works in the window that made the link, and needs a relay
+that says who came with which: one from NodeCraft 0.6.0 or older doesn't.
+
+The **join link** under **Your other devices** opens the project with full control, its links included.
+It can't be changed, revoked or run out, and who comes in with it can't be removed: keep it to yourself.
+People who use it choose their own name (**Your name** in the same panel), and the list says so. To shut it
+out, stop sharing and share the project in a **New room**.
+
+**What others see** lists every canvas, sheet and Technique, before you share and while you do. Turn on
+**Private** there, or **Keep private** in a canvas's menu in the Canvases panel, and the canvas, its
+Techniques and the media only it uses stay with you. Making a canvas private while people are here takes it
+from their projects, but they may have kept what they received. In a window that joined the project, that
+takes it from the project it is shared from too, so NodeCraft asks first; save a copy there to keep it. A
+canvas that a restored version brings back while you share is private until you turn that off. A card on a shared canvas that uses a
+private Technique is still seen, with the Technique's name and settings, but others can't open or run it.
+
+Stopping doesn't revoke links: on a relay that keeps the room they go on working. If there are any,
+**Stop sharing** asks, and can revoke them first.
+
 ### Sharing again, and keeping a copy
 
 After you stop sharing or restart the desktop app, **Share › Resume sharing** goes back into the same
@@ -170,7 +200,8 @@ See [`development.md`](development.md): `cargo run --release -p nodecraft`.
 ## Updates
 
 NodeCraft checks GitHub for a newer release at startup and links its release notes. Turn that off
-with **Don't check at startup** on the banner (there while the check is on), or **Check for updates at startup: off** in the
+with **Don't check at startup** on the banner (there while the check is on), in **Settings › Updates**, which also
+chooses whether early releases count, or with **Check for updates at startup: off** in the
 command palette (`[updates] check = false` in the settings file); **Check for updates at startup:
 on** turns it on again.
 
@@ -188,8 +219,19 @@ when you first install.
 
 ## Settings
 
-NodeCraft keeps its settings in `config.toml`, which you can edit by hand (comments and unknown
-keys are kept):
+**Settings** (⌘, or Ctrl+, or the project menu) has what you may want to change: theme, interface
+size, motion, scrolling and zoom speed, recipes in exports, calls for attention, update checks and the media tools. A
+change counts at once, nothing needs a restart, and **Reset** beside a setting takes it back to
+what NodeCraft starts with. The browser version shows the settings that work there and keeps them in
+that browser.
+
+When a run ends, fails or needs a decision while you are in another app, the desktop app calls for attention: its dock icon bounces
+once on macOS, its taskbar entry flashes on Windows, and on Linux the desktop marks the window in its own way. **Call for attention**
+under Notices turns that off.
+
+The desktop app keeps its settings in `config.toml`, which you can edit by hand (comments and unknown
+keys are kept). Several windows can be open: each saves only what was changed in it, and takes over what the
+others and your own edits changed when you come back to it or open Settings. The file is in:
 
 | Platform | Folder |
 |---|---|
@@ -260,12 +302,13 @@ backups; save its project as a file instead.
 ## Optional FFmpeg tools
 
 The desktop app plays videos on cards with a user-installed FFmpeg and ffprobe; it does not
-bundle or install them. At startup it resolves each tool in this order: an absolute
+bundle or install them. **Settings › Media tools** chooses each program with a file dialog, and **Check**
+there says the version found; what it finds is used at once. At startup NodeCraft resolves each tool in this order: an absolute
 `NODECRAFT_FFMPEG` / `NODECRAFT_FFPROBE` environment override, an absolute path in `[media]`
 settings, then the first executable `ffmpeg` / `ffprobe` on `PATH` (`.exe` on Windows).
 On macOS it then checks `/opt/homebrew/bin` and `/usr/local/bin`, so Homebrew tools are found
 when Finder or the Dock starts the app without the shell’s `PATH`.
-For explicit settings:
+Choosing a program in Settings writes:
 
 ```toml
 [media]
@@ -274,8 +317,9 @@ ffprobe = "/usr/bin/ffprobe"
 ```
 
 An invalid explicit path does not fall back to another executable. Discovery skips empty and
-relative `PATH` entries, is bounded, and is not saved into settings; restart after changing
-tools or the environment. Without the tools a video card explains how to install or configure
+relative `PATH` entries, is bounded, and is not saved into settings. After installing FFmpeg while
+NodeCraft is open, press **Check**; a changed environment variable needs a restart. Only you can choose a program:
+a project can't name one, and agents may neither set these paths nor read them. Without the tools a video card explains how to install or configure
 them. The same pair serves sound playback, video actions and Timeline rendering.
 See [media-video.md](media-video.md) for capabilities, Flatpak/browser limitations and resource
 contracts. Installing NodeCraft alone does not install a video toolchain.

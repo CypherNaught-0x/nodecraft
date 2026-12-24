@@ -162,7 +162,7 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
                     inside("+ Add node", frame.rail.unwrap());
                 }
                 if frame.room != Room::Tiny {
-                    for name in ["Search (Ctrl+F)", "Techniques", "Elements", "Sheets", "Comments"] {
+                    for name in ["Search (Ctrl+F)", "Techniques", "Elements", "Canvases", "Comments"] {
                         inside(name, frame.rail.unwrap());
                     }
                 }
@@ -193,8 +193,8 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
 
 /// Every entry of the bars of before, by the name it had there, and whether what it opens is open.
 type Opened = fn(&NodeCraftApp) -> bool;
-const ENTRIES: [(&str, View, Opened); 12] = [
-    ("Sheets", View::Sheets, |app| app.sheet.open),
+const ENTRIES: [(&str, View, Opened); 13] = [
+    ("Canvases", View::Sheets, |app| app.sheet.open),
     ("Techniques", View::Techniques, |app| app.library.open),
     ("Elements", View::Elements, |app| app.element_library.open),
     ("Queue", View::Queue, |app| app.queue_open),
@@ -205,6 +205,7 @@ const ENTRIES: [(&str, View, Opened); 12] = [
     ("ComfyUI", View::Comfy, |app| app.comfy_server.open),
     ("Plugins", View::Plugins, |app| app.plugin_panel.open),
     ("Automation", View::Automation, |app| app.automation.open),
+    ("Settings (Ctrl+,)", View::Settings, |app| app.settings.open),
     ("Share", View::Share, |app| app.sharing.as_ref().is_some_and(|sharing| sharing.panel.open)),
 ];
 
@@ -248,9 +249,32 @@ fn the_project_menu_fits_a_window_720_high() {
     open_entry(&mut h, "File");
     h.run_steps(8);
     let menu = egui::AreaState::load(&h.ctx, super::project_menu::file_popup_id()).unwrap().rect();
-    for name in ["Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Help"] {
+    for name in ["New project (Ctrl+N)", "Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Settings (Ctrl+,)", "Help"]
+    {
         let row = h.get_by_role_and_label(Role::Button, name).rect();
         assert!(menu.contains_rect(row) && h.state().viewport.contains_rect(row), "{name} {row:?} is outside {menu:?}");
+    }
+}
+
+/// A menu of the project menu opens beside it or over it, never over the bar above.
+#[test]
+fn the_project_menus_own_menus_leave_the_bar_free() {
+    for size in [Vec2::new(1280.0, 720.0), Vec2::new(640.0, 400.0), Vec2::new(480.0, 320.0), Vec2::new(320.0, 240.0)] {
+        for name in ["Appearance", "Help"] {
+            let mut h = harness(size, ThemeKind::Dark);
+            open_entry(&mut h, "File");
+            h.run_steps(8);
+            h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+            h.run_steps(30);
+            h.get_by_role_and_label(Role::Button, name).click();
+            h.run_steps(8);
+            let first = if name == "Help" { (Role::Button, "Keyboard shortcuts") } else { (Role::RadioButton, "Dark theme") };
+            let row = h.get_by_role_and_label(first.0, first.1).rect();
+            let bar = h.state().shell_frame().project;
+            // With the edge of the menu around it.
+            assert!(row.top() - 5.0 >= bar.bottom(), "{name} at {size:?}: {row:?} lies over the bar {bar:?}");
+            assert!(h.ctx.content_rect().contains_rect(row), "{name} at {size:?}: {row:?}");
+        }
     }
 }
 
@@ -264,7 +288,7 @@ fn every_old_entry_opens_from_the_palette() {
         }
         let entries = h.state().palette_entries();
         let entry = entries.iter().find(|entry| entry.target == palette::Target::Command(view.id())).unwrap();
-        assert_eq!(entry.label, name.trim_end_matches('…'));
+        assert_eq!(entry.label, name.trim_end_matches('…').trim_end_matches(" (Ctrl+,)"));
         h.state_mut().session.dispatch(view.id(), &json!({})).unwrap();
         h.run_steps(6);
         let app = h.state();

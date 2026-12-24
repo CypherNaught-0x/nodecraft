@@ -42,8 +42,9 @@ impl Presence {
     }
 }
 
-/// Another peer in the room, as the relay names it: the share link's name, or "Owner" for
-/// whoever joined by the room id. `peer` tells two people of the same name apart.
+/// Another peer in the room, as the relay names it: the share link's name, or for whoever joined
+/// by the room id ([`Role::Owner`]) the name they gave themselves, which nobody checked, and
+/// "Owner" if they gave none. `peer` tells two people of the same name apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Person {
@@ -51,9 +52,13 @@ pub struct Person {
     pub name: String,
     pub role: Role,
     pub presence: Presence,
+    /// The share link it came by, as the hex of its hash. Only the room's owners are told, and only
+    /// those that read it ([`crate::Frame::Hello`]); a relay from before it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
-/// What the owner is called to the others: they joined by the room id, which names nobody.
+/// What someone who joined by the room id, which names nobody, is called if they gave no name.
 pub const OWNER_NAME: &str = "Owner";
 
 #[cfg(test)]

@@ -346,8 +346,7 @@ pub struct Tokens {
     /// The side of a connected-media thumbnail above a text card's answer (#84), in world points.
     pub connected_thumb: f32,
     /// The sheet table (#163): its narrow checkbox and number columns, every other column but
-    /// the prompt, the canvas list's height in the Sheets panel, its title field's width, and the
-    /// side of a result thumbnail in the sheet's grid.
+    /// the prompt, its title field's width, and the side of a result thumbnail in the sheet's grid.
     pub sheet_index_width: f32,
     pub sheet_column_width: f32,
     pub sheet_title_width: f32,

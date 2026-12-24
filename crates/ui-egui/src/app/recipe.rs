@@ -189,6 +189,8 @@ impl NodeCraftApp {
         {
             store.update(|settings| settings.export.include_recipe = include);
         }
+        #[cfg(target_arch = "wasm32")]
+        self.keep_include_recipe();
     }
 
     /// [`Self::set_include_recipe`] from a menu, which closes: says what it means.
@@ -417,7 +419,7 @@ impl NodeCraftApp {
     }
 
     /// Moves the view to `cards` when they aren't all on screen, zooming out if they need it.
-    fn show_rebuilt(&mut self, canvas: CanvasId, cards: &[NodeId]) {
+    pub(super) fn show_rebuilt(&mut self, canvas: CanvasId, cards: &[NodeId]) {
         let t = self.theme.tokens();
         let nodes = self.session.document().canvases().get(&canvas).map(|canvas| canvas.nodes());
         let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, canvas, node, t));
@@ -480,7 +482,7 @@ fn words(offer: &Offer) -> (String, String) {
 }
 
 /// The first place at or below `start` where `size` covers none of `taken`.
-fn free(start: Pos2, size: Vec2, taken: &[Rect], gap: f32) -> Pos2 {
+pub(super) fn free(start: Pos2, size: Vec2, taken: &[Rect], gap: f32) -> Pos2 {
     let mut at = start;
     // Each step passes at least one card, so this many are enough.
     for _ in 0..=taken.len().min(4096) {

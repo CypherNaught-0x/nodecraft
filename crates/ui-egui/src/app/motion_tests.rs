@@ -227,11 +227,11 @@ fn a_click_in_the_first_frame_of_a_menu_hits_what_is_under_the_pointer() {
 
         let mut h = scene();
         open_entry(&mut h, "File");
-        let at = row(&mut h, "Project storage…");
-        assert!(!h.state().project_storage.open);
+        let at = row(&mut h, "Budgets");
+        assert!(!h.state().budgets.open);
         click_at(&mut h, Pos2::new(at.center().x, at.top() + at.height() * share));
         h.run_steps(3);
-        assert!(h.state().project_storage.open, "at {share} of the row");
+        assert!(h.state().budgets.open, "at {share} of the row");
     }
 }
 
@@ -240,7 +240,7 @@ fn a_menu_fades_in_where_it_stays() {
     let mut h = scene();
     h.state_mut().card_states.posed.clear();
     let time = |h: &Shell| h.ctx.input(|i| i.time);
-    for (open, name) in [(open_card_menu as fn(&mut Shell), "Select downstream"), (|h| open_entry(h, "File"), "Project storage…")] {
+    for (open, name) in [(open_card_menu as fn(&mut Shell), "Select downstream"), (|h| open_entry(h, "File"), "Budgets")] {
         less(&mut h, "full");
         open(&mut h);
         let (at, began) = (row(&mut h, name), time(&h));
@@ -291,7 +291,7 @@ fn pictures_of_what_moves() {
     for (kind, theme) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
         let mut h = super::appearance::look_tests::shell(everything(), window, kind);
         open_entry(&mut h, "File");
-        row(&mut h, "Project storage…");
+        row(&mut h, "Budgets");
         for at in ["first", "third", "half"] {
             h.render().unwrap().save(folder.join(format!("menu-{at}-{theme}.png"))).unwrap();
             h.run_steps(2);

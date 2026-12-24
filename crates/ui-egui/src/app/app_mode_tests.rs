@@ -49,6 +49,7 @@ fn exposing(mut h: Harness<'static, NodeCraftApp>, params: serde_json::Value) ->
         "params": params});
     app.session.dispatch("technique.publish", &publish).unwrap();
     app.session.dispatch("technique.place", &json!({"canvas": canvas, "version": V1, "id": PLACED, "pos": {"x": 260.0, "y": -110.0}})).unwrap();
+    crate::app::tests::cards_done(&mut h);
     h.run();
     h
 }

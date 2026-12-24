@@ -360,6 +360,7 @@ mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
+mod canvases;
 #[cfg(test)]
 mod card_controls1114_tests;
 mod card_menu;
@@ -426,6 +427,7 @@ mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod new_project;
 mod notice_actions;
 mod notices;
 mod price_cache;
@@ -458,13 +460,17 @@ mod queue_panel;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
+mod result_details;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
+#[cfg(not(target_arch = "wasm32"))]
+mod run_attention;
 mod run_pictures;
 mod runs;
 mod search;
 mod server_token;
+pub mod settings_panel;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
@@ -542,6 +548,8 @@ pub struct NodeCraftApp {
     ui_scale: ui_scale::UiScale,
     /// The size last applied to the window; `None` until the first frame applies one.
     ui_scale_applied: Option<nodecraft_engine::settings::InterfaceSize>,
+    /// The Settings panel, and the settings shared with the session's `settings.*` commands.
+    settings: settings_panel::SettingsPanel,
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<nodecraft_engine::settings::SettingsStore>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -711,7 +719,7 @@ pub struct NodeCraftApp {
     /// The plugin packages panel (#172).
     pub plugin_panel: crate::plugins::PluginsPanel,
     pub key_accounts: nodecraft_engine::settings::KeySettings,
-    /// First-run guidance on an empty canvas and beside the sample card (#1119): on in the
+    /// First-run guidance on an empty canvas and beside a lone Text card (#1119): on in the
     /// desktop and browser apps, off in headless sessions.
     pub guidance: bool,
     /// What is typed on an empty canvas, and the files being chosen for it (#1231).
@@ -721,6 +729,7 @@ pub struct NodeCraftApp {
     spending: spending_view::Spending,
     project_storage: project_storage::ProjectStoragePanel,
     versions: versions::VersionsPanel,
+    details: result_details::ResultDetails,
     upkeep: journal_upkeep::Upkeep,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
@@ -738,6 +747,9 @@ pub struct NodeCraftApp {
     key_changes: Option<Arc<key_changes::KeyChanges>>,
     /// The runs `run.start` hands over, and the providers they use (#409).
     runs: Option<runs::Runs>,
+    /// Asking for the person while the window isn't in front (#1233).
+    #[cfg(not(target_arch = "wasm32"))]
+    attention: run_attention::RunAttention,
     /// Fetches the option lists `options.refresh` asks for (#529).
     option_fetch: Option<option_fetch::OptionFetcher>,
     template_fetch: Option<template_fetch::TemplateFetcher>,
@@ -747,6 +759,8 @@ pub struct NodeCraftApp {
     /// View-only draft of an existing workflow card's field selection (#947).
     comfy_mapping: Option<comfy_mapping::Editor>,
     publishing: Option<publish_technique::Publishing>,
+    /// What was being filled in for canvases that are gone now.
+    publishing_aside: Vec<publish_technique::Publishing>,
     /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
     tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
@@ -767,7 +781,7 @@ pub struct NodeCraftApp {
     /// The quarantined-charge review, when open (#362).
     #[cfg(not(target_arch = "wasm32"))]
     ownership: Option<ownership_panel::OwnershipReview>,
-    /// The sheets panel and the open sheet's table (#163).
+    /// The Canvases panel (#1226) and the open sheet's table (#163).
     sheet: sheet_view::SheetView,
     /// The Techniques panel (#96).
     library: library_view::LibraryView,
@@ -814,6 +828,8 @@ impl NodeCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         app.apply_interface_size(Self::browser_interface_size());
+        #[cfg(target_arch = "wasm32")]
+        app.apply_browser_settings();
         // No settings file remembers the accounts in the browser: list the ones with a stored key.
         #[cfg(target_arch = "wasm32")]
         for account in &accounts {
@@ -1025,6 +1041,7 @@ impl NodeCraftApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.apply_settings(ctx, &settings);
         app.store = Some(store);
+        app.settle_desk();
         Ok(app)
     }
 
@@ -1040,13 +1057,19 @@ impl NodeCraftApp {
         self.set_media_tools(settings.media.tools());
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.settings.media = settings.media.clone();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
             self.files.projects = nodecraft_engine::settings::ProjectSettings { recent: settings.projects.recent() };
         }
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(settings.share.relay.clone());
+            sharing.set_called(settings.share.name.clone());
         }
         theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
+        self.settle_desk();
     }
 
     /// Configure playback and rendering together from trusted host settings or startup discovery.
@@ -1175,7 +1198,9 @@ impl NodeCraftApp {
             if store.is_read_only() {
                 return Err("the settings file can't be written, so this holds until NodeCraft closes".into());
             }
-            return store.flush().map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
+            let saved = store.flush();
+            self.use_merged();
+            return saved.map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
         }
         let _ = agent;
         Err("there is no settings file here, so this holds until NodeCraft closes".into())
@@ -1253,33 +1278,74 @@ impl NodeCraftApp {
         Self::from_session(session, canvas)
     }
 
-    /// ⌘S, ⇧⌘S and ⌘O in the browser (#118).
-    #[cfg(target_arch = "wasm32")]
-    fn file_shortcut(&mut self, ctx: &egui::Context, save: bool, save_as: bool) -> Option<String> {
-        let id = if save_as {
-            "file.save_as"
-        } else if save {
-            "file.save"
-        } else {
-            "file.open"
-        };
-        self.notice = None;
-        self.web_file(id, ctx);
+    /// The file command whose key was pressed: ⌘S, ⇧⌘S, ⌘O, and ⌘N outside the browser, which opens
+    /// a window with it before the page hears of it.
+    fn take_file_key(ui: &mut egui::Ui) -> Option<&'static str> {
+        const KEYS: [(&str, &str); 4] =
+            [("Command+Shift+S", "file.save_as"), ("Command+S", "file.save"), ("Command+O", "file.open"), ("Command+N", "file.new")];
+        ui.input_mut(|input| {
+            let mut pressed = None;
+            for (key, id) in KEYS {
+                if (id != "file.new" || cfg!(not(target_arch = "wasm32"))) && consume_shortcut(input, key) {
+                    pressed = pressed.or(Some(id));
+                }
+            }
+            pressed
+        })
+    }
+
+    /// Runs the file command `id` from its key; what to say about it.
+    fn file_shortcut(&mut self, ctx: &egui::Context, id: &'static str) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_file(id, ctx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.notice = None;
+            self.web_file(id, ctx);
+        }
         self.notice.take()
     }
 
     /// After a project replaced the document: its first canvas, nothing selected or edited.
     fn after_file_open(&mut self) {
+        // It is the person's own, whatever a link let them do with the shared project before it.
+        // While that is still shared, the sharing says what may be done until it has ended.
+        if self.shared_from_here().is_none() {
+            self.session.set_access(nodecraft_engine::access::Access::owner());
+        }
         if let Some(canvas) = sheet_view::home_canvas(self.session.document()) {
             self.canvas = canvas;
         }
         self.selection.clear();
         self.editors.clear();
         self.mesh_views.clear();
+        self.details.replaced();
         self.centred = false;
+        self.sheet.project_replaced();
+        self.close_editors();
         if let Some(runs) = &self.runs {
             runs.project_opened(&mut self.session);
         }
+    }
+
+    /// Lets go of what was open on a card or about to be done to one, when its project is gone. A
+    /// shader's unapplied changes stay with that project ([`Self::shaders_applied`]).
+    fn close_editors(&mut self) {
+        self.palette = None;
+        self.turn_into = None;
+        self.menu_at = None;
+        self.model_choice = None;
+        self.run_confirm = None;
+        self.viewer = None;
+        self.reader = None;
+        self.mask_editor = None;
+        self.layer_editor = None;
+        self.presenter = None;
+        self.deck_editor = None;
+        self.timeline_editor = None;
+        self.app_mode = None;
+        self.comfy_mapping = None;
+        self.batch_review = None;
     }
 
     /// A kept state took the project's place, as a copy no file holds.
@@ -1290,10 +1356,7 @@ impl NodeCraftApp {
 
     /// The project a new window starts with: one empty canvas, which asks what to make.
     fn starter_document() -> Result<(Project, CanvasId), Error> {
-        let canvas = CanvasId::from_bytes([1; 16]);
-        let mut document = Project::new(ProjectId::from_bytes(starter_id()), "Untitled")?;
-        Change::AddCanvas { canvas: Canvas::roomy(canvas, "Canvas") }.apply(&mut document)?;
-        Ok((document, canvas))
+        nodecraft_engine::starter::project(ProjectId::from_bytes(starter_id()))
     }
     pub fn from_session(mut session: Session, canvas: CanvasId) -> Result<Self, Error> {
         if !session.document().canvases().contains_key(&canvas) {
@@ -1304,6 +1367,8 @@ impl NodeCraftApp {
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
         let look = appearance::Look::default();
         nodecraft_engine::appearance_cmds::install(&mut session, look.clone())?;
+        let desk = nodecraft_engine::settings_cmds::Desk::new(look.clone(), ui_scale.clone());
+        nodecraft_engine::settings_cmds::install(&mut session, desk.clone())?;
         let navigation_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&navigation_mailbox);
         session.register_host_service(nodecraft_engine::navigation_cmds::SERVICE, move |request| {
@@ -1373,6 +1438,7 @@ impl NodeCraftApp {
             look_applied: Some(Default::default()),
             ui_scale,
             ui_scale_applied: None,
+            settings: settings_panel::SettingsPanel::new(desk),
             #[cfg(not(target_arch = "wasm32"))]
             store: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1490,6 +1556,7 @@ impl NodeCraftApp {
             spending: Default::default(),
             project_storage: Default::default(),
             versions: Default::default(),
+            details: Default::default(),
             upkeep: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
@@ -1502,12 +1569,15 @@ impl NodeCraftApp {
             #[cfg(any(test, target_arch = "wasm32"))]
             key_changes: None,
             runs: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            attention: Default::default(),
             option_fetch: None,
             template_fetch: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_nodes: None,
             comfy_mapping: None,
             publishing: None,
+            publishing_aside: Vec::new(),
             tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
@@ -1530,6 +1600,7 @@ impl NodeCraftApp {
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
     pub fn replace_session(&mut self, session: Session, canvas: CanvasId) -> Result<(), Error> {
+        self.use_desk();
         let mut next = Self::from_session(session, canvas)?;
         next.apply_look(self.look.theme(), self.look.motion());
         next.theme = self.theme;
@@ -1537,6 +1608,9 @@ impl NodeCraftApp {
         next.canvas_prefs = self.canvas_prefs.clone();
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.settings.carry(&mut self.settings);
+        #[cfg(not(target_arch = "wasm32"))]
+        next.attention.carry(&self.attention);
         next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
@@ -1550,6 +1624,7 @@ impl NodeCraftApp {
             // slot and original Session stamp until completion, plus bounded recents.
             next.files = std::mem::take(&mut self.files);
         }
+        next.settle_desk();
         *self = next;
         Ok(())
     }
@@ -1573,8 +1648,10 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
+        self.settings_frame(ui.ctx());
         self.look_frame(ui);
         self.keep_canvas();
+        self.keep_publishing();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
         // Escape on a focused notice is the notice's alone (#1110).
@@ -1767,13 +1844,15 @@ impl NodeCraftApp {
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
-        // Save and open (#406) work from a text field too (no field uses them); not while the palette
+        // New, save and open (#406) work from a text field too (no field uses them); not while the palette
         // or "Turn into" is open. Without a file yet, saving needs a location: say how to give one.
         if !model_blocks && self.palette.is_none() && self.turn_into.is_none() {
-            let (save_as, save, open) =
-                ui.input_mut(|i| (consume_shortcut(i, "Command+Shift+S"), consume_shortcut(i, "Command+S"), consume_shortcut(i, "Command+O")));
-            if save || save_as || open {
-                self.notice = self.file_shortcut(ui.ctx(), save, save_as);
+            if let Some(id) = Self::take_file_key(ui) {
+                self.notice = self.file_shortcut(ui.ctx(), id);
+            }
+            // Behind a question or a window over the canvas the settings would open unseen.
+            if !file_owns_input {
+                self.settings_key(ui);
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1827,7 +1906,7 @@ impl NodeCraftApp {
                 })
             };
             if let Some(command) = command {
-                if let Err(error) = self.session.dispatch(command, &json!({})) {
+                if let Err(error) = self.step_history(command) {
                     self.notice = self.notices.error(error.message);
                 } else {
                     self.notice = None;
@@ -2697,7 +2776,6 @@ impl NodeCraftApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            #[cfg(not(target_arch = "wasm32"))]
             self.draw_people(ui, viewport, t);
         } else {
             self.selection.clear();
@@ -2870,7 +2948,7 @@ impl NodeCraftApp {
             self.palette = None;
         }
         self.quote_one(ui.ctx(), &priced);
-        // First-run guidance on an empty canvas or beside the sample card (#1119).
+        // First-run guidance on an empty canvas or beside a lone Text card (#1119).
         self.empty_canvas(ui, viewport, canvas_blocks, t);
         if !self.model_frame_owned {
             self.drop_files(ui, viewport, t);
@@ -2924,8 +3002,8 @@ impl NodeCraftApp {
                     palette::remember(ui.ctx(), &palette::Target::Command("export.results_zip"));
                 }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
-                    // A file command runs once its file is picked; choosing it opens the picker.
-                    let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
+                    // These ask first, for a file or about unsaved changes, as their menu entries do.
+                    let ran = if matches!(id, "file.new" | "file.open" | "file.save" | "file.save_as") {
                         #[cfg(not(target_arch = "wasm32"))]
                         let started = self.begin_file(id, ui.ctx());
                         #[cfg(target_arch = "wasm32")]
@@ -2993,13 +3071,15 @@ impl NodeCraftApp {
         self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.versions_panel(ctx, t);
+        self.details_panel(ctx, t);
+        self.settings_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);
         self.share_panel(ctx, t);
         #[cfg(not(target_arch = "wasm32"))]
         self.ownership_panel(ctx, t);
-        self.sheets_panel(ctx, t);
+        self.canvases_panel(ctx, t);
         self.techniques_panel(ctx, t);
         self.elements_panel(ctx, t);
         self.shortcuts_panel(ctx, t);
@@ -3093,13 +3173,12 @@ impl NodeCraftApp {
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
-        // One that can't be seen isn't what the person means to close, and may hold what they typed.
-        let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
-        // Read before the panels are looked at: `covered` reads the context itself, and a second read inside the first
-        // waits forever once another thread asks for a frame in between.
         let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
-        let front = open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)));
-        let (tool, _) = front?;
+        // One that can't be seen isn't what the person means to close, and may hold what they typed.
+        // `covered` asks egui too, so never from inside `memory`: that holds egui's lock, and a worker
+        // asking for a frame in between would leave both waiting for ever.
+        let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
+        let (tool, _) = open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
     }
 
@@ -3451,6 +3530,10 @@ impl NodeCraftApp {
                 self.start_results_save(Some(vec![nodecraft_engine::results_export::ResultSelector { node: id, generation, port, item }]));
                 return None;
             }
+            HistoryIntent::Details { generation, port, item } => {
+                self.open_details_of(id, generation, port.as_deref(), item);
+                return None;
+            }
             HistoryIntent::Copy { generation, port, item } => {
                 let mut params = json!({"canvas": self.canvas, "id": id, "generation": generation});
                 if let Some(port) = port {
@@ -3652,6 +3735,10 @@ impl NodeCraftApp {
             if spec.id == "export.results_zip_plan" {
                 continue;
             }
+            // The panel shows them.
+            if spec.id == nodecraft_engine::settings_cmds::GET {
+                continue;
+            }
             // Named like its row in the project menu, which opens the same window.
             if spec.id == "export.results_zip" {
                 entries.push(palette::Entry { label: shell::project_menu::RESULTS.trim_end_matches('…').to_owned(), ..palette::Entry::command(spec, None) });
@@ -3661,10 +3748,11 @@ impl NodeCraftApp {
             if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
             }
-            // They pick their file when chosen.
-            if matches!(spec.id, "file.open" | "file.save" | "file.save_as") {
+            // They ask for the rest when chosen.
+            if matches!(spec.id, "file.new" | "file.open" | "file.save" | "file.save_as") {
                 if self.session.file_status().available {
-                    entries.push(palette::Entry::command(spec, None));
+                    let entry = palette::Entry::command(spec, None);
+                    entries.push(palette::Entry { shortcut: shown_shortcut(spec).map(str::to_owned), ..entry });
                 }
                 continue;
             }
@@ -3792,6 +3880,11 @@ fn tag_world_clip(view: &CanvasView, viewport: Rect, parent_clip: Rect) -> Rect 
     let screen = viewport.intersect(parent_clip);
     Rect::from_min_max(view.to_world(viewport.min, screen.min), view.to_world(viewport.min, screen.max))
 }
+/// The key to show for a command: none for one the browser keeps to itself, as it does Ctrl+N.
+fn shown_shortcut(spec: &nodecraft_engine::commands::CommandSpec) -> Option<&'static str> {
+    spec.shortcut.filter(|_| cfg!(not(target_arch = "wasm32")) || spec.id != "file.new")
+}
+
 fn consume_shortcut(input: &mut egui::InputState, shortcut: &str) -> bool {
     consume_shortcut_with_policy(input, shortcut, false)
 }
@@ -3834,6 +3927,8 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
             "K" => key = Some(egui::Key::K),
+            "," => key = Some(egui::Key::Comma),
+            "N" => key = Some(egui::Key::N),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,
@@ -3899,7 +3994,11 @@ impl eframe::App for NodeCraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Before anything else can reach the session (#367); a no-op once started.
         #[cfg(not(target_arch = "wasm32"))]
-        self.begin_startup_open();
+        {
+            self.begin_startup_open();
+            // Before the runs record what waited for a save.
+            self.take_in_files(ctx);
+        }
         self.tick_keys(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -3910,6 +4009,8 @@ impl eframe::App for NodeCraftApp {
             }
         }
         self.sync_mcp_setting();
+        // What a command changed is saved also while the window is hidden and draws no frame.
+        self.use_desk();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &mut self.store {
             let tick = store.tick(std::time::Instant::now());
@@ -3922,6 +4023,10 @@ impl eframe::App for NodeCraftApp {
             if let Some(deadline) = tick.next_deadline {
                 ctx.request_repaint_after(deadline.saturating_duration_since(std::time::Instant::now()));
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.use_merged() {
+            ctx.request_repaint();
         }
         self.tick_browser_providers();
         self.tick_runs(ctx);

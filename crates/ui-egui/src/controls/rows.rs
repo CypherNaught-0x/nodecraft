@@ -279,7 +279,7 @@ impl StartRow<'_> {
 }
 
 /// From a row's edge to its tile.
-const TILE_INSET: f32 = 6.0;
+pub(crate) const TILE_INSET: f32 = 6.0;
 
 /// The colours of a row's name and of its quieter words.
 fn inks(ui: &Ui, response: &Response, off: bool, t: &Tokens) -> [Color32; 2] {

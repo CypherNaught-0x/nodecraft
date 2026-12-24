@@ -50,6 +50,22 @@ fn run_workflow_quotes_every_generator_and_starts_with_its_own_mode() {
     assert!(matches!(requests.first().map(|r| &r.run.mode), Some(ModeParam::Workflow)));
 }
 
+/// A run that includes the source card records a result on it, which an edit of the source leaves
+/// out of date. Once the generator has its new result there is nothing left to pay for.
+#[test]
+fn an_edited_source_that_ran_before_is_not_paid_for_twice() {
+    let (mut s, _) = priced_session();
+    record_current(&mut s, 1, 20);
+    record_current(&mut s, 2, 21);
+    text(&mut s, "a red fox");
+    let quote = s.dispatch("run.changed", &json!({"canvas": C})).unwrap();
+    assert_eq!(steps(&quote), vec![json!(id(2))], "the new text needs a new image");
+    record_current(&mut s, 2, 22);
+    let quote = s.dispatch("run.changed", &json!({"canvas": C})).unwrap();
+    assert!(steps(&quote).is_empty(), "{quote}");
+    assert_eq!(quote["totals"], json!({}));
+}
+
 #[test]
 fn nothing_to_run_is_an_empty_quote_and_bad_params_are_errors() {
     let (mut s, _) = priced_session();
@@ -126,6 +142,7 @@ fn through_an_action(stale_head: bool) -> (Session, Started) {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);

@@ -166,7 +166,7 @@ impl Tool {
         let n = now.selected.len();
         let needs = |why: &'static str| (!now.some()).then_some(why);
         match self {
-            Self::Rename => offer("Rename".into(), "Name this batch; the Sheets panel lists it by name", None),
+            Self::Rename => offer("Rename".into(), "Name this batch; the Canvases panel lists it by name", None),
             Self::Add => offer("Add row".into(), "A new row after the last, with its model and shared references", None),
             Self::Template => offer("From template".into(), "Write a prompt with {{variables}} and make one row per combination of their values", None),
             Self::All => offer(all_name(now.all_selected()).into(), "", now.all.is_empty().then_some("Add a row first")),

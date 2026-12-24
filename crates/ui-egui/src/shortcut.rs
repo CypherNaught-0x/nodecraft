@@ -25,6 +25,8 @@ pub fn format_for(shortcut: &str, mac: bool) -> String {
             "Ctrl" | "Control" => ctrl = true,
             "Shift" => shift = true,
             "Alt" | "Option" => alt = true,
+            // egui calls it "Comma"; menus everywhere show the sign.
+            "," => keys.push(","),
             key => keys.push(match egui::Key::from_name(key) {
                 Some(key) => key.name(),
                 None => key,
@@ -72,6 +74,7 @@ mod tests {
         assert_eq!(format_for("Command+Enter", false), "Ctrl+Enter");
         assert_eq!(format_for("Command+F", true), "⌘F");
         assert_eq!(format_for("Escape", false), "Escape");
+        assert_eq!((format_for("Command+,", true), format_for("Command+,", false)), ("⌘,".into(), "Ctrl+,".into()));
     }
 
     #[test]

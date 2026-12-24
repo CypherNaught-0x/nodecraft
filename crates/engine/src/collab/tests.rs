@@ -48,7 +48,7 @@ impl Net {
     fn enter(&mut self, mut person: Person) {
         let id = person.id;
         match person.collab.hello() {
-            Frame::Hello { .. } => self.queue.extend(self.room.join(id)),
+            Frame::Hello { name, links, .. } => self.queue.extend(self.room.join_as(id, name, links)),
             Frame::HelloLink { link, .. } => self.queue.extend(self.room.join_link(id, link.hash(), NOW)),
             other => panic!("not a first frame: {other:?}"),
         }
@@ -600,6 +600,51 @@ fn a_restarted_relay_learns_the_owners_links_and_revokes_again() {
     }
     assert_eq!(net.person(3).collab.role(), Some(Role::View));
     assert!(net.ended.contains_key(&4), "{:?}", net.ended);
+}
+
+/// Every link a project may have can be revoked while the relay is away, and it hears of each.
+#[test]
+fn every_link_revoked_while_the_relay_is_away_is_revoked_there_later() {
+    let mut links = Links::default();
+    let owner = Some(Role::Owner);
+    for n in 0..nodecraft_sync::MAX_LINKS {
+        links.request(owner, &json!({"op": "create", "role": "view", "name": format!("Guest {n}")}), NOW).unwrap();
+    }
+    let mut ids: Vec<String> = links.list(NOW).into_iter().map(|(id, _)| id).collect();
+    for id in &ids {
+        links.request(owner, &json!({"op": "revoke", "id": id}), NOW).unwrap();
+    }
+    // Kept over a restart too.
+    let mut links = Links::restore(&links.kept()).unwrap();
+    let mut said: Vec<String> = links
+        .again()
+        .iter()
+        .map(|frame| if let Frame::LinkRevoke(hash) = frame { hash.iter().map(|b| format!("{b:02x}")).collect() } else { panic!("{frame:?}") })
+        .collect();
+    ids.sort();
+    said.sort();
+    assert_eq!(said, ids);
+}
+
+/// What another window did about the links since this one stopped sharing counts here too.
+#[test]
+fn a_window_learns_what_another_did_about_the_links_of_the_room() {
+    let owner = Some(Role::Owner);
+    let mut here = Links::default();
+    let mut make = |name: &str| here.request(owner, &json!({"op": "create", "role": "edit", "name": name}), NOW).unwrap()["id"].as_str().unwrap().to_owned();
+    let (ana, bo, cy) = (make("Ana"), make("Bo"), make("Cy"));
+    let mut there = Links::restore(&here.kept()).unwrap();
+    here.request(owner, &json!({"op": "revoke", "id": cy}), NOW).unwrap();
+    there.request(owner, &json!({"op": "revoke", "id": ana}), NOW).unwrap();
+    there.request(owner, &json!({"op": "update", "id": bo, "role": "view", "name": "Bo"}), NOW).unwrap();
+    let made = there.request(owner, &json!({"op": "create", "role": "view", "name": "Di"}), NOW).unwrap();
+    for (later, role) in [(false, Role::Edit), (true, Role::View)] {
+        here.learn(Links::restore(&there.kept()).unwrap(), later);
+        let listed: BTreeMap<String, Role> = here.list(NOW).into_iter().map(|(id, grant)| (id, grant.role)).collect();
+        assert_eq!(listed, [(bo.clone(), role), (made["id"].as_str().unwrap().to_owned(), Role::View)].into(), "{later}");
+        let revoked = here.again().into_iter().filter(|frame| matches!(frame, Frame::LinkRevoke(_))).count();
+        assert_eq!(revoked, 2);
+    }
 }
 
 fn titled(session: &mut Session, n: u8, title: &str) {
@@ -1415,8 +1460,11 @@ fn each_person_hears_where_the_others_are_until_they_go() {
     net.queue.extend(out);
     net.settle();
     let seen: Vec<_> = net.collab(2).people().cloned().collect();
-    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 1, name: "Owner".into(), role: Role::Owner, presence: here(3.0) }]);
-    assert_eq!(net.collab(1).people().count(), 0, "nobody else has said where they are");
+    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 1, name: "Owner".into(), role: Role::Owner, presence: here(3.0), link: None }]);
+    // Whoever came is there at once, though it hasn't said where it is.
+    let nowhere = Presence::default();
+    let seen: Vec<_> = net.collab(1).people().cloned().collect();
+    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 2, name: "Owner".into(), role: Role::Owner, presence: nowhere, link: None }]);
     // On a new connection the place is said again, and who was there is forgotten until then.
     let collab = net.collab(1);
     collab.hello();
@@ -1445,13 +1493,13 @@ fn a_place_said_after_a_reconnect_isnt_undone_by_the_one_queued_for_it() {
 #[test]
 fn only_so_many_people_are_kept_and_one_who_goes_makes_room() {
     let mut collab = Collab::join(room_id());
-    let person = |peer| Frame::Person(Box::new(nodecraft_sync::Person { peer, name: format!("P{peer}"), role: Role::View, presence: here(1.0) }));
+    let person = |peer| Frame::Person(Box::new(nodecraft_sync::Person { peer, name: format!("P{peer}"), role: Role::View, presence: here(1.0), link: None }));
     for peer in 0..super::MAX_PEOPLE as u64 + 10 {
         collab.receive(person(peer)).unwrap();
     }
     assert_eq!(collab.people().count(), super::MAX_PEOPLE);
     // Those already kept still move.
-    collab.receive(Frame::Person(Box::new(nodecraft_sync::Person { peer: 0, name: "P0".into(), role: Role::View, presence: here(2.0) }))).unwrap();
+    collab.receive(Frame::Person(Box::new(nodecraft_sync::Person { peer: 0, name: "P0".into(), role: Role::View, presence: here(2.0), link: None }))).unwrap();
     assert_eq!(collab.people().next().map(|p| p.presence.clone()), Some(here(2.0)));
     collab.receive(Frame::Gone(0)).unwrap();
     collab.receive(person(1000)).unwrap();
@@ -1549,4 +1597,91 @@ fn a_newer_format_doesnt_undo_what_wasnt_sent() {
         let agreed = late.collab.agreed().unwrap().unwrap();
         assert!(nodecraft_sync::Mirror::resume(&agreed).unwrap().differs(&mine).unwrap(), "{role}");
     }
+}
+
+/// Canvases made, copied, renamed and removed in a shared project (#1226): everyone ends with the
+/// same ones, whoever does what at once, and an undo gives a removed canvas back to all.
+#[test]
+fn canvases_made_copied_and_removed_reach_everyone() {
+    let (session, _) = sharer();
+    let mut net = Net::new();
+    let collab = Collab::share(&session, room_id()).unwrap();
+    net.enter(Person { id: 1, collab, session: Some(session) });
+    net.enter(Person { id: 2, collab: Collab::join(room_id()), session: None });
+    let (copy, other) = (CanvasId::from_bytes([0x21; 16]), CanvasId::from_bytes([0x22; 16]));
+    let same = |net: &mut Net| {
+        net.settle();
+        let first = net.session(1).document().clone();
+        assert_eq!(net.session(2).document(), &first);
+        first
+    };
+    net.session(1).dispatch("canvas.duplicate", &json!({"canvas": canvas(), "copy": copy})).unwrap();
+    net.session(2).dispatch("canvas.create", &json!({"canvas": other, "title": "Theirs"})).unwrap();
+    let both = same(&mut net);
+    assert_eq!((both.canvases().len(), both.canvases()[&copy].nodes().len()), (3, 1));
+
+    // A removal reaches the other, and so does taking it back.
+    net.session(1).dispatch("canvas.remove", &json!({"canvas": copy})).unwrap();
+    assert!(!same(&mut net).canvases().contains_key(&copy));
+    net.session(1).dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(same(&mut net), both);
+
+    // One removes the canvas the other is working on: both end with the same, whichever stands.
+    net.session(1).dispatch("canvas.remove", &json!({"canvas": copy})).unwrap();
+    net.session(2).dispatch("canvas.rename", &json!({"canvas": copy, "title": "Still here"})).unwrap();
+    let after = same(&mut net);
+    // Its undo brings the canvas back to both, whatever became of the rename.
+    if !after.canvases().contains_key(&copy) {
+        net.session(1).dispatch("edit.undo", &json!({})).unwrap();
+        assert_eq!(same(&mut net).canvases()[&copy].nodes().len(), 1);
+    }
+
+    // Both take away what each believes isn't the last canvas.
+    let ids: Vec<CanvasId> = same(&mut net).canvases().keys().copied().collect();
+    for id in ids.iter().skip(2) {
+        net.session(1).dispatch("canvas.remove", &json!({"canvas": id})).unwrap();
+    }
+    same(&mut net);
+    net.session(1).dispatch("canvas.remove", &json!({"canvas": ids[0]})).unwrap();
+    net.session(2).dispatch("canvas.remove", &json!({"canvas": ids[1]})).unwrap();
+    let none = same(&mut net);
+    assert!(none.canvases().is_empty());
+    // An empty project is one to go on with.
+    net.session(2).dispatch("canvas.create", &json!({"canvas": CanvasId::from_bytes([0x23; 16])})).unwrap();
+    assert_eq!(same(&mut net).canvases().len(), 1);
+}
+
+#[test]
+fn a_link_that_ran_out_is_no_longer_listed_and_is_soon_taken_back_too() {
+    let owner = Some(Role::Owner);
+    let mut links = Links::default();
+    let made = links.request(owner, &json!({"op": "create", "role": "edit", "name": "Ana", "expires": NOW + 60}), NOW).unwrap();
+    links.request(owner, &json!({"op": "create", "role": "view", "name": "Bo"}), NOW).unwrap();
+    links.take();
+    assert!(links.expire(NOW + 59).is_empty());
+    // The relay says it has expired; for a moment the owner leaves that to it.
+    let listed = links.request(owner, &json!({"op": "list"}), NOW + 60).unwrap();
+    assert_eq!(listed["links"].as_array().unwrap().len(), 1);
+    assert!(links.expire(NOW + 60).is_empty() && links.take().is_empty());
+    let gone = links.request(owner, &json!({"op": "update", "id": made["id"], "role": "view", "name": "Ana"}), NOW + 60).unwrap_err();
+    assert_eq!(gone.kind, ErrorKind::NotFound);
+    let lapsed = links.expire(NOW + 65);
+    assert_eq!(lapsed.iter().map(|grant| grant.name.as_str()).collect::<Vec<_>>(), ["Ana"]);
+    assert!(matches!(&links.take()[..], [Frame::LinkRevoke(_)]));
+    assert!(links.expire(NOW + 66).is_empty());
+    assert!(matches!(&links.again()[..], [Frame::LinkPut { .. }]));
+}
+
+#[test]
+fn someone_with_the_join_link_goes_in_under_the_name_they_give_themselves() {
+    let hello = |collab: Collab| match collab.called(Some("Cleo".into())).hello() {
+        Frame::Hello { name, .. } => name,
+        Frame::HelloLink { .. } => None,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(hello(Collab::join(room_id())).as_deref(), Some("Cleo"));
+    // A link says who it is for.
+    assert_eq!(hello(Collab::join_link(LinkKey::from_bytes([1; 32]))), None);
+    let Frame::Hello { name, .. } = Collab::join(room_id()).called(Some("a\nb".into())).hello() else { panic!("a hello") };
+    assert_eq!(name, None);
 }
