@@ -381,6 +381,21 @@ fn a_variable_that_is_gone_takes_nothing_from_a_new_guess() {
     assert_eq!((goes(&h, "Idea"), goes(&h, "Steps")), ("Prompt".into(), "Steps".into()));
 }
 
+#[test]
+fn copied_cells_under_a_word_for_files_have_headings() {
+    let mut h = table(&["first"]);
+    paste(&mut h, "Image\tIdea\nfox.png\ta red fox in snow\nowl.png\tan owl\n");
+    assert_eq!((goes(&h, "Image"), goes(&h, "Idea")), ("Leave out".into(), "Prompt".into()));
+    choose(&mut h, Role::Button, "Add 2 rows");
+    assert_eq!(prompts(h.state(), S), ["first", "a red fox in snow", "an owl"]);
+    // Where they stand for a style they are a cell like any other, and with commas part of a prompt.
+    paste(&mut h, "photo\ta red fox\npainting\tan owl\n");
+    choose(&mut h, Role::Button, "Add 2 rows");
+    paste(&mut h, "photo, a red fox\nowl.png, an owl\n");
+    choose(&mut h, Role::Button, "Add 2 rows");
+    assert_eq!(prompts(h.state(), S)[3..], ["a red fox", "an owl", "photo, a red fox", "owl.png, an owl"]);
+}
+
 /// The form of App mode has the window: what is dropped then belongs to nothing behind it.
 #[test]
 fn a_table_dropped_on_an_open_form_changes_nothing() {

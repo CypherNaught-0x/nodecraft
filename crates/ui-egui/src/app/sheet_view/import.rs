@@ -533,7 +533,9 @@ impl NodeCraftApp {
         if fresh {
             draft.by_hand = ByHand::default();
             let known = draft.places.known();
-            draft.headings = table::guess_headings(draft.records(), draft.split, draft.source, &|heading| known.contains(&normal(heading)));
+            // Words for files head a column too, where the text can't be phrases with commas between them.
+            draft.headings = table::guess_headings(draft.records(), draft.split, draft.source, &|heading| known.contains(&normal(heading)))
+                || (draft.split == Split::Tab && columns::heads_files(draft.records()));
         }
         draft.targets = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
         for (at, target) in draft.by_hand.clone().all() {

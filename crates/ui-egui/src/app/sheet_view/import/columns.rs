@@ -229,6 +229,15 @@ fn names_files<'a>(headings: Option<&[String]>, at: usize, cells: impl Iterator<
     headed || mostly(cells, |cell| cell.rsplit_once('.').is_some_and(|(_, end)| FILE_ENDS.iter().any(|known| end.eq_ignore_ascii_case(known))))
 }
 
+/// Whether the first row says that a column has files, and the cells below it name some.
+pub(super) fn heads_files(records: &[Record]) -> bool {
+    let [first, rest @ ..] = records else { return false };
+    first.cells.iter().enumerate().any(|(at, heading)| {
+        let cells = rest.iter().take(SAMPLE).filter_map(|row| row.cells.get(at)).map(|cell| cell.trim()).filter(|cell| !cell.is_empty());
+        FILES.contains(&normal(heading).as_str()) && names_files(None, at, cells)
+    })
+}
+
 /// Whether a column that is left out names files.
 pub(super) fn leaves_files(targets: &[Target], headings: Option<&[String]>, rows: &[Record]) -> bool {
     targets.iter().enumerate().any(|(at, target)| {
@@ -337,6 +346,14 @@ mod tests {
         places.variables = None;
         places.keep(&mut targets, Some(&headings), &by_hand);
         assert_eq!(targets, [Target::Out, Target::Out, Target::Prompt, setting("cfg")]);
+    }
+
+    #[test]
+    fn a_word_for_files_heads_a_column_only_above_files() {
+        assert!(heads_files(&rows(&[&["Idea", "Image"], &["a red fox", "fox.png"], &["an owl", ""]])));
+        assert!(!heads_files(&rows(&[&["photo", "a red fox"], &["painting", "an owl"]])), "a style");
+        assert!(!heads_files(&rows(&[&["Idea", "Image"]])) && !heads_files(&[]));
+        assert!(!heads_files(&rows(&[&["Idea", "Notes"], &["a red fox", "fox.png"]])), "no word for files");
     }
 
     #[test]

@@ -12,7 +12,9 @@
   between them, and `style` or `text` may be one of those. So pasted text without tabs is split at
   commas or semicolons only if its first line says "Prompt" or names two things the sheet knows, has
   nothing long in it, and is as wide as most lines below. A wrong split would cut prompts and drop the
-  first; a missed one leaves whole lines in sight, and the separator is one choice away.
+  first; a missed one leaves whole lines in sight, and the separator is one choice away. Words such as
+  `photo` or `image` count as headings only over cells split at tabs that name files, because they are
+  as often a style.
 - **What a person placed or left out stays so.** Editing the template, switching it, or a model that
   brings settings only fills columns nobody touched. Settings can change what a run costs, so one that
   was left out never comes back by itself. Reading the table with another separator starts afresh,
