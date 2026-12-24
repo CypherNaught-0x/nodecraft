@@ -324,6 +324,19 @@ impl CostRow {
 pub(super) const ALIKE: &str =
     "A card asks for several variations with a fixed seed: a model that follows its seed returns the same result each time, and each is charged.";
 
+/// What a run does with paid results that wait in the queue. `reuse`: a technique's, which it uses where
+/// it asks for exactly the same.
+fn paid_waits(held: usize, reuse: bool) -> String {
+    match (held, reuse) {
+        (1, true) => "A paid result waits in the queue panel. This run uses it unless something before it changed; then it may be charged again.".into(),
+        (1, false) => "A paid result waits in the queue panel. This run doesn't use it, so it may be charged again.".into(),
+        (_, true) => {
+            format!("{held} paid results wait in the queue panel. This run uses them unless something before them changed; then they may be charged again.")
+        }
+        (_, false) => format!("{held} paid results wait in the queue panel. This run doesn't use them, so they may be charged again."),
+    }
+}
+
 fn priced_by_quote(steps: usize) -> String {
     if steps == 1 { "1 step is priced by its provider's quote.".into() } else { format!("{steps} steps are priced by their provider's quote.") }
 }
@@ -574,10 +587,12 @@ impl NodeCraftApp {
         };
         // What was paid for but isn't on its card is no part of what the card has: a run makes it anew.
         for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
-            match runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && runs.held_paid(held)).count() {
-                0 => {}
-                1 => say(node, "A paid result waits in the queue panel. This run doesn't use it, so it may be charged again.".into()),
-                held => say(node, format!("{held} paid results wait in the queue panel. This run doesn't use them, so they may be charged again.")),
+            let of_it = runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && runs.held_paid(held));
+            let (used, unused): (Vec<_>, Vec<_>) = of_it.partition(|held| held.reuse);
+            for (held, reuse) in [(used.len(), true), (unused.len(), false)] {
+                if held > 0 {
+                    say(node, paid_waits(held, reuse));
+                }
             }
         }
         if kind.mode() != RunKind::Generate.mode() {
@@ -1147,6 +1162,11 @@ mod tests {
         assert!(wait_for_batch(2, "Ctrl+Enter").starts_with("2 cards after a batch wait for this run's results"));
         assert!(still_running(1).starts_with("1 card in this run is still running") && still_running(1).contains("so it isn't generated"));
         assert!(still_running(2).starts_with("2 cards in this run are still running") && still_running(2).contains("so they aren't generated"));
+        for (held, reuse) in [(1, true), (1, false), (2, true), (2, false)] {
+            let said = paid_waits(held, reuse);
+            assert_eq!(said.contains("uses"), reuse, "{said}");
+            assert!(said.contains("may be charged again") && said.contains(if held == 1 { "A paid result waits" } else { "2 paid results wait" }), "{said}");
+        }
     }
 
     #[test]

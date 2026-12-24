@@ -106,11 +106,23 @@ impl Facts<'_> {
         if let Some(runs) = self.runs {
             let card = runs.card(canvas, node);
             running = runs.is_running(canvas, node);
+            let ended = runs.failure(canvas, node).is_some() || runs.stopped(canvas, node).is_some();
             if card.held {
                 held(runs, canvas, node, &mut status);
+            } else if card.kept && !card.live && !ended {
+                kept(runs, canvas, node, &mut status);
             }
-            if card.live || runs.failure(canvas, node).is_some() || runs.stopped(canvas, node).is_some() {
+            if card.live || ended {
                 ran(runs, canvas, node, t, &mut status);
+            }
+            // Its last run gave less than was paid for, and the next one makes up for it.
+            if card.kept
+                && !card.held
+                && ended
+                && !card.live
+                && let Some(message) = &mut status.message
+            {
+                message.about = format!("{} {}", sentence(&message.about), if paid_inside(runs, canvas, node) { KEPT_PAID } else { KEPT });
             }
         }
         if let Some((_, words)) = self.states.done.get(&node)
@@ -140,7 +152,7 @@ impl Facts<'_> {
 /// A result that couldn't be put on its card. It is said to be paid for only when its job says so, as
 /// the queue does.
 fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
-    let Some(view) = runs.held().iter().find(|view| view.canvas == canvas && view.node == node) else { return };
+    let Some(view) = runs.held().iter().find(|view| view.canvas == canvas && view.node == node && !view.reuse) else { return };
     let paid = runs.held_paid(view);
     let waits = if paid { "A paid result isn't on its card" } else { "A result isn't on its card" };
     status.marks.push(Mark {
@@ -159,6 +171,37 @@ fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
         title: waits.into(),
         about: format!("{} Keeping it sends and charges nothing.", sentence(&view.reason)),
         main: Some(("Keep result", "Record it on its card; nothing is sent or charged", Act::Keep(view.id), why_not)),
+        more: Some(Act::Queue),
+    });
+}
+
+const KEPT_PAID: &str = "What was paid for is kept, and running it again uses it.";
+const KEPT: &str = "What was made is kept, and running it again uses it.";
+
+/// The held results made inside a technique's card, which its next run uses.
+fn made_inside(runs: &Runs, canvas: CanvasId, node: NodeId) -> impl Iterator<Item = &nodecraft_engine::run_host::HeldView> {
+    runs.held().iter().filter(move |view| view.canvas == canvas && view.node == node && view.reuse)
+}
+
+fn paid_inside(runs: &Runs, canvas: CanvasId, node: NodeId) -> bool {
+    made_inside(runs, canvas, node).any(|view| runs.held_paid(view))
+}
+
+/// A technique's card whose last run isn't known any more, but not all it made is on it.
+fn kept(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
+    let Some(view) = made_inside(runs, canvas, node).next() else { return };
+    let about = if paid_inside(runs, canvas, node) { KEPT_PAID } else { KEPT };
+    status.marks.push(Mark {
+        kind: Kind::Held,
+        word: "Needs you".into(),
+        said: "Needs you: it isn't finished".into(),
+        about: view.reason.clone().into(),
+        act: Some(Act::Queue),
+    });
+    status.message = Some(Message {
+        title: "It isn't finished".into(),
+        about: about.into(),
+        main: Some(("Run again", "The price is shown first", Act::Again, None)),
         more: Some(Act::Queue),
     });
 }

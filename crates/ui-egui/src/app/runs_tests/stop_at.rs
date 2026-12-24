@@ -442,7 +442,7 @@ fn a_technique_never_offers_only_what_is_missing() {
     let publish = json!({"canvas": C, "published": VERSION, "seed": NodeId::from_bytes([102; 16]), "technique": nodecraft_types::TechniqueId::from_bytes([103; 16]),
         "name": "Rounds", "inputs": [], "outputs": [{"node": N, "name": "Picture"}, {"node": SECOND, "name": "Other"}]});
     app.session.dispatch("technique.publish", &publish).unwrap();
-    app.session.dispatch("technique.place", &json!({"canvas": C, "version": VERSION, "id": PLACED, "pos": {"x": 150.0, "y": 520.0}})).unwrap();
+    app.session.dispatch("technique.place", &json!({"canvas": C, "version": VERSION, "id": PLACED, "pos": {"x": 150.0, "y": 345.0}})).unwrap();
     ask(&mut h, &[PLACED]);
     let all = unpriced(&h);
     assert_eq!(all, 2);
@@ -462,7 +462,37 @@ fn a_technique_never_offers_only_what_is_missing() {
     assert!(h.query_by_label_contains("missing").is_none());
     assert_eq!(unpriced(&h), all, "all of it");
     assert!(h.query_by_label_contains("A paid result waits in the queue panel").is_some(), "the finished one isn't bought again without a word");
+    h.get_by_label_contains("This run uses it unless something before it changed; then it may be charged again.");
     pictured(&mut h, "technique-again-price");
+    click(&mut h, "Cancel");
+    h.run();
+    h.get_by_label("Paid for, not on its card yet");
+    let about = |app: &NodeCraftApp| {
+        let facts = super::super::card_states::Facts { runs: app.runs.as_ref(), states: &app.card_states, stale: None, masks: None };
+        facts.of(C, PLACED, app.theme.tokens()).message.map(|message| message.about).unwrap_or_default()
+    };
+    assert!(about(h.state()).ends_with("What was paid for is kept, and running it again uses it."), "{}", about(h.state()));
+
+    // Its card says so after a restart too, when how the run ended isn't known any more.
+    h.state_mut().runs.as_mut().unwrap().test_forget_ends();
+    h.state_mut().queue_open = false;
+    h.run_steps(4);
+    h.get_by_label("It isn't finished");
+    pictured(&mut h, "technique-kept-after-restart");
+    press_first(&mut h, "Run again");
+    asked(&mut h);
+    type_amount(&mut h, "1");
+    h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
+    h.run();
+    click(&mut h, "Generate now");
+    frames_until(&mut h, |app| idle(app) && made(app, PLACED) == 1);
+    assert_eq!(provider.mock.billed(), 2, "one for each picture");
+    assert!(h.state().runs.as_ref().unwrap().held().is_empty());
+    open_queue(&mut h);
+    h.run();
+    h.get_by_label("Paid before");
+    h.get_by_label("Done with a held result");
+    pictured(&mut h, "technique-used-what-was-paid");
 }
 
 /// A run that goes on makes everything its card lacks: rows of other cards and other failures between

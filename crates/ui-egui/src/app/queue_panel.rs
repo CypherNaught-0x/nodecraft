@@ -243,14 +243,33 @@ impl NodeCraftApp {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
                     let paid = self.runs.as_ref().is_some_and(|runs| runs.held_paid(view));
                     controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
-                    ui.label(Role::Hint.text(if paid { "Paid for, not on its card yet" } else { "Made, not on its card yet" }, t.text));
+                    ui.label(Role::Hint.text(
+                        match (paid, view.pending) {
+                            (_, Some(HeldAction::Use)) => "Used by a run now",
+                            (true, _) => "Paid for, not on its card yet",
+                            (false, _) => "Made, not on its card yet",
+                        },
+                        t.text,
+                    ));
+                    if let Some(items) = for_items(&view.items) {
+                        ui.label(Role::Hint.text(items, t.text_muted));
+                    }
                     if marked && !view.saved {
                         ui.label(Role::Hint.text("until quit", t.text_muted)).on_hover_text("Too large to keep across restarts, or it couldn't be saved");
                     }
                 });
-                controls::note(ui, t, &crate::palette::sentence(&view.reason));
+                let why = crate::palette::sentence(&view.reason);
+                // Without its card there is nothing to run.
+                if view.reuse && view.pending.is_none() && node.is_some() {
+                    let again = "Run its card again to use it. It is only made, and charged, again if something before it changed.";
+                    controls::note(ui, t, &format!("{}. {again}", why.trim_end_matches('.')));
+                } else {
+                    controls::note(ui, t, &why);
+                }
                 controls::entry_buttons(ui, t, |ui| {
-                    let busy = view.pending.map(|_| "Wait for its pending request to finish");
+                    let busy = view
+                        .pending
+                        .map(|pending| if pending == HeldAction::Use { "A run of its card is using it" } else { "Wait for its pending request to finish" });
                     let why_not = if view.retry { busy } else { Some("Its step needed other jobs' results too") };
                     // Not "Retry", which on a failed job below runs the card again and pays again.
                     let keep = controls::button("Keep result").size(Size::Card).enabled(why_not).show(ui, t);
@@ -267,8 +286,13 @@ impl NodeCraftApp {
                     if discard.on_hover_text("Let it go; its charge stands").clicked() {
                         *action = Some(Action::Held("run.held_discard", view.id));
                     }
-                    if let Some(pending) = view.pending {
-                        ui.label(Role::Hint.text(if pending == HeldAction::Retry { "Keeping…" } else { "Placing…" }, t.text_muted));
+                    let doing = match view.pending {
+                        Some(HeldAction::Retry) => Some("Keeping…"),
+                        Some(HeldAction::Place) => Some("Placing…"),
+                        Some(HeldAction::Use) | None => None,
+                    };
+                    if let Some(doing) = doing {
+                        ui.label(Role::Hint.text(doing, t.text_muted));
                     }
                 });
             });
@@ -310,6 +334,7 @@ impl NodeCraftApp {
         picture: Option<Tile<'_>>,
         stops: f32,
         left: Option<&super::runs::LeftWaiting>,
+        offers: bool,
         t: &Tokens,
         action: &mut Option<Action>,
     ) {
@@ -330,7 +355,6 @@ impl NodeCraftApp {
                     ui.set_max_width(room);
                     if node.is_none() {
                         ui.add(egui::Label::new(Role::Name.text(&title, t.text)).truncate());
-        offers: bool,
                     } else if controls::name_link(ui, t, &title).on_hover_text("Show this card").clicked() {
                         *action = Some(Action::Show(view.canvas, view.node));
                     }
@@ -474,26 +498,6 @@ impl NodeCraftApp {
     }
 }
 
-/// Where the panel remembers which jobs it lists.
-fn filter_id() -> egui::Id {
-    egui::Id::new("nodecraft.queue.filter")
-}
-
-fn chosen(ctx: &egui::Context) -> Filter {
-    ctx.data(|data| data.get_temp(filter_id())).unwrap_or_default()
-}
-
-/// What the listed jobs cost together; nothing when none costs anything.
-fn totals_row<'a>(ui: &mut egui::Ui, jobs: impl Iterator<Item = &'a JobView>, t: &Tokens) {
-    let lines = totals(jobs);
-    if lines.is_empty() {
-        return;
-    }
-    ui.add_space(t.space_xs);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = t.space_m;
-        ui.label(Role::Name.text("Total", t.text));
-        ui.vertical(|ui| {
 /// `rows` with those of a card that `goes_on` next to each other, where the first of them is: one run
 /// makes them all, so only the last offers it. Whether each row offers what can be done.
 pub(super) fn once_per_card<'a>(rows: Vec<&'a JobView>, goes_on: impl Fn(&JobView) -> bool) -> Vec<(&'a JobView, bool)> {
@@ -515,6 +519,38 @@ pub(super) fn once_per_card<'a>(rows: Vec<&'a JobView>, goes_on: impl Fn(&JobVie
     placed
 }
 
+/// Which items of its batch a held result is for, as a person counts them.
+fn for_items(items: &[u32]) -> Option<String> {
+    let item = |index: &u32| u64::from(*index).saturating_add(1);
+    Some(match items {
+        [] => return None,
+        [one] => format!("for item {}", item(one)),
+        [one, two] => format!("for items {} and {}", item(one), item(two)),
+        [one, two, three] => format!("for items {}, {} and {}", item(one), item(two), item(three)),
+        more => format!("for {} items", more.len()),
+    })
+}
+
+/// Where the panel remembers which jobs it lists.
+fn filter_id() -> egui::Id {
+    egui::Id::new("nodecraft.queue.filter")
+}
+
+fn chosen(ctx: &egui::Context) -> Filter {
+    ctx.data(|data| data.get_temp(filter_id())).unwrap_or_default()
+}
+
+/// What the listed jobs cost together; nothing when none costs anything.
+fn totals_row<'a>(ui: &mut egui::Ui, jobs: impl Iterator<Item = &'a JobView>, t: &Tokens) {
+    let lines = totals(jobs);
+    if lines.is_empty() {
+        return;
+    }
+    ui.add_space(t.space_xs);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_m;
+        ui.label(Role::Name.text("Total", t.text));
+        ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for line in lines {
                 // An amount stays on one line with what it is.

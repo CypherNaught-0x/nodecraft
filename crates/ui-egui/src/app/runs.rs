@@ -60,6 +60,8 @@ pub(super) struct CardJobs {
     pub(super) maybe_charged: bool,
     /// A paid result of it is held for a decision (#369).
     pub(super) held: bool,
+    /// A result made inside it is held, and its next run uses it instead of paying for it again.
+    pub(super) kept: bool,
 }
 
 /// The engine's runtime over a tokio runtime the app owns.
@@ -1152,17 +1154,19 @@ impl Runs {
         let mut cards: BTreeMap<(CanvasId, NodeId), CardJobs> = BTreeMap::new();
         for view in &self.jobs {
             let card = cards.entry((view.canvas, view.node)).or_default();
-            let held = card.held;
+            let (held, kept) = (card.held, card.kept);
             *card = CardJobs {
                 live: card.live || !view.state.is_final(),
                 cancelled: view.state == JobState::Cancelled,
                 // Stopped before it was sent: what the job before it may have cost still stands.
                 maybe_charged: if view.skipped { card.maybe_charged } else { view.may_have_been_charged() },
                 held,
+                kept,
             };
         }
         for view in &self.held {
-            cards.entry((view.canvas, view.node)).or_default().held = true;
+            let card = cards.entry((view.canvas, view.node)).or_default();
+            if view.reuse { card.kept = true } else { card.held = true }
         }
         // Remembered after its job view is gone ("clear finished", newer jobs pushing it out).
         self.charged.clone_from(self.host.possibly_charged());
@@ -1250,6 +1254,14 @@ impl Runs {
         self.failed.get(&(canvas, node)).filter(|failure| !failure.unsent)?;
         let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
         matches!(view.state, JobState::Failed { .. }).then_some(view.key)
+    }
+
+    /// Forgets how runs ended, as after a restart.
+    #[cfg(test)]
+    pub(super) fn test_forget_ends(&mut self) {
+        self.failed.clear();
+        self.stopped.clear();
+        self.clear_finished();
     }
 
     #[cfg(test)]

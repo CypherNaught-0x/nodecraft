@@ -162,6 +162,54 @@ fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// What a technique made for items it didn't finish says which items those are, and how to use it.
+#[test]
+fn what_a_technique_made_for_unfinished_items_says_how_to_use_it() {
+    use nodecraft_engine::held_store::{HeldAsked, HeldJob};
+    let job = |item: u32| HeldJob {
+        outputs: 1,
+        key: format!("nodecraft:run:{item}"),
+        item: Some(item),
+        billable_units: None,
+        execution_ms: None,
+        asked: Some(HeldAsked {
+            target: nodecraft_types::ProviderTarget::default_instance("mock").unwrap(),
+            plugin: None,
+            request: nodecraft_exec::run::JobRequest { digest: nodecraft_types::Blake3::from_bytes([item as u8; 32]), drawn: Default::default() },
+        }),
+    };
+    let path = saved(&[HeldRecord {
+        project: P,
+        canvas: C,
+        node: NodeId::from_bytes([65; 16]),
+        provider: "mock".into(),
+        model: "mock-text".into(),
+        reason: "its technique didn't finish the item it was made for".into(),
+        completed: Completed::new(vec![Output::Text("an owl".into()), Output::Text("a hen".into())]),
+        routes: Vec::new(),
+        recipe: None,
+        items: Vec::new(),
+        part: None,
+        sent: vec!["nodecraft:run:1".into(), "nodecraft:run:2".into()],
+        free: false,
+        jobs: vec![job(1), job(2)],
+    }]);
+    let mut h = scene(&path);
+    h.get_by_label("Paid for, not on its card yet");
+    h.get_by_label("for items 2 and 3");
+    // Its card is gone, so there is nothing to run again.
+    h.get_by_label("Its technique didn't finish the item it was made for");
+    let create = json!({"canvas": C, "id": NodeId::from_bytes([65; 16]), "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}});
+    h.state_mut().session.dispatch("node.create", &create).unwrap();
+    h.run();
+    h.get_by_label_contains("Its technique didn't finish the item it was made for. Run its card again to use it.");
+    crate::app::panel_check::check_open_panels(&h, "Queue with what a technique made");
+    if let Ok(shot) = std::env::var("NODECRAFT_HELD_TEST_SHOT") {
+        h.render().unwrap().save(shot.replace(".png", "-technique.png")).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// That a paid result waits is said on the window's frame at every size, never only in a menu.
 #[test]
 fn a_held_result_shows_on_the_frame_at_every_size() {
