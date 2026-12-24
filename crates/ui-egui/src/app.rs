@@ -433,6 +433,7 @@ mod project_storage;
 mod publish_technique;
 mod recipe;
 mod versions;
+mod viewer;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod card_toolbar;
@@ -669,6 +670,7 @@ pub struct NodeCraftApp {
     toolbar: Option<Rect>,
     /// The node whose image the toolbar's Expand shows.
     viewer: Option<NodeId>,
+    viewing: viewer::Viewer,
     /// The PDF reader, when open (#590).
     reader: Option<reader::Reader>,
     /// The mask editor (#102), while open.
@@ -1507,6 +1509,7 @@ impl NodeCraftApp {
             menu_at: None,
             toolbar: None,
             viewer: None,
+            viewing: Default::default(),
             reader: None,
             mask_editor: None,
             layer_editor: None,
@@ -1761,6 +1764,7 @@ impl NodeCraftApp {
         model_blocks |= self.timeline_overlay(ui);
         model_blocks |= self.tag_definition_overlay(ui);
         if self.on_sheet() {
+            self.viewing.rest();
             self.sheet_frame(ui, viewport, model_blocks || file_owns_input || file_menu_owns_input);
             ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
             return;
@@ -1768,6 +1772,7 @@ impl NodeCraftApp {
         // Tool panels drawn later in the frame close on Escape; the key is taken here, before
         // any canvas handler reads it (#1116).
         self.tool_escape = self.take_tool_escape(ui.ctx(), model_blocks || file_owns_input || file_menu_owns_input);
+        self.take_viewer_keys(ui.ctx(), model_blocks || file_owns_input || file_menu_owns_input);
         let bulk_enabled = !model_blocks
             && !file_owns_input
             && !file_menu_owns_input
@@ -2076,8 +2081,8 @@ impl NodeCraftApp {
         let home = if ui.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::Num0)) { self.home() } else { Pos2::ZERO };
         // Menus draw later in the frame. Leave their wheel input untouched and keep their world
         // insertion point fixed, including when the pointer is outside or a zoom modifier is held.
-        let scroll_navigation =
-            if self.palette.is_some() || self.turn_into.is_some() { canvas::ScrollNavigation::Disabled } else { canvas::ScrollNavigation::Enabled };
+        let elsewhere = self.palette.is_some() || self.turn_into.is_some() || self.over_viewer(ui.ctx());
+        let scroll_navigation = if elsewhere { canvas::ScrollNavigation::Disabled } else { canvas::ScrollNavigation::Enabled };
         if !canvas_blocks {
             canvas::navigate(ui, &background, &mut self.view, home, &self.canvas_prefs, scroll_navigation, self.marquee.is_none());
         }
@@ -3099,7 +3104,7 @@ impl NodeCraftApp {
     }
 
     /// Which open tool panel this frame's Escape closes: the frontmost in sight of Workflow fields,
-    /// Publish as Technique, Batch items and Keyboard shortcuts, when nothing else owns the key. One that a docked
+    /// Publish as Technique, Batch items, Keyboard shortcuts and the image viewer, when nothing else owns the key. One that a docked
     /// panel lies over stays, as Escape doesn't close that. Every other Escape owner comes first: a
     /// question, a popup, the quick-add palette or Turn into, a text field (Escape leaves it
     /// first), the keyboard connect flow, Search (unless something blocks it), Discussions, the
@@ -3147,6 +3152,7 @@ impl NodeCraftApp {
             self.publishing.as_ref().map(|publishing| (ToolEscape::Publishing, publishing.panel_id())),
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
+            self.viewer.map(|_| (ToolEscape::Viewer, egui::Id::new(viewer::PANEL))),
         ];
         let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
         // One that can't be seen isn't what the person means to close, and may hold what they typed.
@@ -3509,6 +3515,16 @@ impl NodeCraftApp {
                 self.open_details_of(id, generation, port.as_deref(), item);
                 return None;
             }
+            HistoryIntent::View(generation) => {
+                let spot = self.spot_of(id, generation);
+                self.view_picture(id, spot, None);
+                return None;
+            }
+            HistoryIntent::Compare(generation) => {
+                let second = self.spot_of(id, generation);
+                self.view_picture(id, None, second);
+                return None;
+            }
             HistoryIntent::Copy { generation, port, item } => {
                 let mut params = json!({"canvas": self.canvas, "id": id, "generation": generation});
                 if let Some(port) = port {
@@ -3745,6 +3761,12 @@ impl NodeCraftApp {
                 entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, shell::entries::SELECT_TECHNIQUE))));
                 continue;
             }
+            if spec.id == nodecraft_engine::shell_view_cmds::View::Viewer.id()
+                && let Err(why) = self.viewable()
+            {
+                entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, why))));
+                continue;
+            }
             match self.session.enabled(spec.id, &params) {
                 Ok(()) => entries.push(palette::Entry::command(spec, None)),
                 Err(error) if palette::explains(&error) => entries.push(palette::Entry::command(spec, Some(&error))),
@@ -3963,6 +3985,7 @@ enum ToolEscape {
     Publishing,
     Batch,
     Shortcuts,
+    Viewer,
 }
 
 impl eframe::App for NodeCraftApp {

@@ -766,6 +766,18 @@ impl Previews {
         (self.in_flight, self.failed)
     }
 
+    /// As in a browser, for tests: without a worker, only small files get a preview.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn without_worker() -> Self {
+        Self { worker_failed: true, ..Self::default() }
+    }
+
+    /// Too busy to get to any preview, for tests.
+    #[cfg(test)]
+    pub(crate) fn never_ready() -> Self {
+        Self { in_flight: MAX_IN_FLIGHT, ..Self::default() }
+    }
+
     /// Decodes inline, for tests: no worker, so results are ready in the same frame.
     #[cfg(test)]
     pub(crate) fn inline(ctx: &egui::Context, hash: Blake3, edge: u32, bytes: &[u8]) -> Self {

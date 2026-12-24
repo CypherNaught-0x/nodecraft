@@ -1438,7 +1438,7 @@ the same header, body and footer, its place and size from the shell, and is take
   `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
   parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Publish
-  as Technique, Batch items and Keyboard shortcuts, taken before the canvas reads it. One with nothing in sight
+  as Technique, Batch items, Keyboard shortcuts and the Image viewer, taken before the canvas reads it. One with nothing in sight
   (`floating::covered`: a docked panel fills a small window, or a larger panel lies over it) stays, as Escape
   doesn't close what is over it. It also waits until no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
@@ -1504,7 +1504,7 @@ and no crossing controls inside their `Dialog` node.
 | Keyboard shortcuts | project menu, palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
 | Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900), `sharing::tests::panel` (every control; long lists and the questions down to 320 × 240 and at 200 %) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
-| Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
+| Image viewer | the toolbar's Expand, a result's menu, **Compare** in the bar for two selected cards and in their menu, Batch items, palette `view.viewer` | floating panel | `viewer_tests` (every way in, pointer, wheel, keys; with the layout check at 320 × 240, 640 × 400 and 200 %), `loupe_tests` (memory), `runs_tests`, `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
 | Publish as Technique, Published | a card's menu, the palette `technique.draft`, the Techniques panel | floating panel | `publish_technique_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
@@ -1725,6 +1725,41 @@ History tab) stays.
   was taken out of the prompt is said under it.
 
 The rules are in the [decision](decisions/2026-12-22-show-and-reuse-settings.md).
+
+## Image viewer
+
+The **Image viewer** (`app/viewer.rs`, `view.viewer`) shows a card's picture large and compares two. All of
+it is view state; only **Use this result** changes the project, by `history.select`, in one undo step. Who
+may not edit isn't offered that button.
+
+| Do | With |
+| --- | --- |
+| Zoom to the pointer | a pinch, the wheel as [set for the canvas](#settings), Ctrl/⌘ and the wheel |
+| Zoom in steps, to the middle | **−** and **+**, the keys `-` and `+`, also with Ctrl/⌘ |
+| Pan | a drag, two fingers or the wheel, Up and Down, Shift and any arrow |
+| **Fit** and **1:1** | their buttons, `0` and `1`; a double click goes from one to the other |
+| Go through the card's results, and the pictures of a batch one by one | the arrows at the top, Left and Right |
+| **Compare** on and off | its tick, `C` |
+| Move the wipe | its handle; with the keyboard on it, Left and Right, with Shift further, Home and End |
+
+- **Zoom** goes from the whole picture to 16 screen pixels for one of its own. **1:1** is one for one, on a
+  dense screen too. The picture stays on its place while the window changes, and zoom and place stay from one
+  result to the next. A scroll the picture has no use for scrolls the panel.
+- **Compare** starts with the result the card uses, or with the one before it when that is what is shown. From a result's menu it is that result and the one in use; from two
+  selected cards, theirs. **Wipe** has one over the other, **Side by side** shows the same part of both, next to
+  or above each other, whichever is larger, and **Difference** is black where they are the same. Left and
+  Right then change B, and both have arrows of their own.
+- **Different sizes** share a place as wide as the wider and as high as the higher one, each as large as fits in
+  the middle. Neither loses pixels to the other, and the viewer says so. A size that isn't recorded is read from
+  the picture first; until then the viewer says that it loads.
+- **Settings that differ** come from `result_settings::differences`. Without a record for both it says that
+  nothing can be compared.
+- **What isn't a picture** (a video, sound, 3D, a text) is named in place of it, with the zoom and Compare
+  switched off. Of an animated picture the first frame is shown, and the viewer says so.
+- **What goes away** (deleted, undone, by someone else, on another canvas) leaves the other picture, or the
+  result its card uses now, with a sentence that says it. Without either the viewer closes.
+- **Memory** is fixed, whatever the pictures: see `loupe.rs` and the
+  [decision](decisions/2026-12-24-viewer-zoom-and-compare.md).
 
 ## Control icons
 

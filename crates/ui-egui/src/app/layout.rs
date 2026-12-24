@@ -78,10 +78,16 @@ fn format_button(room: super::shell::Room) -> crate::controls::Button<'static> {
     button.size(super::shell::project_bar::bar_size(room))
 }
 
-/// How wide the bar that formats several selected cards is.
-pub(super) fn format_width(ui: &egui::Ui, room: super::shell::Room, t: &Tokens) -> f32 {
+fn compare_button(room: super::shell::Room) -> crate::controls::Button<'static> {
+    let button = crate::controls::button(super::viewer::COMPARE).icon(Icon::Image).look(crate::controls::Look::Quiet);
+    button.size(super::shell::project_bar::bar_size(room))
+}
+
+/// How wide the bar for several selected cards is; with `compare`, for two that show a picture.
+pub(super) fn format_width(ui: &egui::Ui, room: super::shell::Room, compare: bool, t: &Tokens) -> f32 {
     let around = room.bar_height(t) - super::shell::project_bar::bar_control(room, t);
-    (format_button(room).width(ui, t) + around).ceil()
+    let compare = if compare { compare_button(room).width(ui, t) } else { 0.0 };
+    (format_button(room).width(ui, t) + compare + around).ceil()
 }
 
 impl NodeCraftApp {
@@ -277,11 +283,17 @@ impl NodeCraftApp {
         let host = self.layout_context(&ctx, Some(popup), &Json::Null);
         let can_open = !host.blocked && host.selection.len() >= 2 && host.extents.len() == host.selection.len();
         let mut mode = None;
+        let mut compare = false;
         let t = self.theme.tokens();
         let around = ((rect.height() - super::shell::project_bar::bar_control(frame.room, t)) / 2.0).max(0.0);
         let layer = super::shell::bar(ui, egui::Id::new("selection_format_toolbar"), rect, t, |ui| {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(around)), |ui| {
-                let button = format_button(frame.room).at_least(rect.width() - around * 2.0).enabled((!can_open).then_some("")).show(ui, t);
+            let row = egui::Layout::left_to_right(egui::Align::Center);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(around)).layout(row), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let beside = compare_button(frame.room).width(ui, t);
+                // Once the bar has been made wide enough for it.
+                let beside = if self.compares_two() && rect.width() >= format_width(ui, frame.room, true, t) - 1.0 { beside } else { 0.0 };
+                let button = format_button(frame.room).at_least(rect.width() - around * 2.0 - beside).enabled((!can_open).then_some("")).show(ui, t);
                 button.clone().on_hover_text("Arrange selected nodes in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected nodes and can have uneven gaps.");
                 crate::stock::menu_popup(egui::Popup::menu(&button).id(popup)).show(|ui| {
                     ui.set_min_width(t.tag_panel_width);
@@ -295,6 +307,10 @@ impl NodeCraftApp {
                         }
                     }
                 });
+                if beside > 0.0 {
+                    let button = compare_button(frame.room).show(ui, t).on_hover_text("Show the pictures of the two selected cards over or beside each other");
+                    compare = button.clicked();
+                }
             });
         });
         if !can_open
@@ -307,6 +323,9 @@ impl NodeCraftApp {
         }
         if let Some(mode) = mode {
             self.apply_layout_menu(&ctx, mode, popup);
+        }
+        if compare {
+            self.compare_selected();
         }
         owned_before || egui::Popup::is_id_open(&ctx, popup) || ctx.pointer_hover_pos().is_some_and(|p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer))
     }

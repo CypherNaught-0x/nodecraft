@@ -1679,7 +1679,7 @@ fn minimap_owns_drag_started_over_a_covered_output_port() {
 pub(super) fn pictures(h: &mut Harness<'static, NodeCraftApp>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     h.step();
-    while h.state().previews.test_pending_and_failed().0 > 0 {
+    while h.state().previews.test_pending_and_failed().0 > 0 || !h.state().viewing.loupe.settled() {
         assert!(std::time::Instant::now() < deadline, "a picture is still being decoded");
         std::thread::sleep(std::time::Duration::from_millis(1));
         h.step();

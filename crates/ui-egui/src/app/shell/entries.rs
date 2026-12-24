@@ -463,6 +463,11 @@ impl NodeCraftApp {
                 ctx.request_repaint();
                 return;
             }
+            View::Viewer => {
+                self.view_selected();
+                ctx.request_repaint();
+                return;
+            }
             View::ApiKeys => Entry::Keys,
             #[cfg(not(target_arch = "wasm32"))]
             View::Comfy => Entry::Comfy,

@@ -369,7 +369,11 @@ fn who_came_by_the_join_link_is_marked_as_naming_themselves_and_is_not_offered_f
     h.get_by_label_contains("People who came by the join link can't be removed");
     // Someone whose link this window doesn't know is listed, and it says why they can't be removed here.
     let person = |peer, name: &str, link| nodecraft_sync::Person { peer, name: name.into(), role: Role::Edit, presence: Default::default(), link };
-    live(h.state_mut()).status.people.extend([person(40, "Cy", None), person(41, "Di", Some("ab".repeat(32)))]);
+    let mut here = people(h.state());
+    here.extend([person(40, "Cy", None), person(41, "Di", Some("ab".repeat(32)))]);
+    cast(h.state_mut(), here);
+    // The relay answers this while the panel is looked at.
+    text_note(h.state_mut(), NodeId::from_bytes([0x44; 16]));
     h.step();
     for (name, why) in [("Remove Cy", "This relay is an older one"), ("Remove Di", "Another window made the link")] {
         let at = seen(&mut h, Is::Button, name).center();
@@ -509,7 +513,7 @@ fn hostile_names_are_refused_with_a_reason_and_shown_harmlessly() {
     assert_eq!(presence::plain("\u{202e}\u{200b}\n"), "No name");
     assert_eq!(presence::plain(" An\u{7}a\u{202e} "), "Ana");
     let person = |peer, name: &str, role| nodecraft_sync::Person { peer, name: name.into(), role, presence: Default::default(), link: None };
-    live(h.state_mut()).status.people = vec![person(9, "\u{202e}\u{200b}", Role::Owner), person(10, &"W".repeat(128), Role::Edit)];
+    cast(h.state_mut(), vec![person(9, "\u{202e}\u{200b}", Role::Owner), person(10, &"W".repeat(128), Role::Edit)]);
     h.run_steps(3);
     assert!(is_there(&h, "No name") && is_there(&h, "Full control · chose this name themselves"));
     check_open_panels(&h, "Share, with hostile names");
@@ -735,7 +739,7 @@ fn everything_in_the_panel_fits_small_windows_and_long_lists() {
             presence: Default::default(),
             link: Some(format!("{n:064x}")),
         });
-        live(h.state_mut()).status.people = people.collect();
+        cast(h.state_mut(), people.collect());
         h.run_steps(4);
         check_open_panels(&h, &what("live"));
         press(&mut h, "Show everyone");
@@ -812,7 +816,7 @@ fn pictures_of_links_people_and_private_canvases() {
         presence: nodecraft_sync::Presence { canvas: Some(canvas), ..Default::default() },
         link: made.iter().find(|(link, _)| *link == name).map(|(_, id)| id.clone()),
     };
-    live(h.state_mut()).status.people = vec![person(1, "Ana", Role::Comment), person(2, "Ben", Role::Edit), person(3, "Kim, laptop", Role::Owner)];
+    cast(h.state_mut(), vec![person(1, "Ana", Role::Comment), person(2, "Ben", Role::Edit), person(3, "Kim, laptop", Role::Owner)]);
     h.state_mut().sharing.as_mut().unwrap().panel.links = Default::default();
     h.run_steps(6);
     save_both(&mut h, &dir, "share-3-links-and-people");
