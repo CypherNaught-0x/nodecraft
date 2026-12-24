@@ -309,6 +309,9 @@ fn a_techniques_result_says_who_made_it_and_what_that_cost() {
     for words in ["Made by the cards inside this Technique.", "Time and cost", "0.075 USD"] {
         assert!(says(&h, words), "{words}");
     }
+    let dock = h.state().shell_frame().dock.unwrap();
+    let edge = dock.right() - h.get_by_label("0.075 USD").rect().right();
+    assert!(edge >= h.state().theme.tokens().space_m, "the cost keeps the panel's margin: {edge}");
     assert!(!says(&h, "older") && !says(&h, "No charge recorded") && h.query_by_label("Use these settings").is_none());
     crate::app::panel_check::check_open_panels(&h, "Result details of a Technique's result");
 }
