@@ -99,8 +99,8 @@ fn a_card_that_refuses_a_large_photo_offers_to_reduce_it_and_then_works() {
     let mut h = refused(&png, "image.duplicate");
     assert!(h.query_by_label_contains("This photo is too large").is_some());
     // The notice says why; put right, it has nothing left to tell.
-    let why = h.state().live.failure(CANVAS, id(2)).unwrap().to_owned();
-    assert!(h.state().notices.kind_of(&why).is_some(), "{why}: {:?}", h.state().notice);
+    let why = crate::palette::sentence(h.state().live.failure(CANVAS, id(2)).unwrap());
+    assert!(why.starts_with(char::is_uppercase) && h.state().notices.kind_of(&why).is_some(), "{why}: {:?}", h.state().notice);
     h.get_by_label("Reduce to 16 MP").click();
     h.run_steps(3);
     assert!(h.state().notices.kind_of(&why).is_none() && h.state().notice.is_none(), "{:?}", h.state().notice);

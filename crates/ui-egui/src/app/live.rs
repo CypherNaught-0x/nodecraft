@@ -457,7 +457,7 @@ impl NodeCraftApp {
                 // A warning, timed: the card keeps showing the failure itself, and recomputes run
                 // after every edit, so sticky errors would pile up while the person types.
                 let card = (self.canvas, *node);
-                self.notice = self.notices.failure(super::notices::NoticeKind::Warning, reason.clone(), card, None);
+                self.notice = self.notices.failure(super::notices::NoticeKind::Warning, crate::palette::sentence(reason), card, None);
             }
         }
     }
