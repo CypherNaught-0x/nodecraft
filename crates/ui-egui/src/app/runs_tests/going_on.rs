@@ -279,6 +279,51 @@ fn a_card_between_that_is_behind_a_batch_is_left_for_the_next_run() {
     assert_eq!((painter.painted.load(Ordering::SeqCst), out_of_date(&mut h)), (4, json!([])));
 }
 
+/// A card a batch feeds runs once for each item. Between two others it is kept, or made anew, with all
+/// its items.
+#[test]
+fn a_card_between_that_runs_once_per_item_is_kept_or_made_whole() {
+    const BATCH: NodeId = NodeId::from_bytes([95; 16]);
+    const LAST: NodeId = NodeId::from_bytes([99; 16]);
+    // The last card of the row is the one in the middle here.
+    let (mut h, painter) = row(PRICED, false);
+    let painted = |painter: &Painter| painter.painted.load(Ordering::SeqCst);
+    let session = &mut h.state_mut().session;
+    for (id, kind, x, y) in [(BATCH, nodecraft_nodes::batch::ID, 150.0, 620.0), (LAST, nodecraft_nodes::layers::ID, 1400.0, 120.0)] {
+        session.dispatch("node.create", &json!({"canvas": C, "id": id, "kind": kind, "pos": {"x": x, "y": y}})).unwrap();
+    }
+    for (card, name, value) in [(BATCH, "text", "Make it blue\nMake it red"), (EDITED, "prompt", "")] {
+        session.dispatch("node.param_set", &json!({"canvas": C, "id": card, "name": name, "value": Value::Text(value.into())})).unwrap();
+    }
+    for (n, from, to) in [(86u8, (BATCH, "item"), (EDITED, "prompt")), (87, (EDITED, "out"), (LAST, nodecraft_nodes::layers::INPUT))] {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": 0});
+        session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    ask(&mut h, &[EDITED, LAST]);
+    go(&mut h);
+    frames_until(&mut h, |app| idle(app) && results(app, EDITED) == 2 && results(app, LAST) > 0);
+    frames_until(&mut h, |app| app.live.settled());
+    assert_eq!((painted(&painter), out_of_date(&mut h)), (2 + 2, json!([])), "once for each of the two items");
+    let go_on = |h: &mut Harness<'static, NodeCraftApp>| {
+        let runs = h.state_mut().runs.as_mut().unwrap();
+        runs.test_failed(C, N, "it has no picture of that");
+        runs.test_never_started(C, LAST);
+        h.state_mut().request_runs(vec![N, LAST], RunKind::Continue).unwrap();
+        asked(h);
+    };
+    go_on(&mut h);
+    assert_eq!(quoted(&h), [N, MIDDLE, EDITED, LAST]);
+    let start = start(&h);
+    assert!(start.contains("0.12 USD"), "the first card, and both items of the one between: {start}");
+    click(&mut h, "Cancel");
+
+    // The first card's result is used as it is: all that is made from it is right, each item too.
+    h.state_mut().session.dispatch("node.cache_set", &json!({"canvas": C, "id": N, "enabled": true})).unwrap();
+    go_on(&mut h);
+    assert_eq!(quoted(&h), []);
+    assert_eq!(painted(&painter), 4);
+}
+
 /// A step that failed in a run and was then worked out live needs nobody any more.
 #[test]
 fn a_failed_job_whose_card_was_worked_out_live_is_listed_as_finished() {
