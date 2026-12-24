@@ -3,6 +3,7 @@
 //! reports; nothing here changes a run, and a host that never looks loses nothing.
 use super::RunNotice;
 use crate::run_jobs::cause_of;
+use crate::run_journal::Submitted;
 use nodecraft_providers::ErrorKind as Cause;
 use nodecraft_types::NodeId;
 
@@ -63,6 +64,19 @@ impl Story {
     /// The jobs followed after a restart. All of them may have been stopped before it.
     pub(super) fn followed(run: u64) -> Self {
         Self { run, started_ms: None, failed: false, stopped: true, all_stopped: false }
+    }
+
+    /// A job of the last session can't be followed any more. One that was stopped ends as asked.
+    pub(super) fn lose(&mut self, entry: &Submitted) {
+        if !entry.stopped {
+            (self.failed, self.stopped) = (true, false);
+        }
+    }
+
+    /// Whether something of it failed that wasn't told yet: its end tells it, which is now if
+    /// nothing is followed.
+    pub(super) fn lost(&self) -> bool {
+        self.failed
     }
 
     /// A job or a card of it was asked to stop.

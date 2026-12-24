@@ -279,6 +279,58 @@ fn the_jobs_followed_after_a_restart_end_as_one() {
     }
 }
 
+/// A job of the last session that can't be followed any more may have cost money (#1233): that is
+/// news, told with the end of those that can. One that was stopped before the restart isn't.
+#[test]
+fn a_job_that_cannot_be_followed_after_a_restart_is_news() {
+    use nodecraft_engine::run_journal::PluginGrant;
+    let now = PluginGrant { package: "io.example.acme".into(), digest: format!("blake3:{}", "1".repeat(64)), epoch: 7 };
+    for (jobs, follows, stopped, expected) in [(2, false, false, &[NewsKind::Failed][..]), (2, true, false, &[NewsKind::Failed]), (1, false, true, &[])] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let (mut first, _) = launch(&mock, &journal, None, 50);
+        for _ in 0..jobs {
+            start(&mut first);
+        }
+        pump_until(&mut first, "the jobs' handles were never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == jobs));
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        // Every job but the first was sent under a grant that is gone.
+        let mut rewritten = journal.saved().unwrap();
+        for (index, entry) in rewritten.submitted.iter_mut().enumerate() {
+            entry.plugin = Some(PluginGrant { epoch: if index == 0 { 7 } else { 6 }, ..now.clone() });
+            entry.stopped = stopped;
+        }
+        journal.save(&rewritten).unwrap();
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        second.host.abandon_other_grants(PROJECT, "mock", &now);
+        if follows {
+            let binding = second.binding.clone();
+            second.host.resume(&second.session, &binding);
+        } else {
+            second.host.abandon(PROJECT, "mock", "its plugin is no longer enabled or granted");
+        }
+        let mut news = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            second.host.pump(&mut second.session);
+            news.extend_from_slice(second.host.news());
+            if !second.host.is_busy() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the followed job never ended: {news:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        second.host.pump(&mut second.session);
+        news.extend_from_slice(second.host.news());
+        let expected: Vec<_> = expected.iter().map(|kind| RunNews { run: Some(0), kind: *kind, took_ms: None }).collect();
+        assert_eq!(news, expected, "follows: {follows}, stopped: {stopped}");
+        assert_eq!(history(&second.session).len(), usize::from(follows));
+    }
+}
+
 #[test]
 fn a_legacy_identity_job_is_reported_and_never_assigned_to_a_migrated_project() {
     let legacy = ProjectId::from_bytes([2; 16]);

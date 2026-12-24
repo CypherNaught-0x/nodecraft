@@ -696,6 +696,7 @@ impl RunHost {
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
                 settle_unresolved(&self.budget, &entry);
+                self.followed.lose(&entry);
                 self.held.push(RunNotice::Failed {
                     canvas: entry.canvas,
                     node: entry.node,
@@ -738,6 +739,7 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
+            self.followed.lose(&entry);
             self.held.push(RunNotice::Failed {
                 canvas: entry.canvas,
                 node: entry.node,
@@ -760,6 +762,7 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
+            self.followed.lose(&entry);
             let why = match entry.plugin {
                 Some(_) => "its plugin was updated or granted again since it was sent; it may have been charged",
                 None => "it was saved without the grant its plugin ran under, so it isn't followed under today's; it may have been charged",
@@ -1457,7 +1460,7 @@ impl RunHost {
         let (following, stopped) = self.resumes.stopped_cards();
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
-        if following {
+        if following || self.followed.lost() {
             let holds = lock(&self.results).last() != held;
             let told = notices.get(told..).unwrap_or_default();
             self.followed.read(told, |node| stopped.contains(&node), holds, &mut self.news);

@@ -7,7 +7,8 @@ Windows, the window manager's or compositor's mark on Linux. The setting **Call 
 - **Once for each run.** The run host reads its own notices and says after each pump which runs are over or need a decision
   (`RunHost::news`). That is a reader: it changes no run, and a host that never looks loses nothing. A card that failed while others go on is told with the
   run's end; a held result or a budget that stopped a card is told at once, and then the end of that run isn't told again, unless the
-  decision came up while the window was in front. The jobs followed after a restart count as one run. News that comes while the window is in front is dropped, not kept for later.
+  decision came up while the window was in front. The jobs followed after a restart count as one run, and one
+  that can't be followed any more is a failure of it. What the launch itself gives up on is told in the window that has just opened, and calls nobody. News that comes while the window is in front is dropped, not kept for later.
 - **Stopped as asked is no news,** by whoever asked: Cancel all, a card's Stop, an agent. The host can't tell them apart, and an agent that stops a run says so
   itself. If other cards of the run go on, its end is news; so is a paid result held after a cancel.
 - **A short success just after leaving is no news:** under five seconds long and within five seconds of the window being left, the
