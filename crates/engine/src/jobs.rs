@@ -300,8 +300,9 @@ struct State {
     /// Jobs whose last attempt failed although the provider may have billed it (#517), or was
     /// refused, until the run host takes them ([`ProviderRunner::take_billed`]).
     billed: HashMap<JobId, Billed>,
-    /// Jobs whose provider was asked last time and left nothing to ask for again.
-    over: std::collections::HashSet<JobId>,
+    /// Jobs whose provider was asked last time and left nothing to ask for again; `true`: the reply was
+    /// lost, so whether it took the job isn't known.
+    over: HashMap<JobId, bool>,
     /// Jobs whose provider was called for them, until they are forgotten ([`ProviderRunner::was_called`]).
     called: std::collections::HashSet<JobId>,
 }
@@ -929,7 +930,13 @@ impl ProviderRunner {
     /// stopped the job, or doesn't know it), rather than `id` having ended before
     /// that. Ask before [`Self::forget`].
     pub fn is_over(&self, id: JobId) -> bool {
-        self.lock().over.contains(&id)
+        self.lock().over.contains_key(&id)
+    }
+
+    /// Whether that is because the reply was lost, at a provider that would run the job once more if it were
+    /// asked under the same key. Ask before [`Self::forget`].
+    pub fn is_lost(&self, id: JobId) -> bool {
+        self.lock().over.get(&id).copied().unwrap_or(false)
     }
 
     /// Whether `id`'s provider was called for it. `false` proves that nothing was sent: it was stopped, or
@@ -1467,7 +1474,7 @@ impl JobRunner for ProviderRunner {
                                 s.over.remove(&job_id);
                             } else {
                                 s.billed.remove(&job_id);
-                                s.over.insert(job_id);
+                                s.over.insert(job_id, failure.uncertain && failure.handle.is_none());
                             }
                         }
                         let reserved = {

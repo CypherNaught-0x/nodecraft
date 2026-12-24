@@ -29,7 +29,8 @@ const MAX_UNFINISHED: usize = 1024;
 #[derive(Clone)]
 pub(super) struct Unfinished {
     pub(super) entry: Submitted,
-    /// Whether the next launch follows it: it cost something, and there is something to follow.
+    /// Whether the next launch still has it: it cost something, and there is something to follow, or its
+    /// provider can be asked for it by its key.
     pub(super) saved: bool,
     /// The number of the run that left it; 0 for one from an earlier session.
     pub(super) run: u64,
@@ -49,6 +50,8 @@ pub(super) enum Left {
     /// The same, at a provider that knows a key only while it remembers the job (a ComfyUI
     /// server's paid partner nodes): asking under it finds the job, or buys it.
     LostUnlessKnown,
+    /// The same, at a provider that can't be asked for it: a key means nothing to it.
+    LostForGood,
     /// It isn't asked for any more.
     GivenUp,
 }
@@ -70,6 +73,12 @@ impl Left {
             Self::Lost => "it may have been charged. Run this card again, unchanged, to get its result without paying twice",
             Self::LostUnlessKnown => {
                 "it may have been charged. Running this card again, unchanged, looks for it first, and sends it again only if the provider doesn't have it, which may cost a second time"
+            }
+            Self::LostForGood if headless => {
+                "it may have been charged, and its provider can't be asked for it again; look for it in your account there before running it again"
+            }
+            Self::LostForGood => {
+                "it may have been charged, and its provider can't be asked for it again. Look for it in your account there first: running this card again buys a new one"
             }
             Self::GivenUp => GIVEN_UP,
         }
@@ -250,7 +259,8 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         if !active.runner.provider.is_over(job) {
             never_asked(active, job, recalled);
         }
-        return None;
+        let paid = || lock(&active.templates).get(&job).is_some_and(Submitted::is_paid);
+        return (active.runner.provider.is_lost(job) && paid()).then_some(Left::LostForGood);
     };
     // A plain refusal leaves nothing. One of a job sent again leaves what the earlier run did.
     if billed.refused && recalled.is_none() && !active.run.is_sent_again(job) {
@@ -286,7 +296,9 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     }
     let handle = billed.handle.unwrap_or_else(|| template.handle.clone());
     let mut kept = Unfinished { entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, ..template }, saved: false, run: active.seq };
-    kept.saved = priced && kept.followable();
+    // One with nothing to follow is saved for its key: asked under that, its provider answers with the job it
+    // has. A batch none of whose items finished has no result to keep the keys in.
+    kept.saved = priced && (kept.followable() || billed.resend);
     shared.keep_unfinished(kept);
     drop(shared);
     active.journal_changed = true;
@@ -301,7 +313,7 @@ mod tests {
     /// A card reads from the reason whether it may claim that nothing was charged.
     #[test]
     fn every_note_about_an_unfinished_job_reads_as_maybe_billed() {
-        for left in [Left::Accepted, Left::Again, Left::Unusable, Left::Lost, Left::LostUnlessKnown, Left::GivenUp] {
+        for left in [Left::Accepted, Left::Again, Left::Unusable, Left::Lost, Left::LostUnlessKnown, Left::LostForGood, Left::GivenUp] {
             for headless in [false, true] {
                 assert!(says_may_be_billed(&format!("network error: no answer; {}", left.note(headless))), "{}", left.note(headless));
             }

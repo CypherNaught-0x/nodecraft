@@ -247,9 +247,9 @@ keep its settings drops them, units included. Duplicating a node copies its hist
 A paid result the run can't keep on its card is held by the run host, not dropped (#369; see
 `docs/decisions/2026-10-21-held-results.md`). Its charge is settled as for any finished job: it
 is in the usage log once. Retrying, placing or discarding it never calls the provider and never
-charges again. The run host's write-ahead refuses every new job, before it is sent, while
-`MAX_HELD` results wait. The write-ahead runs for every job that has no provider handle yet,
-priced or not. A fanned step's jobs are held together as one result when the step can't be
+charges again. The run host's write-ahead refuses every new job that costs something, before it is sent, while
+`MAX_HELD` results wait, and a free one while that many free results do. It runs for every job that
+has no provider handle yet, priced or not. `run.held` says of each result whether it was paid for. A fanned step's jobs are held together as one result when the step can't be
 recorded (#611).
 
 A finished job whose step is still going has its result saved too, unlisted, until the step is
@@ -259,3 +259,9 @@ card that asks for the same, or the next launch, follows it and settles that sam
 provider has answered five times without giving the result (an expired link, a refused key; not a
 rate limit or an overload, which say nothing about the job), the job is let go and its charge stays
 unresolved for a person to decide.
+
+A request whose reply was lost has no handle. A provider that answers a key it knows with the job it
+has is asked under that key by the card's next run, after a restart too. At any other provider the
+next run buys it again; `run.quote` lists such cards in `may_pay_again`, and the price question, the
+CLI's preview and agents say so before anything is sent
+(`docs/decisions/2026-12-24-one-verdict-on-what-a-job-cost.md`).

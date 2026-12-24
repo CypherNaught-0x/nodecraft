@@ -39,3 +39,14 @@ charged" of a charge a person had released while the card still said "It may sti
   Anything that may have left this computer still counts.
 - **What several results lack is said with how often** ("1 file was left in … (3 times)"): a server names
   the files of every job alike, so the same words can stand for as many files as there are jobs.
+- **A batch none of whose items came back keeps its keys too.** There is no result to keep them in, so the
+  run host does: a request whose reply was lost is now saved in the journal for its key alone, where its
+  provider answers a key it knows with the job it has. A launch sends nothing for it. The card's next run
+  asks under the old key, as it already did within one session.
+- **A provider that ignores keys can't be asked, so the next run buys again, and says so first.**
+  Sending the old key there would run and bill the job once more while the log shows one charge. The card
+  says that the request may have been charged and that running it again buys a new one, and `run.quote`
+  lists such cards in `may_pay_again` with how many requests of their last run are meant. The price question, the
+  CLI's preview and agents get it from there. It covers every request that may have been charged, brought
+  no result and isn't asked for again, whatever the reason, also after a restart (it is read off the usage
+  log), and ends when a person settles the charge or the card has run again.

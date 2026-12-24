@@ -189,6 +189,13 @@ impl RunHost {
     pub(super) fn refresh_budget(&self, session: &mut Session) {
         session.swap_resource(Some(self.spent_elsewhere()));
         refresh(session, &self.budget);
+        let again = {
+            let shared = lock(&self.journal);
+            let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
+            let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed);
+            MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept)
+        };
+        session.swap_resource(Some(again));
     }
 }
 

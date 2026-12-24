@@ -62,6 +62,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod assets;
+mod bought_again;
 mod charges;
 mod doubtful;
 mod estimates;
@@ -80,6 +81,7 @@ mod share;
 mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
+pub(crate) use bought_again::MayPayAgain;
 pub use held::{HeldAction, HeldOutputs, HeldView};
 pub use left::{VariationsLeft, made_as_it_is};
 pub use news::{NewsKind, RunNews};
@@ -739,7 +741,8 @@ impl RunHost {
         for entry in ready {
             let up_to = bounded(session, entry.target.adapter(), &entry.model);
             // Stopped before it is known to have been sent: sending it now would be a new job.
-            if entry.stopped && entry.handle.remote_id.is_empty() {
+            // Nor is anything left to send of one whose reply was lost: only its key, for its card's next run.
+            if entry.handle.remote_id.is_empty() && (entry.stopped || entry.staged.is_none()) {
                 self.give_up_stopped(entry, up_to);
                 continue;
             }

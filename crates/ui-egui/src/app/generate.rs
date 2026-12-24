@@ -211,6 +211,8 @@ pub(super) struct Quote {
     listed: bool,
     /// Some batch is priced for every item but may run only those its partial result lacks.
     resumable: bool,
+    /// Requests of the cards' last runs that may have been charged, brought no result and are bought anew.
+    pay_again: u64,
     /// Steps priced by their provider before running (#663).
     quoted: usize,
     /// Some step's price is the most it can cost.
@@ -379,6 +381,15 @@ fn paid_waits(held: usize, reuse: bool) -> String {
     }
 }
 
+/// What is said before a run buys what may already have been paid for: its provider can't be asked for it.
+fn pays_again(requests: u64) -> String {
+    let (what, it, is) = if requests == 1 { ("1 request".to_owned(), "it", "is") } else { (format!("{requests} requests"), "them", "are") };
+    let they = if requests == 1 { "It" } else { "They" };
+    format!(
+        "{what} of the last run may already have been charged, without bringing a result. {they} {is} sent anew here, and charged again. Look for {it} in your account at the provider first."
+    )
+}
+
 fn priced_by_quote(steps: usize) -> String {
     if steps == 1 { "1 step is priced by its provider's quote.".into() } else { format!("{steps} steps are priced by their provider's quote.") }
 }
@@ -437,6 +448,8 @@ impl Quote {
             unpriced_jobs = unpriced_jobs.checked_add(step.get("jobs").and_then(Json::as_u64).unwrap_or(1))?;
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
+        let again = value.get("may_pay_again").and_then(Json::as_array).into_iter().flatten();
+        let pay_again = again.filter_map(|card| card.get("requests")?.as_u64()).fold(0, u64::saturating_add);
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
         let nodes = |key: &str| -> Vec<NodeId> {
             value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect()
@@ -462,6 +475,7 @@ impl Quote {
             unpriced_jobs,
             listed,
             resumable,
+            pay_again,
             quoted,
             up_to,
             alike,
@@ -923,6 +937,9 @@ impl NodeCraftApp {
                 }
                 if quote.alike > 0 {
                     remark(ui, &t, Tone::Warning, ALIKE);
+                }
+                if quote.pay_again > 0 {
+                    remark(ui, &t, Tone::Warning, &pays_again(quote.pay_again));
                 }
                 if quote.resumable {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");

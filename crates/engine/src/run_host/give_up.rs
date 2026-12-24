@@ -30,6 +30,8 @@ impl RunHost {
         self.followed.lose(&entry);
         self.given_up.push((entry, format!("it couldn't be followed after a restart: {why}")));
         self.journal_changed = true;
+        // Its card's next run buys anew, which the next quote has to say.
+        lock(&self.journal).reconciled = true;
     }
 
     /// Lists the jobs given up on since the last pump and says why they ended.

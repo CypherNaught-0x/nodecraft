@@ -60,6 +60,23 @@ fn a_card_stops_announcing_a_charge_once_a_person_found_what_became_of_it() {
     }
 }
 
+/// A run that buys what the last one may already have been charged for says so before anything is sent.
+#[test]
+fn a_run_that_may_pay_a_second_time_says_so_first() {
+    for (outcome, warns) in [(None, true), (Some("released"), false), (Some("settled"), false)] {
+        let mut h = doubtful();
+        if let Some(outcome) = outcome {
+            decide(&mut h, outcome);
+        }
+        let again = if h.query_by_role_and_label(Role::Button, "Try again").is_some() { "Try again" } else { "Generate" };
+        press(&mut h, Role::Button, again);
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        h.run();
+        let said = "1 request of the last run may already have been charged, without bringing a result. It is sent anew here, and charged again.";
+        assert_eq!(h.query_by_label_contains(said).is_some(), warns, "{outcome:?}: {:?}", written(&h));
+    }
+}
+
 /// Free work is stopped without a word about a bill, and what costs something is still counted.
 #[test]
 fn stopping_everything_speaks_of_a_bill_only_for_what_costs_something() {
