@@ -133,6 +133,9 @@ struct RunParams {
     nodes: Vec<NodeId>,
     #[serde(default)]
     field: Option<FieldId>,
+    /// At most this many variations of a card in `nodes`, made anew (see [`fewer`]).
+    #[serde(default)]
+    variations: BTreeMap<NodeId, usize>,
 }
 
 #[derive(Deserialize)]
@@ -166,12 +169,15 @@ struct StartParams {
     nodes: Vec<NodeId>,
     #[serde(default)]
     field: Option<FieldId>,
+    /// At most this many variations of a card in `nodes`, made anew (see [`fewer`]).
+    #[serde(default)]
+    variations: BTreeMap<NodeId, usize>,
     accept: Accept,
 }
 
 impl StartParams {
     fn split(self) -> (RunParams, Accept) {
-        (RunParams { canvas: self.canvas, mode: self.mode, nodes: self.nodes, field: self.field }, self.accept)
+        (RunParams { canvas: self.canvas, mode: self.mode, nodes: self.nodes, field: self.field, variations: self.variations }, self.accept)
     }
 }
 
@@ -190,6 +196,7 @@ fn mode_of(p: &RunParams) -> Result<RunMode, Error> {
     if p.nodes.len() > MAX_REQUESTED {
         return Err(invalid(format!("a run names at most {MAX_REQUESTED} nodes")));
     }
+    fewer::check(p)?;
     Ok(match p.mode {
         ModeParam::Selected => RunMode::Selected,
         ModeParam::WithUpstream => RunMode::WithUpstream,
@@ -269,6 +276,7 @@ fn binding(c: &Context<'_>, catalog: &RunCatalog, p: &RunParams, limit: usize) -
         .len()
         .checked_add(32 + 8 + 8 + 16 + 16 + 32 + 32 + 8 + 1 + 8 + if matches!(mode, RunMode::Field(_)) { 16 } else { 0 })
         .and_then(|n| requested.len().checked_mul(16).and_then(|ids| n.checked_add(ids)))
+        .and_then(|n| n.checked_add(fewer::binding_bytes(p)?))
         .ok_or_else(|| invalid("run quote binding exceeds its byte budget"))?;
     if bytes > limit {
         return Err(invalid("run quote binding exceeds its byte budget"));
@@ -301,6 +309,7 @@ fn binding(c: &Context<'_>, catalog: &RunCatalog, p: &RunParams, limit: usize) -
     for id in requested {
         hash.update(id.as_bytes());
     }
+    fewer::bind(p, &mut hash);
     Ok(hash.finalize().to_hex().to_string())
 }
 
@@ -379,15 +388,18 @@ fn plan_on<'a>(
     let expanded = nodecraft_exec::technique::expand(document.canvases(), canvas, c.kinds)?;
     // Planning consults the option lists the host has fetched, so a value off a known list is
     // refused here: before a quote, before admission, before an idempotency key exists.
-    let (planned, waiting) =
+    let (mut planned, waiting) =
         plan_waiting(&expanded, c.kinds, &mode, &requested, settled, &stale, c.routing.routing.targets(), crate::option_cmds::lookup(c.resources))?;
+    if let Planned::Ready(plan) = &mut planned {
+        nodecraft_exec::variations::limit(plan, &p.variations);
+    }
     Ok((expanded, planned, waiting))
 }
 
 /// The cached results a planned run reuses (#91), if any.
 fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<reuse::Reuse>, Error> {
     match planned {
-        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan),
+        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan, |node| !p.variations.contains_key(&node)),
         Planned::Blocked(_) => Ok(None),
     }
 }
@@ -395,12 +407,12 @@ fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<r
 /// The steps that ask for several variations while pinning a seed (#808): a model that honours
 /// its seed returns the same result each time, at the price of all of them. `{node, variations,
 /// seeds}` per step, for the first [`MAX_LISTED`].
-fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote]) -> Vec<Value> {
+fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote], most: &BTreeMap<NodeId, usize>) -> Vec<Value> {
     steps
         .iter()
         .filter_map(|step| {
             let node = canvas.nodes().get(&step.node)?;
-            let variations = nodecraft_exec::variations::requested(node);
+            let variations = nodecraft_exec::variations::requested(node).min(most.get(&step.node).copied().unwrap_or(usize::MAX));
             if variations < 2 {
                 return None;
             }
@@ -547,7 +559,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         "reused": reused,
         "waiting": waiting,
         "waiting_total": waiting_total,
-        "alike": alike(catalog, canvas, &priced.steps),
+        "alike": alike(catalog, canvas, &priced.steps, &p.variations),
         "requests": requests_json,
         "requests_complete": requests_complete,
         "token": token,
@@ -583,7 +595,8 @@ fn enabled_quote(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 // fixed typed shells; per-node entries cover parsed Vec plus simultaneous BTreeSet.
 fn request_scratch(p: &RunParams) -> Result<usize, Error> {
     use nodecraft_exec::admission::measure::{add, mul};
-    add(16 * 1024, mul(p.nodes.len(), std::mem::size_of::<NodeId>() + std::mem::size_of::<(NodeId, ())>() + 48)?)
+    let nodes = mul(p.nodes.len(), std::mem::size_of::<NodeId>() + std::mem::size_of::<(NodeId, ())>() + 48)?;
+    add(16 * 1024, add(nodes, nodecraft_exec::admission::measure::entries::<NodeId, usize>(p.variations.len())?)?)
 }
 fn start_metadata(value: &Value) -> Result<usize, Error> {
     use nodecraft_exec::admission::measure::{add, entries, mul};
@@ -597,6 +610,8 @@ fn start_metadata(value: &Value) -> Result<usize, Error> {
             + std::mem::size_of::<Box<PreparedRun>>(),
         add(mul(nodes, std::mem::size_of::<NodeId>())?, token)?,
     )?;
+    let fewer = value.get("variations").and_then(Value::as_object).map_or(0, Map::len);
+    n = add(n, entries::<NodeId, usize>(fewer)?)?;
     for amounts in ["amounts", "stop_at"].into_iter().filter_map(|field| accept?.get(field)?.as_object()) {
         n = add(n, entries::<String, u64>(amounts.len())?)?;
         for k in amounts.keys() {
@@ -1034,7 +1049,8 @@ fn run_schema_properties() -> Value {
         "canvas": {"type": "string", "format": "uuid"},
         "mode": {"type": "string", "enum": ["selected", "with_upstream", "field", "all_stale", "pending", "workflow"]},
         "nodes": {"type": "array", "maxItems": MAX_REQUESTED, "items": {"type": "string", "format": "uuid"}},
-        "field": {"type": "string", "format": "uuid"}
+        "field": {"type": "string", "format": "uuid"},
+        "variations": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1, "maximum": MAX_VARIATIONS}}
     })
 }
 
@@ -1085,7 +1101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: quote_schema,
-            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, quoted, up_to, usual, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `usual` lists [{node, model, jobs, currency, each}] for nodes without a price: `each` is the most one of the last jobs of that model cost here, or null when none did. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
+            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId, variations?: {NodeId: count}} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, quoted, up_to, usual, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `variations` runs at most that many of a card's variations, each a new result, for making only those an earlier run didn't: {NodeId: count} for cards in `nodes`, with selected and with_upstream. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `usual` lists [{node, model, jobs, currency, each}] for nodes without a price: `each` is the most one of the last jobs of that model cost here, or null when none did. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
             enabled: enabled_quote,
             run: run_quote,
         },
@@ -1098,7 +1114,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: start_schema,
-            params_doc: "{canvas, mode, nodes?, field?, accept: {token, amounts: {CUR: micros}, partial?: bool, unpriced_jobs?: count, stop_at?: {CUR: micros}}}; starts the run only if it is still exactly what run.quote priced (`token`), the budgets allow it, the accepted amounts cover every currency's total, `partial` is set when part of the price isn't known, and `unpriced_jobs` covers the quote's jobs of unknown price. While it runs, the amounts are a ceiling on what it may reserve per currency and `unpriced_jobs` on how many unknown-price jobs it may admit, including deferred fan-out and retries under new keys. `stop_at` is the most the run may cost altogether: what jobs of unknown price turn out to cost counts too, and no job is sent once it is reached or likely to be passed (the first job of a model never charged before goes alone, to learn what one costs; a job that costs more than any before it can still end above the amount). It must cover the totals, and never raises a budget. A job refused there fails with a reason that says so; quote again to run what is missing. The cached results the quote listed in `reused` are applied first, as one undo step, and the result adds `reused`; when every planned node reuses, nothing runs and the result is {reused}.",
+            params_doc: "{canvas, mode, nodes?, field?, variations?, accept: {token, amounts: {CUR: micros}, partial?: bool, unpriced_jobs?: count, stop_at?: {CUR: micros}}}; starts the run only if it is still exactly what run.quote priced (`token`), the budgets allow it, the accepted amounts cover every currency's total, `partial` is set when part of the price isn't known, and `unpriced_jobs` covers the quote's jobs of unknown price. While it runs, the amounts are a ceiling on what it may reserve per currency and `unpriced_jobs` on how many unknown-price jobs it may admit, including deferred fan-out and retries under new keys. `stop_at` is the most the run may cost altogether: what jobs of unknown price turn out to cost counts too, and no job is sent once it is reached or likely to be passed (the first job of a model never charged before goes alone, to learn what one costs; a job that costs more than any before it can still end above the amount). It must cover the totals, and never raises a budget. A job refused there fails with a reason that says so; quote again to run what is missing: a batch then runs only the items its result lacks, and for a card with several variations `variations` says how many are left to make (its reason names them). The cached results the quote listed in `reused` are applied first, as one undo step, and the result adds `reused`; when every planned node reuses, nothing runs and the result is {reused}.",
             enabled: enabled_start,
             run: run_start,
         },
@@ -1127,6 +1143,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 mod ahead;
 mod estimate;
+mod fewer;
 mod media_room;
 mod media_size;
 mod request_size;

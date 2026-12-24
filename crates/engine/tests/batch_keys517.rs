@@ -1240,7 +1240,11 @@ const STEP: NodeId = NodeId::from_bytes([3; 16]);
 /// Like [`fixture`], with a free Replace text step between the batch and the painter, so the
 /// painter's jobs are planned from what the step makes in the same run.
 fn fixture_with_step() -> Fixture {
-    let mut f = fixture();
+    fixture_with_step_on(catalog(PER_CALL))
+}
+
+fn fixture_with_step_on(catalog: Catalog) -> Fixture {
+    let mut f = fixture_of(catalog);
     let mut step = f.session.kinds().get("text.replace").unwrap().instantiate_instance(STEP, Default::default(), &Default::default()).unwrap();
     step.params.insert("find".into(), Value::Text("zebra".into()));
     f.session.dispatch("node.add", &json!({"canvas": C, "node": step})).unwrap();

@@ -56,3 +56,33 @@ fn a_session_limit_refuses_a_whole_chain_before_its_first_job() {
     assert_eq!(q["allowed"], false, "{q}");
     assert!(q["blocks"][0].as_str().unwrap().contains("0.02 USD"), "{q}");
 }
+
+/// A step that asks a provider always knows how many jobs it makes, so a list of unknown length never
+/// turns into jobs that weren't counted, priced or accepted. A kind that breaks this needs an amount to
+/// stop at that governs them before it ships.
+#[test]
+fn every_kind_that_asks_a_provider_fixes_its_job_count() {
+    let f = fixture();
+    let kinds = f.session.kinds();
+    let generating: Vec<_> = kinds.descriptors().filter(|kind| kind.category == nodecraft_nodes::Category::Generation).map(|kind| kind.id.clone()).collect();
+    assert!(generating.len() >= 2, "{generating:?}");
+    // No kind may look at the card for it, so any card will do.
+    let painter = &f.session.document().canvases()[&C].nodes()[&PAINTER];
+    for id in generating {
+        assert!(kinds.get(&id).unwrap().fixed_jobs(painter).is_some(), "{id}");
+    }
+}
+
+/// The same for a card whose price isn't known before it ran: the amount to stop at holds the chain,
+/// since every job of it was counted.
+#[test]
+fn a_chain_without_a_price_counts_its_jobs_and_stops_at_the_amount() {
+    let mut f = fixture_with_step_on(catalog(r#"type = "by_usage", currency = "USD""#));
+    *f.keeper.says_cost.lock().unwrap() = Some(30_000);
+    let q = quote(&mut f, &[STEP, PAINTER]);
+    assert_eq!((&q["usual"][0]["jobs"], &q["estimated"]), (&json!(2), &json!([])), "{q}");
+    let accept = json!({"token": q["token"], "amounts": {}, "partial": true, "unpriced_jobs": 2, "stop_at": {"USD": 30_000}});
+    f.session.dispatch("run.start", &json!({"canvas": C, "mode": "selected", "nodes": [STEP, PAINTER], "accept": accept})).unwrap();
+    drive(&mut f);
+    assert_eq!((f.keeper.billed(), spent(&f)), (1, 30_000), "the amount, not the count, ended it");
+}

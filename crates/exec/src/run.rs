@@ -1219,7 +1219,7 @@ impl Run {
             let reason = if gaps.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&gaps)
             } else {
-                format!("{} of {items} items didn't finish: {}", gaps.len(), first_reason(&gaps))
+                partly(gaps.len(), items, "items", &first_reason(&gaps))
             };
             let mut progress = self.fail_with(node, reason, "didn't produce a result for every item");
             progress.finished.insert(0, result);
@@ -1265,7 +1265,7 @@ impl Run {
             let reason = if lost.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&lost)
             } else {
-                format!("{} of {count} variations didn't finish: {}", lost.len(), first_reason(&lost))
+                partly(lost.len(), count, "variations", &first_reason(&lost))
             };
             progress.failed.push(StepFailure { node, reason });
         }
@@ -1606,6 +1606,49 @@ fn recordable(mut generation: Generation) -> Result<Generation, String> {
 fn first_reason(missing: &BTreeMap<usize, (Missing, String)>) -> String {
     let failed = missing.values().find(|(why, _)| *why == Missing::Failed);
     failed.or_else(|| missing.values().next()).map_or_else(String::new, |(_, reason)| reason.clone())
+}
+
+/// What a step says that made the rest of its `all` items or variations, but not `missing` of them, the
+/// first because of `why`. [`Unfinished::read`] takes it apart.
+fn partly(missing: usize, all: usize, what: &str, why: &str) -> String {
+    format!("{missing} of {all} {what}{UNFINISHED}{why}")
+}
+
+const UNFINISHED: &str = " didn't finish: ";
+
+/// How much of a step is missing that made the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub missing: usize,
+    pub all: usize,
+    /// Of its variations (#81), rather than of a batch's items.
+    pub variations: bool,
+}
+
+impl Unfinished {
+    /// Takes a [`StepFailure`]'s reason apart: what is missing, when the step made the rest, and why
+    /// the first of it is.
+    pub fn read(reason: &str) -> (Option<Self>, &str) {
+        let split = || {
+            let (count, why) = reason.split_once(UNFINISHED)?;
+            let mut words = count.split(' ');
+            let missing = words.next()?.parse().ok()?;
+            let all = words.next().filter(|word| *word == "of").and_then(|_| words.next())?.parse().ok()?;
+            let variations = match words.next()? {
+                "variations" => true,
+                "items" => false,
+                _ => return None,
+            };
+            (words.next().is_none() && missing <= all).then_some((Some(Self { missing, all, variations }), why))
+        };
+        split().unwrap_or((None, reason))
+    }
+}
+
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} of {} {}", self.missing, self.all, if self.variations { "variations" } else { "items" })
+    }
 }
 
 /// The item each job is for, from how many jobs each item has; empty when not fanned.

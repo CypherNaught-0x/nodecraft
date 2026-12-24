@@ -34,4 +34,6 @@
 - **Place all** (`run.held_place_all`) puts every held result of the open project on the canvas, one
   undo step each, below what was put there before.
 - **Not done.** A run isn't stopped from making again an item whose earlier result is held because
-  the card changed: that result was made from something else.
+  the card changed: that result was made from something else. Items kept together stay held together:
+  if the card has another result for one of them, none of them goes on it, and **Put on canvas** keeps
+  them all.

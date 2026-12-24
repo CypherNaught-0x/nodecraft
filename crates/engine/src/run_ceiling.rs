@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 mod stop;
 pub(crate) use stop::Turn;
-pub use stop::is_limit_stop;
+pub use stop::{is_count_stop, is_limit_stop};
 
 /// Most priced debits, and separately most unknown-price admissions, one run records by provider
 /// and key (a run has at most 100,000 jobs). Settled debits stay recorded, so this bounds the
@@ -180,7 +180,7 @@ impl RunCeiling {
                 return Err(if limit == 0 {
                     "the run's acceptance allows no jobs of unknown price".into()
                 } else {
-                    format!("the run's accepted {limit} jobs of unknown price are used up; {}", stop::ACCEPT_AGAIN)
+                    format!("the run's accepted {limit} {}; {}", stop::USED_UP, stop::ACCEPT_AGAIN)
                 });
             }
             if full {

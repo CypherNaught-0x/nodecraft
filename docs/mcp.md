@@ -346,7 +346,9 @@ In the app they are **Run changed** (⌘/Ctrl+Enter) and **Run workflow**.
 price cost here. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost
 altogether: what such jobs turn out to cost counts, and none is sent once it is reached or likely to
 be passed. It never raises a budget. A job left out fails with "the run stopped at its limit"; quote
-the same cards again and accept to run only what is missing.
+the same cards again and accept to run only what is missing. For a card that makes several variations,
+add `variations: {NodeId: count}` with how many are missing ("2 of 4 variations didn't finish"), the
+same in `run.quote` and `run.start`; without it the card makes, and charges, all of them again.
 
 **Provider prices:** Standalone `nodecraft-cli mcp` supports `command_run` with
 `id: "run.estimate"` and the same parameters as `run.quote`. It sends the job's inputs to the

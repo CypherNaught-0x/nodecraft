@@ -17,6 +17,15 @@ const STOPPED: &str = "the run stopped at its limit of ";
 /// How the refusals at the accepted amount or count end.
 pub(super) const ACCEPT_AGAIN: &str = "quote and accept again to continue";
 
+/// What a refusal says is over when the accepted count of jobs without a price is.
+pub(super) const USED_UP: &str = "jobs of unknown price are used up";
+
+/// Whether a job's failure says that its run sent as many jobs without a price as were accepted: no
+/// amount was reached.
+pub fn is_count_stop(reason: &str) -> bool {
+    reason.contains(USED_UP)
+}
+
 /// Whether a job's failure says that its run reached the most it may cost: what is missing can be
 /// run with a higher limit. A budget's refusal isn't one.
 pub fn is_limit_stop(reason: &str) -> bool {
@@ -75,7 +84,7 @@ impl Stop {
 
     fn refusal(&self) -> String {
         let amounts: Vec<String> = self.limits.iter().map(|(currency, micros)| nodecraft_exec::cost::format_money(Money::new(*currency, *micros))).collect();
-        format!("{STOPPED}{}; continue with a higher limit to run what is missing", amounts.join(" + "))
+        format!("{STOPPED}{}; quote and accept a higher one to go on", amounts.join(" + "))
     }
 
     /// Refuses a job that would take `reserved` in its currency past the limit.

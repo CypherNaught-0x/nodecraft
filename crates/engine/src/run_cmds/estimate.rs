@@ -44,10 +44,11 @@ pub(crate) fn jobs(c: &Context<'_>, value: &Value) -> Result<Estimating, Error> 
     let requested = p.nodes.iter().copied().collect();
     let stale = if super::looks_at_staleness(&mode) { nodecraft_exec::staleness::stale(canvas, c.kinds)? } else { BTreeSet::new() };
     let targets = c.routing.routing.targets();
-    let plan = match plan_expanded(&expanded, c.kinds, &mode, &requested, &stale, targets, crate::option_cmds::lookup(c.resources))? {
+    let mut plan = match plan_expanded(&expanded, c.kinds, &mode, &requested, &stale, targets, crate::option_cmds::lookup(c.resources))? {
         Planned::Ready(plan) => plan,
         Planned::Blocked(blockers) => return Err(invalid(super::blocked_reasons(&blockers).join("; "))),
     };
+    nodecraft_exec::variations::limit(&mut plan, &p.variations);
     crate::generation_catalog::validate_plan(c.resources, c.kinds, &expanded.canvas, plan.steps.iter().map(|s| s.node))?;
     let quote = nodecraft_exec::admission::quote(&plan, &expanded.canvas, c.kinds, catalog.catalog())
         .map_err(|error| Error::new(error.kind, super::admission_reason(&error)))?;
@@ -150,7 +151,7 @@ pub(super) fn spec() -> CommandSpec {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: super::quote_schema,
-        params_doc: "{canvas, mode, nodes?, field?} (as run.quote) -> {accepted, request}; asks the providers of the run's by-usage steps what each job would cost (free; no idempotency key is used). The answers arrive later, as the host's notice for `request`; run.quote then prices a by-usage step whose every job was quoted, and lists it in `quoted`.",
+        params_doc: "{canvas, mode, nodes?, field?, variations?} (as run.quote) -> {accepted, request}; asks the providers of the run's by-usage steps what each job would cost (free; no idempotency key is used). The answers arrive later, as the host's notice for `request`; run.quote then prices a by-usage step whose every job was quoted, and lists it in `quoted`.",
         enabled: enabled_estimate,
         run: run_estimate,
     }

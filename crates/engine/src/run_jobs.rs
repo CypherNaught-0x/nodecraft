@@ -14,6 +14,7 @@
 //! - **Skipped:** the card never got a job, because it or a card it waits on was stopped. It has a
 //!   view of its own that says so ([`JobView::skipped`]).
 //! - **Too late:** it finished, or failed, before the cancel took effect. The result is kept.
+use nodecraft_exec::run::Unfinished;
 use nodecraft_exec::scheduler::JobId;
 use nodecraft_providers::{ErrorKind as Cause, JobProgress, Output, RunUpdate};
 use nodecraft_types::{Blake3, CanvasId, Money, NodeId};
@@ -453,26 +454,33 @@ pub const CONTEXT_LIMIT_HINT: &str = "Shorten the prompt, connect fewer or small
 /// What a job is called that its run didn't send, having reached the most it may cost.
 pub const LIMIT_LABEL: &str = "the run reached its limit";
 /// What to do about it, in one sentence.
-pub const LIMIT_HINT: &str = "Continue with a higher limit to run what is missing; what is finished isn't run or charged again.";
+pub const LIMIT_HINT: &str = "Continue with a higher limit to run only what is missing.";
+
+/// What a job is called that its run didn't send, having sent as many without a price as were accepted.
+pub const COUNT_LABEL: &str = "the run sent all the jobs it was accepted for";
+/// What to do about it, in one sentence.
+pub const COUNT_HINT: &str = "Continue at a new price to run only what is missing.";
 
 /// [`cause_label`] for a failure whose text is known: a context-window refusal is named as one
 /// rather than as just another unsupported input, and the run's own limit isn't called a budget.
 pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
     if is_limit_stop(reason) {
-        return LIMIT_LABEL;
+        return if crate::run_ceiling::is_count_stop(reason) { COUNT_LABEL } else { LIMIT_LABEL };
     }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_LABEL } else { cause_label(cause) }
 }
 
-/// Whether a job failed because its run reached the most it may cost.
+/// Whether a job failed because its run reached the most it may cost, or the first of a card's items or
+/// variations that are missing did.
 pub fn is_limit_stop(reason: &str) -> bool {
-    crate::jobs::is_budget_refusal(reason) && crate::run_ceiling::is_limit_stop(reason)
+    let (_, why) = Unfinished::read(reason);
+    crate::jobs::is_budget_refusal(why) && crate::run_ceiling::is_limit_stop(why)
 }
 
 /// [`fix_hint`] for a failure whose text is known, with the context-window refusal's own advice.
 pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
     if is_limit_stop(reason) {
-        return LIMIT_HINT;
+        return if crate::run_ceiling::is_count_stop(reason) { COUNT_HINT } else { LIMIT_HINT };
     }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_HINT } else { fix_hint(cause) }
 }
@@ -490,12 +498,14 @@ pub fn says_may_be_billed(reason: &str) -> bool {
     ["may have been charged", "may still finish it", "couldn't get its result from the provider"].iter().any(|words| reason.contains(words))
 }
 
-/// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal.
+/// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal. For a
+/// card that made the rest of its items or variations, why the first of those is missing that aren't there.
 pub fn cause_of(reason: &str) -> Option<Cause> {
-    if crate::jobs::is_budget_refusal(reason) {
+    let (_, why) = Unfinished::read(reason);
+    if crate::jobs::is_budget_refusal(why) {
         return Some(Cause::Budget);
     }
-    Cause::from_error_text(reason)
+    Cause::from_error_text(why)
 }
 
 /// The provider's reports for each job since the last pump, written by the update sink off the

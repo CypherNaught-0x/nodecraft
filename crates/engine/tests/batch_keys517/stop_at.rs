@@ -2,7 +2,7 @@
 //! they turn out to cost, what was made is kept, and going on afterwards quotes, runs and charges
 //! only what is missing.
 use super::*;
-use nodecraft_engine::run_jobs::{JobState, is_limit_stop};
+use nodecraft_engine::run_jobs::{JobState, cause_of, is_limit_stop};
 
 const UNKNOWN: &str = r#"type = "by_usage", currency = "USD""#;
 
@@ -26,6 +26,24 @@ fn quote(f: &mut Fixture) -> serde_json::Value {
 fn start_with(f: &mut Fixture, q: &serde_json::Value, stop_at: serde_json::Value) -> Result<serde_json::Value, nodecraft_types::Error> {
     let accept = json!({"token": q["token"], "partial": true, "unpriced_jobs": 5, "amounts": {}, "stop_at": stop_at});
     f.session.dispatch("run.start", &json!({"canvas": C, "mode": "selected", "nodes": [PAINTER], "accept": accept}))
+}
+
+/// The painter on one text of its own, making `count` variations.
+fn varied(f: &mut Fixture, count: usize) {
+    let text = f.session.kinds().get("source.text").unwrap();
+    let text = text.instantiate_instance(NodeId::from_bytes([4; 16]), Default::default(), &[("text".into(), Value::Text("a fox".into()))].into()).unwrap();
+    let into: Vec<_> = f.session.document().canvases()[&C].edges().values().filter(|edge| edge.to.node == PAINTER).cloned().collect();
+    let [old] = &into[..] else { panic!("{into:?}") };
+    let mut edge = old.clone();
+    f.session.dispatch("edge.disconnect", &json!({"canvas": C, "id": old.id})).unwrap();
+    f.session.dispatch("node.add", &json!({"canvas": C, "node": text})).unwrap();
+    (edge.id, edge.from.node, edge.from.port) = (EdgeId::from_bytes([14; 16]), NodeId::from_bytes([4; 16]), "out".into());
+    f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    f.session.dispatch("node.variations_set", &json!({"canvas": C, "id": PAINTER, "count": count})).unwrap();
+}
+
+fn made(f: &Fixture) -> usize {
+    f.session.document().canvases()[&C].nodes()[&PAINTER].history.len()
 }
 
 fn spent(f: &Fixture) -> u64 {
@@ -146,4 +164,89 @@ fn the_amount_covers_the_known_price() {
     start(json!({"USD": 30_000})).unwrap();
     drive(&mut f);
     assert_eq!((f.keeper.billed(), spent(&f)), (2, 20_000));
+}
+
+/// Two of four variations were made before the limit: going on quotes, makes and charges the other two,
+/// whether or not the card reuses results the project has.
+#[test]
+fn a_run_goes_on_with_the_variations_that_are_missing() {
+    for cached in [false, true] {
+        let mut f = metered();
+        varied(&mut f, 4);
+        f.session.dispatch("node.cache_set", &json!({"canvas": C, "id": PAINTER, "enabled": cached})).unwrap();
+        let q = quote(&mut f);
+        assert_eq!(q["usual"][0]["jobs"], 4, "{q}");
+        start_with(&mut f, &q, json!({"USD": 70_000})).unwrap();
+        let notices = drive(&mut f);
+        assert_eq!((f.keeper.billed(), made(&f), spent(&f)), (2, 2, 60_000));
+        let reason = notices.iter().find_map(|notice| if let RunNotice::Failed { reason, .. } = notice { Some(reason.as_str()) } else { None }).unwrap();
+        assert!(reason.starts_with("2 of 4 variations didn't finish: budget: ") && is_limit_stop(reason), "{reason}");
+        assert_eq!(cause_of(reason), Some(nodecraft_providers::ErrorKind::Budget));
+
+        let left = json!({"canvas": C, "mode": "selected", "nodes": [PAINTER], "variations": {(PAINTER.to_string()): 2}});
+        let q = f.session.dispatch("run.quote", &left).unwrap();
+        assert_eq!((&q["usual"][0]["jobs"], &q["reused"]), (&json!(2), &json!([])), "cached {cached}: {q}");
+        let mut start = left.clone();
+        start["accept"] = json!({"token": q["token"], "partial": true, "unpriced_jobs": 2, "amounts": {}, "stop_at": {"USD": 70_000}});
+        // The token is this run's alone: not one of all four, nor of another number.
+        for other in [json!({}), json!({(PAINTER.to_string()): 1}), json!({(PAINTER.to_string()): 4})] {
+            let mut start = start.clone();
+            start["variations"] = other.clone();
+            assert!(f.session.dispatch("run.start", &start).is_err(), "{other}");
+        }
+        f.session.dispatch("run.start", &start).unwrap();
+        drive(&mut f);
+        assert_eq!((f.keeper.billed(), made(&f), spent(&f)), (4, 4, 120_000), "cached {cached}: four in all, each paid for once");
+    }
+}
+
+#[test]
+fn a_priced_card_costs_what_the_missing_variations_do() {
+    let mut f = fixture();
+    varied(&mut f, 4);
+    let ask = |f: &mut Fixture, most: usize| {
+        f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [PAINTER], "variations": {(PAINTER.to_string()): most}})).unwrap()
+    };
+    assert_eq!(ask(&mut f, 3)["totals"]["USD"]["micros"], 30_000);
+    assert_eq!(ask(&mut f, 20)["totals"]["USD"]["micros"], 40_000, "never more than the card asks for");
+    let whole = quote(&mut f);
+    assert_ne!(whole["token"], ask(&mut f, 4)["token"], "made anew is not the same as reused");
+}
+
+#[test]
+fn a_number_of_variations_that_is_none_is_refused() {
+    let mut f = metered();
+    varied(&mut f, 4);
+    let painter = PAINTER.to_string();
+    for bad in [
+        json!({(painter.as_str()): 0}),
+        json!({(painter.as_str()): 21}),
+        json!({(painter.as_str()): -1}),
+        json!({(painter.as_str()): 1.5}),
+        json!({(BATCH.to_string()): 1}),
+        json!({"x": 1}),
+        json!([1]),
+        json!(2),
+    ] {
+        for command in ["run.quote", "run.estimate"] {
+            assert!(f.session.dispatch(command, &json!({"canvas": C, "mode": "selected", "nodes": [PAINTER], "variations": bad})).is_err(), "{command} {bad}");
+        }
+    }
+    let whole = json!({"canvas": C, "mode": "workflow", "variations": {(painter.as_str()): 1}});
+    assert!(f.session.dispatch("run.quote", &whole).is_err(), "a run of the whole canvas names no cards");
+    assert_eq!(f.keeper.billed(), 0);
+}
+
+/// A retry under a new key can use up the accepted count: that is no limit in money.
+#[test]
+fn a_used_up_count_is_not_called_an_amount() {
+    use nodecraft_engine::run_jobs::{COUNT_HINT, COUNT_LABEL, LIMIT_LABEL, failure_hint, failure_label};
+    let budget = nodecraft_providers::ErrorKind::Budget;
+    let count = "budget: the run's accepted 3 jobs of unknown price are used up; quote and accept again to continue";
+    for reason in [count.to_owned(), format!("1 of 4 items didn't finish: {count}")] {
+        assert!(is_limit_stop(&reason), "it can go on");
+        assert_eq!((failure_label(budget, &reason), failure_hint(budget, &reason)), (COUNT_LABEL, COUNT_HINT));
+    }
+    let amount = "budget: the run stopped at its limit of 0.10 USD; quote and accept a higher one to go on";
+    assert_eq!(failure_label(budget, amount), LIMIT_LABEL);
 }
