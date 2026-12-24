@@ -40,7 +40,9 @@ const MODEL: &str = "fixture.writer";
 /// A second model, so the canned provider can tell two branches with one prompt apart.
 const ASIDE: &str = "fixture.aside";
 
-fn catalog() -> Catalog {
+const PER_CALL: &str = r#"type = "per_call", price = "0.01 USD""#;
+
+fn catalog(pricing: &str) -> Catalog {
     let model = |id: &str, provider_model: &str| {
         format!(
             r#"[[model]]
@@ -51,7 +53,7 @@ label = "Fixture {provider_model}"
 description = "Public deterministic test fixture"
 quality = 1
 latency_s = 0
-pricing = {{ type = "per_call", price = "0.01 USD" }}
+pricing = {{ {pricing} }}
 [[model.modes]]
 id = "text-to-text"
 output = "text"
@@ -91,12 +93,16 @@ struct Canned {
     requests: Arc<AtomicUsize>,
     stuck: Arc<Mutex<Option<String>>>,
     fails: Arc<Mutex<Option<String>>>,
+    /// What each answer says it cost, in millionths of a dollar.
+    says_cost: Arc<Mutex<Option<u64>>>,
+    /// The calls it was asked to stop.
+    cancelled: Arc<Mutex<Vec<String>>>,
 }
 
 /// Whether `rule` picks the call `call` (`<provider model>|<prompt>`).
 fn picks(rule: &Mutex<Option<String>>, call: &str) -> bool {
     let (model, prompt) = call.split_once('|').unwrap_or_default();
-    rule.lock().unwrap().as_deref().is_some_and(|rule| model.starts_with(rule) || prompt.starts_with(rule))
+    rule.lock().unwrap().as_deref().is_some_and(|rule| model.starts_with(rule) || prompt.starts_with(rule) || (rule.contains('|') && call.starts_with(rule)))
 }
 
 impl Canned {
@@ -106,10 +112,12 @@ impl Canned {
     fn waits(&self, call: &str) -> bool {
         picks(&self.stuck, call)
     }
-    fn result(call: &str) -> Completed {
+    fn result(&self, call: &str) -> Completed {
         let prompt = call.split_once('|').map_or(call, |(_, prompt)| prompt);
         let answer = if prompt.starts_with("draft") { format!("edited: {prompt}") } else { format!("draft: {prompt}") };
-        Completed::new(vec![Output::Text(answer)])
+        let mut completed = Completed::new(vec![Output::Text(answer)]);
+        completed.usage.cost = self.says_cost.lock().unwrap().map(|micros| nodecraft_types::Money::new(nodecraft_types::Currency::USD, micros));
+        completed
     }
 }
 
@@ -139,19 +147,22 @@ impl Provider for Canned {
         let submission = if self.waits(&call) {
             Submission::Queued(JobHandle { remote_id: call, data: serde_json::Value::Null })
         } else {
-            Submission::Finished(Self::result(&call))
+            Submission::Finished(self.result(&call))
         };
         Box::pin(async move { Ok(submission) })
     }
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
-        let progress = if self.waits(&handle.remote_id) {
+        let progress = if self.cancelled.lock().unwrap().contains(&handle.remote_id) {
+            JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "stopped"))
+        } else if self.waits(&handle.remote_id) {
             JobProgress::Running { fraction: None, message: None, partial: None }
         } else {
-            JobProgress::Done(Self::result(&handle.remote_id))
+            JobProgress::Done(self.result(&handle.remote_id))
         };
         Box::pin(async move { Ok(progress) })
     }
-    fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+    fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        self.cancelled.lock().unwrap().push(handle.remote_id.clone());
         Box::pin(async { Ok(()) })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
@@ -180,8 +191,12 @@ fn fixture_with(parallel: bool) -> Fixture {
 /// [`fixture_with`], or, `untitled`, with the technique's output named as the editor's own is, which
 /// is what it gets when nobody titles the card.
 fn fixture_named(parallel: bool, untitled: bool) -> Fixture {
+    fixture_of(parallel, untitled, PER_CALL)
+}
+
+fn fixture_of(parallel: bool, untitled: bool, pricing: &str) -> Fixture {
     let canned = Canned::default();
-    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog(pricing)).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([63; 16]), "Technique held").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
@@ -561,3 +576,6 @@ fn a_batch_through_a_technique_is_completed_after_a_restart() {
         }
     }
 }
+
+#[path = "technique_held615/unfinished.rs"]
+mod unfinished;

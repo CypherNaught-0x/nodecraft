@@ -334,6 +334,7 @@ fn view(v: &JobView) -> Value {
         "status": v.status(),
         "sent": v.sent,
         "skipped": v.skipped,
+        "paid_before": v.paid_before,
         "cancel_requested": v.cancel_requested,
         "cancel_refused": v.cancel_refused,
         "note": v.note,
@@ -373,7 +374,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, up_to, charge, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, waiting_for_another_run, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, skipped, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `up_to`: `estimate` is the most the job can cost, and it may cost less. `charge`: what the usage log has for an ended job, else null: {settled, reported (`settled` is what the provider said or a person confirmed, else an estimate), unresolved (may have been billed besides), released (a person found it was never billed), moved (a newer job has its charge)}. `waiting_for_another_run`: queued because other runs have all the jobs its provider or server takes at once. `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
+            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, up_to, charge, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, waiting_for_another_run, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, skipped, paid_before, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `up_to`: `estimate` is the most the job can cost, and it may cost less. `charge`: what the usage log has for an ended job, else null: {settled, reported (`settled` is what the provider said or a person confirmed, else an estimate), unresolved (may have been billed besides), released (a person found it was never billed), moved (a newer job has its charge)}. `waiting_for_another_run`: queued because other runs have all the jobs its provider or server takes at once. `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `paid_before`: nothing was sent or charged for it, because it uses a held result that an earlier run paid for. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -451,6 +452,7 @@ mod tests {
             detail: None,
             timing: Default::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }

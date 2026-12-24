@@ -124,6 +124,7 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         detail: None,
         timing: Default::default(),
         charge: None,
+        paid_before: false,
         charged_as: None,
     }
 }
@@ -142,6 +143,8 @@ fn holds_come_from_the_latest_job_of_each_row_and_the_held_results_on_this_sheet
         job(PLAIN, d, 5, failed(nodecraft_providers::ErrorKind::Timeout), true),
     ];
     let held = vec![HeldView {
+        reuse: false,
+        items: Vec::new(),
         id: 1,
         canvas: SHEET,
         node: d,
@@ -156,6 +159,9 @@ fn holds_come_from_the_latest_job_of_each_row_and_the_held_results_on_this_sheet
     }];
     let holds = RetryHolds::of(SHEET, &jobs, &held, &BTreeSet::new());
     assert_eq!(holds, RetryHolds { running: [c].into(), held: [d].into(), maybe_charged: [a].into() });
+    // One that the row's next run uses isn't paid for twice by running it.
+    let reusable = vec![HeldView { reuse: true, ..held[0].clone() }];
+    assert!(RetryHolds::of(SHEET, &[], &reusable, &BTreeSet::new()).held.is_empty());
     // A card the host remembers as possibly charged stays held after its view is gone.
     let e = NodeId::from_bytes([5; 16]);
     let remembered: BTreeSet<(CanvasId, NodeId)> = [(SHEET, e), (PLAIN, b)].into();

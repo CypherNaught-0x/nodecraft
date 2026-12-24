@@ -26,7 +26,8 @@
   in the queue. One its provider cut short, or left files of behind, waits for a person as before.
 - **Techniques.** Where all that a technique gives is what one of its steps makes, that step's
   result is the technique's, alone or as a batch item, and is recorded the same way. A result that
-  needs several jobs, or several steps, is still held: a half-finished run isn't rebuilt.
+  needs several jobs, or several steps, is held, and the technique's next run uses it
+  ([what a technique paid for](2026-12-22-techniques-use-what-was-paid-for.md)).
 - **Large batches** go on their card up to 64 MB at a time. If what recording takes is too much to
   save beside the results, the results alone are saved, to be put on the canvas.
 - **Free jobs don't wait for held results.** A full list of held results refuses only jobs that cost

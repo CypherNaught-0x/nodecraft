@@ -9,10 +9,11 @@
 //! All the records together are bounded by [`MAX_HELD_STORE_BYTES`]: a result that would go over
 //! is still held, in memory only, and the queue panel says it won't survive a restart. A record
 //! that can't be read is set aside, never overwritten.
-use nodecraft_exec::run::ResumeRecipe;
+use crate::run_journal::PluginGrant;
+use nodecraft_exec::run::{JobRequest, ResumeRecipe};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, Output, Usage};
-use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, Money, NodeId, ProjectId};
+use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, Money, NodeId, ProjectId, ProviderTarget};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -51,6 +52,41 @@ pub struct HeldRecord {
     /// Its jobs cost nothing. Not known for records saved before NodeCraft noted it, which count
     /// as paid for.
     pub free: bool,
+    /// For what a card inside a technique made (#1239): the jobs it came from, in the order of
+    /// `completed`'s outputs, by which a later run of the technique takes it up. Empty for any other
+    /// result, and in records saved before NodeCraft kept them.
+    pub jobs: Vec<HeldJob>,
+}
+
+/// One job of a held result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldJob {
+    /// How many outputs it returned.
+    pub outputs: u32,
+    /// The key its provider got.
+    pub key: String,
+    /// The batch item it was made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable_units: Option<BillableUnits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_ms: Option<u64>,
+    /// What it asked for. `None` when its result isn't to be used again without being looked at:
+    /// some of it is missing, or it couldn't be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<HeldAsked>,
+}
+
+/// What a job asked for, and whom: one that asks for the same can have its result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldAsked {
+    pub target: ProviderTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginGrant>,
+    pub request: JobRequest,
 }
 
 /// One batch item of a held result: its recipe, and which of the outputs are its.
@@ -104,6 +140,8 @@ struct Header {
     /// Written only for a free one, so records of paid results stay readable by older NodeCraft.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     free: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    jobs: Vec<HeldJob>,
     #[serde(default)]
     usage: StoredUsage,
     outputs: Vec<StoredOutput>,
@@ -174,6 +212,7 @@ impl HeldRecord {
             part: self.part.clone(),
             sent: self.sent.clone(),
             free: self.free,
+            jobs: self.jobs.clone(),
             usage: StoredUsage {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
@@ -259,6 +298,7 @@ impl HeldRecord {
             part: header.part,
             sent: header.sent,
             free: header.free,
+            jobs: header.jobs,
         })
     }
 }
@@ -482,6 +522,7 @@ mod tests {
             part: Some(HeldPart { run: "ab".repeat(16), step: NodeId::from_bytes([3; 16]), job: 4 }),
             sent: vec!["nodecraft:run:4".into()],
             free: false,
+            jobs: Vec::new(),
         }
     }
 
@@ -508,6 +549,13 @@ mod tests {
         };
         let batch = HeldRecord { items: vec![HeldItem { recipe, outputs: 5, billable_units: None, execution_ms: Some(9) }], ..free };
         assert_eq!(HeldRecord::from_bytes(&batch.to_bytes().unwrap()).unwrap(), batch);
+        assert!(!String::from_utf8_lossy(&bytes).contains("\"jobs\""));
+        let request =
+            JobRequest { digest: nodecraft_types::Blake3::from_bytes([6; 32]), drawn: [("seed".into(), nodecraft_types::Value::Text("7".into()))].into() };
+        let asked = Some(HeldAsked { target: ProviderTarget::default_instance("mock").unwrap(), plugin: None, request });
+        let jobs = vec![HeldJob { outputs: 5, key: "nodecraft:run:4".into(), item: Some(1), billable_units: None, execution_ms: Some(9), asked }];
+        let of_technique = HeldRecord { jobs, ..batch };
+        assert_eq!(HeldRecord::from_bytes(&of_technique.to_bytes().unwrap()).unwrap(), of_technique);
     }
 
     #[test]

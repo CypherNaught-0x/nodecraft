@@ -134,6 +134,9 @@ pub struct JobView {
     /// What the usage log says it cost, once it ended. `None` while it runs, for a job without a
     /// price, and when the log doesn't say.
     pub charge: Option<JobCharge>,
+    /// It got a held result ([`crate::run_host::HeldAction::Use`]) that an earlier run paid for, so
+    /// nothing is sent and nothing charged for it.
+    pub paid_before: bool,
     /// The provider and the key its charge is under, before any failed generation of it.
     pub(crate) charged_as: Option<(nodecraft_types::ProviderTarget, String)>,
 }
@@ -289,6 +292,7 @@ impl JobView {
             detail: None,
             timing: Timing::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }
@@ -329,7 +333,7 @@ impl JobView {
 
     /// How long a job that just finished worked, by `now` on the host's clock.
     pub(crate) fn took_ms(&self, now: u64) -> Option<u64> {
-        self.timing.started_ms.filter(|_| self.state == JobState::Done).map(|started| now.saturating_sub(started))
+        self.timing.started_ms.filter(|_| self.state == JobState::Done && !self.paid_before).map(|started| now.saturating_sub(started))
     }
 
     /// A short, plain status line for the panel.
@@ -357,6 +361,7 @@ impl JobView {
             JobState::Retrying { next_attempt, .. } => format!("Retrying (attempt {next_attempt})"),
             JobState::Done if self.cancel_refused => "Finished; the provider refused to cancel".into(),
             JobState::Done if self.cancel_requested => "Finished before it could be cancelled".into(),
+            JobState::Done if self.paid_before => "Done with a held result".into(),
             JobState::Done => "Done".into(),
             JobState::Failed { .. } if self.cancel_requested => "Failed before it could be cancelled".into(),
             JobState::Failed { cause: Some(cause), reason } => format!("Failed: {}", failure_label(*cause, reason)),
@@ -725,7 +730,7 @@ impl RunJobs {
             view.behind_run = false;
             view.state = JobState::Running { attempt, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
             // From here a request may be in flight, whether or not the provider says so.
-            view.sent |= view.provider.is_some();
+            view.sent |= view.provider.is_some() && !view.paid_before;
         }
     }
 
@@ -866,6 +871,7 @@ mod tests {
             detail: None,
             timing: Timing::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }

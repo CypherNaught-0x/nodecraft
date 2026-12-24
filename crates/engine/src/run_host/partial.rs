@@ -76,6 +76,7 @@ mod tests {
             detail: None,
             timing: Default::default(),
             charge: None,
+            paid_before: false,
             charged_as: None,
         }
     }

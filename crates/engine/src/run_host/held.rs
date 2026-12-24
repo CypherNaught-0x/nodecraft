@@ -27,7 +27,7 @@
 use super::lock;
 use crate::Session;
 use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
-use crate::held_store::{HeldItem, HeldPart, HeldRecord, HeldStore, MAX_HELD_STORE_BYTES};
+use crate::held_store::{HeldItem, HeldJob, HeldPart, HeldRecord, HeldStore, MAX_HELD_STORE_BYTES};
 use crate::history_cmds::source_kind;
 use nodecraft_exec::driver::Runtime;
 use nodecraft_exec::run::ResumeRecipe;
@@ -44,6 +44,9 @@ use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Weak;
 use std::sync::{Arc, Mutex};
+
+mod reuse;
+pub(super) use reuse::Wanted;
 
 /// How far right of its node a placed result goes, and how far apart placed results stack on a compact canvas.
 const PLACE_OFFSET: (f32, f32) = (360.0, crate::card_layout_cmds::LOW_SOURCE_STEP);
@@ -80,6 +83,8 @@ fn join(said: &mut Option<String>, more: Option<String>, between: &str) {
 pub enum HeldAction {
     Retry,
     Place,
+    /// A run of its card has it, and uses it instead of paying for it again.
+    Use,
 }
 
 /// A held result, as the queue panel shows it.
@@ -102,6 +107,10 @@ pub struct HeldView {
     pub saved: bool,
     /// Whether its jobs cost something, or may have.
     pub paid: bool,
+    /// The next run of its card uses it instead of buying it again, if that asks for the same.
+    pub reuse: bool,
+    /// The batch items it was made for, counted from 0, where it is part of some.
+    pub items: Vec<u32>,
 }
 
 /// A held result with its outputs, for a headless host, whose caller keeps them itself
@@ -143,6 +152,9 @@ pub(super) struct HeldResult {
     pub(super) sent: Vec<String>,
     /// All of those jobs were free.
     pub(super) free: bool,
+    /// For what a card inside a technique made: those jobs one by one, in output order, so that a
+    /// later run can take them up ([`Held::lend`]). None when which outputs are whose isn't known.
+    pub(super) jobs: Vec<HeldJob>,
 }
 
 impl HeldResult {
@@ -162,6 +174,11 @@ impl HeldResult {
             self.items = items;
         }
         self.recipe = None;
+        if self.jobs.is_empty() || other.jobs.is_empty() {
+            self.jobs.clear();
+        } else {
+            self.jobs.append(&mut other.jobs);
+        }
         self.completed.usage = nodecraft_providers::Usage::default();
         self.completed.outputs.extend(other.completed.outputs);
         // What one job's result lacks is as missing as what another's does.
@@ -227,6 +244,11 @@ impl HeldResult {
         if first.sent.len() == first.items.len() {
             first.sent.truncate(taken);
         }
+        if first.jobs.len() == first.items.len() {
+            first.jobs.truncate(taken);
+        } else {
+            first.jobs.clear();
+        }
         first.items.truncate(taken);
         first.completed.outputs.truncate(outputs);
         (first, taken)
@@ -239,6 +261,11 @@ impl HeldResult {
         if rest.sent.len() == rest.items.len() {
             rest.sent.drain(..count.min(rest.sent.len()));
         }
+        if rest.jobs.len() == rest.items.len() {
+            rest.jobs.drain(..count.min(rest.jobs.len()));
+        } else {
+            rest.jobs.clear();
+        }
         rest.items.drain(..count.min(rest.items.len()));
         rest.completed.outputs.drain(..outputs.min(rest.completed.outputs.len()));
         rest
@@ -249,6 +276,7 @@ impl HeldResult {
         let mut record = self.record();
         record.to_bytes().ok().or_else(|| {
             record.items.clear();
+            record.jobs.clear();
             record.to_bytes().ok()
         })
     }
@@ -288,13 +316,14 @@ impl HeldResult {
             part: self.part.clone(),
             sent: self.sent.clone(),
             free: self.free,
+            jobs: self.jobs.clone(),
         }
     }
 }
 
 impl From<HeldRecord> for HeldResult {
     fn from(r: HeldRecord) -> Self {
-        Self {
+        let mut result = Self {
             project: r.project,
             canvas: r.canvas,
             node: r.node,
@@ -308,7 +337,10 @@ impl From<HeldRecord> for HeldResult {
             part: r.part,
             sent: r.sent,
             free: r.free,
-        }
+            jobs: r.jobs,
+        };
+        result.check_jobs();
+        result
     }
 }
 
@@ -369,6 +401,8 @@ struct Entry {
     saved: Vec<Saved>,
     /// The spares of the jobs it was put together from, kept until it has a record of its own.
     spares: Vec<SpareKey>,
+    /// Its record isn't what it is any more, and is to be written again.
+    stale: bool,
 }
 
 /// A job, by its run's number and its own.
@@ -408,6 +442,8 @@ pub(super) struct Held {
     next: u64,
     entries: Vec<Entry>,
     spares: BTreeMap<SpareKey, Spare>,
+    /// What running jobs have of `entries`.
+    loans: BTreeMap<SpareKey, reuse::Loan>,
     store: Option<Arc<dyn HeldStore>>,
     /// The bytes of every saved record, and of records being written.
     stored: u64,
@@ -581,12 +617,13 @@ pub(super) fn save_rest(held: &Mutex<Held>, quitting: bool) {
             let mut held = lock(held);
             let freed = std::mem::take(&mut held.freed);
             let Some(store) = held.store.clone().filter(|_| freed || quitting) else { return };
-            let waiting: Vec<_> = held
-                .entries
-                .iter()
-                .filter(|entry| !entry.writing && !held.is_saved(entry))
-                .map(|entry| (For::Entry(entry.id), Arc::clone(&entry.result)))
-                .collect();
+            let unsaved: Vec<u64> =
+                held.entries.iter().filter(|entry| !entry.writing && (entry.stale || !held.is_saved(entry))).map(|entry| entry.id).collect();
+            let mut waiting = Vec::with_capacity(unsaved.len());
+            for entry in held.entries.iter_mut().filter(|entry| unsaved.contains(&entry.id)) {
+                entry.stale = false;
+                waiting.push((For::Entry(entry.id), Arc::clone(&entry.result)));
+            }
             (waiting, store)
         };
         for (what, result) in waiting {
@@ -691,7 +728,7 @@ impl Held {
     /// Holds `result` as a new entry, without saving it.
     fn push(&mut self, result: Arc<HeldResult>, spares: Vec<SpareKey>) -> u64 {
         self.next = self.next.saturating_add(1);
-        self.entries.push(Entry { id: self.next, result, pending: None, back: false, writing: false, saved: Vec::new(), spares });
+        self.entries.push(Entry { id: self.next, result, pending: None, back: false, writing: false, saved: Vec::new(), spares, stale: false });
         self.next
     }
 
@@ -755,7 +792,11 @@ impl Held {
 
     fn unsaved(&mut self, what: For) {
         match what {
-            For::Entry(id) => self.entries.iter_mut().filter(|entry| entry.id == id).for_each(|entry| entry.writing = false),
+            For::Entry(id) => self.entries.iter_mut().filter(|entry| entry.id == id).for_each(|entry| {
+                entry.writing = false;
+                // The record it was to replace is still there.
+                entry.stale |= !entry.saved.is_empty();
+            }),
             For::Spare(key, _) => {
                 if let Some(spare) = self.spares.get_mut(&key) {
                     *spare = Spare::Unsaved;
@@ -939,10 +980,12 @@ impl Held {
     /// Records that `saved` was written for `what`; if that was let go meanwhile, the record goes
     /// too. An entry with a record of its own needs its jobs' spares no longer.
     fn saved(&mut self, what: For, store: &dyn HeldStore, saved: Saved) {
+        let mut replaced = Vec::new();
         let spares = match what {
             For::Entry(id) => self.entries.iter_mut().find(|entry| entry.id == id).map(|entry| {
-                entry.saved = vec![saved];
+                replaced = std::mem::replace(&mut entry.saved, vec![saved]);
                 entry.writing = false;
+                self.freed |= entry.stale;
                 std::mem::take(&mut entry.spares)
             }),
             For::Spare(key, _) => self.spares.get_mut(&key).map(|spare| {
@@ -950,6 +993,9 @@ impl Held {
                 Vec::new()
             }),
         };
+        for old in replaced {
+            self.remove_record(old);
+        }
         match spares {
             Some(spares) => self.drop_spares(&spares),
             None => {
@@ -975,6 +1021,8 @@ impl Held {
             pending: e.pending,
             saved: self.is_saved(e),
             paid: !r.free,
+            reuse: r.is_reusable(),
+            items: r.for_items(),
         }
     }
 
@@ -1003,7 +1051,7 @@ impl Held {
     /// The results waiting to be retried or placed, copied so they stay held until that works.
     pub(super) fn pending(&self) -> Vec<Pending> {
         let pending = |entry: &Entry| {
-            let action = entry.pending?;
+            let action = entry.pending.filter(|action| *action != HeldAction::Use)?;
             let (result, items) = match action {
                 HeldAction::Retry if entry.result.items.len() > 1 => {
                     let (first, items) = entry.result.first_items();
@@ -1061,6 +1109,9 @@ impl Held {
         let id = request.id.ok_or_else(|| invalid("`id` names the held result"))?;
         let index = self.entries.iter().position(|e| e.id == id).ok_or_else(|| Error::new(ErrorKind::NotFound, format!("no held result {id}")))?;
         let entry = self.entries.get_mut(index).ok_or_else(|| Error::new(ErrorKind::NotFound, format!("no held result {id}")))?;
+        if entry.pending == Some(HeldAction::Use) {
+            return Err(Error::new(ErrorKind::Conflict, "a run of its card is using this held result"));
+        }
         if entry.pending.is_some() {
             return Err(Error::new(ErrorKind::Conflict, "this held result is already being retried or placed"));
         }
@@ -1091,9 +1142,11 @@ fn view_json(v: &HeldView) -> Value {
     let pending = v.pending.map(|p| match p {
         HeldAction::Retry => "retry",
         HeldAction::Place => "place",
+        HeldAction::Use => "use",
     });
     json!({"id": v.id, "canvas": v.canvas, "node": v.node, "provider": v.provider, "model": v.model, "reason": v.reason,
-        "outputs": v.outputs, "retry": v.retry, "pending": pending, "saved": v.saved, "paid": v.paid})
+        "outputs": v.outputs, "retry": v.retry, "pending": pending, "saved": v.saved, "paid": v.paid,
+        "reuse": v.reuse, "items": v.items})
 }
 
 fn invalid(message: &str) -> Error {
@@ -1195,7 +1248,7 @@ mod tests {
         assert!(held.reserve(quarter, Room::Quarter).is_some());
     }
 
-    struct Inline;
+    pub(super) struct Inline;
     impl Runtime for Inline {
         fn spawn(&self, task: nodecraft_exec::driver::TaskFuture<()>) {
             futures::executor::block_on(task);
@@ -1209,7 +1262,7 @@ mod tests {
     }
 
     /// Job `job`'s text, a part of a step's result.
-    fn part(job: u64, cut_short: Option<&str>, notice: Option<&str>) -> HeldResult {
+    pub(super) fn part(job: u64, cut_short: Option<&str>, notice: Option<&str>) -> HeldResult {
         let id = |byte| [byte; 16];
         let completed = Completed::new(vec![nodecraft_providers::Output::Text(format!("text {job}"))]);
         HeldResult {
@@ -1226,6 +1279,7 @@ mod tests {
             part: Some(HeldPart { run: "r".into(), step: NodeId::from_bytes(id(3)), job }),
             sent: vec![format!("nodecraft:{job}")],
             free: false,
+            jobs: Vec::new(),
         }
     }
 

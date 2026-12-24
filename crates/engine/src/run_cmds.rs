@@ -1304,6 +1304,11 @@ impl AuthorizedRun {
     pub fn job_again(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
         self.run.job_again(job, key, drawn)
     }
+    /// Gives `job` what an earlier run paid for; see
+    /// [`nodecraft_exec::run::Run::job_paid_before`]. Call before the job is queued.
+    pub(crate) fn job_paid_before(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
+        self.run.job_paid_before(job, key, drawn)
+    }
     /// Sends `job` under a key of its own; see [`nodecraft_exec::run::Run::job_afresh`]. Call
     /// before [`Self::queued_job`].
     pub fn job_afresh(&mut self, job: nodecraft_exec::scheduler::JobId) -> Option<String> {

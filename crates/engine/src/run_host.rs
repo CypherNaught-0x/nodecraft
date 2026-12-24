@@ -80,6 +80,8 @@ pub use held::{HeldAction, HeldOutputs, HeldView};
 pub use left::{VariationsLeft, made_as_it_is};
 pub use news::{NewsKind, RunNews};
 
+/// Why what a card inside a technique made is held although its technique has a result.
+const UNFINISHED_ITEM: &str = "its technique didn't finish the item it was made for";
 /// Why the result of a job cancelled as it finished is held.
 const CANCELLED_HELD: &str = "cancelled while its finished result was being kept";
 
@@ -282,12 +284,22 @@ struct Either {
     preparation: assets::Worker,
     sources: SourceRunner,
     local: Mutex<BTreeSet<JobId>>,
+    /// Jobs that got a held result ([`held::Held::lend`]).
+    paid_before: Mutex<BTreeSet<JobId>>,
     actions: Arc<LocalActions>,
     assets: Arc<nodecraft_format::AssetStore>,
     seals: Arc<assets::LocalSeals>,
 }
 impl JobRunner for Either {
     fn run(&self, start: Start, cancel: CancelToken) -> TaskFuture<Outcome> {
+        if lock(&self.paid_before).contains(&start.job) {
+            // Its result was delivered when it was queued.
+            let prepared = assets::prepare_delivery(Arc::clone(&self.mailbox), start.job, self.preparation.clone());
+            return Box::pin(async move {
+                prepared.await;
+                Outcome::Done
+            });
+        }
         if !lock(&self.local).contains(&start.job) {
             let (job, mailbox, preparation) = (start.job, Arc::clone(&self.mailbox), self.preparation.clone());
             let run = self.provider.run(start, cancel);
@@ -382,7 +394,8 @@ struct Active {
 /// A model job's paid result waiting for its step.
 struct Awaiting {
     step: NodeId,
-    result: held::HeldResult,
+    /// `None` for one an earlier run paid for: it stays held until this one is recorded.
+    result: Option<held::HeldResult>,
     /// Whether it cost something.
     paid: bool,
 }
@@ -1088,6 +1101,7 @@ impl RunHost {
             }
             let rest = take_by_step(active.seq, &mut active.awaiting, |_, _| true);
             hold_all(&self.results, rest, |_| "the run was stopped before the rest of its step finished".into());
+            lock(&self.results).give_back_run(active.seq);
             for entry in active.journal.values() {
                 settle_unresolved(&self.budget, entry);
                 open.insert((entry.canvas, entry.node));
@@ -1476,6 +1490,7 @@ impl RunHost {
                 // A run torn down before its steps ended (its runtime stopped) holds what it had.
                 let rest = take_by_step(active.seq, &mut active.awaiting, |_, _| true);
                 hold_all(&self.results, rest, |_| "the run stopped before it was recorded".into());
+                lock(&self.results).give_back_run(active.seq);
                 notices.push(RunNotice::Finished { canvas: active.canvas });
             }
             let holds = lock(&self.results).last() != held;
@@ -1661,6 +1676,7 @@ impl RunHost {
             preparation: preparation.worker(),
             sources,
             local: Mutex::default(),
+            paid_before: Mutex::default(),
             actions: Arc::clone(&actions),
             assets: Arc::clone(&asset_source),
             seals: Arc::default(),
@@ -1945,6 +1961,8 @@ fn advance(
         for result in &progress.finished {
             *later.entry(result.node).or_default() += 1;
         }
+        // What is held of the items a technique's partial result lacks, said with why it lacks them.
+        let mut unfinished: BTreeMap<NodeId, Kept> = BTreeMap::new();
         for result in progress.finished {
             let run = &active.run;
             let node = result.node;
@@ -1955,20 +1973,27 @@ fn advance(
             let card = (as_cards && left > 0 && run.variation_jobs(node, result.generation.id).is_some())
                 .then(|| crate::variation_cmds::card_id(result.generation.id));
             // One of several variations (#81) takes only its own jobs' results.
-            let awaiting = match run.variation_jobs(node, result.generation.id) {
-                Some(jobs) => take_by_step(active.seq, &mut active.awaiting, |job, _| jobs.contains(&job)),
-                None => take_by_step(active.seq, &mut active.awaiting, |_, a| run.owner(a.step) == node && (a.step == node || !run.is_running(a.step))),
+            let variation = run.variation_jobs(node, result.generation.id);
+            let behind = |job: JobId, a: &Awaiting| match &variation {
+                Some(jobs) => jobs.contains(&job),
+                None => run.owner(a.step) == node && (a.step == node || !run.is_running(a.step)),
             };
+            let unused = run.unused_jobs(node, &result.generation);
             let notice = record(session, canvas, result, card);
             notices.push(match notice {
                 RunNotice::Failed { canvas, node, reason, unsent } => {
-                    let kept = hold_all(held, awaiting, |_| reason.clone());
-                    let reason = kept.map_or(reason.clone(), |paid| format!("{reason}; {}", held_note(active.headless, paid)));
+                    let kept = hold_all(held, take_by_step(active.seq, &mut active.awaiting, behind), |_| reason.clone());
+                    let reason = kept.map_or(reason.clone(), |kept| format!("{reason}; {}", kept.note(active.headless)));
                     RunNotice::Failed { canvas, node, reason, unsent }
                 }
-                // Recorded: the step's results, and its inner steps', were used.
+                // Recorded: the step's results, and its inner steps', were used, but for those of
+                // batch items it lacks. Paid ones wait for the run that makes these.
                 notice => {
-                    used(held, awaiting);
+                    let left = |job: JobId, a: &Awaiting| unused.contains(&job) && behind(job, a) && a.result.as_ref().is_none_or(|result| !result.free);
+                    if let Some(kept) = hold_all(held, take_by_step(active.seq, &mut active.awaiting, left), |_| UNFINISHED_ITEM.into()) {
+                        unfinished.insert(node, kept);
+                    }
+                    used(held, take_by_step(active.seq, &mut active.awaiting, behind));
                     notice
                 }
             });
@@ -1981,13 +2006,13 @@ fn advance(
             let awaiting = take_by_step(active.seq, &mut active.awaiting, |_, a| failed(a.step));
             // An inner step that finished says its technique failed, and why.
             let reason = |step: NodeId| if run.has_failed(step) { failure.reason.clone() } else { format!("its technique failed: {}", failure.reason) };
-            let kept = hold_all(held, awaiting, reason);
+            let kept = hold_all(held, awaiting, reason).map(|kept| kept.and(unfinished.remove(&failure.node))).or_else(|| unfinished.remove(&failure.node));
             let unsent = !active.queued.contains(&failure.node);
             notices.push(match (failure.reason == CANCELLED, kept) {
                 // Cancelled with results already in: they are held, and the card shows the cancel.
                 (true, _) => stopped(active, failure.node),
-                (false, Some(paid)) => {
-                    let reason = format!("{}; {}", failure.reason, held_note(active.headless, paid));
+                (false, Some(kept)) => {
+                    let reason = format!("{}; {}", failure.reason, kept.note(active.headless));
                     RunNotice::Failed { canvas, node: failure.node, reason, unsent }
                 }
                 (false, None) => RunNotice::Failed { canvas, node: failure.node, reason: failure.reason, unsent },
@@ -2013,9 +2038,10 @@ fn advance(
         let handle = handle.clone();
         let mut ready = Vec::new();
         for mut spec in jobs {
-            match prepare(session, active, budget, &mut spec) {
+            match prepare(session, active, budget, held, &mut spec) {
                 Ok(()) => ready.push(spec),
                 Err(reason) => {
+                    lock(held).give_back((active.seq, spec.id), None);
                     let recalled = active.recalled.remove(&spec.id);
                     unfinished::never_asked(active, spec.id, recalled);
                     active.live.remove(&spec.id);
@@ -2051,7 +2077,13 @@ fn node_of(work: &JobSpec) -> NodeId {
 
 /// Registers one job with the runner that will run it. A model job an earlier run left unfinished
 /// becomes that job, under its key: followed, not bought again.
-fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mut nodecraft_exec::scheduler::JobSpec) -> Result<(), String> {
+fn prepare(
+    session: &Session,
+    active: &mut Active,
+    budget: &JobBudget,
+    held: &Mutex<held::Held>,
+    spec: &mut nodecraft_exec::scheduler::JobSpec,
+) -> Result<(), String> {
     let work = active.run.work(spec.id).ok_or("the job has no work")?.clone();
     let work = &work;
     let (run, canvas) = (active.seq, active.canvas);
@@ -2059,7 +2091,8 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
     match work {
         JobSpec::Generate { node, outputs, .. } => {
             // An inlined step's jobs show, and report, as its technique node's (#94).
-            let node = active.run.owner(*node);
+            let step = *node;
+            let node = active.run.owner(step);
             active.queued.insert(node);
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
@@ -2068,6 +2101,9 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 return Err(ON_ITS_WAY.into());
             }
             let recalled = unfinished::recall(session, active, budget, node, spec);
+            if recalled.is_none() && node != step && take_up(session, active, held, node, spec, outputs) {
+                return Ok(());
+            }
             if recalled.is_none() {
                 unfinished::leave_decided(active, budget, spec);
             }
@@ -2144,6 +2180,50 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
         }
     }
     Ok(())
+}
+
+/// Gives `spec`, a job of a card inside technique `node`, a held result that is what it asks for
+/// ([`held::Held::lend`]): its result is there at once, nothing is sent and nothing is charged.
+/// Whether there was one.
+fn take_up(
+    session: &Session,
+    active: &mut Active,
+    held: &Mutex<held::Held>,
+    node: NodeId,
+    spec: &mut nodecraft_exec::scheduler::JobSpec,
+    routes: &[GenerateOutput],
+) -> bool {
+    let Ok(target) = active.run.binding(spec.id).map(|binding| binding.target().clone()) else { return false };
+    let Some(request) = active.run.job_request(spec.id) else { return false };
+    let wanted = held::Wanted {
+        project: session.document().id(),
+        canvas: active.canvas,
+        node,
+        plugin: session.plugins().provider(target.adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
+        target,
+        digest: request.digest,
+        item: active.run.item_of(spec.id),
+    };
+    let mut paid_under = None;
+    let run = &mut active.run;
+    let taken = lock(held).lend((active.seq, spec.id), &wanted, |key, drawn| {
+        let taken = run.job_paid_before(spec.id, key, drawn);
+        paid_under = taken.then(|| key.to_owned());
+        taken
+    });
+    let Some(completed) = taken else { return false };
+    spec.idempotency_key = paid_under.unwrap_or_default();
+    if let Some(view) = active.jobs.live.get_mut(&spec.id) {
+        view.provider = Some(wanted.target.adapter().to_owned());
+        view.paid_before = true;
+    }
+    active.preparation.register(spec.id, Arc::clone(&active.asset_source), routes.to_vec());
+    let completion = crate::jobs::CompletionDelivery { completed, accounting: CompletionAccounting::NotBudgeted };
+    let delivery = assets::Delivery::new(completion, spec.id, &active.preparation.worker());
+    lock(&active.mailbox).deliveries.insert(spec.id, delivery);
+    lock(&active.runner.paid_before).insert(spec.id);
+    active.provider_jobs.insert(spec.id);
+    true
 }
 
 /// Absorbs one run's messages; returns whether a paid job settled.
@@ -2285,11 +2365,13 @@ fn absorb(
     // What is still waiting belongs to a step that isn't done: on disk until it is.
     for (job, waiting) in &active.awaiting {
         let key = (active.seq, *job);
+        // One that was held already is on disk as that.
+        let Some(result) = &waiting.result else { continue };
         if !lock(held).has_spare(key) {
             // The handle of a job that ended is on its way from `finish` to [`RunHost::finished`].
             let handle = active.finished.iter().any(|(finished, _)| finished == job);
             let room = held::Room::of_spare(waiting.paid, handle);
-            held::spare(held, key, as_part(&active.id, waiting.step, *job, waiting.result.clone()), room);
+            held::spare(held, key, as_part(&active.id, waiting.step, *job, result.clone()), room);
         }
     }
     if active.run.is_finished() {
@@ -2448,24 +2530,24 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             active.run.job_cut_short(job);
         }
     }
+    let by = (active.seq, job);
+    if lock(held).is_lent(by) {
+        return match converted {
+            Ok(outputs) => {
+                active.awaiting.insert(job, Awaiting { step, result: None, paid: false });
+                Ok((outputs, delivery.completed.usage))
+            }
+            Err(reason) => {
+                lock(held).give_back(by, Some(&reason));
+                Err(format!("{reason}; {}", held_note(active.headless, true)))
+            }
+        };
+    }
     let Some(template) = template else { return converted.map(|outputs| (outputs, delivery.completed.usage)) };
     let sent = sent_key(active, job, &template);
+    let inner = inner_item(active, job, step);
     let kept = |reason: String, completed: Completed| {
-        let mut result = held::HeldResult {
-            project: template.project,
-            canvas: template.canvas,
-            node: template.node,
-            provider: template.target.adapter().to_owned(),
-            model: template.model.clone(),
-            reason,
-            completed,
-            routes: template.routes.clone(),
-            recipe: template.recipe.clone(),
-            items: Vec::new(),
-            part: None,
-            sent: vec![sent.clone()],
-            free: !template.is_paid(),
-        };
+        let mut result = completed_result(template.clone(), sent.clone(), reason, completed, inner);
         if partial {
             result.mark_cut_short();
         }
@@ -2476,12 +2558,15 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             let usage = delivery.completed.usage;
             // A result with nothing in it is nothing to hold.
             if !outputs.is_empty() {
-                active.awaiting.insert(job, Awaiting { step, result: kept(String::new(), delivery.completed), paid: template.priced });
+                active.awaiting.insert(job, Awaiting { step, result: Some(kept(String::new(), delivery.completed)), paid: template.priced });
             }
             Ok((outputs, usage))
         }
         Err(reason) => {
-            held::hold(held, kept(reason.clone(), delivery.completed));
+            let mut result = kept(reason.clone(), delivery.completed);
+            // What can't be used isn't given to another run.
+            result.jobs.iter_mut().for_each(|job| job.asked = None);
+            held::hold(held, result);
             Err(format!("{reason}; {}", held_note(active.headless, template.is_paid())))
         }
     }
@@ -2493,16 +2578,40 @@ fn sent_key(active: &Active, job: JobId, template: &Submitted) -> String {
     active.journal.get(&job).unwrap_or(template).sent_key()
 }
 
-fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, reason: &str) {
-    let Some(delivery) = lock(&active.mailbox).deliveries.remove(&job) else { return };
-    let Some(entry) = lock(&active.templates).get(&job).cloned() else { return };
-    let sent = sent_key(active, job, &entry);
-    held::hold(held, completed_result(entry, sent, reason.into(), delivery.completion.completed));
+/// For a job of a card inside a technique, the batch item it made: none outside a batch.
+fn inner_item(active: &Active, job: JobId, step: NodeId) -> Option<Option<u32>> {
+    (active.run.owner(step) != step).then(|| active.run.item_of(job))
 }
 
-/// The result of a job that finished, as it is held.
-fn completed_result(entry: Submitted, sent: String, reason: String, completed: Completed) -> held::HeldResult {
+fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, reason: &str) {
+    let Some(delivery) = lock(&active.mailbox).deliveries.remove(&job) else { return };
+    if lock(held).give_back((active.seq, job), None) {
+        return;
+    }
+    let Some(entry) = lock(&active.templates).get(&job).cloned() else { return };
+    let sent = sent_key(active, job, &entry);
+    let inner = active.run.work(job).and_then(|work| inner_item(active, job, node_of(work)));
+    held::hold(held, completed_result(entry, sent, reason.into(), delivery.completion.completed, inner));
+}
+
+/// The result of a job that finished, as it is held. `inner` for one of a card inside a technique,
+/// with the batch item it made: what it asked for is then kept with it, so that a later run of the
+/// technique takes it up. Not where something of it is missing: a person decides about that.
+fn completed_result(entry: Submitted, sent: String, reason: String, completed: Completed, inner: Option<Option<u32>>) -> held::HeldResult {
+    let whole = completed.cut_short.is_none() && completed.notice.is_none();
+    let jobs = inner.map(|item| {
+        let request = entry.request.clone().filter(|_| whole && entry.is_paid());
+        crate::held_store::HeldJob {
+            outputs: u32::try_from(completed.outputs.len()).unwrap_or(u32::MAX),
+            key: sent.clone(),
+            item,
+            billable_units: completed.usage.billable_units,
+            execution_ms: completed.usage.execution_ms,
+            asked: request.map(|request| crate::held_store::HeldAsked { target: entry.target.clone(), plugin: entry.plugin.clone(), request }),
+        }
+    });
     held::HeldResult {
+        jobs: jobs.into_iter().collect(),
         free: !entry.is_paid(),
         project: entry.project,
         canvas: entry.canvas,
@@ -2536,30 +2645,64 @@ fn spare_delivered(active: &Active, held: &Mutex<held::Held>) {
         if completed.outputs.is_empty() {
             continue;
         }
-        let sent = sent_key(active, job, &entry);
+        let (sent, inner) = (sent_key(active, job, &entry), inner_item(active, job, *step));
         let room = held::Room::of_spare(entry.priced, active.journal.contains_key(&job));
-        held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed)), room);
+        held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed, inner)), room);
     }
 }
 
-/// One step's results as one, and the jobs they came from.
-type Taken = (held::HeldResult, Vec<held::SpareKey>);
-
-/// Holds `results`, one per step, each saying the `reason` for its step; whether any was paid
-/// for, or `None` when there were none.
-fn hold_all(held: &Mutex<held::Held>, results: BTreeMap<NodeId, Taken>, reason: impl Fn(NodeId) -> String) -> Option<bool> {
-    let any = (!results.is_empty()).then(|| results.values().any(|(result, _)| !result.free));
-    for (step, (result, jobs)) in results {
-        held::hold_spared(held, held::HeldResult { reason: reason(step), ..result }, jobs);
-    }
-    any
+/// One step's results.
+#[derive(Default)]
+struct Taken {
+    /// Those this run paid for, as one, and the jobs they came from.
+    result: Option<held::HeldResult>,
+    jobs: Vec<held::SpareKey>,
+    /// The jobs that got what an earlier run paid for, which is still held.
+    lent: Vec<held::SpareKey>,
 }
 
-/// Lets go of `results` that were recorded, with what was saved of them.
+/// What is held of a card, for what the card says.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// Some of it was paid for.
+    paid: bool,
+    /// The card's next run uses all of it.
+    reuse: bool,
+}
+
+impl Kept {
+    fn and(self, other: Option<Self>) -> Self {
+        other.map_or(self, |other| Self { paid: self.paid || other.paid, reuse: self.reuse && other.reuse })
+    }
+
+    fn note(self, headless: bool) -> &'static str {
+        if self.reuse && !headless { "what its cards made before that is held, and running this card again uses it" } else { held_note(headless, self.paid) }
+    }
+}
+
+/// Holds `results`, one per step, each saying the `reason` for its step; `None` when there were
+/// none. What was held before is given back.
+fn hold_all(held: &Mutex<held::Held>, results: BTreeMap<NodeId, Taken>, reason: impl Fn(NodeId) -> String) -> Option<Kept> {
+    results.into_iter().fold(None, |kept, (step, taken)| hold_taken(held, taken, reason(step)).map(|more| more.and(kept)).or(kept))
+}
+
+fn hold_taken(held: &Mutex<held::Held>, taken: Taken, reason: String) -> Option<Kept> {
+    let lent = (!taken.lent.is_empty()).then_some(Kept { paid: true, reuse: true });
+    for by in taken.lent {
+        lock(held).give_back(by, None);
+    }
+    let Some(result) = taken.result else { return lent };
+    let kept = Kept { paid: !result.free, reuse: result.is_reusable() };
+    held::hold_spared(held, held::HeldResult { reason, ..result }, taken.jobs);
+    Some(kept.and(lent))
+}
+
+/// Lets go of `results`, which were recorded, with what was saved of them.
 fn used(held: &Mutex<held::Held>, results: BTreeMap<NodeId, Taken>) {
     let mut held = lock(held);
-    for (_, jobs) in results.into_values() {
-        held.drop_spares(&jobs);
+    for taken in results.into_values() {
+        held.drop_spares(&taken.jobs);
+        held.used_up(&taken.lent);
     }
 }
 
@@ -2571,15 +2714,15 @@ fn take_by_step(seq: u64, awaiting: &mut BTreeMap<JobId, Awaiting>, matches: imp
     let mut steps: BTreeMap<NodeId, Taken> = BTreeMap::new();
     for job in jobs {
         let Some(Awaiting { step, result, .. }) = awaiting.remove(&job) else { continue };
-        match steps.entry(step) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert((result, vec![(seq, job)]));
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
-                let (merged, jobs) = slot.get_mut();
-                merged.merge(result);
-                jobs.push((seq, job));
-            }
+        let taken = steps.entry(step).or_default();
+        let Some(result) = result else {
+            taken.lent.push((seq, job));
+            continue;
+        };
+        taken.jobs.push((seq, job));
+        match &mut taken.result {
+            Some(merged) => merged.merge(result),
+            None => taken.result = Some(result),
         }
     }
     steps
@@ -2591,10 +2734,8 @@ fn hold_dropped(active: &mut Active, dropped: &[JobId], held: &Mutex<held::Held>
         return;
     }
     let run = &active.run;
-    for (step, (result, jobs)) in take_by_step(active.seq, &mut active.awaiting, |job, _| dropped.contains(&job)) {
-        let reason = if run.is_running(step) { "another job of its item didn't finish" } else { "it finished after its step had ended" };
-        held::hold_spared(held, held::HeldResult { reason: reason.into(), ..result }, jobs);
-    }
+    let results = take_by_step(active.seq, &mut active.awaiting, |job, _| dropped.contains(&job));
+    hold_all(held, results, |step| if run.is_running(step) { "another job of its item didn't finish" } else { "it finished after its step had ended" }.into());
 }
 
 /// Lets go of the awaiting results of steps that ended. An inlined step's results wait until its
@@ -2604,15 +2745,21 @@ fn hold_dropped(active: &mut Active, dropped: &[JobId], held: &Mutex<held::Held>
 fn let_go_of_ended(active: &mut Active, held: &Mutex<held::Held>) {
     let run = &active.run;
     let ended = |step: NodeId| !run.is_running(step) && run.has_ended(run.owner(step));
-    for (step, (result, jobs)) in take_by_step(active.seq, &mut active.awaiting, |_, a| ended(a.step)) {
-        if run.has_failed(step) {
-            held::hold_spared(held, held::HeldResult { reason: "its step failed".into(), ..result }, jobs);
-        } else if run.has_failed(run.owner(step)) {
-            let reason = if run.is_stopped(run.owner(step)) { "its card was stopped" } else { "its technique failed" };
-            held::hold_spared(held, held::HeldResult { reason: reason.into(), ..result }, jobs);
+    for (step, taken) in take_by_step(active.seq, &mut active.awaiting, |_, a| ended(a.step)) {
+        let owner = run.owner(step);
+        let reason = if run.has_failed(step) {
+            "its step failed"
+        } else if run.has_failed(owner) && run.is_stopped(owner) {
+            "its card was stopped"
+        } else if run.has_failed(owner) {
+            "its technique failed"
         } else {
-            lock(held).drop_spares(&jobs);
-        }
+            let mut held = lock(held);
+            held.drop_spares(&taken.jobs);
+            held.used_up(&taken.lent);
+            continue;
+        };
+        hold_taken(held, taken, reason.into());
     }
 }
 
@@ -2657,7 +2804,7 @@ fn act_on_held(
         }
         let routes = match action {
             HeldAction::Place => held::every_modality(),
-            HeldAction::Retry => result.routes.clone(),
+            HeldAction::Retry | HeldAction::Use => result.routes.clone(),
         };
         let prepared = if session.document().id() == result.project {
             match preparation.poll(id, session.assets(), &routes, Arc::clone(&result), runtime) {
@@ -2678,19 +2825,27 @@ fn act_on_held(
             }
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
             (HeldAction::Place, _) => held::place_prepared(session, &result, prepared),
+            // Not asked of the canvas: a run has it.
+            (HeldAction::Use, _) => continue,
         };
         let tried = match &outcome {
             Ok(()) => Ok(()),
             Err(reason) => Err(reason.as_str()),
         };
         let done = lock(results).settle(&held, tried);
+        if tried.is_ok() && action == HeldAction::Retry {
+            // What the earlier cards of its technique made for it is on the card with it.
+            let recipes = result.recipe.iter().chain(result.items.iter().map(|item| &item.recipe));
+            let mut results = lock(results);
+            recipes.for_each(|recipe| results.recorded_with(result.project, canvas, recipe));
+        }
         // The rest of a large batch comes next; what couldn't go on its card by itself is listed.
         if !done || (held.quiet && outcome.is_err()) {
             continue;
         }
         notices.push(match (outcome, action) {
             (Ok(()), HeldAction::Retry) => RunNotice::Recorded { canvas, node },
-            (Ok(()), HeldAction::Place) => RunNotice::Placed { canvas, node },
+            (Ok(()), HeldAction::Place | HeldAction::Use) => RunNotice::Placed { canvas, node },
             (Err(reason), _) => {
                 let paid = if result.free { "" } else { "paid " };
                 RunNotice::Failed { canvas, node, reason: format!("{reason}; the {paid}result is still held"), unsent: false }

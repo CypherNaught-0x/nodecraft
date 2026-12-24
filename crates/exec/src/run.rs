@@ -179,6 +179,8 @@ struct JobState {
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
     /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
+    /// It gets the result an earlier run paid for under `key` ([`Run::job_paid_before`]).
+    paid_before: bool,
     /// What it asks for, taken before the run chose its seeds ([`JobRequest::digest`]).
     asked: Option<nodecraft_types::Blake3>,
     /// The numbers the run chose for its seeds, kept with `billed_key`.
@@ -988,6 +990,7 @@ impl Run {
                     billed_key: None,
                     unsent: false,
                     key,
+                    paid_before: false,
                     asked: asked.next().flatten(),
                     seeds: seeds.next().unwrap_or_default(),
                 },
@@ -1649,7 +1652,7 @@ fn end_group(
             }
             if !state.done {
                 state.done = true;
-                if state.billed_key.is_none() {
+                if state.billed_key.is_none() && !state.paid_before {
                     state.billed_key.clone_from(&state.key);
                 }
                 progress.cancel.push(*other);

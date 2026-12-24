@@ -29,6 +29,7 @@ fn last_session() -> std::path::PathBuf {
         part: None,
         sent: Vec::new(),
         free: false,
+        jobs: Vec::new(),
     }])
 }
 
@@ -103,6 +104,7 @@ fn place_all_puts_every_held_result_on_the_canvas() {
         part: None,
         sent: Vec::new(),
         free: false,
+        jobs: Vec::new(),
     };
     let path = saved(&[record("a fox"), record("an owl"), record("a hen")]);
     let mut h = scene(&path);
@@ -147,6 +149,7 @@ fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {
         part: Some(nodecraft_engine::held_store::HeldPart { run: "run".into(), step: NodeId::from_bytes([65; 16]), job }),
         sent: vec![format!("nodecraft:run:{job}")],
         free: false,
+        jobs: Vec::new(),
     };
     let path = saved(&[item(2, "an owl"), item(1, "a fox")]);
     let mut h = scene(&path);

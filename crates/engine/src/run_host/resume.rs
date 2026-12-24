@@ -4,7 +4,7 @@
 //! polled from the handle that brings. When it ends its charge
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
 //! be (see [`super::RunHost::resume`]): a batch's item in a partial result (#1239).
-use super::held::{self, Held, HeldResult};
+use super::held::{self, Held};
 use super::unfinished::GIVEN_UP;
 use super::{RunNotice, assets, held_note, lock};
 use crate::Session;
@@ -310,25 +310,9 @@ impl Resumes {
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
-                    let (sent, free) = (entry.sent_key(), !entry.is_paid());
-                    held::hold(
-                        held,
-                        HeldResult {
-                            project: entry.project,
-                            canvas,
-                            node,
-                            provider: entry.target.adapter().to_owned(),
-                            model: entry.model,
-                            reason: super::CANCELLED_HELD.into(),
-                            completed: delivery.completion.completed,
-                            routes: entry.routes,
-                            recipe: entry.recipe,
-                            items: Vec::new(),
-                            part: None,
-                            sent: vec![sent],
-                            free,
-                        },
-                    );
+                    let sent = entry.sent_key();
+                    let inner = of_technique(&entry);
+                    held::hold(held, super::completed_result(entry, sent, super::CANCELLED_HELD.into(), delivery.completion.completed, inner));
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
@@ -417,6 +401,15 @@ fn of_batch(entry: &Submitted) -> bool {
     entry.recipe.as_ref().is_some_and(|recipe| recipe.item.is_some())
 }
 
+/// For the job of a card inside a technique, the batch item it made (none outside a batch), as far as
+/// its recipe tells: without one, a job isn't known to be anything else.
+fn of_technique(entry: &Submitted) -> Option<Option<u32>> {
+    match &entry.recipe {
+        Some(recipe) => (recipe.technique == Some(true)).then(|| recipe.item.as_ref().map(|item| item.index)),
+        None => Some(None),
+    }
+}
+
 /// Records a restored job's result on its card, when its step can be assembled from it alone and
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
@@ -437,28 +430,18 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let note = held_note(false, entry.is_paid());
     match outcome {
         Ok(()) => {
-            lock(held).recorded(entry.target.adapter(), &sent);
+            let mut held = lock(held);
+            held.recorded(entry.target.adapter(), &sent);
+            if let Some(recipe) = &entry.recipe {
+                held.recorded_with(entry.project, canvas, recipe);
+            }
             RunNotice::Recorded { canvas, node }
         }
         Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => {
             RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }
         }
         Err(reason) => {
-            let mut result = HeldResult {
-                project: entry.project,
-                canvas,
-                node,
-                provider: entry.target.adapter().to_owned(),
-                model: entry.model.clone(),
-                reason: reason.clone(),
-                completed: delivery.completed,
-                routes: entry.routes.clone(),
-                recipe: entry.recipe.clone(),
-                items: Vec::new(),
-                part: None,
-                sent: vec![sent],
-                free: !entry.is_paid(),
-            };
+            let mut result = super::completed_result(entry.clone(), sent, reason.clone(), delivery.completed, of_technique(entry));
             if cut_short {
                 result.mark_cut_short();
             }
