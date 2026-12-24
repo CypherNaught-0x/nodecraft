@@ -3,7 +3,7 @@
 //! the tracks over it into one WebM (VP9 picture, Opus sound), with its captions drawn over
 //! them all (#574), and stages it. The tools are the ones the settings name (`[media]`), never a project's.
 //! Natively only: browsers have no video service.
-use super::{LocalActions, whole, word};
+use super::{LocalActions, Step, whole, word};
 use nodecraft_nodes::timeline::Wire;
 use nodecraft_types::{ParamValues, Value};
 
@@ -60,7 +60,7 @@ pub(super) fn seconds(us: u64) -> String {
 
 #[cfg(target_arch = "wasm32")]
 impl LocalActions {
-    pub(super) fn timeline(&self, params: &ParamValues, _: &[Value], _: nodecraft_exec::run::Watch<'_>) -> Result<Value, String> {
+    pub(super) fn timeline(&self, params: &ParamValues, _: &[Value], _: &Step<'_>) -> Result<Value, String> {
         frame(params)?;
         clips(params)?;
         Err("rendering a timeline needs the desktop app".into())
@@ -70,11 +70,10 @@ impl LocalActions {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod native {
     use super::super::video_progress::Meter;
-    use super::{LocalActions, MAX_INPUT_BYTES, MAX_RENDER_BYTES, clips, frame, seconds, wires};
+    use super::{LocalActions, MAX_INPUT_BYTES, MAX_RENDER_BYTES, Step, clips, frame, seconds, wires};
     use nodecraft_actions::image::params::{Fit, Point, Resampling, Resize, ResizeSize};
     use nodecraft_actions::image::{CpuExecutor, ImageInputs, ImageLimits, ImageRequest, ImageResult, Raster};
     use nodecraft_exec::run::{Report, Watch};
-    use nodecraft_format::asset_source::TransferCancel;
     use nodecraft_media::video::{
         ColorPolicy, ComposeCaption, ComposeClip, ComposeSpec, MAX_CLIPS, Placement, Quality, RenderedVideo, ServiceConfig, Source, ToolPaths, VideoChunk,
         VideoError, VideoFormat, VideoJob, VideoLimits, VideoService,
@@ -346,7 +345,7 @@ pub(super) mod native {
     impl LocalActions {
         /// The bytes of the video (or, for `audio`, the sound) `value` names: one an earlier
         /// action in this run made, or the project's. `unconnected` says what to do without one.
-        pub(in crate::action_exec) fn video_bytes(&self, value: Option<&Value>, audio: bool, unconnected: &str) -> Result<Arc<[u8]>, String> {
+        pub(in crate::action_exec) fn video_bytes(&self, value: Option<&Value>, audio: bool, unconnected: &str, step: &Step<'_>) -> Result<Arc<[u8]>, String> {
             let (kind, what) = if audio { ("audio/", "sound") } else { ("video/", "video") };
             let Some(Value::Media(source)) = value.filter(|v| matches!(v, Value::Media(a) if a.mime.essence().starts_with(kind))) else {
                 return Err(unconnected.to_owned());
@@ -364,7 +363,7 @@ pub(super) mod native {
             if input.byte_len() > MAX_INPUT_BYTES {
                 return Err(format!("a connected {what} is larger than {} MiB", MAX_INPUT_BYTES / (1024 * 1024)));
             }
-            let bytes = input.read_verified(&TransferCancel::default(), &Default::default()).map_err(|_| format!("a connected {what} can't be read"))?;
+            let bytes = self.read_stored(&input, step).map_err(|unread| unread.reason(|_| format!("a connected {what} can't be read")))?;
             Ok(Arc::from(bytes))
         }
 
@@ -376,19 +375,20 @@ pub(super) mod native {
             input: Input,
             value: Option<&Value>,
             shown: impl Fn((u32, u32)) -> (u32, u32),
-            watch: Watch<'_>,
+            step: &Step<'_>,
         ) -> Result<Source, String> {
+            let watch = step.watch;
             Ok(match input {
                 Input::Clips => {
-                    let bytes = self.video_bytes(value, false, "connect a video to the timeline's clips input first")?;
+                    let bytes = self.video_bytes(value, false, "connect a video to the timeline's clips input first", step)?;
                     Source::Video(staged(service.import(bytes, ColorPolicy::default()).map_err(|(error, _)| error), watch)?)
                 }
                 Input::Audio => {
-                    let bytes = self.video_bytes(value, true, "connect a sound to the timeline's audio input first")?;
+                    let bytes = self.video_bytes(value, true, "connect a sound to the timeline's audio input first", step)?;
                     Source::Audio(staged(service.import_audio(bytes).map_err(|(error, _)| error), watch)?)
                 }
                 Input::Stills => {
-                    let picture = self.large_raster(value).map_err(|e| {
+                    let picture = self.large_raster(value, step).map_err(|e| {
                         e.replace("connect an image first", "connect a picture to the timeline's stills input first")
                             .replace("the input image", "a connected picture")
                             .replace("the image", "a connected picture")
@@ -446,7 +446,8 @@ pub(super) mod native {
             Ok(out)
         }
 
-        pub(in crate::action_exec) fn timeline(&self, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        pub(in crate::action_exec) fn timeline(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+            let watch = step.watch;
             let frame = frame(params)?;
             let (quality, format) = (quality(params)?, crate::action_exec::video::format(params)?);
             let wires = wires(params, inputs.len());
@@ -470,7 +471,7 @@ pub(super) mod native {
                 return Err(format!("the timeline has {} enabled clips; it renders at most {MAX_CLIPS}: disable or remove some", resolved.len()));
             }
             // Before anything is imported or rendered, which can take minutes.
-            let held = self.fonts(params);
+            let held = self.fonts(params, step)?;
             let fonts = super::super::layers::drawable(&held);
             check_captions(&timeline, &fonts)?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to render timelines")?;
@@ -485,7 +486,7 @@ pub(super) mod native {
                         let clips = resolved.iter().filter(|(i, _)| i == input).map(|(_, clip)| placement(clip));
                         staged_size(size, clips, (frame.width, frame.height))
                     };
-                    *slot = Some(self.import(&service, port, inputs.get(*input), shown, watch)?);
+                    *slot = Some(self.import(&service, port, inputs.get(*input), shown, step)?);
                 }
             }
             let (mut main, mut layers) = (Vec::new(), Vec::new());

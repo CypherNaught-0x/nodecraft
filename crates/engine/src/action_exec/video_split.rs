@@ -4,8 +4,7 @@
 //! for a cancel between parts. Extract sound writes the video's own sound out as Ogg, copied when it
 //! is already Opus or Vorbis. The source is never changed. Natively only: browsers have no video
 //! service.
-use super::{LocalActions, number, whole, word};
-use nodecraft_exec::run::Watch;
+use super::{LocalActions, Step, number, whole, word};
 use nodecraft_nodes::video_split::{EXTRACT_AUDIO, MAX_PARTS, SPLIT};
 use nodecraft_types::ParamValues;
 
@@ -165,7 +164,7 @@ impl LocalActions {
         action: &str,
         params: &ParamValues,
         inputs: &[nodecraft_types::Value],
-        _: Watch<'_>,
+        _: &Step<'_>,
     ) -> Result<nodecraft_types::Value, String> {
         job(action, params, inputs.len())?;
         Err("editing videos needs the desktop app".into())
@@ -215,8 +214,8 @@ mod native {
     use super::super::timeline::native::{closed, follow, message, service, wait};
     use super::super::video::{format, frame_for, quality};
     use super::super::video_progress::Meter;
-    use super::{Job, LocalActions, Split, Watch, job, render_parts, spans};
-    use nodecraft_exec::run::Report;
+    use super::{Job, LocalActions, Split, Step, job, render_parts, spans};
+    use nodecraft_exec::run::{Report, Watch};
     use nodecraft_media::video::{ComposeClip, ComposeSpec, VideoAsset, VideoError, VideoService};
     use nodecraft_types::{AssetRef, MediaMeta, ParamValues, Value};
 
@@ -233,7 +232,8 @@ mod native {
     }
 
     impl LocalActions {
-        pub(in crate::action_exec) fn video_split(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        pub(in crate::action_exec) fn video_split(&self, action: &str, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+            let watch = step.watch;
             let cancelled = watch.cancelled;
             let job = job(action, params, inputs.len())?;
             let split = match job {
@@ -242,7 +242,7 @@ mod native {
             };
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
             let service = service(tools, cancelled)?;
-            let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
+            let video = self.import_video(&service, inputs.first(), "connect a video first", step)?;
             let Some((split, quality, format)) = split else {
                 return self.extract_audio(&service, &video, watch);
             };

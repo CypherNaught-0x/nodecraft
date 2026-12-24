@@ -1,6 +1,5 @@
 //! Stream one offscreen 3D frame at a time through the existing bounded video encoder.
-use super::{LocalActions, number, whole, word};
-use nodecraft_exec::run::Watch;
+use super::{LocalActions, Step, number, whole, word};
 use nodecraft_nodes::mesh::turntable::Sequence;
 use nodecraft_types::{ParamValues, Value};
 
@@ -40,8 +39,8 @@ fn frames(sequence: Sequence, cancelled: &dyn Fn() -> bool, mut draw: impl FnMut
 
 #[cfg(target_arch = "wasm32")]
 impl LocalActions {
-    pub(super) fn turntable(&self, params: &ParamValues, _: &[Value], watch: Watch<'_>) -> Result<Value, String> {
-        if (watch.cancelled)() {
+    pub(super) fn turntable(&self, params: &ParamValues, _: &[Value], step: &Step<'_>) -> Result<Value, String> {
+        if (step.watch.cancelled)() {
             return Err("the 3D capture was cancelled".into());
         }
         sequence(params)?;
@@ -56,15 +55,18 @@ mod native {
     use crate::action_exec::video_frames::native::{push, renderer};
     use crate::action_exec::video_progress::Meter;
     use crate::action_exec::{capture_state, mesh_capture};
+    use nodecraft_exec::run::Watch;
     use nodecraft_gpu::mesh::capture::{MeshCapture, TIMEOUT};
     use nodecraft_gpu::mesh::{MeshData, Orbit, Style, View};
     use nodecraft_media::video::RenderSpec;
     use nodecraft_media::{MeshLimits, decode_mesh};
+    use std::sync::atomic::Ordering;
     use std::time::Instant;
 
     impl LocalActions {
-        pub(in crate::action_exec) fn turntable(&self, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
-            let cancelled = watch.cancelled;
+        pub(in crate::action_exec) fn turntable(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+            let watch = step.watch;
+            let cancelled = &|| (watch.cancelled)() || self.capture_cancel.load(Ordering::Acquire);
             if cancelled() {
                 return Err("the 3D capture was cancelled".into());
             }
@@ -79,6 +81,8 @@ mod native {
             let background = mesh_capture::linear(word(params, "background")?)?;
             let line = mesh_capture::linear(word(params, "line").unwrap_or("#e6e6e6ff"))?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to render a 3D turntable")?;
+            // Before the capture's turn and its clock: reading may wait for the project's storage.
+            let bytes = self.model_bytes(inputs.first(), step)?;
             capture_state::with(cancelled, |slot, closing| {
                 // GPU readbacks, queue backpressure and encoded-file readback share one forty-second
                 // capture budget, preserving the existing bounded close/drain contract.
@@ -86,7 +90,6 @@ mod native {
                 let stopping = || closing() || started.elapsed() >= TIMEOUT;
                 let result = (|| {
                     let service = service(tools, &stopping)?;
-                    let bytes = self.model_bytes(inputs.first())?;
                     let mesh = decode_mesh(&bytes, &MeshLimits::default()).map_err(|e| format!("the input model can't be read: {e}"))?;
                     let bounds = mesh.bounds().ok_or("the input model has nothing to draw")?;
                     let edges = if style == Style::Wireframe { mesh.edges(mesh_capture::MAX_EDGES) } else { None };
