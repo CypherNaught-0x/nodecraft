@@ -96,6 +96,7 @@ impl NodeCraftApp {
         if let Some(store) = &self.store {
             now.updates = store.get().updates.clone();
             now.media = store.get().media.clone();
+            now.notices = store.get().notices.clone();
         }
         now
     }

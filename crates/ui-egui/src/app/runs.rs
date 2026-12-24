@@ -265,6 +265,9 @@ pub(super) struct Tick {
     pub estimated: Vec<Estimated>,
     /// A Soul ID training was recorded, so the account's Soul IDs are worth fetching again (#680).
     pub trained: bool,
+    /// Runs that are over or need a decision, for a window that isn't in front (#1233).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub news: Vec<nodecraft_engine::run_host::RunNews>,
 }
 
 /// Why a card's last run gave nothing.
@@ -883,6 +886,8 @@ impl Runs {
                 RunNotice::Finished { .. } => {}
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        tick.news.extend_from_slice(self.host.news());
         tick.notice = lead(&told);
         tick.failed = failed.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
         self.running = self.host.running();
@@ -1047,6 +1052,11 @@ impl Runs {
     /// The last pump at quit (#367): records what has finished, starts and sends nothing.
     pub(super) fn record_for_quit(&mut self, session: &mut Session) {
         let _ = self.host.pump_for_quit(session);
+    }
+    /// Now, on the clock the runs are timed by.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn now_ms(&self) -> u64 {
+        self.runtime.now_ms()
     }
     pub(super) fn is_preparing_results(&self) -> bool {
         self.host.is_preparing_results()

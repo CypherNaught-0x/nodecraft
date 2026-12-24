@@ -187,6 +187,7 @@ fn changes_count_at_once_are_kept_and_can_be_reset() {
     let check = h.state().store.as_ref().unwrap().get().updates.check;
     click(&mut h, Role::CheckBox, "Check at startup");
     click(&mut h, Role::Button, "Early too");
+    click(&mut h, Role::CheckBox, "Call for attention");
 
     let kept = saved(&mut h, dir.path());
     assert_eq!(kept.appearance.theme, nodecraft_engine::settings::Theme::Light);
@@ -195,12 +196,13 @@ fn changes_count_at_once_are_kept_and_can_be_reset() {
     assert_eq!((kept.canvas.scroll, kept.canvas.zoom_speed()), (nodecraft_engine::settings::ScrollAction::Zoom, 1.25));
     assert_eq!(kept.export.include_recipe, !recipe);
     assert_eq!((kept.updates.check, kept.updates.channel), (!check, UpdateChannel::Prerelease));
+    assert!(!kept.notices.runs, "on until it is turned off");
 
     // One Reset for each that differs, and each takes back its own.
-    assert_eq!(resets(&h), 8);
+    assert_eq!(resets(&h), 9);
     for (left, setting) in SETTINGS.iter().filter(|setting| !matches!(setting.control, Control::Program)).enumerate() {
         click(&mut h, Role::Button, &format!("Reset {}", setting.label.to_lowercase()));
-        assert_eq!(resets(&h), 7 - left, "{}", setting.name);
+        assert_eq!(resets(&h), 8 - left, "{}", setting.name);
     }
     let kept = saved(&mut h, dir.path());
     let fresh = NodeCraftSettings::default();

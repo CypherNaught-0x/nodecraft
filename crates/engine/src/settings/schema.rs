@@ -78,6 +78,7 @@ pub const AGENTS_MAY_SET: &[&str] = &["appearance.theme", "appearance.motion", "
 /// What only a person may set, in the panel, and why.
 pub const PERSON_ONLY: &[(&str, &str)] = &[
     ("export.include_recipe", "it decides what an exported image says about how it was made"),
+    ("notices.runs", "it decides whether you hear of a run that ended or waits for you"),
     ("updates.check", "it decides whether NodeCraft looks for updates"),
     ("updates.channel", "it decides which updates NodeCraft offers"),
     ("media.ffmpeg", "it names a program NodeCraft runs"),
@@ -184,6 +185,16 @@ pub const SETTINGS: &[Setting] = &[
         web: true,
         get: |s| json!(s.export.include_recipe),
         put: |s, v| set(&mut s.export.include_recipe, v),
+    },
+    Setting {
+        name: "notices.runs",
+        section: Section::Notices,
+        label: "Call for attention",
+        about: "At the dock or taskbar, when a run ends, fails or needs a decision in the background.",
+        control: Control::Switch,
+        web: false,
+        get: |s| json!(s.notices.runs),
+        put: |s, v| set(&mut s.notices.runs, v),
     },
     Setting {
         name: "updates.check",
