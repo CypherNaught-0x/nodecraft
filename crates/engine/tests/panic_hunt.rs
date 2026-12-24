@@ -260,6 +260,15 @@ fn template(id: &str) -> (Session, Value) {
         seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
         document = seed.document().clone();
     }
+    if id == "video.convert" {
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.video"), (7, "video.trim")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"video"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
     if id.starts_with("shader.") {
         let mut seed = Session::new(document.clone()).unwrap();
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(0x5a),"kind":"image.shader","pos":{"x":0,"y":0}})).unwrap();
@@ -1014,6 +1023,9 @@ fn template(id: &str) -> (Session, Value) {
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16])],"pos":{"x":1,"y":2}}),
         "image.reduce" => {
             json!({"canvas":canvas(),"id":node_id(7),"resize":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "video.convert" => {
+            json!({"canvas":canvas(),"id":node_id(5),"convert":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
         }
         "image.use_profile" => json!({"canvas":canvas(),"id":node_id(5),"apply":false}),
         "mask.refit" => json!({"canvas":canvas(),"id":node_id(1),"fit":true}),

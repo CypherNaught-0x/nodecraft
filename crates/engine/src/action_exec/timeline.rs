@@ -129,6 +129,7 @@ pub(super) mod native {
                 "this ffmpeg can't write MP4 on this computer: it needs an H.264 encoder that works here (the graphics hardware's, x264 or OpenH264) and an AAC encoder. Choose WebM, or install a fuller ffmpeg"
             }
             VideoError::InvalidMetadata => "a connected video's or sound's format isn't supported",
+            VideoError::NeedsConversion => return unconverted(None),
             VideoError::Limit => "the videos or the render are too large; make the output shorter or smaller",
             VideoError::Timeout => "the render stopped getting anywhere, or took far too long; make the output shorter or smaller, or use a lower quality",
             VideoError::Cancelled => "the render was cancelled",
@@ -247,6 +248,11 @@ pub(super) mod native {
         }
     }
 
+    /// Why a video called `name` can't be worked on, and what to do.
+    fn unconverted(name: Option<&str>) -> String {
+        format!("a connected video is {}, which can't be edited as it is; {}", name.unwrap_or("of another kind"), crate::action_exec::CONVERT_FIRST)
+    }
+
     /// The result of a job that takes in one of the action's inputs.
     pub(in crate::action_exec) fn staged<T>(job: Result<VideoJob<T>, VideoError>, watch: Watch<'_>) -> Result<T, String> {
         let mut job = job.map_err(|error| input_message(closed(error)))?;
@@ -254,6 +260,7 @@ pub(super) mod native {
             match job.try_result() {
                 Ok(Some(value)) => return Ok(value),
                 Ok(None) => {}
+                Err(VideoError::NeedsConversion) => return Err(unconverted(job.detail().as_deref())),
                 Err(error) => {
                     explain(&job, watch);
                     return Err(input_message(closed(error)));

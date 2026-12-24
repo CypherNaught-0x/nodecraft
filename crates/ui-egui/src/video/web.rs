@@ -72,6 +72,11 @@ impl Videos {
     /// The browser decodes video itself; there are no tools to set.
     pub fn configure(&mut self, _: Option<(&std::path::Path, &std::path::Path)>) {}
 
+    /// The browser doesn't say what a video is, and can't convert one.
+    pub(crate) fn foreign(&self, _: &Blake3) -> Option<&str> {
+        None
+    }
+
     /// Keeps drawing while a card plays, and pauses a player whose card wasn't shown last frame
     /// (scrolled away, zoomed out, its output changed): its sound would go on with no way to stop it.
     pub fn poll(&mut self, ctx: &egui::Context) {

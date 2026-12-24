@@ -440,6 +440,14 @@ pub fn is_too_large(reason: &str) -> bool {
     reason.contains(REDUCE_FIRST) || reason.contains(SMALLER_FIRST)
 }
 
+const CONVERT_FIRST: &str = "convert it for editing first";
+
+/// Whether an action failed for `reason` because a video has to be converted before it can be
+/// edited, which `video.convert` puts right.
+pub fn needs_conversion(reason: &str) -> bool {
+    reason.contains(CONVERT_FIRST)
+}
+
 /// Decoding and encoding limits matching what `actions` accept: their edge, and their pixel
 /// count at four bytes each plus the decoder's working copy.
 pub(crate) fn decode_limits(actions: ImageLimits) -> nodecraft_media::Limits {
@@ -490,6 +498,7 @@ pub(crate) mod timeline;
 mod video;
 #[cfg(not(target_arch = "wasm32"))]
 mod video_batch;
+mod video_convert;
 mod video_frames;
 mod video_look;
 #[cfg(not(target_arch = "wasm32"))]
@@ -551,6 +560,7 @@ impl ActionExecutor for LocalActions {
             || nodecraft_nodes::video_frames::IDS.contains(&action)
             || nodecraft_nodes::video_look::IDS.contains(&action)
             || nodecraft_nodes::video_split::IDS.contains(&action)
+            || action == nodecraft_nodes::video_convert::ID
     }
 
     fn execute_cancellable(&self, action: &str, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
@@ -584,6 +594,9 @@ impl ActionExecutor for LocalActions {
         if nodecraft_nodes::video_split::IDS.contains(&action) {
             return self.video_split(action, params, inputs, watch);
         }
+        if action == nodecraft_nodes::video_convert::ID {
+            return self.video_convert(params, inputs, watch);
+        }
         self.execute(action, params, inputs)
     }
 
@@ -603,6 +616,9 @@ impl ActionExecutor for LocalActions {
         }
         if nodecraft_nodes::video_split::IDS.contains(&action) {
             return self.video_split(action, params, inputs, Watch::quiet(&|| false));
+        }
+        if action == nodecraft_nodes::video_convert::ID {
+            return self.video_convert(params, inputs, Watch::quiet(&|| false));
         }
         if action == nodecraft_nodes::shader::ID {
             return self.shader(params, inputs);

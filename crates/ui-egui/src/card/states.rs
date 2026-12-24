@@ -110,6 +110,8 @@ pub enum Act {
     Keep(u64),
     /// Put a Resize card before the card, for a photo too large for it.
     Reduce,
+    /// Convert the video the card holds, or can't work on.
+    Convert,
 }
 
 /// A state as the title row says it.

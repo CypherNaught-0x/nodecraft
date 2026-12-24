@@ -91,6 +91,7 @@ pub(super) struct Facts<'a> {
     pub masks: Option<&'a mask_badges::MaskBadges>,
     pub session: &'a Session,
     pub live: &'a live::Live,
+    pub videos: &'a crate::video::Videos,
 }
 
 impl Facts<'_> {
@@ -116,8 +117,11 @@ impl Facts<'_> {
         }
         // A failure NodeCraft can put right says how, whether a run or a live recompute met it.
         if !running && !held_back {
+            if status.message.is_none() {
+                status.message = media_fixes::foreign_video(self.session, self.videos, canvas, node);
+            }
             let reason = self.runs.and_then(|runs| runs.failure(canvas, node)).or_else(|| self.live.failure(canvas, node));
-            if let Some(fix) = reason.and_then(|reason| media_fixes::message(self.session, canvas, node, reason)) {
+            if let Some(fix) = reason.and_then(|reason| media_fixes::message(self.session, self.videos, canvas, node, reason)) {
                 let more = status.message.take().and_then(|message| message.more);
                 status.message = Some(Message { more, ..fix });
             }
@@ -419,6 +423,10 @@ impl NodeCraftApp {
             }
             Act::Reduce => {
                 self.media_fix(media_fixes::Fix::Reduce(node));
+                Ok(())
+            }
+            Act::Convert => {
+                self.media_fix(media_fixes::Fix::Convert(node));
                 Ok(())
             }
             Act::Keep(id) => {

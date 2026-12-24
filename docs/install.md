@@ -323,5 +323,6 @@ a project can't name one, and agents may neither set these paths nor read them. 
 them. The same pair serves sound playback, video actions and Timeline rendering.
 MP4 output additionally needs an H.264 encoder that works on the computer (the graphics hardware's, x264 or
 OpenH264) and an AAC encoder in that FFmpeg; the usual full builds have them, and WebM needs neither.
+HEVC, AV1, ProRes, 10-bit and HDR videos are converted before they are edited, with the decoders of that FFmpeg.
 See [media-video.md](media-video.md) for capabilities, Flatpak/browser limitations and resource
 contracts. Installing NodeCraft alone does not install a video toolchain.

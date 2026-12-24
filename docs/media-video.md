@@ -64,11 +64,13 @@ Default `AssumeBt709ForUnspecified` fills absent SDR tags with a documented effe
 refuses missing properties. Finite BT709/601 profiles are supported, limited or full range
 (`yuvj420p` and its kin are full range), with the BT709 or SMPTE170M transfer in either profile,
 as phones mix them; explicit HDR/wide-gamut,
-unsupported bit depths, alpha-video and interlacing are rejected. No HDR/ICC fidelity claim.
+unsupported bit depths, alpha-video and interlacing aren't edited. A video that isn't, but that
+FFmpeg decodes, ends its import with `NeedsConversion`, and the job's `detail` names what it is
+(see [Convert for editing](#convert-for-editing)). No HDR/ICC fidelity claim.
 Conversions use fixed colorspace filters to sRGB, not just metadata retagging.
 
 VP9 Profile 1 with 8-bit `yuv444p` is supported. RGB `gbrp` is outside this SDR
-YUV contract: a card reports “This video's format isn't supported” instead of staying pending.
+YUV contract: it has to be converted first, and its card says so.
 With ffmpeg 9, the `testsrc` → `libvpx-vp9` command in #573 defaults to `gbrp`;
 use an explicit `-pix_fmt yuv444p` or `-pix_fmt yuv420p` when generating a supported fixture.
 
@@ -213,6 +215,35 @@ run live: a render takes too long to redo on every edit, so they run when asked
 Every kind has a Quality choice (Draft, Standard, High) and a [File type](#file-types). Settings are checked before any video is
 imported, so a bad trim or too many stitched videos costs no import. Without `[media]` tools the
 actions say so; in a browser they say they need the desktop app.
+
+### Convert for editing
+
+A phone or camera video in HEVC, AV1 or ProRes, with 10 or 12 bits, in HDR or interlaced isn't
+edited as it is. Its card names it ("It is 10-bit HEVC in HDR (HLG), which can't be played or
+edited as it is") and offers **Convert for editing**. So does a card that failed because it was given
+such a video. One press (the command `video.convert`, one undo step) puts a Convert for editing card
+beside the video, gives the converted video to the cards that edit the original (through the same connections,
+so a Timeline keeps its clips), and runs it. It uses the person's own FFmpeg and costs nothing. A
+connection to a model or to Export to folder keeps the original. The original file is never changed;
+the wire from it, and the card's history, say what the converted video was made from.
+
+The kind `video.convert` (`crates/nodes/src/video_convert.rs`, executor
+`crates/engine/src/action_exec/video_convert.rs`) has one setting, Quality, which starts at High because
+everything else is made from its result. `VideoService::import_foreign` stages the file and
+`VideoService::convert` renders it in the one render slot:
+
+- **Taken:** HEVC, AV1, ProRes, H.264, VP8, VP9, MPEG-4, MPEG-2, Motion JPEG, DNxHD, CineForm, QuickTime
+  Animation and FFV1, up to 8192 a side and an hour, in the containers that are read anyway (MP4,
+  MOV, WebM, Matroska) and within the same 256 MiB. Dolby Vision profile 5, whose colors only a Dolby
+  decoder can read, and log or other unnamed curves are refused.
+- **Made:** a WebM (VP9 and Opus), 8-bit BT.709, upright with square pixels and even sides, at most 4096
+  a side. Every frame keeps its time to the millisecond, so a variable rate stays one. The first
+  sound track FFmpeg can decode is kept, in stereo. Transparency is dropped. Converting the same
+  file again with the same FFmpeg makes the same bytes.
+- **Color:** ordinary video in other primaries (BT.2020, Display P3, BT.601) is converted, not relabelled.
+  HDR (PQ and HLG) is tone-mapped with a table worked out in `crates/media/src/video/hdr.rs` and applied by
+  FFmpeg's `lut3d`, so it looks the same with every FFmpeg build: HDR's reference white (203 cd/m²)
+  becomes close to white, brighter light rolls off, and light of 1000 cd/m² and more is white.
 
 ### Progress and failures
 

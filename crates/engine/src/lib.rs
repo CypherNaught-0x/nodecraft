@@ -30,6 +30,7 @@ mod command_schemas;
 pub mod command_summary;
 pub mod commands;
 pub mod comment_cmds;
+pub mod convert_cmds;
 pub mod copy_cmds;
 pub mod create_cmds;
 pub mod custom_endpoints;

@@ -48,7 +48,7 @@ fn actual_vp9_profiles_reach_a_playable_card_or_an_explicit_refusal() {
     let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let fixtures = tempfile::tempdir().unwrap();
     for (pixel_format, profile, expected) in
-        [("yuv420p", "Profile 0", "Video, 0:02"), ("yuv444p", "Profile 1", "Video, 0:02"), ("gbrp", "Profile 1", "This video's format isn't supported")]
+        [("yuv420p", "Profile 0", "Video, 0:02"), ("yuv444p", "Profile 1", "Video, 0:02"), ("gbrp", "Profile 1", "This video can't be played as it is")]
     {
         // The reported testsrc command chooses gbrp with installed ffmpeg 9. Explicit formats
         // keep the YUV444 and unsupported RGB cases distinct across future encoder defaults.

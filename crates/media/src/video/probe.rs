@@ -1,9 +1,9 @@
 use super::*;
 use serde_json::Value;
-fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
-fn number(v: &Value, key: &str) -> Result<u64> {
+pub(super) fn number(v: &Value, key: &str) -> Result<u64> {
     v.get(key).and_then(Value::as_u64).or_else(|| text(v, key).and_then(|s| s.parse().ok())).ok_or(VideoError::InvalidMetadata)
 }
 /// Decimal seconds to ceiling microseconds, with bounded exact integer arithmetic.
@@ -23,7 +23,7 @@ pub(super) fn micros(s: &str) -> Result<i128> {
     let n = whole.checked_mul(den).and_then(|v| v.checked_add(frac)).and_then(|v| v.checked_mul(1_000_000)).ok_or(VideoError::InvalidMetadata)?;
     Ok(if neg { -(n / den) } else { n.checked_add(den - 1).ok_or(VideoError::InvalidMetadata)? / den })
 }
-fn ratio(s: &str, sep: char, cap: u64) -> Result<(u64, u64)> {
+pub(super) fn ratio(s: &str, sep: char, cap: u64) -> Result<(u64, u64)> {
     if s.len() > 64 {
         return Err(VideoError::InvalidMetadata);
     }
@@ -369,7 +369,7 @@ pub(super) fn filter(m: &VideoMetadata, w: u32, h: u32) -> String {
 }
 
 // Bound nesting, field count and encoded strings before serde constructs an owned tree.
-fn preflight_json(bytes: &[u8]) -> Result<()> {
+pub(super) fn preflight_json(bytes: &[u8]) -> Result<()> {
     let mut depth = 0usize;
     let mut fields = 0usize;
     let mut tokens = 0usize;

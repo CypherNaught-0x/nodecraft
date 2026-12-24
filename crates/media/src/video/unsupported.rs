@@ -104,6 +104,22 @@ impl FrameStream {
         match *self {}
     }
 }
+#[derive(Clone)]
+pub enum ForeignVideo {}
+impl ForeignVideo {
+    pub fn name(&self) -> &str {
+        match *self {}
+    }
+    pub fn size(&self) -> (u32, u32) {
+        match *self {}
+    }
+    pub fn duration_us(&self) -> u64 {
+        match *self {}
+    }
+    pub fn has_audio(&self) -> bool {
+        match *self {}
+    }
+}
 pub enum VideoService {}
 impl VideoService {
     pub fn begin_open(_: ServiceConfig) -> Result<VideoOpening> {
@@ -120,6 +136,12 @@ impl VideoService {
     }
     pub fn stage_still(&self, rgba: Arc<[u8]>, _: u32, _: u32) -> std::result::Result<VideoJob<StillAsset>, (VideoError, Arc<[u8]>)> {
         Err((VideoError::Unsupported, rgba))
+    }
+    pub fn import_foreign(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<ForeignVideo>, (VideoError, Arc<[u8]>)> {
+        Err((VideoError::Unsupported, source))
+    }
+    pub fn convert(&self, _: &ForeignVideo, _: Quality) -> Result<VideoJob<RenderedVideo>> {
+        Err(VideoError::Unsupported)
     }
     pub fn frame(&self, _: &VideoAsset, _: FrameRequest) -> Result<VideoJob<VideoFrame>> {
         Err(VideoError::Unsupported)

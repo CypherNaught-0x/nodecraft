@@ -438,6 +438,7 @@ impl Registry {
             crate::mask_cmds::specs,
             crate::image_tool_cmds::specs,
             crate::media_cmds::specs,
+            crate::convert_cmds::specs,
             crate::mesh_cmds::specs,
             crate::mesh_view_cmds::specs,
             crate::document_cmds::specs,

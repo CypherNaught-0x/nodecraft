@@ -2328,6 +2328,7 @@ impl NodeCraftApp {
                     masks: self.mask_badges.as_ref(),
                     session: &self.session,
                     live: &self.live,
+                    videos: &self.videos,
                 };
                 let status = facts.of(self.canvas, node.id, t);
                 let mut sketch = self.runs.as_ref().and_then(|runs| runs.picture(self.canvas, node.id)).map(|picture| {
@@ -4242,3 +4243,6 @@ mod router949_tests;
 mod templates952_tests;
 #[cfg(test)]
 mod tool_escape_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod video_convert_tests;

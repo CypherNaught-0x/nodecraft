@@ -13,6 +13,10 @@ use std::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
+mod foreign;
+#[cfg(not(target_arch = "wasm32"))]
+mod hdr;
+#[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
 mod probe;
@@ -40,6 +44,9 @@ pub enum VideoError {
     Unavailable,
     Unsupported,
     InvalidMetadata,
+    /// The tools can decode this video, but it isn't one of the kinds that are edited: it has to
+    /// be converted first. The job's detail names what it is.
+    NeedsConversion,
     /// No encoder for the asked-for output format works on this computer.
     NoEncoder,
     NoFrame,
@@ -59,6 +66,7 @@ impl std::fmt::Display for VideoError {
             Self::Unavailable => "configured video tools are unavailable",
             Self::Unsupported => "video capability is unsupported",
             Self::InvalidMetadata => "video metadata is invalid or unsupported",
+            Self::NeedsConversion => "video needs converting before it can be edited",
             Self::NoEncoder => "no working encoder for this video format",
             Self::NoFrame => "no video frame at this time",
             Self::Cancelled => "video operation cancelled",
@@ -459,7 +467,7 @@ impl<T> Drop for VideoJob<T> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AudioAsset, FramePacket, FrameSender, FrameStream, NextFrame, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket,
+    AudioAsset, ForeignVideo, FramePacket, FrameSender, FrameStream, NextFrame, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket,
     ShutdownWaitError, StillAsset, TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
 };
 #[cfg(target_arch = "wasm32")]

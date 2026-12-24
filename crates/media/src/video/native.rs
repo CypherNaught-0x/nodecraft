@@ -1,3 +1,4 @@
+use super::foreign;
 use super::quota::{Budget, Usage};
 use super::*;
 use crate::ContentHash;
@@ -966,12 +967,16 @@ impl Context {
         process::run(tool, args, &dir, None, 0, watchdog, &mut || {}).map(|_| ())
     }
     fn record(&mut self, bytes: u64) -> Result<(Arc<Pin>, PathBuf)> {
+        self.record_as(bytes, "")
+    }
+    /// [`Context::record`], its name ending in `suffix` for a tool that goes by it.
+    fn record_as(&mut self, bytes: u64, suffix: &'static str) -> Result<(Arc<Pin>, PathBuf)> {
         let lease = self.control.budget.reserve(Usage { bytes: 4608, disk: bytes, records: 1, ..Usage::default() })?;
         let (pin, path, guard) = {
             let mut registry = self.registry.lock().map_err(|_| VideoError::Closed)?;
             registry.next = registry.next.checked_add(1).ok_or(VideoError::Limit)?;
             let id = registry.next;
-            let path = self.dir.join(format!("asset-{id}"));
+            let path = self.dir.join(format!("asset-{id}{suffix}"));
             let pin = Arc::new(Pin { control: Arc::clone(&self.control), id });
             registry.records.push(Record {
                 id,
@@ -1015,26 +1020,38 @@ impl Context {
             .ok_or(VideoError::Invalid)
     }
     fn probe(&mut self, path: &Path, mov: bool, policy: ColorPolicy, count: bool, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<VideoMetadata> {
+        probe::parse(&self.report(path, mov, count, cancel, deadline)?, policy)
+    }
+    /// What `ffprobe` says about the video at `path`, with its frames counted when `count`.
+    fn report(&mut self, path: &Path, mov: bool, count: bool, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<Vec<u8>> {
         let _parse = self.control.budget.reserve(Usage { bytes: 2 * 1024 * 1024, ..Usage::default() })?;
         let mut args = process::args(&["-v", "error", "-max_alloc", "134217728"]);
         args.extend(probe::input_args(mov));
         if count {
             args.extend(process::args(&["-count_frames"]));
         }
-        args.extend(process::args(&["-show_entries","stream=index,codec_name,codec_type,width,height,pix_fmt,field_order,color_space,color_primaries,color_transfer,color_range,sample_aspect_ratio,time_base,start_pts,start_time,duration_ts,duration,avg_frame_rate,nb_read_frames:stream_tags=rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration","-of","json","-i"]));
+        args.extend(process::args(&["-show_entries","stream=index,codec_name,codec_type,width,height,pix_fmt,field_order,color_space,color_primaries,color_transfer,color_range,sample_aspect_ratio,time_base,start_pts,start_time,duration_ts,duration,avg_frame_rate,nb_read_frames:stream_tags=rotate:stream_side_data=rotation,displaymatrix,dv_profile:format=start_time,duration","-of","json","-i"]));
         args.push(path.as_os_str().to_owned());
         let tool = self.config.tools.ffprobe.clone();
-        let bytes = self.run(&tool, &args, None, 262144, cancel, deadline)?;
-        probe::parse(&bytes, policy)
+        self.run(&tool, &args, None, 262144, cancel, deadline)
     }
     fn import(&mut self, source: &[u8], policy: ColorPolicy, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<VideoAsset> {
-        let mov = match crate::sniff(source).map(|s| s.mime) {
-            Some("video/mp4" | "video/quicktime") => true,
-            Some("video/webm" | "video/x-matroska") => false,
-            _ => return Err(VideoError::Unsupported),
-        };
+        let mov = convert::container(source)?;
         let (pin, path, hash) = self.write_staged(source, &[], cancel, deadline)?;
-        let metadata = self.probe(&path, mov, policy, false, cancel, deadline)?;
+        let report = self.report(&path, mov, false, cancel, deadline)?;
+        let metadata = match probe::parse(&report, policy) {
+            Ok(metadata) => metadata,
+            // Not one that is edited: say what it is when it could be made one.
+            Err(error) => {
+                let undeclared = policy == ColorPolicy::RequireDeclared && probe::parse(&report, ColorPolicy::default()).is_ok();
+                let Ok(video) = foreign::parse(&report) else { return Err(error) };
+                if undeclared {
+                    return Err(error);
+                }
+                self.status.explain(Some(video.name));
+                return Err(VideoError::NeedsConversion);
+            }
+        };
         check_deadline(deadline)?;
         Ok(VideoAsset { pin, metadata: Arc::new(metadata), hash, mov })
     }
@@ -1444,9 +1461,11 @@ fn composite(rgba: &[u8], rgb: &mut [u8], background: [u8; 3]) -> Result<()> {
 }
 
 mod compose;
+mod convert;
 mod extract;
 mod frames;
 mod output;
+pub use convert::ForeignVideo;
 pub use frames::{FrameStream, NextFrame};
 mod sound;
 #[cfg(test)]

@@ -27,21 +27,24 @@ impl VideoService {
             self.check_pin(&caption.still.pin)?;
         }
         let budget = render_budget(spec.frame.width, spec.frame.height, spec.frame.fps, spec.duration_us());
-        if self.control.render_active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return Err(VideoError::Busy);
-        }
-        let lease = match self.control.budget.reserve(Usage { bytes: 1024 * 1024, ..Usage::default() }) {
-            Ok(lease) => lease,
-            Err(error) => {
-                self.control.render_active.store(false, Ordering::Release);
-                return Err(error);
-            }
-        };
-        let admission = RenderAdmission { control: Arc::clone(&self.control), writer_ready: AtomicBool::new(false), _lease: lease };
+        let admission = self.admit()?;
         self.submit(budget, move |ctx, cancel, deadline| {
             let _admission = admission;
             ctx.compose(&spec, cancel, deadline)
         })
+    }
+    /// The one render slot, for work that has no frames of its own to hand over.
+    pub(super) fn admit(&self) -> Result<RenderAdmission> {
+        if self.control.render_active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err(VideoError::Busy);
+        }
+        match self.control.budget.reserve(Usage { bytes: 1024 * 1024, ..Usage::default() }) {
+            Ok(lease) => Ok(RenderAdmission { control: Arc::clone(&self.control), writer_ready: AtomicBool::new(false), _lease: lease }),
+            Err(error) => {
+                self.control.render_active.store(false, Ordering::Release);
+                Err(error)
+            }
+        }
     }
 }
 
