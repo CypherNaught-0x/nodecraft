@@ -497,6 +497,9 @@ fn a_run_says_what_it_does_and_how_it_ended_where_its_result_will_be() {
     };
     pose(&mut h, Status { marks: vec![mark(Kind::Held, "Needs you")], message: Some(held), ..Status::default() });
     assert!(h.query_all_by_role_and_label(Role::Button, "Keep result").last().unwrap().accesskit_node().is_disabled());
+    // It isn't about the last run, whoever made the result below.
+    assert!(says(&h, "The result below is another one."), "{:?}", names(&h));
+    assert!(!says(&h, "What it did finish is below.") && !says(&h, "The result below is from an earlier run."));
     press(&mut h, "Show in the queue");
     assert!(h.state().queue_open && h.state().app_mode.is_none(), "the queue is on the canvas");
 }
