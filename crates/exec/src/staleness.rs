@@ -815,8 +815,11 @@ fn input_hash_within(canvas: &Canvas, kinds: &Registry, id: NodeId, budget: usiz
 /// Nodes whose active result is stale: its recorded input hash differs from the current one, or
 /// a node upstream of it is stale (it was built on out-of-date data), or it is partial (#480). Nodes without a result, or
 /// whose result recorded no hash (made before hashing), or that their kind rejects, are never
-/// stale themselves. The set is transitive, as `planner::plan` expects. `Err` when routers can't
-/// be resolved or the canvas is too large to check ([`MAX_QUERY_BYTES`]).
+/// stale themselves. The set is transitive, as `planner::plan` expects, except past a source: a
+/// source is read for what it holds, never for a result a run left on it, so that result being
+/// out of date says nothing about the nodes it feeds (a change to what it holds changes their own
+/// hashes). `Err` when routers can't be resolved or the canvas is too large to check
+/// ([`MAX_QUERY_BYTES`]).
 pub fn stale(canvas: &Canvas, kinds: &Registry) -> Result<BTreeSet<NodeId>, Error> {
     stale_within(canvas, kinds, MAX_QUERY_BYTES).map(|(stale, _)| stale)
 }
@@ -861,8 +864,8 @@ fn query_stale(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool) 
             }
         }
     }
-    // Downstream of a stale node, every result is stale too (seen-set walk; graphs are acyclic
-    // but the walk doesn't rely on it).
+    // Downstream of a stale node, every result is stale too, up to a source (seen-set
+    // walk; graphs are acyclic but the walk doesn't rely on it).
     let mut downstream: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for edge in canvas.edges().values() {
         downstream.entry(edge.from.node).or_default().push(edge.to.node);
@@ -870,6 +873,9 @@ fn query_stale(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool) 
     let mut seen: BTreeSet<NodeId> = stale.clone();
     let mut queue: Vec<NodeId> = stale.iter().copied().collect();
     while let Some(id) = queue.pop() {
+        if canvas.nodes().get(&id).is_some_and(|node| is_source(kinds, node)) {
+            continue;
+        }
         for next in downstream.get(&id).into_iter().flatten() {
             if seen.insert(*next) {
                 if canvas.nodes().get(next).is_some_and(has_result) {

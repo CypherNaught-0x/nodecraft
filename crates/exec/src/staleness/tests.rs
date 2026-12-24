@@ -236,6 +236,21 @@ fn upstream_source_content_and_result_changes_propagate() {
     assert_eq!(stale_of(&p), [id(3)].into_iter().collect());
 }
 
+/// A run that includes a source records a result on it, out of date once the source is edited.
+/// What it feeds is made from what the source holds, so making it again is enough: marking it
+/// stale for the source's old result would offer (and charge for) the same run for ever.
+#[test]
+fn a_sources_own_out_of_date_result_makes_nothing_after_it_stale() {
+    let mut p = project();
+    stamp(&mut p, &kinds(), 1);
+    set_param(&mut p, 1, "text", "a red fox");
+    assert_eq!(stale_of(&p), [id(1), id(2), id(3)].into_iter().collect(), "2 was made from the old text, and 3 from 2");
+    stamp(&mut p, &kinds(), 2);
+    assert_eq!(stale_of(&p), [id(1), id(3)].into_iter().collect());
+    stamp(&mut p, &kinds(), 3);
+    assert_eq!(stale_of(&p), [id(1)].into_iter().collect(), "only the source's own result is old");
+}
+
 #[test]
 fn rewiring_and_reordering_inputs_changes_the_hash() {
     let p = project();
