@@ -1296,17 +1296,19 @@ An empty canvas asks one question in its middle, **What are we making?** (#1231)
 starts with one. The question stands on the canvas itself, without a panel round it; only the dots end there.
 
 - **The line under it** takes a description. Enter, or **Put on the canvas** inside the line, puts a generation card with those words
-  in the middle of the canvas as one undo step (`node.add`), selects it and brings it into view. Beside the
+  in the middle of the canvas as one undo step (`node.add`), selects it and brings it into view down to the button that runs it,
+  smaller where the window is too low for all of it. Beside the
   question, **Image**, **Video** and **Audio** choose what the card makes. Without words the button puts an empty card down
   and Enter does nothing.
 - **Open files** opens the system's picker. The files take the way of dropped ones, side by side in the middle. A single
-  `.ncraft` file is opened as a project instead (desktop only), which asks about unsaved changes first.
-- **Use a template** opens the Library tab of the Techniques panel, where the starter templates are.
+  `.ncraft` file is opened as a project instead (desktop only), which asks about unsaved changes first and waits for
+  what isn't applied yet, as **Open project…** does.
+- **Use a template** opens the Library tab of the Techniques panel at the starter templates.
 - **Nothing runs until you confirm a price.** is always the last line. Nothing here starts a run.
 
 It is centred in the window, or in what the bars and the dock leave of it where the middle isn't free; a panel that
 fills the window hides it. Where the choice has no room beside the question it goes under it. In the smallest windows (640 × 400
-at 200 %) the choice goes, the two ways to begin are buttons without a second line, and **Put on the canvas** is a `+`. The line isn't
+at 200 %) the choice goes, the two ways to begin are buttons without a second line, and **Put on the canvas** is a check: a `+` is the canvas' own button to add a card. The line isn't
 focused by itself: a blinking caret keeps an idle window drawing, and the canvas' shortcuts would end up as letters.
 The two ways to begin are `controls::StartRow`: a tile, a name, one line on what to know first and an arrow, on
 `panel_fill`.

@@ -1107,6 +1107,7 @@ impl NodeCraftApp {
     }
 }
 
+mod picked;
 pub(in crate::app) mod progress;
 #[cfg(test)]
 mod tests;

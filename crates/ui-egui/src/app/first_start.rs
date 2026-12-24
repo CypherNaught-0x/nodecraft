@@ -153,12 +153,7 @@ impl NodeCraftApp {
         match way {
             Some(Way::Put) => self.put_prompt(free),
             Some(Way::Files) => self.choose_files(),
-            Some(Way::Template) => {
-                self.library.browsers.tab = super::library_browsers::Tab::Library;
-                if !self.library.open {
-                    self.toggle_techniques();
-                }
-            }
+            Some(Way::Template) => self.show_templates(),
             None => {}
         }
     }
@@ -186,16 +181,36 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.first_start.prompt.clear();
                 self.selection.only(id);
-                self.bring_into_view(&[id]);
+                self.show_to_run(id, t);
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
+    /// Shows the card that was just put down as far as the button that runs it: smaller where the canvas is
+    /// too low for it, or from its foot up where it would be too small to read.
+    fn show_to_run(&mut self, id: NodeId, t: &Tokens) {
+        self.bring_into_view(&[id]);
+        let area = self.usable_canvas(t);
+        let Some(card) = self.navigation.geometry.rects.get(&id).copied() else { return };
+        let shown = self.view.rect_to_screen(self.viewport.min, card);
+        if !canvas::valid_rect(area) || !canvas::valid_rect(shown) || shown.bottom() <= area.bottom() {
+            return;
+        }
+        if (area.size() / card.size()).min_elem() >= card::BODY_MIN_ZOOM {
+            self.view.fit(self.viewport.min, area, card, 0.0);
+        } else {
+            // The button is at the card's right end, which may be past the edge too.
+            self.view.pan_by(Vec2::new((area.right() - shown.right()).min(0.0), area.bottom() - shown.bottom()));
+        }
+        self.centred = true;
+    }
+
     /// Opens the system's picker for files of any kind.
     fn choose_files(&mut self) {
-        // Asked twice, the picker that is open already answers.
-        if self.first_start.choosing.is_some() {
+        // Asked twice, the picker that is open already answers. A browser may never say that one was
+        // cancelled, so there the new one takes its place.
+        if cfg!(not(target_arch = "wasm32")) && self.first_start.choosing.is_some() {
             return;
         }
         #[cfg(test)]
@@ -233,7 +248,10 @@ impl NodeCraftApp {
                 if let [file] = files.as_slice()
                     && file.extension().is_some_and(|end| end.eq_ignore_ascii_case("ncraft"))
                 {
-                    return self.open_restored(file.clone());
+                    if !self.open_picked(file, ctx) {
+                        self.first_start.choosing = Some(Box::pin(std::future::ready(files)));
+                    }
+                    return;
                 }
                 self.add_files(ctx, files, viewport, t);
             }
@@ -317,7 +335,8 @@ impl FirstStart {
         ui.painter().rect(rect, radius, t.prompt_fill, edge, egui::StrokeKind::Inside);
         let put = controls::button(PUT).look(Look::Primary).size(Size::Card);
         let within = (height - t.card_row_height) / 2.0;
-        // Where the words would leave no room to type, the button is an icon.
+        // Where the words would leave no room to type, the button is an icon. The plus is the rail's, which
+        // stands near it then and does something else.
         let words = put.width(ui, t);
         let brief = rect.width() - words < t.field_min_width;
         let side = if brief { t.min_target } else { t.card_row_height };
@@ -336,7 +355,8 @@ impl FirstStart {
         let edit = ui.put(field, edit).labelled_by(asked);
         let entered = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) && !self.prompt.trim().is_empty();
         let mut place = ui.new_child(egui::UiBuilder::new().id_salt("put").max_rect(button));
-        let pressed = if brief { controls::tool(&mut place, t, Icon::Plus, PUT, side, true, false, false).on_hover_text(PUT) } else { put.show(&mut place, t) };
+        let pressed =
+            if brief { controls::tool(&mut place, t, Icon::Check, PUT, side, true, false, false).on_hover_text(PUT) } else { put.show(&mut place, t) };
         pressed.clicked() || entered
     }
 }

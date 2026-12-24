@@ -3,7 +3,6 @@
 use super::*;
 use crate::app::appearance::look_tests::{save_both, shell};
 use crate::app::appearance::tests::assert_still;
-use crate::app::tests::node;
 use crate::theme::ThemeKind;
 use egui::accesskit::Role as Kind;
 use egui_kittest::{
@@ -16,15 +15,30 @@ type Shell = Harness<'static, NodeCraftApp>;
 
 /// A window right after the first start.
 fn started() -> NodeCraftApp {
-    let mut app = NodeCraftApp::headless().unwrap();
+    empty(NodeCraftApp::headless().unwrap())
+}
+
+fn empty(mut app: NodeCraftApp) -> NodeCraftApp {
     app.guidance = true;
-    let id = node(&app).id;
-    app.session.dispatch("node.remove", &json!({"canvas": app.canvas, "id": id})).unwrap();
+    let cards: Vec<NodeId> = app.session.document().canvases()[&app.canvas].nodes().keys().copied().collect();
+    for id in cards {
+        app.session.dispatch("node.remove", &json!({"canvas": app.canvas, "id": id})).unwrap();
+    }
     app
 }
 
 fn window(size: Vec2) -> Shell {
-    let mut h = Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), started());
+    shown(size, started())
+}
+
+/// A window whose projects can be kept in `folder`.
+fn window_with_files(folder: &std::path::Path) -> Shell {
+    let storage = super::super::storage::StorageSetup { recovery: folder.join("journal"), locks: None, open: None };
+    shown(Vec2::new(1000.0, 700.0), empty(NodeCraftApp::with_services_and_storage(Default::default(), storage).unwrap()))
+}
+
+fn shown(size: Vec2, app: NodeCraftApp) -> Shell {
+    let mut h = Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run_steps(8);
     h
 }
@@ -101,6 +115,24 @@ fn what_is_typed_becomes_a_card_with_that_prompt_as_one_step_and_nothing_runs() 
     }
 }
 
+/// In a small window, too, what comes next is in sight: the words, the price and the button that runs it.
+#[test]
+fn the_new_card_shows_the_button_that_runs_it_in_every_window() {
+    for size in [(1440.0, 900.0), (1000.0, 700.0), (640.0, 400.0), (500.0, 350.0), (320.0, 200.0)] {
+        let mut h = window(size.into());
+        write(&mut h, "A lighthouse in heavy fog");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(30);
+        let app = h.state();
+        let area = app.usable_canvas(app.theme.tokens()).expand(1.0);
+        let run = h.get_by_role_and_label(Kind::Button, "Generate").rect();
+        assert!(area.contains_rect(run), "{size:?}: {run:?} in {area:?}");
+        assert!(app.view.zoom >= card::BODY_MIN_ZOOM, "{size:?}: {} can be read", app.view.zoom);
+        let shown = app.view.rect_to_screen(app.viewport.min, app.painted.values().next().copied().unwrap());
+        assert!(size.1 < 400.0 || area.contains_rect(shown), "{size:?}: {shown:?} in {area:?}");
+    }
+}
+
 #[test]
 fn enter_needs_words_but_the_button_puts_an_empty_card_down() {
     let mut h = window(Vec2::new(1000.0, 700.0));
@@ -143,6 +175,19 @@ fn typing_is_typing_and_the_keyboard_reaches_all_of_it_in_order() {
     h.get_by_label(library);
 }
 
+/// Asked for templates, the panel shows some, not only what isn't there yet.
+#[test]
+fn use_a_template_shows_templates_in_every_window() {
+    for size in [(1440.0, 900.0), (1000.0, 700.0), (640.0, 400.0)] {
+        let mut h = window(size.into());
+        h.get_by_label("Use a template").click();
+        h.run_steps(12);
+        let window = Rect::from_min_size(Pos2::ZERO, size.into());
+        let seen = h.get_all_by_label("Add template").filter(|button| window.contains_rect(button.rect())).count();
+        assert!(seen >= 2, "{size:?}: {seen} templates in sight");
+    }
+}
+
 fn read(h: &mut Shell) {
     let end = Instant::now() + Duration::from_secs(10);
     h.run_steps(2);
@@ -180,12 +225,36 @@ fn opened_files_go_where_dropped_ones_would_side_by_side_and_a_cancelled_picker_
 /// What can't be opened says why; the window keeps its project.
 #[test]
 fn a_chosen_project_is_opened_rather_than_put_on_the_canvas() {
-    let mut h = window(Vec2::new(1000.0, 700.0));
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = window_with_files(folder.path());
     h.state_mut().first_start.answer = vec![std::env::temp_dir().join("nodecraft-there-is-no-such-file.NCRAFT")];
     h.get_by_label("Open files").click();
     h.run_steps(4);
     assert_eq!(h.state().notice.as_deref(), Some("The selected project cannot be found or inspected; choose another file."));
     assert!(!h.state().drop_pending() && cards(&h).is_empty());
+}
+
+/// A project picked here passes the same checks as one from the File menu: nothing half done is lost.
+#[test]
+fn a_chosen_project_waits_for_what_is_not_applied_yet() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = folder.path().join("other.ncraft");
+    let mut h = window_with_files(folder.path());
+    let (canvas, card) = (h.state().canvas, NodeId::from_bytes([0x42; 16]));
+    let create = json!({"canvas": canvas, "id": card, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0.0, "y": 0.0}});
+    h.state_mut().session.dispatch("node.create", &create).unwrap();
+    h.state_mut().open_shader_editor(card);
+    h.state_mut().shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    h.state_mut().put_shader_aside();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().open_picked(&other, &ctx));
+    let said = h.state().notice.as_deref().unwrap_or_default().to_owned();
+    assert!(said.starts_with("A custom shader has changes that aren't applied."), "{said}");
+    // The shader and what was typed for it are gone: the file gets as far as being looked for.
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state_mut().open_picked(&other, &ctx));
+    assert_eq!(h.state().notice.as_deref(), Some("The selected project cannot be found or inspected; choose another file."));
 }
 
 #[test]
@@ -262,4 +331,10 @@ fn pictures_of_the_first_start() {
     h.get_by_label("Use a template").click();
     h.run_steps(30);
     save_both(&mut h, &folder, "first-1440-template");
+    for (name, size) in [("1000", (1000.0, 700.0)), ("640", (640.0, 400.0))] {
+        let mut h = shell(started(), size.into(), ThemeKind::Dark);
+        h.get_by_label("Use a template").click();
+        h.run_steps(30);
+        save_both(&mut h, &folder, &format!("first-{name}-template"));
+    }
 }
