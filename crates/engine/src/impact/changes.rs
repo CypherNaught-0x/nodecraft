@@ -220,13 +220,19 @@ impl Namer<'_> {
         for (name, before) in was.params.iter().filter(|(name, _)| !now.params.contains_key(*name)) {
             said.line(format!("Clears {} on {card}, which was {}", self.setting(was, name), shown(before)), true);
         }
-        if was.config != now.config || was.inputs != now.inputs || was.outputs != now.outputs {
+        let bypass = nodecraft_graph::BYPASS_CONFIG;
+        if was.bypass_switch() != now.bypass_switch() {
+            said.line(if now.bypass_switch() { format!("Bypasses {card}, so runs leave it out") } else { format!("Switches bypass off on {card}") }, false);
+        }
+        let rest = |node: &Node| node.config.iter().filter(|(key, _)| *key != bypass).map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>();
+        if rest(was) != rest(now) || was.inputs != now.inputs || was.outputs != now.outputs {
             let keys: Vec<String> = now
                 .config
                 .iter()
                 .filter(|(key, value)| was.config.get(*key) != Some(value))
                 .map(|(key, _)| key)
                 .chain(was.config.keys().filter(|key| !now.config.contains_key(*key)))
+                .filter(|key| *key != bypass)
                 .map(|key| clip(key, MAX_NAME_CHARS))
                 .collect();
             let what = if keys.is_empty() { "its inputs and outputs".to_owned() } else { list(&keys) };

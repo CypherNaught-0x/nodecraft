@@ -10,7 +10,7 @@ use nodecraft_types::{Error, ErrorKind, NodeId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod output;
-pub use output::{OutputResolver, OutputSource, output_sources, output_type};
+pub use output::{OutputResolver, OutputSource, output_sources, output_type, value_sources};
 
 /// Most feeds one input port resolves to. Just past the planner's list limit, so an oversized
 /// fan-in is still reported (not silently cut), while chains of routers fanning into each other
@@ -425,6 +425,36 @@ pub(crate) fn consumers_past(canvas: &Canvas, incoming: &Incoming<'_>, from: &BT
     let reached: BTreeSet<NodeId> = seen.into_iter().map(|gate| gate.0).collect();
     found.extend(incoming.mentioned_as.iter().filter(|(_, card)| reached.contains(card)).map(|((consumer, _), _)| *consumer));
     found
+}
+
+/// Every node after any of `from`: along the wires, whatever stands on the way, and where a prompt
+/// mentions one of them.
+pub fn after(canvas: &Canvas, kinds: &Registry, from: &BTreeSet<NodeId>) -> Result<BTreeSet<NodeId>, Error> {
+    let incoming = incoming(canvas, kinds)?;
+    let mut next: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+    for edge in canvas.edges().values() {
+        next.entry(edge.from.node).or_default().insert(edge.to.node);
+    }
+    for (to, feeds) in &incoming.feeds {
+        for (_, _, up, _) in feeds {
+            next.entry(*up).or_default().insert(*to);
+        }
+    }
+    for (to, title) in
+        canvas.nodes().values().flat_map(|node| crate::node_mentions::of(canvas, node, &incoming.mention_loops).into_iter().map(|m| (node.id, m.id)))
+    {
+        next.entry(title).or_default().insert(to);
+    }
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<NodeId> = from.iter().copied().collect();
+    while let Some(id) = stack.pop() {
+        for to in next.get(&id).into_iter().flatten() {
+            if seen.insert(*to) {
+                stack.push(*to);
+            }
+        }
+    }
+    Ok(seen)
 }
 
 /// A card a prompt mentions, and the output its text comes from: its own, or what is passed on

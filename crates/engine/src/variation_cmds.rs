@@ -136,6 +136,8 @@ pub(crate) fn card_changes(
     node.pos = free_spot(canvas, source, placed);
     placed.push(node.pos);
     node.config.remove(VARIATIONS_CONFIG);
+    // It holds a result of its own, even when its card has been bypassed since the run started.
+    node.config.remove(nodecraft_graph::BYPASS_CONFIG);
     node.history = Vec::new();
     node.active = None;
     let wires = canvas.edges().values().filter(|edge| edge.to.node == source.id).map(|edge| {

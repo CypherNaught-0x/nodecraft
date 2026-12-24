@@ -16,6 +16,7 @@ pub mod billing_cmds;
 pub mod browser_providers;
 pub mod build_info;
 pub mod bulk_cmds;
+pub mod bypass_cmds;
 pub mod cache;
 pub mod cache_cmds;
 pub mod calendar;

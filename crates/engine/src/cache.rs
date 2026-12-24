@@ -185,6 +185,47 @@ pub fn lookup(
     Ok(Lookup { hits: found, current: up_to_date, project: scratch })
 }
 
+/// The results of their own that `nodes` could show again: each whose active result was made from
+/// something else than it reads now, with the last result it has that was made from just that.
+/// Chains are followed as in [`hits`]. Whether a node reuses results doesn't matter: this selects
+/// what is there already, and the result it replaces is out of date.
+pub fn own_again(
+    project: &Project,
+    canvas_id: CanvasId,
+    kinds: &Registry,
+    nodes: impl IntoIterator<Item = NodeId>,
+) -> Result<Vec<(NodeId, GenerationId)>, Error> {
+    let mut wanted: Vec<NodeId> = nodes.into_iter().collect();
+    let mut found = Vec::new();
+    let mut scratch: Option<Project> = None;
+    while found.len() < MAX_HITS {
+        let Some(canvas) = scratch.as_ref().unwrap_or(project).canvases().get(&canvas_id) else { break };
+        // A bypassed card shows what it last made, and nothing reads it.
+        wanted.retain(|id| canvas.nodes().get(id).is_some_and(|node| !node.history.is_empty() && !nodecraft_nodes::bypass::is_on(kinds, node)));
+        let mut hasher = InputHasher::new(canvas, kinds, MAX_QUERY_BYTES)?;
+        let mut round = Vec::new();
+        for id in &wanted {
+            let Some(node) = canvas.nodes().get(id) else { continue };
+            let Some(now) = hasher.hash(canvas, kinds, *id, &BTreeMap::new())? else { continue };
+            let current = |g: &&Generation| g.input_hash == Some(now) && !g.is_partial();
+            if node.active.and_then(|active| node.history.iter().find(|g| g.id == active)).is_some_and(|g| current(&g)) {
+                continue;
+            }
+            round.extend(node.history.iter().rev().find(current).map(|own| (*id, own.id)));
+        }
+        if round.is_empty() {
+            break;
+        }
+        let hits: Vec<Hit> = round.iter().map(|(node, generation)| Hit::Own { node: *node, generation: *generation }).collect();
+        let changes = Changeset::new(changes(canvas_id, canvas, &hits)?);
+        changes.apply(scratch.get_or_insert_with(|| project.clone()))?;
+        wanted.retain(|id| !round.iter().any(|(node, _)| node == id));
+        found.extend(round);
+    }
+    found.truncate(MAX_HITS);
+    Ok(found)
+}
+
 fn timeline_sources(canvas: &Canvas, kinds: &Registry, node: NodeId) -> Option<Vec<nodecraft_graph::SourceVersion>> {
     use nodecraft_exec::planner::{Planned, RunMode, plan};
     use nodecraft_nodes::JobSpec;

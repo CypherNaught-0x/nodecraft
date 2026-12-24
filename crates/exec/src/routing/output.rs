@@ -26,6 +26,18 @@ pub fn output_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint)
     OutputResolver::new(canvas, kinds).sources(from)
 }
 
+/// The outputs whose values reach a wire from `from` now: past routers, and past cards while they are
+/// bypassed. Empty where nothing does.
+pub fn value_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint) -> Result<Vec<OutputSource<'a>>, Error> {
+    let own = stored(canvas, from.node, &from.port)?;
+    if own.node.kind != router::ID && !bypass::is_on(kinds, own.node) {
+        return Ok(vec![own]);
+    }
+    let routes = routes(canvas, kinds, true)?;
+    let sources = routes.memo.get(&(from.node, own.port.name.as_str())).map(Vec::as_slice).unwrap_or_default();
+    sources.iter().map(|(id, port)| stored(canvas, *id, port)).collect()
+}
+
 /// Ephemeral metadata resolver: prepare the bounded Router index at most once for a chooser.
 /// It borrows the live canvas and is never retained by the UI across document revisions.
 /// A bypassed card counts as if it weren't: the switch is for now, a wire or a model stays.

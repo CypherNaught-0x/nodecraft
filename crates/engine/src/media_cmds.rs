@@ -122,7 +122,7 @@ fn sizes(value: &Value, out: &mut Vec<(u32, u32)>) {
 /// The sizes of the images that edge `edge` brings to its card.
 fn brought(canvas: &Canvas, kinds: &Registry, edge: &Edge) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    for source in nodecraft_exec::routing::output_sources(canvas, kinds, &edge.from).unwrap_or_default() {
+    for source in nodecraft_exec::routing::value_sources(canvas, kinds, &edge.from).unwrap_or_default() {
         if let Some(value) = nodecraft_exec::planner::value_without_running(kinds, source.node, &source.port.name) {
             sizes(&value, &mut out);
         }

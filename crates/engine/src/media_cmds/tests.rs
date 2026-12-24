@@ -124,6 +124,22 @@ fn connect(s: &mut Session, edge: u8, from: u8, to: (u8, &str)) {
     s.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
 }
 
+/// Past a bypassed card the photo is the one wired into it, whatever that card last made.
+#[test]
+fn a_large_photo_is_found_through_a_bypassed_card() {
+    let mut s = session(&[]);
+    photo(&mut s, 1, 8064, 6048);
+    for n in [2, 3] {
+        s.dispatch("node.create", &json!({"canvas": C, "id": id(n), "kind": "image.blur", "pos": {"x": 600, "y": 0}})).unwrap();
+    }
+    connect(&mut s, 4, 1, (2, "image"));
+    connect(&mut s, 5, 2, (3, "image"));
+    let found = |s: &Session| large_photo(s.document().canvases().get(&C).unwrap(), s.kinds(), id(3));
+    assert_eq!(found(&s), None, "the card before it has made nothing yet");
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(2)], "bypassed": true})).unwrap();
+    assert_eq!(found(&s), Some(LargePhoto { edge: EdgeId::from_bytes([5; 16]), percent: 58 }));
+}
+
 #[test]
 fn reducing_puts_a_resize_card_between_the_photo_and_the_card_that_refuses_it() {
     let mut s = session(&[]);

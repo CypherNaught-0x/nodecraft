@@ -7,6 +7,7 @@ use nodecraft_types::{Currency, EdgeId, GenerationId, Modality, PortType, Projec
 use std::sync::Mutex;
 
 mod character673;
+mod from_here1258;
 mod reasons655;
 mod whole965;
 

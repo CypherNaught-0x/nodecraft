@@ -23,7 +23,7 @@ use nodecraft_exec::run::{Run, RunOptions};
 use nodecraft_exec::scheduler::RetryPolicy;
 use nodecraft_format::AssetStore;
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, Project};
-use nodecraft_nodes::{Category, JobSpec, Registry, technique};
+use nodecraft_nodes::{Category, JobSpec, Registry, bypass, technique};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -242,13 +242,10 @@ fn plan(
         expanded.as_ref().is_some_and(|expanded| {
             !expanded.blockers.iter().any(|b| b.node == *id)
                 && expanded.inner.iter().filter(|(_, owner)| *owner == id).all(|(inner, _)| {
-                    expanded.canvas.nodes().get(inner).is_some_and(|n| !renders_video(&n.kind))
-                        && expanded
-                            .canvas
-                            .nodes()
-                            .get(inner)
-                            .and_then(|n| kinds.get(&n.kind).ok())
-                            .is_some_and(|k| k.descriptor().category != Category::Generation)
+                    expanded.canvas.nodes().get(inner).is_some_and(|n| {
+                        // What is bypassed in the version never runs.
+                        bypass::is_on(kinds, n) || !renders_video(&n.kind) && kinds.get(&n.kind).is_ok_and(|k| k.descriptor().category != Category::Generation)
+                    })
                 })
         })
     };
@@ -257,7 +254,7 @@ fn plan(
     let wanted: BTreeSet<NodeId> = live
         .nodes()
         .iter()
-        .filter(|(_, node)| !renders_video(&node.kind))
+        .filter(|(_, node)| !renders_video(&node.kind) && !bypass::is_on(kinds, node))
         .filter(|(id, node)| refreshes(&node.kind, kinds) && !skip.contains(id) && (node.active.is_none() || stale.contains(id)))
         .filter(|(id, _)| only.is_none_or(|only| only.contains(id)))
         .filter(|(id, node)| node.kind != technique::ID || local_technique(id))

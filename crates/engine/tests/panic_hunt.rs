@@ -878,6 +878,7 @@ fn template(id: &str) -> (Session, Value) {
         "canvas.paste" => json!({"canvas":canvas(),"nodes":[node(3)],"edges":[]}),
         "run.quote" | "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}}),
         "run.changed" | "run.workflow" => json!({"canvas":canvas()}),
+        "run.from_here" => json!({"canvas":canvas(),"nodes":[node_id(1)]}),
         "run.start" => {
             let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)],"variations":{(node_id(1).to_string()):2}});
             let quote = session.dispatch("run.quote", &request).unwrap();
@@ -1024,6 +1025,7 @@ fn template(id: &str) -> (Session, Value) {
         "shader.write" => json!({"canvas":canvas(),"node":node_id(0x5a),"id":node_id(0x5b),"request":"Blur the image a little"}),
         "shader.apply" => json!({"canvas":canvas(),"id":node_id(0x5a),"from":node_id(1)}),
         "node.cache_set" => json!({"canvas":canvas(),"id":node_id(1),"enabled":true}),
+        "node.bypass_set" => json!({"canvas":canvas(),"nodes":[node_id(1)],"bypassed":true}),
         "node.variations_set" => json!({"canvas":canvas(),"id":node_id(1),"count":3}),
         "canvas.set_variation_cards" => json!({"canvas":canvas(),"cards":true}),
         "canvas.set_card_layout" => json!({"canvas":canvas(),"layout":"roomy"}),
@@ -1319,6 +1321,7 @@ fn typed_template_panic_hunt() {
                             | "run.quote"
                             | "run.changed"
                             | "run.workflow"
+                            | "run.from_here"
                             | "run.estimate"
                             // Applies cached results first (#91); the fixture has none to reuse.
                             | "run.start"

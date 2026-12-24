@@ -227,6 +227,9 @@ fn port(c: &Context<'_>, canvas: &Canvas, p: &PortParams) -> Result<TechniquePor
         }
     }
     .ok_or_else(|| format!("{} has no such output to expose.", called(c.kinds, node)))?;
+    if nodecraft_nodes::bypass::is_on(c.kinds, node) {
+        return Err(format!("{} is bypassed, so it makes nothing. Switch bypass off, or pick another card.", called(c.kinds, node)));
+    }
     let name = p.name.clone().unwrap_or_else(|| if node.title.trim().is_empty() { output.name.clone() } else { node.title.clone() });
     Ok(TechniquePort { name, description: p.description.clone(), node: node.id, port: output.name.clone(), port_type: output.port_type, key: p.key.clone() })
 }

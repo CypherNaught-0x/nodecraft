@@ -257,6 +257,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // Quotes of the whole canvas (#965): read-only, started through run.start.
     "run.changed",
     "run.workflow",
+    "run.from_here",
     // Free, and refused by a host that can't ask (the CLI's).
     "run.estimate",
     "run.start",
@@ -285,6 +286,9 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "run.reuse",
     "node.cache_set",
     "node.variations_set",
+    // A switch on the card and nothing else; it only ever takes work out of a run, and what putting a
+    // card back costs is quoted like any run.
+    "node.bypass_set",
     "canvas.set_variation_cards",
     // How tall a canvas's cards may be: one undoable edit that moves nothing.
     "canvas.set_card_layout",

@@ -372,11 +372,24 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
         scope = made_from(canvas, scope);
     }
     let gives = |id: NodeId| canvas.nodes().get(&id).is_some_and(|node| !node.outputs.is_empty());
+    // Bypassed cards with nothing after them but others like them make nothing: what goes into them
+    // is what ends here.
+    let off = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(c.kinds, node));
+    let mut idle: BTreeSet<NodeId> = scope.iter().copied().filter(off).collect();
+    loop {
+        let read =
+            |id: &NodeId| canvas.edges().values().any(|e| e.from.node == *id && scope.contains(&e.to.node) && gives(e.to.node) && !idle.contains(&e.to.node));
+        let used: Vec<NodeId> = idle.iter().copied().filter(|id| read(id)).collect();
+        if used.is_empty() {
+            break;
+        }
+        idle.retain(|id| !used.contains(id));
+    }
     // Cards that only take something in, such as an export, don't use a result up.
     let goes_on: BTreeSet<NodeId> = canvas
         .edges()
         .values()
-        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node))
+        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node) && !idle.contains(&edge.to.node))
         .map(|edge| edge.from.node)
         .collect();
     let fed: BTreeSet<NodeId> = canvas.edges().values().map(|edge| edge.to.node).collect();
@@ -387,7 +400,7 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
 
     // A version published before shows every card, as its output may have moved to a new one.
     let offered = in_order(canvas, if last.is_some() { canvas.nodes().keys().copied().collect() } else { scope.clone() });
-    let ends = |node: &Node| scope.contains(&node.id) && !goes_on.contains(&node.id) && !node.outputs.is_empty() && !is_source(c, node);
+    let ends = |node: &Node| scope.contains(&node.id) && !goes_on.contains(&node.id) && !node.outputs.is_empty() && !is_source(c, node) && !off(&node.id);
     // What ends here is offered first.
     let (first, rest): (Vec<&Node>, Vec<&Node>) = offered.iter().copied().partition(|node| ends(node));
     let ending: BTreeSet<NodeId> = first.iter().map(|node| node.id).collect();
