@@ -99,13 +99,13 @@ built and measured on top of the ones before:
 | spending limits (#1257) | 23,955,538 | 82,072 |
 | going on with chosen variations (#1259) | 23,996,236 | 40,698 |
 | small rough edges (#1254) | 23,997,441 | 1,205 |
-| bypassed cards and Run from here (#1258) | 24,042,069 | 44,628 |
+| bypassed cards and Run from here (#1258) | 24,042,511 | 45,070 |
 
-That is 355,905 bytes for features people asked for, and no crate came in that wasn't there. The last of
+That is 356,347 bytes for features people asked for, and no crate came in that wasn't there. The last of
 them was cut from 100 kB first ([how](2026-12-24-bypassed-cards-and-run-from-here.md#size-in-the-browser)).
 A rebuild of the same commit can differ by a few bytes.
 
-The new budget leaves 957,931 bytes. At about 50 kB a change, the average here, that is some eighteen more.
+The new budget leaves 957,489 bytes. At about 50 kB a change, the average here, that is some eighteen more.
 It stays 1,214,400 below the 26,214,400 bytes a host takes per file. The warning at 90 % of that cap was
 already showing before these changes, so the time to look for the next saving is now. The room left above this
 budget is too small for many more raises: before the next one, try what is named above under "What is next".
