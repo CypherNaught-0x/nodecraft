@@ -69,7 +69,8 @@ impl Payloads {
             return None;
         }
         self.read_bytes = self.read_bytes.saturating_add(size);
-        let bytes = layer_fonts::read(assets, font).filter(|bytes| bytes.len() as u64 <= size);
+        // Storage in use says nothing about the font: a later frame reads it.
+        let bytes = layer_fonts::read(assets, font).ok()?.filter(|bytes| bytes.len() as u64 <= size);
         self.bytes = self.bytes.saturating_add(bytes.as_ref().map_or(0, |bytes| bytes.len() as u64));
         self.entries.push_back(Entry { hash: font.hash, bytes: bytes.clone(), resident, used: clock });
         bytes
@@ -144,5 +145,60 @@ mod tests {
         cache.forget_missing();
         cache.files(&assets, &held, 13);
         assert_eq!(layer_fonts::PAYLOAD_READS.with(std::cell::Cell::get), 4);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod busy {
+        use super::*;
+        use nodecraft_format::{NativeStorage, ProjectStorage, asset_source};
+        use std::sync::{Mutex, mpsc};
+
+        /// Media whose bytes come when the test says: storing it keeps the storage in use until then.
+        struct Slow(mpsc::SyncSender<()>, Mutex<mpsc::Receiver<()>>);
+        impl asset_source::AssetSource for Slow {
+            fn byte_len(&self) -> u64 {
+                1
+            }
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<usize, nodecraft_types::Error> {
+                if self.0.send(()).is_ok() {
+                    let _ = self.1.lock().unwrap().recv();
+                }
+                match buffer.first_mut() {
+                    Some(first) if offset == 0 => *first = b'x',
+                    _ => return Ok(0),
+                }
+                Ok(1)
+            }
+        }
+
+        /// Storage in use says nothing about a font: the frame after it is free draws with it.
+        #[test]
+        fn a_font_met_by_busy_storage_is_read_with_a_later_frame() {
+            let dir = tempfile::tempdir().unwrap();
+            let storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+            let mut assets = AssetStore::with_context(storage.asset_context().unwrap());
+            let mut lato = std::io::Cursor::new(include_bytes!("../../../../../assets/fonts/Lato-Regular.ttf"));
+            let hash = assets.import_reader(&mut lato, &Default::default(), &Default::default()).unwrap();
+            let held = [HeldFont { name: "Display".into(), font: AssetRef { hash, mime: "font/ttf".parse().unwrap(), meta: Default::default() } }];
+
+            let ((reading, started), (free, go_on)) = (mpsc::sync_channel(0), mpsc::channel::<()>());
+            let mut store = assets.clone();
+            let large = std::thread::spawn(move || {
+                let source = asset_source::AssetRange::new(Arc::new(Slow(reading, go_on.into())), 0, 1).unwrap();
+                store.import_stream(&source, &Default::default(), &Default::default()).map(|_| ())
+            });
+            started.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            drop(started);
+            let mut editor = FontFiles::default();
+            let mut cards = Payloads::default();
+            editor.load(&assets, &held);
+            assert!(!editor.readable(&held, "Display"));
+            assert!(!cards.files(&assets, &held, 1).readable(&held, "Display"));
+            drop(free);
+            large.join().unwrap().unwrap();
+            editor.load(&assets, &held);
+            assert!(editor.readable(&held, "Display"));
+            assert!(cards.files(&assets, &held, 2).readable(&held, "Display"));
+        }
     }
 }

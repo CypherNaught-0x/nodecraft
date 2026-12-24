@@ -19,7 +19,8 @@ pub(super) struct HeldFont {
     pub(super) font: AssetRef,
 }
 
-/// Each held font's bytes, by asset; None for one that can't be read, which draws as Lato.
+/// Each held font's bytes, by asset; None for one that can't be read, which draws as Lato. One not
+/// here yet is read with a later frame.
 #[derive(Clone, Default)]
 pub(super) struct FontFiles {
     pub(super) bytes: HashMap<Blake3, Option<Arc<[u8]>>>,
@@ -30,7 +31,11 @@ impl FontFiles {
     pub(super) fn load(&mut self, assets: &nodecraft_format::AssetStore, held: &[HeldFont]) {
         self.bytes.retain(|hash, _| held.iter().any(|f| &f.font.hash == hash));
         for font in held {
-            self.bytes.entry(font.font.hash).or_insert_with(|| read(assets, &font.font));
+            if !self.bytes.contains_key(&font.font.hash)
+                && let Ok(bytes) = read(assets, &font.font)
+            {
+                self.bytes.insert(font.font.hash, bytes);
+            }
         }
     }
 
@@ -91,22 +96,30 @@ pub(super) fn borrowed_note(report: &TextReport) -> Option<String> {
     ))
 }
 
-pub(super) fn read(assets: &nodecraft_format::AssetStore, font: &AssetRef) -> Option<Arc<[u8]>> {
+/// The project's storage is in use, which says nothing about the font: it can be read later.
+pub(super) struct StorageBusy;
+
+/// The bytes of `font`, or None when it can't be used.
+pub(super) fn read(assets: &nodecraft_format::AssetStore, font: &AssetRef) -> Result<Option<Arc<[u8]>>, StorageBusy> {
     #[cfg(test)]
     PAYLOAD_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
     let bytes = match assets.get(&font.hash) {
         Some(resident) if resident.len() <= MAX_FONT_BYTES => resident.to_vec(),
-        Some(_) => return None,
+        Some(_) => return Ok(None),
         None => {
-            let read = assets.preview_read(font).ok()?;
-            if read.byte_len() > u64::try_from(MAX_FONT_BYTES).ok()? {
-                return None;
+            let Ok(read) = assets.preview_read(font) else { return Ok(None) };
+            if usize::try_from(read.byte_len()).map_or(true, |len| len > MAX_FONT_BYTES) {
+                return Ok(None);
             }
-            read.read_verified(&Default::default(), &Default::default()).ok()?
+            match read.read_verified(&Default::default(), &Default::default()) {
+                Ok(bytes) => bytes,
+                Err(nodecraft_format::PreviewReadError::Busy) => return Err(StorageBusy),
+                Err(_) => return Ok(None),
+            }
         }
     };
     // Read as a run reads it: a file that isn't a font draws as Lato.
-    (bytes.len() <= MAX_FONT_BYTES && nodecraft_actions::layers::font_info(&bytes).is_ok()).then(|| Arc::from(bytes))
+    Ok((bytes.len() <= MAX_FONT_BYTES && nodecraft_actions::layers::font_info(&bytes).is_ok()).then(|| Arc::from(bytes)))
 }
 
 /// A hash of the held fonts, so a layer renders again when they change.
