@@ -1264,7 +1264,7 @@ the open panel.
 
 A new setting is one entry in `SETTINGS`, and a test fails until it stands in `AGENTS_MAY_SET` or, with the reason, in
 `PERSON_ONLY`; a new key of `config.toml` that isn't in the panel is named in `ELSEWHERE` with where it is changed. Only what does
-something now gets a row; a section without rows has no head (**Notices** waits for its first). What the
+something now gets a row; a section without rows has no head. What the
 browser can't do (`web: false`) isn't shown there, and the media tools only in a host that can look for them. See the
 [decision](decisions/2026-12-23-settings-panel-and-who-may-set-what.md).
 
@@ -1272,6 +1272,14 @@ browser can't do (`web: false`) isn't shown there, and the media tools only in a
 below each stands what was found, with a sign and where it comes from (chosen here, found on this
 computer, or an environment variable that goes before the choice), its path on hover. A program chosen or reset is checked and used at once.
 If the settings file can't be written the panel says at its top that changes last until NodeCraft closes.
+
+**Notices** has **Call for attention** (#1233, `notices.runs`, on by default): the dock icon bounces or the taskbar
+entry flashes when a run ends, fails or needs a decision while the window isn't in front (`app::run_attention`). Each run asks once,
+however many jobs or cards it has, and several that end together ask once between them. A run that was stopped as asked
+asks nobody, nor does one of under five seconds that ends well within five seconds of the window being left. What needs a decision asks at once: a
+held result, a budget that stopped a card, a price that is ready to be accepted, a run the agent's panel wants a yes for. The
+request is taken back when the window comes to the front. It is never a dialog or a message of the system
+([decision](decisions/2026-12-24-calling-for-attention-when-a-run-ends.md)).
 
 ## Interface size
 

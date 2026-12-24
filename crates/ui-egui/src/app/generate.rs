@@ -105,6 +105,14 @@ pub(super) struct RunConfirm {
     estimate_note: Option<String>,
 }
 
+impl RunConfirm {
+    /// Whether it waits for the person alone, and not for its providers' prices too.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_answerable(&self) -> bool {
+        self.estimating.is_none()
+    }
+}
+
 #[cfg(test)]
 impl RunConfirm {
     /// The nodes this confirmation would run, in order.
@@ -551,11 +559,18 @@ impl NodeCraftApp {
             let _ = self.session.dispatch("options.refresh", &serde_json::json!({}));
         }
         // Quoted last: if it can't be, that is the newest thing to say.
+        #[cfg(not(target_arch = "wasm32"))]
+        let waited = tick.ready.is_some();
         if let Some((nodes, kind)) = tick.ready
             && let Err(error) = self.request_runs(nodes, kind)
         {
             self.notice = self.notices.error(error.message);
         }
+        // The canvas may need another provider by now: then the run waits on, for that one.
+        #[cfg(not(target_arch = "wasm32"))]
+        let unquoted = waited && self.run_confirm.is_none() && !self.runs.as_ref().is_some_and(super::runs::Runs::is_waiting);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.attention_frame(ctx, &tick.news, unquoted);
     }
 
     /// The open price confirmation. Returns whether it owns this frame's input.

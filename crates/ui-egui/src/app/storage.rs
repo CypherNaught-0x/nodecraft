@@ -350,13 +350,27 @@ impl NodeCraftApp {
         format!("{name}{dirty}{busy}{full} — NodeCraft")
     }
 
-    /// Picks up a background save's outcome (#461): a failure becomes the notice, and while
-    /// one is writing the frames keep coming so its end is seen promptly.
-    pub(super) fn poll_save(&mut self, ctx: &egui::Context) {
+    /// Takes in a background save, open or recovery that has finished (#461), without waiting for one
+    /// that hasn't: what was to follow follows, and how it went is told. While one is writing the
+    /// frames keep coming so its end is seen promptly.
+    ///
+    /// Hosts call it first in their frame logic, which also runs for a window that isn't drawn: before
+    /// commands of another surface, and before the results of runs, which wait for a save that writes
+    /// (#367). Those change the project, and would else be taken for changes made during the save.
+    pub fn take_in_files(&mut self, ctx: &egui::Context) {
         match self.session.poll_file() {
             Some(result) => self.file_save_completed(ctx, result),
             None if self.session.file_status().operation.is_some() => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
             None => {}
+        }
+    }
+
+    /// [`Self::take_in_files`] as a frame is drawn, for hosts that draw without calling `logic` first
+    /// (tests). A frame in which something finished gives its input to nothing else.
+    pub(super) fn poll_save(&mut self, ctx: &egui::Context) {
+        self.take_in_files(ctx);
+        if self.files.completed_in(ctx) {
+            self.clear_file_input(ctx);
         }
     }
 }

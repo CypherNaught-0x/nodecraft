@@ -229,6 +229,7 @@ fn active_minimap_drag_refuses_external_navigation_until_release() {
 
 mod files423;
 mod host360;
+mod out_of_sight;
 mod race367;
 mod search;
 mod shell1053;

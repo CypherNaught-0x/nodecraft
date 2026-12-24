@@ -12,7 +12,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     provider_routing::ProviderRouting,
     run_cmds::RunCatalog,
-    run_host::{HeldAction, MAX_HELD, RunHost, RunNotice},
+    run_host::{HeldAction, MAX_HELD, NewsKind, RunHost, RunNotice},
 };
 use nodecraft_exec::{
     cost::{Budgets, UsageLog},
@@ -301,6 +301,28 @@ fn a_result_that_fits_its_card_is_recorded_and_nothing_is_held() {
     assert_eq!(history(&f, PAINTER).len(), 1);
     assert!(f.host.held_results().is_empty());
     assert!(listed(&mut f).is_empty());
+}
+
+/// A result that is held needs a person (#1233): that is news of its own, before the run's end is.
+#[test]
+fn a_held_result_is_a_decision_and_the_end_comes_after_it() {
+    let mut f = fixture();
+    f.canned.answer(vec![text("not a picture")]);
+    start(&mut f, PAINTER);
+    let mut news = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.host.is_busy() {
+        f.host.pump(&mut f.session);
+        news.extend(f.host.news().iter().map(|news| (news.run, news.kind)));
+        assert!(Instant::now() < deadline, "the run never ended");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(news, [(Some(1), NewsKind::Decision), (Some(1), NewsKind::Failed)]);
+    let id = f.host.held_results()[0].id;
+    act(&mut f, "run.held_discard", id);
+    f.host.pump(&mut f.session);
+    assert!(f.host.held_results().is_empty(), "it was discarded");
+    assert!(f.host.news().is_empty(), "what a person does about it is no news to them");
 }
 
 /// A run whose images can't fit in the project is refused before the provider hears of it, not

@@ -568,6 +568,11 @@ impl Held {
         self.next
     }
 
+    /// The number of the newest result held; it changes with each one.
+    pub(super) fn last(&self) -> u64 {
+        self.next
+    }
+
     /// Whether `key` has a spare, written or not.
     pub(super) fn has_spare(&self, key: SpareKey) -> bool {
         self.spares.contains_key(&key)
