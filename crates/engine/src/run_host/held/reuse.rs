@@ -56,9 +56,13 @@ impl HeldResult {
 
     /// The batch items it was made for, where that is known of all of it.
     pub(super) fn for_items(&self) -> Vec<u32> {
-        let mut items = self.jobs.iter().map(|job| job.item).collect::<Option<Vec<u32>>>().unwrap_or_default();
-        items.sort_unstable();
-        items.dedup();
+        let mut items = Vec::new();
+        for job in &self.jobs {
+            let Some(item) = job.item else { return Vec::new() };
+            if let Err(at) = items.binary_search(&item) {
+                items.insert(at, item);
+            }
+        }
         items
     }
 
@@ -91,16 +95,17 @@ impl Held {
         // One waiting to go on its card by itself, or to be placed, isn't anybody's.
         let free = |entry: &&Entry| !entry.back && matches!(entry.pending, None | Some(HeldAction::Use));
         let of_card = |result: &HeldResult| (result.project, result.canvas, result.node) == (wanted.project, wanted.canvas, wanted.node);
-        let mut found: Vec<(bool, u64, usize)> = Vec::new();
+        // The oldest first, as they are listed, and what was made for the same item before all others.
+        let (mut found, mut others) = (Vec::new(), Vec::new());
         for entry in self.entries.iter().filter(free).filter(|entry| of_card(&entry.result)) {
             for (index, job) in entry.result.jobs.iter().enumerate().filter(|(_, job)| asks(job)) {
                 if !self.loans.values().any(|loan| loan.entry == entry.id && loan.key == job.key) {
-                    found.push((job.item != wanted.item, entry.id, index));
+                    let of = if job.item == wanted.item { &mut found } else { &mut others };
+                    of.push((entry.id, index));
                 }
             }
         }
-        found.sort_unstable();
-        for (_, id, index) in found {
+        for (id, index) in found.into_iter().chain(others) {
             let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else { continue };
             let result = &entry.result;
             let Some(job) = result.jobs.get(index) else { continue };
