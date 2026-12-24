@@ -5,6 +5,7 @@
 //! listed (and not drawn) until it is deleted or its image is wired in again. Editing stores the automatic image layers too,
 //! so each keeps its place in the stack from then on. Nothing here runs.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::timeline_cmds::{about, object, only, props};
 use crate::wired_media::wired_media;
 use nodecraft_actions::layers::{self, Content, Frame, Layer, Layers};
 use nodecraft_graph::{Change, Changeset, Node};
@@ -316,10 +317,6 @@ fn align(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     })
 }
 
-fn uuid() -> Json {
-    json!({"type": "string", "format": "uuid"})
-}
-
 fn layer_id() -> Json {
     json!({"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"})
 }
@@ -328,68 +325,60 @@ fn color() -> Json {
     json!({"type": "string", "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"})
 }
 
+fn number(min: f64, max: f64) -> Json {
+    // Whole ones are written without a point.
+    let plain = |n: f64| if n.fract() == 0.0 { json!(n as i64) } else { json!(n) };
+    json!({"type": "number", "minimum": plain(min), "maximum": plain(max)})
+}
+
 fn content_schema() -> Json {
-    let size = json!({"type": "number", "minimum": 1, "maximum": 1000});
+    let words = |most: usize| json!({"type": "string", "maxLength": most});
+    let content = |kind: &str, required: &[&str], mut properties: Json| {
+        properties["kind"] = json!({"const": kind});
+        only(required, properties)
+    };
+    let text = json!({
+        "text": words(layers::MAX_TEXT_BYTES),
+        "font": about(words(128), "The font's name; unknown fonts draw in the built-in one (\"lato\")."),
+        "size": number(1.0, 1000.0),
+        "line_spacing": number(0.5, 5.0),
+        "tracking": about(number(-1.0, 2.0), "Extra space after each character, in em."),
+        "align": {"enum": ["left", "center", "right"]},
+        "color": color()});
+    let shape = json!({"shape": {"enum": ["rectangle", "ellipse", "triangle"]}, "fill": color(), "stroke": color(), "stroke_width": number(0.0, 1000.0)});
+    let source = json!({
+        "origin": about(words(64), "The id of the node the image comes from."),
+        "nth": {"type": "integer", "minimum": 0, "description": "Which of that node's images, from 0."},
+        "fit": about(flag(), "Keep the image's proportions, centred in the box.")});
     json!({"oneOf": [
-        {"type": "object", "additionalProperties": false, "required": ["kind", "text", "size", "color"], "properties": {
-            "kind": {"const": "text"},
-            "text": {"type": "string", "maxLength": layers::MAX_TEXT_BYTES},
-            "font": {"type": "string", "maxLength": 128, "description": "The font's name; unknown fonts draw in the built-in one (\"lato\")."},
-            "size": size,
-            "line_spacing": {"type": "number", "minimum": 0.5, "maximum": 5},
-            "tracking": {"type": "number", "minimum": -1, "maximum": 2, "description": "Extra space after each character, in em."},
-            "align": {"enum": ["left", "center", "right"]},
-            "color": color()}},
-        {"type": "object", "additionalProperties": false, "required": ["kind", "shape"], "properties": {
-            "kind": {"const": "shape"},
-            "shape": {"enum": ["rectangle", "ellipse", "triangle"]},
-            "fill": color(), "stroke": color(),
-            "stroke_width": {"type": "number", "minimum": 0, "maximum": 1000}}},
-        {"type": "object", "additionalProperties": false, "required": ["kind", "origin", "nth"], "properties": {
-            "kind": {"const": "source"},
-            "origin": {"type": "string", "maxLength": 64, "description": "The id of the node the image comes from."},
-            "nth": {"type": "integer", "minimum": 0, "description": "Which of that node's images, from 0."},
-            "fit": {"type": "boolean", "description": "Keep the image's proportions, centred in the box."}}}
+        content("text", &["kind", "text", "size", "color"], text),
+        content("shape", &["kind", "shape"], shape),
+        content("source", &["kind", "origin", "nth"], source),
     ]})
 }
 
+fn flag() -> Json {
+    json!({"type": "boolean"})
+}
+
 fn layer_properties() -> Map<String, Json> {
-    let coordinate = json!({"type": "number", "minimum": -100_000, "maximum": 100_000});
+    let coordinate = number(-100_000.0, 100_000.0);
     let extent = json!({"type": "number", "exclusiveMinimum": 0, "maximum": 100_000});
-    let properties = json!({
+    props(json!({
         "name": {"type": "string", "maxLength": 128},
-        "visible": {"type": "boolean"}, "locked": {"type": "boolean"},
-        "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "visible": flag(), "locked": flag(),
+        "opacity": number(0.0, 1.0),
         "x": coordinate, "y": coordinate, "width": extent, "height": extent,
-        "rotation": {"type": "number", "minimum": -3600, "maximum": 3600, "description": "Degrees, clockwise."},
-        "flip_x": {"type": "boolean"}, "flip_y": {"type": "boolean"},
-    });
-    match properties {
-        Json::Object(map) => map,
-        _ => Map::new(),
-    }
+        "rotation": about(number(-3600.0, 3600.0), "Degrees, clockwise."),
+        "flip_x": flag(), "flip_y": flag(),
+    }))
 }
 
 fn layer_schema() -> Json {
     let mut properties = layer_properties();
     properties.insert("id".into(), layer_id());
     properties.insert("content".into(), content_schema());
-    json!({"type": "object", "additionalProperties": false, "required": ["id", "name", "x", "y", "width", "height", "content"], "properties": properties})
-}
-
-fn object(required: &[&str], mut properties: Map<String, Json>) -> Json {
-    properties.insert("canvas".into(), uuid());
-    properties.insert("id".into(), uuid());
-    let mut required: Vec<&str> = required.to_vec();
-    required.splice(0..0, ["canvas", "id"]);
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": required, "properties": properties})
-}
-
-fn props(value: Json) -> Map<String, Json> {
-    match value {
-        Json::Object(map) => map,
-        _ => Map::new(),
-    }
+    only(&["id", "name", "x", "y", "width", "height", "content"], properties.into())
 }
 
 fn list_schema() -> Json {
