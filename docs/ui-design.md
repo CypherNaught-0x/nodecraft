@@ -366,7 +366,11 @@ The **Model details** button in the header opens a pane under the list about the
 provider and the model's ID, the whole rate and the day it was checked, the description, limits and
 what it takes. The highlight follows the pointer when it moves, and the keyboard.
 
-**Fits | All** beside the search is on **Fits** each time the picker opens, which hides what can't be
+Beside a provider's name stands **Ready**, or what is missing: **No key yet**, **No server yet**, **Not set up yet**. That
+goes by the settings; no provider is asked.
+
+**Ready | Fits | All** beside the search is on **Fits** each time the picker opens, unless **Ready** was chosen last in this window: that lists what
+fits and belongs to a provider that is set up. **Fits** hides what can't be
 chosen for the card: catalog models, server entries and imported workflows alike. A line below the
 list says how many that are, and **Show why** there, or **All**, lists them switched off with the
 reason in their second line. The other line says that rates are not a quote. In a window too low for
@@ -1416,8 +1420,10 @@ The two ways to begin are `controls::StartRow`: a tile, a name, one line on what
 
 While the canvas holds only a Text card with nothing wired, a tip beside it says **Drag from + to connect to a
 model** until it is dismissed or something is wired; where the frame leaves it no room there it waits. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
-a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
-and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
+a generation card's submit tooltip says so, and the run question names what the card's model needs and leads there: **Add a key for …** opens
+API keys with that provider chosen, **Set up ComfyUI** its panel. Only where the model isn't known does it offer **Open API keys** and **Open ComfyUI**.
+The run waits meanwhile, and the panel says which; once the key is saved or the server answered it is asked for again,
+with a new price ([decision](decisions/2026-12-24-from-a-missing-provider-back-to-the-run.md)). All of it is view state drawn by the shell: the CLI, MCP and control channel
 never see it, and a shared-room viewer who can't add nodes gets no prompt to. Files they drop are refused with
 that reason, which the drag already shows, before any of them is read.
 
