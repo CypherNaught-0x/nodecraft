@@ -2,7 +2,8 @@
 use super::*;
 use crate::icons::Icon;
 use nodecraft_engine::layout_cmds::{LayoutContext, requested_card_layout, requested_nodes};
-use nodecraft_graph::layout::Extent;
+use nodecraft_engine::templates::arrange::CardSizes;
+use nodecraft_graph::layout::{Extent, GroupFrame};
 use serde_json::Value as Json;
 pub(super) const COMMAND: &str = "canvas.auto_format";
 pub(super) const TIDY: &str = "Tidy up all cards";
@@ -90,6 +91,45 @@ pub(super) fn format_width(ui: &egui::Ui, room: super::shell::Room, compare: boo
     (format_button(room).width(ui, t) + compare + around).ceil()
 }
 
+/// A card of this `size` and what stands out of it, for the commands that arrange cards.
+fn extent(node: &Node, size: Vec2, t: &Tokens) -> Extent {
+    let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.inputs.is_empty(), !node.outputs.is_empty());
+    Extent {
+        id: node.id,
+        width: f64::from(size.x),
+        // From its saved place, above which the rest of it is.
+        height: f64::from(size.y - t.card_lift),
+        left: f64::from(left),
+        top: f64::from(top + t.card_lift),
+        right: f64::from(right),
+        bottom: f64::from(bottom),
+    }
+}
+
+fn group_frame(t: &Tokens) -> GroupFrame {
+    GroupFrame {
+        padding: f64::from(t.field_padding),
+        header: f64::from(t.field_header_height),
+        least: [f64::from(t.field_min_width), f64::from(t.field_min_height)],
+    }
+}
+
+/// The size of a template's cards, for the command that adds it to leave room for them.
+pub(super) fn template_card_sizes() -> CardSizes {
+    fn measure(session: &Session, canvas: &Canvas) -> Vec<Extent> {
+        let t = ThemeKind::default().tokens();
+        let wires = card::Wires::of(canvas);
+        let size = |node: &Node| {
+            let admitted = admission::admit_uncached(session, node);
+            let basis = admission::basis(Some(canvas), Some(&wires), node, admitted.as_ref());
+            card::size(node, &basis.laid_out(nodecraft_graph::CardLayout::Roomy), t)
+        };
+        canvas.nodes().values().map(|node| extent(node, size(node), t)).collect()
+    }
+    let t = ThemeKind::default().tokens();
+    CardSizes { measure, gap: f64::from(t.layout_gap), group_frame: group_frame(t) }
+}
+
 impl NodeCraftApp {
     /// How tall the shown canvas lets its cards be.
     pub(super) fn card_heights(&self) -> nodecraft_graph::CardLayout {
@@ -164,17 +204,7 @@ impl NodeCraftApp {
             for id in &selection {
                 let size = sizes.get(id).copied().or_else(|| rects.get(id).filter(|_| whole).map(Rect::size));
                 if let (Some(node), Some(size)) = (scene.nodes().get(id), size) {
-                    let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.inputs.is_empty(), !node.outputs.is_empty());
-                    extents.push(Extent {
-                        id: *id,
-                        width: f64::from(size.x),
-                        // From its saved place, above which the rest of it is.
-                        height: f64::from(size.y - t.card_lift),
-                        left: f64::from(left),
-                        top: f64::from(top + t.card_lift),
-                        right: f64::from(right),
-                        bottom: f64::from(bottom),
-                    });
+                    extents.push(extent(node, size, t));
                 }
             }
         }
@@ -185,11 +215,7 @@ impl NodeCraftApp {
             selection,
             extents,
             gap: f64::from(t.layout_gap),
-            group_frame: nodecraft_graph::layout::GroupFrame {
-                padding: f64::from(t.field_padding),
-                header: f64::from(t.field_header_height),
-                least: [f64::from(t.field_min_width), f64::from(t.field_min_height)],
-            },
+            group_frame: group_frame(t),
             card_layout,
             blocked,
         }

@@ -1370,6 +1370,7 @@ impl NodeCraftApp {
             return Err(Error::new(ErrorKind::NotFound, "canvas does not exist"));
         }
         metrics::install_clock(&mut session);
+        session.swap_resource(Some(layout::template_card_sizes()));
         let ui_scale = ui_scale::UiScale::default();
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
         let look = appearance::Look::default();
@@ -4307,6 +4308,8 @@ mod media_fixes_tests;
 mod ports_tests;
 #[cfg(test)]
 mod router949_tests;
+#[cfg(test)]
+mod template_layout_tests;
 #[cfg(test)]
 mod templates952_tests;
 #[cfg(test)]

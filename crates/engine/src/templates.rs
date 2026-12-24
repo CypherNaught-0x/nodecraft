@@ -4,6 +4,7 @@ use nodecraft_format::Snapshot;
 use nodecraft_types::{Error, ErrorKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
+pub mod arrange;
 pub mod catalog;
 pub mod disk;
 pub mod fetch;
@@ -134,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: add_schema,
-            params_doc: "{id:string,version?:u32,blake3?:string} -> {canvas,template,version}; pins an available template's canvas(es) and verified assets in one undoable edit, preserving current work. Each template version may be added once to a project; duplicate existing nodes for another copy. Never starts a run or retrieves credentials.",
+            params_doc: "{id:string,version?:u32,blake3?:string} -> {canvas,template,version}; pins an available template's canvas(es) and verified assets in one undoable edit, preserving current work. The cards of one saved without card_layout roomy are moved apart as they are drawn today. Each template version may be added once to a project; duplicate existing nodes for another copy. Never starts a run or retrieves credentials.",
             enabled: enabled_add,
             run: add,
         },

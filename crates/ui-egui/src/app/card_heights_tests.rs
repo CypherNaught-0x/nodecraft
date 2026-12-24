@@ -131,9 +131,7 @@ fn pictures_of_cards_as_tall_as_what_they_show() {
 fn pictures_of_an_old_canvas_tidied_up() {
     let entry = nodecraft_engine::templates::entries().unwrap().into_iter().next().unwrap();
     for tidied in [false, true] {
-        let mut app = NodeCraftApp::headless().unwrap();
-        app.session.dispatch("template.add", &json!({"id": entry.id})).unwrap();
-        app.canvas = entry.canvas;
+        let app = NodeCraftApp::from_session(published(&entry.id), entry.canvas).unwrap();
         pictured(if tidied { "tidy-after" } else { "tidy-before" }, Vec2::new(1440.0, 900.0), app, |h| {
             let ctx = h.ctx.clone();
             if tidied {
@@ -160,13 +158,18 @@ fn bottoms(app: &mut NodeCraftApp, canvas: CanvasId) -> Vec<(String, f32, f32)> 
     scene.nodes().values().map(edge).collect()
 }
 
+/// The project a bundled template was published as.
+pub(super) fn published(id: &str) -> Session {
+    Session::with_storage(nodecraft_engine::templates::load(id).unwrap(), Box::<nodecraft_format::MemoryStorage>::default()).unwrap()
+}
+
 #[test]
 fn no_card_of_a_template_reaches_lower_than_it_did() {
     let mut seen = 0;
     for entry in nodecraft_engine::templates::entries().unwrap() {
-        let mut app = NodeCraftApp::headless().unwrap();
-        app.session.dispatch("template.add", &json!({"id": entry.id})).unwrap();
-        assert_eq!(app.session.document().canvases()[&entry.canvas].card_layout(), CardLayout::Compact, "it was arranged before cards could be taller");
+        // As it was published. Adding it to a project arranges it.
+        let mut app = NodeCraftApp::from_session(published(&entry.id), entry.canvas).unwrap();
+        assert_eq!(app.card_heights(), CardLayout::Compact, "it was arranged before cards could be taller");
         for (name, now, before) in bottoms(&mut app, entry.canvas) {
             assert!(now <= before + 0.01, "{name}: {now}, before {before}");
             seen += 1;

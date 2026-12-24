@@ -763,6 +763,7 @@ A canvas says how much of that its cards may take (`Canvas::card_layout`):
 - **Roomy**, for every new canvas. All of it; more than 12 settings scroll.
 - **Compact**, for a canvas saved before there was a choice. No card reaches lower than it did when the
   canvas was arranged, and one with nothing to show has no place for it. The slot gives way first, down to 120, then the prompt, then the settings scroll.
+  A starter template saved that way is arranged for roomy cards as it is added.
 
 `canvas.set_card_layout` changes it, and **Tidy up all cards** changes it and moves the cards apart. Commands
 that stack cards without knowing how tall they are use the distances in `engine::card_layout_cmds`.

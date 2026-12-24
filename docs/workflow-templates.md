@@ -9,6 +9,10 @@ CLI/MCP/control callers use the same `template.list {}` and `template.add {"id":
 commands. Pin `version` and `blake3` from the list to reproduce an exact selection. Adding a starter
 is one undoable project edit and never starts a provider run.
 
+A starter saved before cards were as tall as what they show gets the room its cards need as it is added,
+as **Tidy up all cards** would make it; one saved with `card_layout` `roomy` opens exactly as it was saved. See the
+[decision](decisions/2026-12-24-room-for-template-cards.md).
+
 The authoritative files live in [nodecraft-templates](https://github.com/CypherNaught-0x/nodecraft-templates).
 Its README documents authoring, licensing, validation and publication; SOURCE.md preserves the
 migration provenance and filtered #952 history. Ordinary `.ncraft` files can still be opened directly,
@@ -150,6 +154,7 @@ To re-author graphs after an intentional data or schema change, run the ignored 
 `templates952_author::templates952_author` test with `TEMPLATE952_WRITE_DIR` set to the absolute
 temporary output directory. This reconstructs the original seed examples, not a license to replace
 published version-1 bytes. New published versions need distinct canvas IDs and immutable paths;
+save their canvases as `roomy`, with the cards apart as they are drawn today, so that they open as arranged;
 follow the external repository authoring/release instructions, review the graph/index/static-table
 diff and run its pinned validator. The author performs no generation, network request or credential
 read. No screenshots are committed.
