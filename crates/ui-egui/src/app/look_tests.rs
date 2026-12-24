@@ -69,6 +69,8 @@ fn for_both(name: &str, size: Vec2, app: impl Fn() -> NodeCraftApp, shows: (Role
         let (role, words) = shows;
         let there = h.query_all_by(|node| node.role() == role && node.label().unwrap_or_default().contains(words));
         assert!(there.count() > 0, "{name} doesn't show {shows:?}");
+        // A menu or a panel that opened last fades in for some frames.
+        h.run_steps(12);
         save(&mut h, &format!("{name}-{theme}"));
     }
 }
