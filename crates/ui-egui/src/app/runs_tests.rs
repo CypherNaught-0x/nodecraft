@@ -2228,6 +2228,7 @@ fn budgets201_visual() {
 mod app_mode;
 mod batch_back;
 mod card_says;
+mod charge_pictures;
 mod going_on;
 mod known_media795;
 mod new_key;

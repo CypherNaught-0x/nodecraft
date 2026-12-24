@@ -980,3 +980,5 @@ fn pictures_of_the_agent() {
 
 #[path = "tests/spending.rs"]
 mod spending;
+#[path = "tests/spending_pictures.rs"]
+mod spending_pictures;
