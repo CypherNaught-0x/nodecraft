@@ -169,6 +169,21 @@ impl NodeCraftApp {
         asks
     }
 
+    /// Why the next step back, or forth if `redo`, can't be taken in an editor that fills the window: it
+    /// shows others a private canvas, which is asked about on the canvas.
+    pub(in crate::app) fn step_needs_asking(&self, command: &str) -> Option<String> {
+        let (redo, step) = match command {
+            "edit.undo" => (false, "Undo"),
+            "edit.redo" => (true, "Redo"),
+            _ => return None,
+        };
+        let first = *self.is_shared_live().then(|| self.session.step_would_share(redo))?.first()?;
+        Some(format!(
+            "{step} would show your private canvas “{}” to the others. Press Done, then {step} on the canvas: it asks you first.",
+            self.canvas_name(first)
+        ))
+    }
+
     /// Does it, and says what came of it.
     pub(super) fn set_private(&mut self, id: CanvasId, private: bool) {
         let name = self.canvas_name(id);

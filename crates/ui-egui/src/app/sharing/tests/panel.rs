@@ -432,6 +432,43 @@ fn someone_is_removed_only_where_their_link_was_made() {
     assert_eq!(peers.lock().unwrap().0.links().count(), 1, "the other link still lets someone in");
 }
 
+/// The editors that fill the window can't ask over themselves: there a step that would show others a
+/// private canvas isn't taken, and it says where it is asked.
+#[test]
+fn a_step_that_shares_isn_t_taken_in_a_full_window_editor_and_says_where_it_is_asked() {
+    use crate::app::{app_mode_tests, deck_editor_tests, layer_editor_tests, timeline_editor_tests};
+    type Opened = fn() -> Window;
+
+    let editors: [(&str, Opened); 4] = [
+        ("app", app_mode_tests::opened),
+        ("deck", deck_editor_tests::opened),
+        ("layers", layer_editor_tests::opened),
+        ("timeline", timeline_editor_tests::opened),
+    ];
+    let draft = CanvasId::from_bytes([0x7a; 16]);
+    for (what, opened) in editors {
+        let mut h = opened();
+        let app = h.state_mut();
+        app.session.dispatch("canvas.create", &json!({"canvas": draft, "title": "Draft"})).unwrap();
+        app.session.dispatch("canvas.set_private", &json!({"canvas": draft, "private": true})).unwrap();
+        app.sharing = Some(crowd(&[]));
+        app.session.swap_resource(Some(nodecraft_engine::canvas_cmds::SharedLive));
+        h.run_steps(4);
+        let private = |h: &Window| h.state().session.document().canvases()[&draft].is_private();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(4);
+        assert!(private(&h), "{what}");
+        assert_eq!(notice(&h), "Undo would show your private canvas “Draft” to the others. Press Done, then Undo on the canvas: it asks you first.", "{what}");
+        // As it says.
+        h.query_all_by_role_and_label(Is::Button, "Done").last().unwrap().click();
+        h.run_steps(6);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(6);
+        assert!(is_there(&h, "Undo and share?"), "{what}");
+        assert!(private(&h), "{what}");
+    }
+}
+
 /// A name may be anything a person types: it is turned down before the engine has to, or shown as text.
 #[test]
 fn hostile_names_are_refused_with_a_reason_and_shown_harmlessly() {
