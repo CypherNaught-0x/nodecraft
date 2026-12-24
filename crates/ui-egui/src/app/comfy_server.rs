@@ -31,6 +31,22 @@ pub(super) struct ComfyServerPanel {
     loaded: bool,
 }
 
+impl ComfyServerPanel {
+    /// Shows the servers of `settings` in the open panel, those that `changed` as they are now. Drafts
+    /// in other rows are still the person's edits.
+    pub(super) fn follow(&mut self, settings: &ProviderSettings, changed: impl Fn(&str) -> bool) {
+        if !self.loaded {
+            return;
+        }
+        let mut rows = std::mem::take(&mut self.rows);
+        let row = |server: &ComfyServer| {
+            let draft = rows.iter().position(|row| row.name == server.name).filter(|_| !changed(&server.name));
+            draft.map_or_else(|| Row::of(server), |at| rows.remove(at))
+        };
+        self.rows = settings.comfy_servers().into_iter().map(row).collect();
+    }
+}
+
 /// One server's fields as edited.
 #[derive(Clone, Default)]
 struct Row {
@@ -266,24 +282,7 @@ impl NodeCraftApp {
             fetcher.abandon_for(changed, was_default);
         }
         comfy_server_cmds::forget(&mut self.session, changed, was_default);
-        if self.comfy_server.loaded {
-            // Reconcile only the saved/removed row: drafts in other rows are still the person's
-            // edits, even when settings changed after an unrelated panel action.
-            let mut rows = std::mem::take(&mut self.comfy_server.rows);
-            self.comfy_server.rows = settings
-                .comfy_servers()
-                .into_iter()
-                .map(|server| {
-                    if server.name == changed {
-                        Row::of(server)
-                    } else if let Some(position) = rows.iter().position(|row| row.name == server.name) {
-                        rows.remove(position)
-                    } else {
-                        Row::of(server)
-                    }
-                })
-                .collect();
-        }
+        self.comfy_server.follow(settings, |name| name == changed);
         Ok(())
     }
 

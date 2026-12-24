@@ -57,7 +57,7 @@ fn a_panel_stands_beside_the_canvas_and_gives_the_room_back() {
         let mut h = harness(size.x, size.y);
         let t = ThemeKind::Dark.tokens();
         let (free, before) = (h.state().shell_frame().content, h.state().usable_canvas(t));
-        for (name, panel) in [("Budgets", Dockable::Budgets), ("Comments", Dockable::Comments), ("Sheets", Dockable::Sheets)] {
+        for (name, panel) in [("Budgets", Dockable::Budgets), ("Comments", Dockable::Comments), ("Canvases", Dockable::Sheets)] {
             open(&mut h, name);
             let (app, viewport) = (h.state(), h.state().viewport);
             let frame = app.shell_frame();
@@ -131,6 +131,7 @@ fn every_control_of_every_panel_is_inside_it() {
                 Dockable::Spending => h.state_mut().spending.toggle(),
                 Dockable::Versions => h.state_mut().versions.toggle(),
                 Dockable::Details => h.state_mut().open_details(None),
+                Dockable::Settings => h.state_mut().settings.open = true,
                 Dockable::Shortcuts => h.state_mut().shortcuts_open = true,
                 // Their hosts aren't in this one.
                 Dockable::Queue | Dockable::Share | Dockable::Providers | Dockable::Automation => continue,

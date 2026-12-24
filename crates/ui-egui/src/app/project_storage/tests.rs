@@ -184,3 +184,14 @@ fn pictures_of_the_storage() {
         h.run_steps(20);
     });
 }
+
+/// While there is room the row stands with what is needed rarely; once it matters, in the menu itself.
+#[test]
+fn the_menus_row_moves_up_when_the_project_is_nearly_full() {
+    let mut h = window(NodeCraftApp::headless().unwrap());
+    press(&mut h, "File");
+    assert!(h.query_by_label("Project storage…").is_none());
+    press(&mut h, crate::app::shell::project_menu::COPIES);
+    press(&mut h, "Project storage…");
+    assert!(h.state().dockable_open(crate::app::shell::dock::Dockable::Storage) && !h.state().files.menu_open());
+}

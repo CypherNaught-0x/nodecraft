@@ -5,7 +5,7 @@ use nodecraft_types::{
     SkillId, TagId, Value, VersionId,
 };
 
-use crate::{Skill, Version};
+use crate::{Skill, Version, validate};
 use serde::{Deserialize, Serialize};
 
 /// World coordinates, independent of the UI toolkit. Validation rejects non-finite values.
@@ -539,7 +539,44 @@ pub struct Canvas {
     pub(crate) card_layout: CardLayout,
 }
 
+/// What a canvas holds, for making one whole ([`Canvas::holding`]).
+#[derive(Clone, Debug, Default)]
+pub struct CanvasContents {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub fields: Vec<Field>,
+    pub comments: Vec<Comment>,
+    pub tags: Vec<Tag>,
+    pub private: bool,
+    pub variation_cards: bool,
+    pub card_layout: CardLayout,
+}
+
 impl Canvas {
+    /// A plain canvas or a sheet that already holds `contents`. Refused when two of them share an
+    /// id, or when together they aren't a canvas a project may hold.
+    pub fn holding(id: CanvasId, title: impl Into<String>, kind: CanvasKind, contents: CanvasContents) -> Result<Self, Error> {
+        let CanvasContents { nodes, edges, fields, comments, tags, private, variation_cards, card_layout } = contents;
+        let counts = [nodes.len(), edges.len(), fields.len(), comments.len(), tags.len()];
+        let canvas = Self {
+            kind,
+            nodes: nodes.into_iter().map(|node| (node.id, node)).collect(),
+            edges: edges.into_iter().map(|edge| (edge.id, edge)).collect(),
+            fields: fields.into_iter().map(|field| (field.id, field)).collect(),
+            comments: comments.into_iter().map(|comment| (comment.id, comment)).collect(),
+            tags: tags.into_iter().map(|tag| (tag.id, tag)).collect(),
+            private,
+            variation_cards,
+            card_layout,
+            ..Self::new(id, title)
+        };
+        if counts != [canvas.nodes.len(), canvas.edges.len(), canvas.fields.len(), canvas.comments.len(), canvas.tags.len()] {
+            return Err(validate::invalid("two things on the canvas have the same id"));
+        }
+        canvas.validate()?;
+        Ok(canvas)
+    }
+
     pub fn new(id: CanvasId, title: impl Into<String>) -> Self {
         Self {
             id,

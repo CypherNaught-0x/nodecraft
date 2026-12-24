@@ -71,6 +71,9 @@ impl NodeCraftApp {
     /// One frame of the first-run guidance: the empty-canvas hint or the sample card's callout,
     /// and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
+        if !self.session.document().canvases().contains_key(&self.canvas) {
+            return self.no_canvas_hint(ui.ctx(), viewport, blocked, t);
+        }
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
         if !self.guidance {
             return;
@@ -127,12 +130,54 @@ impl NodeCraftApp {
 
     /// The quiet panel in the middle of an empty canvas. With little room it is its two buttons.
     fn empty_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
+        let buttons =
+            [("Add a node", "Open the quick-add palette in the middle of the canvas"), ("Open a Technique…", "Place a saved Technique or a starter template")];
+        let lines = ["Double-click anywhere to add a node", "Drop images, video or a folder here"];
+        match self.quiet_panel(ctx, viewport, blocked, "This canvas is empty", &lines, &buttons, t) {
+            Some(0) => self.open_palette_in_middle(viewport),
+            Some(_) if !self.library.open => self.toggle_techniques(),
+            _ => {}
+        }
+    }
+
+    /// What stands in place of a canvas when the project has none left: several people sharing it can
+    /// each remove another one.
+    fn no_canvas_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
+        let document = self.session.document();
+        // Joining, the project itself is still on its way.
+        let arriving = self.shared_from_here() == Some(false) && nodecraft_engine::collab::joining(document.id()).is_ok_and(|blank| *document == blank);
+        if arriving || super::sheet_view::home_canvas(document).is_some() {
+            return;
+        }
+        let may = self.session.enabled("canvas.create", &self.palette_command_params("canvas.create")).is_ok();
+        let (line, buttons): (&str, &[(&str, &str)]) = if may {
+            ("Add one to put cards on", &[("New canvas", "Another canvas for cards in this project")])
+        } else {
+            ("Someone who can edit this project has to add one", &[])
+        };
+        if self.quiet_panel(ctx, viewport, blocked, "This project has no canvas", &[line], buttons, t).is_some() {
+            self.create_canvas(false);
+        }
+    }
+
+    /// A few words in the middle of the window over up to two buttons, each with what it does; the one
+    /// that was pressed. With little room `lines` go.
+    #[allow(clippy::too_many_arguments)]
+    fn quiet_panel(
+        &self,
+        ctx: &egui::Context,
+        viewport: Rect,
+        blocked: bool,
+        title: &str,
+        lines: &[&str],
+        buttons: &[(&str, &str)],
+        t: &Tokens,
+    ) -> Option<usize> {
         let free = self.clear_of_the_frame(viewport, t);
         let small = free.height() < t.card_width / 2.0;
         let (padding, size) = if small { (t.space_s, Size::Card) } else { (t.space_l, Size::Panel) };
         let frame = if small { crate::theme::bar_frame(t) } else { crate::theme::panel_frame(t) };
-        let mut add = false;
-        let mut techniques = false;
+        let mut pressed = None;
         let id = egui::Id::new("nodecraft.empty_canvas");
         let middle = if small { free.center() } else { viewport.center() };
         egui::Area::new(id)
@@ -143,43 +188,44 @@ impl NodeCraftApp {
             .show(ctx, |ui| {
                 frame.inner_margin(padding).show(ui, |ui| {
                     let most = (free.width() - (padding + t.stroke_hairline) * 2.0).max(1.0);
-                    let buttons = ["Add a node", "Open a Technique…"].map(|words| controls::button(words).size(size));
-                    let [first, second] = buttons.each_ref().map(|button| button.width(ui, t));
-                    let across = first + t.space_s + second <= most;
-                    let wide = if across { first + t.space_s + second } else { first.max(second) };
+                    let gaps = t.space_s * buttons.len().saturating_sub(1) as f32;
+                    let buttons: Vec<_> = buttons.iter().map(|(words, hint)| (controls::button(*words).size(size), *hint)).collect();
+                    let widths: Vec<f32> = buttons.iter().map(|(button, _)| button.width(ui, t)).collect();
+                    let side_by_side = widths.iter().sum::<f32>() + gaps;
+                    let across = side_by_side <= most;
+                    let wide = if across { side_by_side } else { widths.iter().copied().fold(0.0, f32::max) };
                     ui.set_max_width(most.min(t.file_menu_width.max(wide)));
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
-                        ui.add(egui::Label::new(Role::Name.text("This canvas is empty", t.text)).wrap());
+                        ui.add(egui::Label::new(Role::Name.text(title, t.text)).wrap());
                         if !small {
-                            for line in ["Double-click anywhere to add a node", "Drop images, video or a folder here"] {
-                                ui.add(egui::Label::new(Role::Hint.text(line, t.text_muted)).wrap());
+                            for line in lines {
+                                ui.add(egui::Label::new(Role::Hint.text(*line, t.text_muted)).wrap());
                             }
-                            ui.add_space(t.space_s);
+                            if !buttons.is_empty() {
+                                ui.add_space(t.space_s);
+                            }
                         }
                     });
-                    let [first, second] = buttons;
-                    let both = |ui: &mut egui::Ui| {
+                    let all = |ui: &mut egui::Ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(if across { t.space_s } else { t.space_xs });
-                        add = first.show(ui, t).on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
-                        techniques = second.show(ui, t).on_hover_text("Place a saved Technique or a starter template").clicked();
+                        for (index, (button, hint)) in buttons.into_iter().enumerate() {
+                            if button.show(ui, t).on_hover_text(hint).clicked() {
+                                pressed = Some(index);
+                            }
+                        }
                     };
                     if across {
                         ui.horizontal(|ui| {
                             ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
-                            both(ui);
+                            all(ui);
                         });
                     } else {
-                        ui.vertical_centered(both);
+                        ui.vertical_centered(all);
                     }
                 });
             });
-        if add {
-            self.open_palette_in_middle(viewport);
-        }
-        if techniques && !self.library.open {
-            self.toggle_techniques();
-        }
+        pressed
     }
 
     /// The one-time callout beside the sample card's +, while there is room for it there.

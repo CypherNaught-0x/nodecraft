@@ -499,6 +499,10 @@ fn template(id: &str) -> (Session, Value) {
         }));
         session.register_host_service(nodecraft_engine::tag_filter_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
     }
+    if id == "canvas.remove" {
+        // The last canvas is refused, so the one to go needs company.
+        session.dispatch("canvas.create", &json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])})).unwrap();
+    }
     // A Batch Generate sheet with two rows and a text source to wire into them.
     let sheet = nodecraft_types::CanvasId::from_bytes([0x51; 16]);
     let sheet_rows: Vec<Value> = if id.starts_with("sheet.") && id != "sheet.create" {
@@ -632,6 +636,12 @@ fn template(id: &str) -> (Session, Value) {
     if matches!(id, "view.theme.set" | "view.motion.set") {
         nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
     }
+    if id.starts_with("settings.") {
+        // As a window has it: with every setting there is.
+        let desk = nodecraft_engine::settings_cmds::Desk::new(Default::default(), Default::default());
+        desk.offer(|_| true);
+        nodecraft_engine::settings_cmds::install(&mut session, desk).unwrap();
+    }
     if id.starts_with("app.update_checks_") {
         let on = id == "app.update_checks_off";
         nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
@@ -682,6 +692,10 @@ fn template(id: &str) -> (Session, Value) {
         // The fixture's inputs take one noodle each, so this is refused; the hunt checks it never panics.
         "edge.reorder" => json!({"canvas":canvas(),"to":{"node":node_id(2),"port":"in"},"edges":[edge().id]}),
         "canvas.stale" => json!({"canvas":canvas()}),
+        "canvas.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x51; 16]),"title":"Second"}),
+        "canvas.rename" => json!({"canvas":canvas(),"title":"Renamed"}),
+        "canvas.duplicate" => json!({"canvas":canvas(),"copy":nodecraft_types::CanvasId::from_bytes([0x52; 16]),"title":"Copy"}),
+        "canvas.remove" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])}),
         "sheet.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x50; 16]),"title":"Sheet"}),
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
@@ -799,7 +813,7 @@ fn template(id: &str) -> (Session, Value) {
         // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
         "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
         | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.details" | "view.api_keys" | "view.comfyui" | "view.providers"
-        | "view.automation" | "view.plugins" | "view.agent" => json!({}),
+        | "view.automation" | "view.settings" | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -810,6 +824,8 @@ fn template(id: &str) -> (Session, Value) {
         // And the frontend's theme and motion.
         "view.theme.set" => json!({"theme": "light"}),
         "view.motion.set" => json!({"motion": "less"}),
+        "settings.get" => json!({"name": "canvas.zoom_speed"}),
+        "settings.set" => json!({"name": "canvas.zoom_speed", "value": 2}),
         "edge.rewire" => {
             let moved = nodecraft_graph::Edge { id: nodecraft_types::EdgeId::from_bytes([9; 16]), ..edge() };
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
@@ -929,6 +945,7 @@ fn template(id: &str) -> (Session, Value) {
         // The keys service isn't registered here: dispatch must fail cleanly, never panic.
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
+        "file.new" => json!({"discard_dirty":true}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
         "file.save" => json!({"background":false,"overwrite":true}),
         "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
@@ -1217,6 +1234,7 @@ fn typed_template_panic_hunt() {
                             | "view.spending"
                             | "view.versions"
                             | "view.details"
+                            | "view.settings"
                             | "view.api_keys"
                             | "view.comfyui"
                             | "view.providers"
@@ -1269,6 +1287,12 @@ fn typed_template_panic_hunt() {
                     if id == "canvas.paste" {
                         assert_ne!(after, before, "a successful paste is a document edit");
                         assert_eq!(session.revision(), revision + 1);
+                    }
+                    if id == "file.new" {
+                        // The one that puts another project in this one's place, with nothing to undo.
+                        assert_ne!(after.id(), before.id());
+                        assert!(!session.can_undo() && !session.can_redo());
+                        continue;
                     }
                     if id.starts_with("file.") || id.starts_with("export.") {
                         // File and export commands write outside the project; neither edits it.

@@ -421,6 +421,17 @@ impl Session {
     pub fn can_undo(&self) -> bool {
         !self.undo.entries.is_empty()
     }
+    /// Whether the next `edit.undo` puts canvas `id` back, or takes it away again: a notice that
+    /// offers Undo for one of those must not take back something else.
+    pub fn undoes_canvas(&self, id: CanvasId) -> bool {
+        self.undo.entries.back().is_some_and(|entry| {
+            entry.inverse.changes.iter().any(|change| match change {
+                nodecraft_graph::Change::AddCanvas { canvas } => canvas.id() == id,
+                nodecraft_graph::Change::RemoveCanvas { id: gone } => *gone == id,
+                _ => false,
+            })
+        })
+    }
     pub fn can_redo(&self) -> bool {
         !self.redo.entries.is_empty()
     }
@@ -1029,7 +1040,26 @@ impl Session {
     /// Replaces the document with a joiner's shared project (#698, #714), keeping the room's
     /// identity. Its media are already in this workspace, so nothing is copied; recovery has a
     /// path of its own ([`Self::begin_recover`]).
-    fn replace_valid(&mut self, mut snapshot: Snapshot) -> Result<(), Error> {
+    fn replace_valid(&mut self, snapshot: Snapshot) -> Result<(), Error> {
+        self.adopt_as(snapshot, "share.adopt")
+    }
+    /// `file.new`: a new project takes this one's place, unsaved and without a file, as a new
+    /// window starts with one. Its identity is its own, so budgets, saved jobs and held results
+    /// stay with the project they belong to.
+    fn start_new(&mut self, discard_dirty: bool) -> Result<Value, Error> {
+        if self.persistence.is_none() {
+            return Err(Error::new(ErrorKind::Unsupported, "project storage is not configured"));
+        }
+        if self.file_status().dirty && !discard_dirty {
+            return Err(Error::new(ErrorKind::Conflict, "a new project would discard unsaved changes"));
+        }
+        let (project, canvas) = crate::starter::project(&self.kinds, crate::starter::fresh_id()?)?;
+        self.adopt_as(Snapshot { project, assets: AssetStore::default(), epoch: 0 }, "file.new")?;
+        Ok(serde_json::json!({"created": true, "canvas": canvas}))
+    }
+    /// Replaces the document with `snapshot`, untitled and unsaved, checkpointed at once and
+    /// published as `command`.
+    fn adopt_as(&mut self, mut snapshot: Snapshot, command: &'static str) -> Result<(), Error> {
         snapshot.assets = snapshot.assets.in_context(
             self.assets.context().clone(),
             &nodecraft_format::asset_source::TransferCancel::default(),
@@ -1051,7 +1081,7 @@ impl Session {
         self.state = revision;
         self.adopted_revision = Some(revision);
         self.file_lifecycle.replaced(Arc::clone(&identity));
-        self.publish(revision, "share.adopt", next, identity);
+        self.publish(revision, command, next, identity);
         if self.file_status() != before {
             self.status_revision = self.status_revision.saturating_add(1);
         }
@@ -1651,6 +1681,7 @@ impl Session {
                     }
                 });
             }
+            Effect::New { discard_dirty } => return guard(|| self.start_new(discard_dirty)),
             Effect::Open { location, discard_dirty, background } => {
                 if self.file_status().dirty && !discard_dirty {
                     return Err(Error::new(ErrorKind::Conflict, "opening would discard unsaved changes"));
@@ -1916,6 +1947,7 @@ impl Session {
             | Effect::Copy { .. }
             | Effect::LocalExport { .. }
             | Effect::ResultsExport { .. }
+            | Effect::New { .. }
             | Effect::ZipExport { .. }
             | Effect::Open { .. }
             | Effect::Save { .. }
@@ -1932,6 +1964,7 @@ impl Session {
         };
         if !remote {
             self.access.permits(&forward)?;
+            crate::canvas_cmds::takes_no_paid_canvas(&context, &forward)?;
         }
         let bytes = history_bytes(&inverse)?;
         if imported && self.persistence.is_none() {
@@ -2018,6 +2051,10 @@ fn media(values: &[nodecraft_types::Value], out: &mut Vec<nodecraft_types::Blake
     }
 }
 
+/// Whether undo can hold `changes` as one step.
+pub(crate) fn fits_history(changes: &[Change]) -> bool {
+    history_bytes(&Changeset::new(changes.to_vec())).is_ok()
+}
 fn history_bytes(changes: &Changeset) -> Result<usize, Error> {
     struct Counter(usize);
     impl Write for Counter {

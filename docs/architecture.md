@@ -504,6 +504,9 @@ the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
 `file_status()` plus `status_revision()` notify hosts of save/dirty/recovery changes independently
 of `DocChanged`; saving does not manufacture document edits.
+`file.new {discard_dirty?}` puts a new, untitled project (`engine::starter`, also what a window starts
+with) in place of the open one, under the same refusals as Open and with a project id of its own
+([decision](decisions/2026-12-22-new-project-and-canvases.md)).
 A host that installs a `SaveRunner` (the native app) can pass `background: true` to `file.save`/
 `file.save_as`: the snapshot is taken on the calling thread, the file work runs as a `SaveJob` on
 the host's thread, and the result is `{saved:false,saving:true}` until `Session::poll_file`
@@ -781,6 +784,16 @@ Grid and whole-DAG dependency modes move selected nodes only, with one undo step
 
 The graph’s compact `SetNodeTags` operation stores only per-node tag IDs and their inverse. Its aggregate inner-assignment limit is independent of the outer changeset operation count, and generated inverses use the same validator. Engine `tag.put`, `node.tag_set` and `tag.remove` own document mutation through Session transactions. Scoped `canvas.tag_filter_*` commands delegate view state to the live host; headless persistent edits remain available. See [color-tags.md](color-tags.md) for strict command schemas, version3 persisted color metadata, filter/jump semantics and resource bounds.
 
+## Canvases (#1226)
+
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` (engine `canvas_cmds`) are one
+undo step each and work on sheets too. A copy gets ids of its own for everything on it, derived
+from the copy's id; `canvas_cmds::duplicate` rewrites what names something on the canvas. A removal asks the
+run host (`Services::run_host_canvas`) whether a run, a followed job or a held result still needs the canvas.
+Whatever adds a canvas goes through `canvas_cmds::with_room`, which keeps the project within
+`graph::MAX_CANVASES` and lets the stubs of removed Technique versions go when room is needed. See
+[the decision](decisions/2026-12-22-new-project-and-canvases.md).
+
 ## Batch Generate sheets (#163)
 
 A sheet is a canvas whose `kind` is `sheet` (`graph::CanvasKind`). Format v1 can't represent
@@ -820,15 +833,16 @@ replays are deterministic. Cells are card parameters, so bulk edits use
 refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
-In the desktop shell (`ui-egui` `app/sheet_view.rs`), the "Sheets" panel switches between the
-project's canvases and creates sheets. When the open canvas is a sheet, the shell draws it as a
-table in place of the node graph. Each row has an editable prompt, which is committed with
+In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's
+canvases and sheets and makes, opens, renames, copies and removes them. When the open canvas is a
+sheet, the shell (`app/sheet_view.rs`) draws it as a table in place of the node graph. Each row has an editable prompt, which is committed with
 `node.param_set` when the field loses focus, plus its model, references, result, live run status,
 and buttons to move and run it. The toolbar adds, duplicates, removes and runs rows. Running
 rows, whether selected, one or all, quotes them together in one price confirmation, the same one
 Generate uses (`request_runs`). A prompt still being typed is committed before the save and
 open keys act, and when a dialog takes the input; a project opens on its first plain canvas
-(`home_canvas`), and the view goes back to it if an undo removes the open sheet. The table lays
+(`home_canvas`). When the open canvas or sheet goes, by an undo, an agent or someone sharing the
+project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
 Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status

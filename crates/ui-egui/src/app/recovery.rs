@@ -892,6 +892,7 @@ impl NodeCraftApp {
         self.selection.clear();
         self.editors.clear();
         self.centred = false;
+        self.forget_places();
     }
 }
 

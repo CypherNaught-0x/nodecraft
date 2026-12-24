@@ -38,7 +38,7 @@ impl NodeCraftApp {
             .registry()
             .specs()
             .filter_map(|spec| {
-                let keys: Vec<String> = spec.shortcut.into_iter().chain(spec.alternate_shortcuts.iter().copied()).map(str::to_owned).collect();
+                let keys: Vec<String> = shown_shortcut(spec).into_iter().chain(spec.alternate_shortcuts.iter().copied()).map(str::to_owned).collect();
                 (!keys.is_empty()).then(|| (spec.label.to_owned(), keys))
             })
             .collect();

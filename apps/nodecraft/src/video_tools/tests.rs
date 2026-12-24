@@ -108,3 +108,35 @@ fn fixed_locations_are_macos_only_and_never_override_an_explicit_choice() {
     assert_eq!(got, configured);
     assert!(resolve(&MediaSettings::default(), Some(OsStr::new("relative")), None, None, true, |_| panic!("invalid explicit choices refuse")).is_err());
 }
+
+/// The Settings panel finds what a start would, and says who named it.
+#[test]
+fn a_look_finds_what_a_start_would_and_says_where_from() {
+    let path = std::env::join_paths([absolute("bin")]).unwrap();
+    let configured = MediaSettings { ffmpeg: Some(absolute("settings/ffmpeg")), ffprobe: Some(absolute("settings/ffprobe")) };
+    let runs = |_: Program, _: &Path| Some("7.1".to_owned());
+    let found = look(&configured, [Some(absolute("environment/ffmpeg").into()), None], Some(&path), false, |_| panic!("nothing is searched for"), runs);
+    let (ffmpeg, ffprobe) = (found.ffmpeg.clone().unwrap(), found.ffprobe.clone().unwrap());
+    assert_eq!((ffmpeg.path, ffmpeg.source), (absolute("environment/ffmpeg"), Source::Environment("NODECRAFT_FFMPEG")));
+    assert_eq!((ffprobe.path, ffprobe.source), (absolute("settings/ffprobe"), Source::Settings));
+    assert!(found.pair().is_some());
+
+    let found = look(&MediaSettings::default(), [None, None], Some(&path), false, |_| true, runs);
+    assert!(found.ffmpeg.as_ref().is_some_and(|tool| tool.source == Source::Computer && tool.path.parent() == Some(absolute("bin").as_path())));
+    assert_eq!(found.pair(), resolve(&MediaSettings::default(), None, None, Some(&path), false, |_| true).unwrap().tools());
+    // One that doesn't run is no use, and nor is one alone.
+    let found = look(&MediaSettings::default(), [None, None], Some(&path), false, |_| true, |tool, _| (tool == Program::Ffmpeg).then(|| "7.1".to_owned()));
+    assert!(found.ffprobe.is_some() && found.pair().is_none());
+    assert_eq!(look(&MediaSettings::default(), [None, None], None, false, |_| true, runs), Found::default());
+}
+
+/// A relative path would be looked for in whatever folder the app runs in, a project's too.
+#[test]
+fn a_look_never_runs_what_is_no_absolute_path() {
+    let configured = MediaSettings { ffmpeg: Some("ffmpeg".into()), ffprobe: None };
+    let found = look(&configured, [None, Some("bin/ffprobe".into())], None, true, |_| panic!("must not fall back"), |_, _| panic!("must not run"));
+    let (ffmpeg, ffprobe) = (found.ffmpeg.clone().unwrap(), found.ffprobe.clone().unwrap());
+    assert_eq!((ffmpeg.version, ffmpeg.source), (None, Source::Settings));
+    assert_eq!((ffprobe.version, ffprobe.source), (None, Source::Environment("NODECRAFT_FFPROBE")));
+    assert!(found.pair().is_none());
+}

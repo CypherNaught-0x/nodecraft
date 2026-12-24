@@ -216,7 +216,7 @@ impl NodeCraftApp {
     /// Whether another project may be opened over this one as far as shaders go; if not, says why.
     pub(super) fn shaders_applied(&mut self) -> bool {
         let Some((canvas, node)) = self.unapplied_shader() else { return true };
-        let text = "A custom shader has changes that aren't applied. Apply or revert them before opening a project.";
+        let text = "A custom shader has changes that aren't applied. Apply or revert them first.";
         self.notice = self.notices.with_target(NoticeKind::Warning, text, "Show shader", Target::Shader(canvas, node));
         false
     }

@@ -1,4 +1,5 @@
 //! UI-only location acquisition. Every file mutation still goes through Session dispatch.
+use super::new_project::Answer;
 use super::*;
 use crate::controls::{self, Look};
 use crate::palette::sentence;
@@ -39,6 +40,8 @@ impl Stamp {
 /// What takes this project's place once its unsaved changes are saved or discarded.
 #[derive(Clone)]
 pub(super) enum Next {
+    /// A new project ([`super::new_project`]).
+    New,
     File(PathBuf),
     /// A kept state of a project, as an unsaved copy.
     Copy(super::versions::Kept),
@@ -47,7 +50,14 @@ impl Next {
     fn copy(&self) -> Option<&super::versions::Kept> {
         match self {
             Self::Copy(kept) => Some(kept),
-            Self::File(_) => None,
+            Self::New | Self::File(_) => None,
+        }
+    }
+    /// What to do about a project that didn't open because this one changed meanwhile.
+    fn again(&self) -> &'static str {
+        match self {
+            Self::New => "Start the new project again.",
+            Self::File(_) | Self::Copy(_) => "Open the project again.",
         }
     }
 }
@@ -319,18 +329,8 @@ impl NodeCraftApp {
             || self.navigation.drag.is_some()
             || ctx.input(|i| i.pointer.primary_down())
     }
-    pub(super) fn file_shortcut(&mut self, ctx: &egui::Context, save: bool, save_as: bool) -> Option<String> {
-        let id = if save_as {
-            "file.save_as"
-        } else if save {
-            "file.save"
-        } else {
-            "file.open"
-        };
-        self.begin_file(id, ctx);
-        self.notice.take()
-    }
-    /// Starts an open, save or save as; whether it started (a save, or a picker opened). A busy
+    /// Starts a new project, an open, a save or a save as; whether it started (a save, or a picker or
+    /// question opened). A busy
     /// file operation, unavailable storage or uncommitted edits refuse it.
     pub(super) fn begin_file(&mut self, id: &str, ctx: &egui::Context) -> bool {
         if self.files.pending.is_some() || self.file_busy(ctx) {
@@ -343,12 +343,16 @@ impl NodeCraftApp {
             ctx.request_repaint();
             return false;
         }
-        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
+        if self.fields_uncommitted() {
+            self.notice = self.notices.warning(if id == "file.new" {
+                "Finish or discard the current field edits before starting a new project."
+            } else {
+                "Finish or discard the current field edits before saving or opening a project."
+            });
             return false;
         }
         // A save goes ahead without them, and says so: a shader may not compile yet.
-        if id == "file.open" && !self.shaders_applied() {
+        if matches!(id, "file.new" | "file.open") && !self.panels_applied() {
             return false;
         }
         if !self.commit_mesh_views(ctx, true) {
@@ -356,6 +360,10 @@ impl NodeCraftApp {
         }
         self.files.own_frame(ctx);
         self.notice = None;
+        if id == "file.new" {
+            ctx.request_repaint();
+            return self.choose_new();
+        }
         let status = self.session.file_status();
         if id == "file.save" && status.location.is_some() && !status.read_only {
             self.start_file_save(None, None, Stamp::capture(self), false);
@@ -392,6 +400,7 @@ impl NodeCraftApp {
             if store.is_read_only() || store.flush().is_err() {
                 self.notice = self.notices.warning("The project operation succeeded, but recent projects could not be saved in settings.");
             }
+            self.use_merged();
         }
     }
     /// Opens `path` on the save runner (#367), so a large project doesn't hold the window; the
@@ -484,9 +493,11 @@ impl NodeCraftApp {
         self.after_file_open();
         self.remember_project(&path);
     }
-    /// Opens the project a backup held, as choosing its file would.
-    pub(super) fn open_restored(&mut self, path: PathBuf) {
-        self.choose_open(path, Stamp::capture(self));
+    /// Opens the project at `path`, one opened before or one a backup held, as choosing its file would.
+    pub(super) fn open_another(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.ready_to_leave(ctx, "opening a project") {
+            self.choose_open(path, Stamp::capture(self));
+        }
     }
     fn choose_open(&mut self, path: PathBuf, stamp: Stamp) {
         if let Err(error) = admitted(&path, false) {
@@ -494,6 +505,21 @@ impl NodeCraftApp {
             return;
         }
         self.choose_next(Next::File(path), stamp);
+    }
+    /// Whether this window has work a new project would lose. The sample project nobody touched is
+    /// none, though no file holds it.
+    fn unsaved_work(&self) -> bool {
+        let status = self.session.file_status();
+        status.dirty && !(status.location.is_none() && self.recovered.is_none() && self.session.untouched())
+    }
+    /// Starts a new project, or asks first; whether either happened.
+    fn choose_new(&mut self) -> bool {
+        if self.before_new(self.unsaved_work()).asks() {
+            self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Confirm(Next::New) });
+            true
+        } else {
+            self.start_new_project(true)
+        }
     }
     fn choose_next(&mut self, next: Next, stamp: Stamp) {
         if self.session.file_status().dirty {
@@ -504,6 +530,9 @@ impl NodeCraftApp {
     }
     fn open_next(&mut self, next: Next, discard: bool) {
         match next {
+            Next::New => {
+                self.start_new_project(discard);
+            }
             Next::File(path) => self.open_selected(path, discard),
             Next::Copy(kept) => self.start_copy(kept, discard),
         }
@@ -518,11 +547,7 @@ impl NodeCraftApp {
             self.notice = self.notices.error(message);
             return;
         }
-        if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = self.notices.warning("Finish or discard the current field edits before opening a copy.");
-            return;
-        }
-        if !self.shaders_applied() || !self.commit_mesh_views(ctx, true) {
+        if !self.ready_to_leave(ctx, "opening a copy") {
             return;
         }
         self.files.own_frame(ctx);
@@ -615,7 +640,8 @@ impl NodeCraftApp {
             return;
         }
         if !unchanged {
-            self.notice = self.notices.warning("The project changed while saving. Open the project again.");
+            let again = then_open.as_ref().map_or("Open the project again.", Next::again);
+            self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
             return;
         }
         if let Err(error) = result {
@@ -786,7 +812,8 @@ impl NodeCraftApp {
                     self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Saving { then_open, saved_path } });
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 } else {
-                    self.notice = self.notices.warning("The project changed while saving. Open the project again.");
+                    let again = then_open.as_ref().map_or("Open the project again.", Next::again);
+                    self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
                 }
                 self.file_progress(ctx);
             }
@@ -833,21 +860,40 @@ impl NodeCraftApp {
                             self.start_picker(stamp, Purpose::Save { then_open: changed.then_open });
                         }
                         Some(ChangedAnswer::SaveAnyway) => self.start_file_save(changed.save_as, changed.then_open, stamp, true),
-                        Some(ChangedAnswer::Reload) => self.open_selected(changed.file, true),
+                        Some(ChangedAnswer::Reload) => {
+                            if self.ready_to_leave(ctx, "opening a project") {
+                                self.open_selected(changed.file, true);
+                            }
+                        }
                         Some(ChangedAnswer::Cancel) => {}
                         None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Changed(changed) }),
                     }
                 }
             }
+            Phase::Confirm(Next::New) if pending.stamp.same_document(self) => {
+                // Asked again about the project as it is now: a colleague's edits and results that
+                // come in don't take the question away.
+                let edited = pending.stamp.revision != self.session.revision();
+                let before = self.before_new(self.unsaved_work());
+                let answer = self.ask_before_new(ctx, &before, true, edited);
+                progressed = answer.is_some();
+                match answer {
+                    Some(Answer::Save) => self.save_then_open(Next::New, Stamp::capture(self)),
+                    Some(Answer::Go) => self.open_next(Next::New, true),
+                    Some(Answer::Stay) => {}
+                    None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Confirm(Next::New) }),
+                }
+            }
             Phase::Confirm(next) => {
                 if !pending.stamp.matches(self) {
-                    self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
+                    self.notice = self.notices.warning(format!("The project changed while the confirmation was open. {}", next.again()));
                 } else {
                     let mut choice = None;
                     let t = *self.theme.tokens();
                     let id = egui::Id::new("file_dirty_confirmation");
                     crate::floating::ask(ctx, id, "Save changes before opening?", &t, |ui| {
                         let opens = match &next {
+                            Next::New => "a new project".to_owned(),
                             Next::File(_) => "the selected file".to_owned(),
                             Next::Copy(kept) => format!("{} as a copy", kept.name),
                         };
@@ -939,7 +985,8 @@ impl NodeCraftApp {
     /// and pointer while open. Its entries run the same flows the shortcuts and the palette do;
     /// an entry that can't run now stays listed, disabled, and says why on hover.
     pub(super) fn file_menu(&mut self, ui: &egui::Ui, t: &Tokens) -> bool {
-        use super::shell::{entries::Group, project_menu::menu_item as item};
+        use super::shell::entries::Group;
+        use super::shell::project_menu::{menu_item as item, storage_item, storage_matters};
         use crate::icons::Icon;
         if self.recovery.is_some() || self.files.pending.is_some() {
             self.files.menu_was_open = false;
@@ -969,6 +1016,7 @@ impl NodeCraftApp {
             let copies = self.session.access().copies();
             let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
             let entries = [
+                ("file.new", "New project", shortcut("file.new"), Some(Icon::File)),
                 ("file.open", "Open…", shortcut("file.open"), Some(Icon::Open)),
                 ("file.save", "Save", shortcut("file.save"), Some(Icon::Save)),
                 ("file.save_as", "Save as…", shortcut("file.save_as"), None),
@@ -986,44 +1034,41 @@ impl NodeCraftApp {
                     ui.separator();
                 }
                 let blocked = unavailable.as_deref();
-                let (first, rest) = entries.split_at(1);
+                let (first, rest) = entries.split_at(2);
                 for (id, label, key, icon) in first {
                     if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);
                     }
                 }
-                // Up to 16 projects and Clear: the list scrolls in a short window.
-                let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
+                // Up to 16 projects and Clear: the menu scrolls in a short window.
                 ui.submenu(Icon::Clock, "Open recent", t.file_menu_width, |ui| {
-                    egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
-                        if paths.is_empty() {
-                            ui.menu_note("No recent projects");
-                        }
-                        for path in &paths {
-                            let name = Path::new(path)
-                                .file_name()
-                                .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
-                                .unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = t.space_xs;
-                                // A long name gives way to its Remove button.
-                                let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
-                                let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
-                                if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
-                                    recent = Some(PathBuf::from(path));
-                                }
-                                let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
-                                if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
-                                    remove = Some(path.clone());
-                                }
-                            });
-                        }
-                        ui.separator();
-                        clear = ui
-                            .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
-                            .on_hover_text("Forget every project in this list; the files stay where they are")
-                            .clicked();
-                    });
+                    if paths.is_empty() {
+                        ui.menu_note("No recent projects");
+                    }
+                    for path in &paths {
+                        let name = Path::new(path)
+                            .file_name()
+                            .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+                            .unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = t.space_xs;
+                            // A long name gives way to its Remove button.
+                            let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
+                            let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
+                            if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
+                                recent = Some(PathBuf::from(path));
+                            }
+                            let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
+                            if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
+                                remove = Some(path.clone());
+                            }
+                        });
+                    }
+                    ui.separator();
+                    clear = ui
+                        .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
+                        .on_hover_text("Forget every project in this list; the files stay where they are")
+                        .clicked();
                 });
                 ui.separator();
                 for (id, label, key, icon) in rest {
@@ -1032,21 +1077,24 @@ impl NodeCraftApp {
                     }
                 }
                 let mut entry = self.entry_rows(ui, &controls, Group::File, t);
+                let mut storage = false;
                 // What is needed rarely has a menu of its own, so that all of this fits a window 720 high.
                 ui.submenu(Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
                     let refused = copies.as_ref().err().map(|error| error.message.as_str());
                     save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
                     save_results = super::shell::project_menu::results_item(ui, t).clicked();
+                    import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
+                        .on_hover_text("Add a folder's files as one Folder card")
+                        .clicked();
+                    storage = !storage_matters(&controls) && storage_item(ui, &controls, t).clicked();
                     ui.separator();
                     entry = entry.or(self.entry_rows(ui, &controls, Group::Copies, t));
                 });
-                import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
-                    .on_hover_text("Add a folder's files as one Folder card")
-                    .clicked();
                 shared = self.shared_rows(ui, &controls, t, |ui| {
                     log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
                 });
                 shared.entry = shared.entry.or(entry);
+                shared.storage |= storage;
             });
             if !open {
                 self.files.menu_open = false;
@@ -1083,11 +1131,7 @@ impl NodeCraftApp {
             && self.files.pending.is_none()
             && !self.file_busy(ui.ctx())
         {
-            if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-                self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
-            } else if self.shaders_applied() {
-                self.choose_open(path, Stamp::capture(self));
-            }
+            self.open_another(path, ui.ctx());
         }
         if clear || remove.is_some() {
             if clear {
@@ -1101,6 +1145,7 @@ impl NodeCraftApp {
                 if store.is_read_only() || store.flush().is_err() {
                     self.notice = self.notices.warning("Recent projects could not be saved in settings.");
                 }
+                self.use_merged();
             }
         }
         owns

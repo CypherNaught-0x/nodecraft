@@ -35,6 +35,7 @@ fn scene_with(kind: &str, media: &[(&str, Vec<u8>)], gpu: bool, setup: impl FnOn
     let builder = Harness::builder().with_size(Vec2::new(1120.0, 760.0));
     let builder = if gpu { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    super::tests::pictures(&mut h);
     h.run();
     h
 }
@@ -58,6 +59,7 @@ fn card_point(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
 }
 
 fn secondary(h: &mut Harness<'static, NodeCraftApp>, position: Pos2) {
+    super::tests::pictures(h);
     h.hover_at(position);
     h.step();
     for pressed in [true, false] {

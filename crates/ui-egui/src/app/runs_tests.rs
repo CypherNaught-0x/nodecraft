@@ -210,6 +210,7 @@ fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
     if role == Role::Button {
         crate::app::topbar_tests::reveal(h, label);
     }
+    super::tests::pictures(h);
     let pos = h.get_by_role_and_label(role, label).rect().center();
     h.hover_at(pos);
     h.run();
@@ -235,6 +236,7 @@ fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
 /// Clicks a button in a window or dialog. A pointer held down on a window repaints every frame,
 /// so [`press`]'s frame between press and release would never settle there.
 fn click(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    super::tests::pictures(h);
     h.get_by_role_and_label(Role::Button, label).click();
     h.run();
 }
@@ -2349,3 +2351,5 @@ fn with_no_provider_set_up_the_submit_tooltip_and_quote_say_so() {
 mod run_bar;
 #[path = "shell/whole_tests.rs"]
 mod whole;
+#[path = "settings_panel/windows_tests.rs"]
+mod windows;

@@ -35,6 +35,7 @@ pub(in crate::app) enum Entry {
     Providers,
     Automation,
     Plugins,
+    Settings,
     Shortcuts,
 }
 
@@ -74,7 +75,7 @@ impl Entry {
             Self::Search => Icon::Search,
             Self::Techniques => Icon::Technique,
             Self::Elements => Icon::Elements,
-            Self::Sheets => Icon::Table,
+            Self::Sheets => Icon::Canvas,
             Self::Comments => Icon::Comments,
             Self::Agent => Icon::Agent,
             Self::Queue => Icon::Queue,
@@ -95,6 +96,7 @@ impl Entry {
             Self::Providers => Icon::Cloud,
             Self::Automation => Icon::Plug,
             Self::Plugins => Icon::Plugin,
+            Self::Settings => Icon::Sliders,
             Self::Shortcuts => Icon::Keyboard,
         }
     }
@@ -107,7 +109,7 @@ impl Entry {
             Self::Search => "Search",
             Self::Techniques => "Techniques",
             Self::Elements => "Elements",
-            Self::Sheets => "Sheets",
+            Self::Sheets => "Canvases",
             Self::Comments => "Comments",
             Self::Agent => "Agent",
             Self::Queue => "Queue",
@@ -128,6 +130,7 @@ impl Entry {
             Self::Providers => "Providers",
             Self::Automation => "Automation",
             Self::Plugins => "Plugins",
+            Self::Settings => "Settings",
             Self::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -202,6 +205,7 @@ impl Control {
         let label = self.entry.label();
         match (self.entry, &self.badge) {
             (Entry::Search, _) => crate::shortcut::with_shortcut(ctx, label, "Command+F"),
+            (Entry::Settings, _) => crate::shortcut::with_shortcut(ctx, label, "Command+,"),
             (Entry::Run, _) => crate::shortcut::with_shortcut(ctx, label, "Command+Enter"),
             (Entry::Queue, Some(badge)) => format!("{label} ({badge})"),
             (Entry::File, Some(badge)) => format!("{label} (storage {badge})"),
@@ -279,7 +283,7 @@ impl NodeCraftApp {
                 None,
                 "Place an Element saved in the library".to_owned(),
             ),
-            (Sheets, true, self.sheet.open, None, "Switch canvas, or make a batch Generate sheet".to_owned()),
+            (Sheets, true, self.sheet.open, None, "Open, add, rename or remove this project's canvases and sheets".to_owned()),
             (Comments, !sheet && !comments.blocked, self.comments.open, None, "Discussions pinned to this canvas".to_owned()),
         ];
         if let Some(open) = self.agent_open() {
@@ -331,6 +335,7 @@ impl NodeCraftApp {
                 None,
                 "Install, enable and grant plugin packages".to_owned(),
             ),
+            (Settings, true, self.settings.open, None, "Theme, scrolling, updates and media tools".to_owned()),
             (Shortcuts, true, self.shortcuts_open, None, "Every key and what it does".to_owned()),
         ]);
         let busy = |entry: Entry| match entry {
@@ -405,6 +410,7 @@ impl NodeCraftApp {
             }
             Entry::Automation => self.automation.open = !self.automation.open,
             Entry::Plugins => self.plugin_panel.open = !self.plugin_panel.open,
+            Entry::Settings => self.settings.open = !self.settings.open,
             Entry::Search => {
                 self.search_focus_pending = true;
                 if let Err(error) = self.dispatch_search(ctx, "canvas.search_open", &json!({})) {
@@ -465,6 +471,7 @@ impl NodeCraftApp {
             View::Providers => Entry::Providers,
             View::Automation => Entry::Automation,
             View::Plugins => Entry::Plugins,
+            View::Settings => Entry::Settings,
             View::Agent => Entry::Agent,
         };
         let state = self

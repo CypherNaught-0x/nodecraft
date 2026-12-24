@@ -142,7 +142,7 @@ points across; the toolbar of a selected card is 36 high, 10 above it; the image
 rest but never less than 180; Row settings opens at the right edge five control rows down; its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
 the top-left corner (`panel_fill` behind the status colour) and an `accent` outline when its row is
-selected; the Sheets panel has the new sheet's title and its button in one row, and below it the project's canvases and sheets as rows with how much each holds. The Layer Editor's layers and
+selected; the Canvases panel is described [below](#canvases-panel). The Layer Editor's layers and
 properties panels are 250 wide; a dragged layer snaps within 6 points of a guide, and its rotate
 handle sits 24 points above it. App mode's form is 640 wide, and its media and result
 thumbnails 120 across. The Timeline editor shares the Layer Editor's panel width; its clip track
@@ -910,7 +910,7 @@ Bars float over the canvas, 12 points from the window's edge and from each other
 | Project bar | top left, 44 high | the app's mark, the project's name, whether it is saved, how full its storage is once that matters; it opens the project menu |
 | Tag chip | beside it, while a tag filter is active | how many cards match, and the way to clear the filter |
 | Selection bar | beside that, or below where there is no room, while several cards are selected | Format selection |
-| Rail | left, 48 wide, buttons 36 | `+` (the only lit one), Search, Techniques, Elements, Sheets, Comments, and below a line the Agent where the host has one |
+| Rail | left, 48 wide, buttons 36 | `+` (the only lit one), Search, Techniques, Elements, Canvases, Comments, and below a line the Agent where the host has one |
 | Run bar | top right, 44 high | who else is here, Queue, Share, **Run changed** with its price |
 | Dock | right, below the run bar, 360 wide | one panel at a time |
 | Zoom pill, and the map above it | bottom right of the canvas, 36 high | the map, Fit, the zoom ([above](#minimap-and-fit-navigation)) |
@@ -986,22 +986,50 @@ bar, skipping what is off. A sheet shows the same frame without the chip and wit
 
 **The project menu** opens 4 points below the bar, `project_menu_width` (272) wide, in rows of
 `controls::MenuRow`: a column for the icon is always kept, so the words start in one line, and an entry
-without a sign of its own (Save as…) has none rather than another's. Its groups: Open…, Open recent ▸
+without a sign of its own (Save as…) has none rather than another's. Its groups: New project, Open…, Open recent ▸
 (the recent projects, each with Remove, then Clear recent projects); Save, Save as…, Versions…, Copies and
-backups ▸ (Save a copy…, Save workflow results…, Back up…, Restore a backup…, Recovery copies…: what is needed
-rarely, so that the menu fits a window 720 high), Import folder…; Project storage…, Budgets, Spending, API
-keys, ComfyUI, Providers (browser), Automation, Plugins; Tag filter, Appearance ▸, Help ▸ (Keyboard shortcuts, Copy
+backups ▸ (Save a copy…, Save workflow results…, Import folder…, Project storage…, Back up…, Restore a backup…, Recovery
+copies…: what is needed rarely, so that the menu fits a window 720 high); Budgets, Spending, API
+keys, ComfyUI, Providers (browser), Automation, Plugins, Settings; Tag filter, Appearance ▸, Help ▸ (Keyboard shortcuts, Copy
 diagnostics…, whose text is shown in a panel and copied from there, and Open log folder). In the smallest windows the rail's entries stand
 before the third group, and the zoom pill's below Tag filter. Shortcuts show on the right as this platform spells them, and in each entry's
 accessible name ("Open… (Ctrl+O)"). The entries run the same flows as the shortcuts and the palette
-(`file.open`, `file.save`, `file.save_as`, the results save, the folder import, opening a recent
+(`file.new`, `file.open`, `file.save`, `file.save_as`, the results save, the folder import, opening a recent
 project). An entry that can't run now stays listed, disabled, and says why on hover; without project
 storage the reason also heads the menu, with Focus the other window when another window owns
 storage. Open recent and Appearance are the same rows with a chevron (`stock::submenu`); Appearance checks the
-theme and motion in use and has the three steps of the interface size. The menu and its lists scroll in a short window. It closes on Escape, when an entry is chosen, or
+theme and motion in use and has the three steps of the interface size, the quick way to three of the
+[settings](#settings). The menu and its lists scroll in a short window, and a list never rises over the bar the menu hangs from. It closes on Escape, when an entry is chosen, or
 on a click outside, which never reaches the canvas (a click on another entry of the bars or a panel's control still acts). The
-browser's menu has Open…, Save, Save as…, Versions…, Copies and backups ▸ (Save workflow results… alone) and everything from the third group on, with the
+browser's menu has New project, Open…, Save, Save as…, Versions…, Copies and backups ▸ (Save workflow results… and Project storage…) and everything from the third group on, with the
 same rules: while it is open the canvas gets no keys or clicks.
+
+**New project** (#1226; the menu, the palette, Cmd/Ctrl+N) puts what a first start shows in place of the open project. In the
+browser that key opens a window before the page hears of it, so no key is shown there. A saved project goes
+without a question, and so does the sample nobody touched. Unsaved changes are asked about: **Save**, **Cancel** and, apart from
+them, **Discard**; the browser, which can't save on the way, offers **Discard and start new** and **Cancel**. While the project
+is shared live it always asks, since a new one ends that here. The question also says how many jobs still run and how many
+results are held for this project, and how to get them. It stays when results or others' edits come in, and
+says that they are among what Discard would lose. Without a question, a notice says the same about jobs and results
+afterwards. Unapplied field edits, an unapplied shader, a Technique being filled in and a file operation under way hold it
+back, as they do Open, Open recent, a kept version opened as a copy, **Open the project** after restoring a backup, and Reload; for the shader and
+the Technique the notice has a button that goes there. A Technique whose canvas was removed can't be shown: that notice has
+**Discard it**, and nothing is let go without it. In the browser this is looked at again when the chosen file arrives. Workflow results
+or a card's export being saved to a folder or a ZIP go on to the end; any other export stops and says so, as when a project is opened.
+
+### Canvases panel
+
+The project's canvases and Batch Generate sheets in one list (#1226), from the rail or **Canvases** in the palette, which
+also finds it as "Sheets". **New canvas** and **New sheet** at the top make one, open it and put its name in a field to type
+over. A row (`bar_height`) has the kind's icon, the name and how many cards or rows it holds; the open one is lit and says
+**Current**. They stand by name as people count ("Shot 2" before "Shot 10"); published Technique versions aren't listed. Choosing
+a row opens it, where it was last looked at while the project is open, and closes the panel. The **…** at its end, or a right click, has **Rename** (F2 on the row), **Duplicate** and
+**Remove**, each off with its reason when it can't be done. A name is typed in the row: Enter or leaving the field keeps it,
+Escape doesn't. Nothing is asked before a removal, since one undo step brings all of it back: the notice has **Undo**, as
+it has after a copy, and that button never takes back anything else. If the open canvas goes, the window shows another.
+The person's own undo opens it again; when someone else brings it back, or something is being typed or edited, the view
+stays and a notice says so and offers **Open**. With more than eight there is a line to find one,
+which has the keyboard when the panel opens; Enter opens the first match. Only the rows in view are drawn.
 
 **Recovery copies** (from the project menu, under Copies and backups, or the palette; desktop only) is a question listing every copy of
 unsaved work kept from sessions that ended unexpectedly, the last changed first: the project file's name or
@@ -1025,9 +1053,9 @@ to add to the libraries. A wrong passphrase is said under its field. While it re
 the progress and Cancel, which leaves nothing behind; at the end it lists what was added and what
 wasn't, with **Open the project**. See [the format](backup-format.md).
 
-**Project storage** (from the project menu or the palette) shows how much of its limits the project and
+**Project storage** (from the project menu, under Copies and backups until it matters, or the palette) shows how much of its limits the project and
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, the project bar
-and the menu's row show "83% full" in amber, File says it in its accessible name ("File (storage 83% full)"), and the window
+and a row in the menu itself show "83% full" in amber, File says it in its accessible name ("File (storage 83% full)"), and the window
 title says the same. **Remove unused media…** lets go of what only undo keeps; it asks in the panel
 itself, saying what is removed and that undo can't reach past it, and only a click answers. While a
 run is in progress the button is disabled, since the run may still need that media. A run the project
@@ -1113,6 +1141,12 @@ library can't keep.
 Going back to a named version of the project, or undoing, can take away what the panel is about. **Published**
 closes with its version. The next version of a Technique that was never published there becomes a new one, with
 what was typed.
+
+The panel closes when the canvas it is for is removed. What was filled in by hand is kept while the project is open and comes back with
+that canvas, which the notice says. Back on that canvas it takes the place of a panel nobody changed; it waits while another panel is open
+elsewhere, or something is typed or edited there, and a notice says so and offers **Show it**. A copied canvas is no source of what
+was published from its original: publishing it makes a new Technique. Where the source is gone, there is no **Publish new
+version…**.
 
 `pictures_of_publishing` (an ignored test) draws all of it at every size in both themes.
 
@@ -1212,6 +1246,32 @@ model** until it is dismissed or something is wired; where the frame leaves it n
 a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
 and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
 never see it, and a shared-room viewer who can't add nodes gets no prompt to.
+
+A project shared live can be left without any canvas, when two people each remove one of the last two (#1226). The same
+panel then says **This project has no canvas** and offers **New canvas**, or that someone who can edit has to add one.
+
+## Settings
+
+**Settings** (⌘, or Ctrl+, also from a text field or a sheet; the project menu; `view.settings` in the
+palette) is a docked panel drawn from `engine::settings::schema::SETTINGS`: a section head, then one row a
+setting (`controls::Entry`) with its name, its control at the right and one plain sentence below. The schema says which
+control: a `segmented` choice, a `number_stepper`, a `switch`, or **Choose…** for a program. **Reset**, quiet,
+stands beside the control only while the value differs from the default. There is no Save button: `settings.set`
+puts the value on a `Desk` the session and the shell share, and the shell uses and saves it on the next frame, or in
+`logic` while the window is hidden: only the settings that changed on the desk, never the others as they were.
+Whatever changes a setting elsewhere (Appearance, the update banner, an agent, another window) shows in
+the open panel.
+
+A new setting is one entry in `SETTINGS`, and a test fails until it stands in `AGENTS_MAY_SET` or, with the reason, in
+`PERSON_ONLY`; a new key of `config.toml` that isn't in the panel is named in `ELSEWHERE` with where it is changed. Only what does
+something now gets a row; a section without rows has no head (**Notices** waits for its first). What the
+browser can't do (`web: false`) isn't shown there, and the media tools only in a host that can look for them. See the
+[decision](decisions/2026-12-23-settings-panel-and-who-may-set-what.md).
+
+**Media tools** names FFmpeg and FFprobe. **Check** looks for both on a thread of its own and asks their version;
+below each stands what was found, with a sign and where it comes from (chosen here, found on this
+computer, or an environment variable that goes before the choice), its path on hover. A program chosen or reset is checked and used at once.
+If the settings file can't be written the panel says at its top that changes last until NodeCraft closes.
 
 ## Interface size
 
@@ -1378,7 +1438,7 @@ the same header, body and footer, its place and size from the shell, and is take
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Result details, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
+| Canvases, Techniques, Elements, Queue, Result details, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Settings, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Publish as Technique, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
@@ -1420,7 +1480,7 @@ and no crossing controls inside their `Dialog` node.
 
 | Surface | Opens from | Kind | Covered by |
 |---|---|---|---|
-| Sheets, Techniques, Elements; Budgets, Spending, API keys | rail; project menu | floating panel | `menus959_tests` (open, area, overlap, close) |
+| Canvases, Techniques, Elements; Budgets, Spending, API keys | rail; project menu | floating panel | `menus959_tests` (open, area, overlap, close) |
 | ComfyUI servers, Plugins | project menu (disabled without their service) | floating panel | `menus959_tests` (opened through their state), `topbar_tests` (disabled state) |
 | Queue | run bar (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
 | Result details | a card's results, its menu, the image viewer, the History tab, palette `view.details` | floating panel | `result_details_tests` (every way in; restoring, undo, the seed, a new card, copying; with pictures at 640 × 400), `shell::whole_tests` |
@@ -1434,6 +1494,7 @@ and no crossing controls inside their `Dialog` node.
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
 | Publish as Technique, Published | a card's menu, the palette `technique.draft`, the Techniques panel | floating panel | `publish_technique_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
+| Settings | project menu; ⌘,; palette `view.settings` | docked panel | `settings_panel::tests` (with the layout check, at 320 × 240 to 1440 × 900 and 100 %, 150 % and 200 %; every kind of control, Reset, two windows, the media tools) |
 | Copy diagnostics | project menu, Help, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | Update banner | an update check that finds a newer release | notice | `updates::tests` (above the notices, Release notes, Dismiss) |
 | Project menu (File) | project bar | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
@@ -1668,7 +1729,7 @@ kind can stand in for the other. See the [choice and comparison](decisions/2026-
 | `Wallet` | `wallet.svg` | Budgets button |
 | `Open` | `folder-open.svg` | Open project and Import folder |
 | `Save` | `device-floppy.svg` | Save project and Save project as |
-| `Table` | `table.svg` | Sheets |
+| `Table` | `table.svg` | a Batch Generate sheet, and what makes a grid |
 | `Technique` | `affiliate.svg` | Techniques |
 | `Elements` | `components.svg` | Elements |
 | `Queue` | `list-details.svg` | Queue |
@@ -1698,6 +1759,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent`, `History`, `Tidy` | actions on a card, its results, a selection or the whole canvas |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
 | `Chart` | the Spending button |
+| `Canvas` | the Canvases button, and a canvas in its list |
 
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,
 keyboard behavior and disabled state. For an icon-only control use `Icon::icon_button`, which

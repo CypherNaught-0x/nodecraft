@@ -7,6 +7,7 @@
 //! `deck.export_images` as PNGs into a folder.
 use super::NodeCraftApp;
 use nodecraft_engine::results_export::ResultSelector;
+use nodecraft_engine::session::DocumentLineage;
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
 use std::{
@@ -31,7 +32,7 @@ type Pick = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;
 /// One result to export, while its save dialog is open.
 struct Pending {
     /// The project the result belongs to; another opened meanwhile gets nothing written.
-    session: Arc<()>,
+    document: DocumentLineage,
     /// What to write: one file named by the dialog, or each item into the folder it picks.
     target: Target,
     future: Pick,
@@ -98,7 +99,7 @@ pub(super) struct Exports {
     grants: card::Grants,
     card: Option<zip::Running>,
     /// A card export waiting for the person to agree to replace this many existing files.
-    confirm: Option<(Arc<()>, CanvasId, NodeId, u64)>,
+    confirm: Option<(DocumentLineage, CanvasId, NodeId, u64)>,
     pub(super) runner: Option<Arc<dyn nodecraft_engine::save_runner::SaveRunner>>,
     rect: egui::Rect,
     pointer_owned: bool,
@@ -174,7 +175,7 @@ impl NodeCraftApp {
     /// suggesting `name`. The browser has no such dialog and downloads it in a ZIP.
     pub(super) fn start_export(&mut self, canvas: CanvasId, id: NodeId, generation: GenerationId, port: Option<String>, item: Option<usize>, name: &str) {
         if self.exports.memory.is_some() {
-            self.start_results_save(Some(vec![ResultSelector { node: id, generation, port, item }]));
+            self.start_results_save_from(canvas, vec![ResultSelector { node: id, generation, port, item }]);
             return;
         }
         let mut params = export_params(canvas, id, generation, port, item);
@@ -193,7 +194,7 @@ impl NodeCraftApp {
     pub(super) fn start_export_all(&mut self, canvas: CanvasId, id: NodeId, generation: GenerationId, targets: Vec<(Option<String>, Option<usize>, String)>) {
         if self.exports.memory.is_some() {
             let targets = targets.into_iter().map(|(port, item, _)| ResultSelector { node: id, generation, port, item });
-            self.start_results_save(Some(targets.collect()));
+            self.start_results_save_from(canvas, targets.collect());
             return;
         }
         let recipe = self.include_recipe();
@@ -240,7 +241,7 @@ impl NodeCraftApp {
                 return;
             }
         };
-        self.exports.pending = Some(Pending { session: self.session.view_identity(), target, future });
+        self.exports.pending = Some(Pending { document: self.session.document_lineage(), target, future });
     }
 
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
@@ -297,7 +298,7 @@ impl NodeCraftApp {
                 return;
             }
         };
-        if !Arc::ptr_eq(&pending.session, &self.session.view_identity()) {
+        if !self.session.is_current_document(&pending.document) {
             self.notice = self.notices.warning("Another project opened while choosing where to save; nothing was exported.");
             return;
         }
