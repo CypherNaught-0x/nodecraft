@@ -911,6 +911,7 @@ fn a_document_this_session_can_only_view_takes_no_results() {
 pub(super) mod batch;
 #[cfg(not(target_arch = "wasm32"))]
 mod look;
+mod place;
 
 /// #1113: a disabled sheet control still says why when hovered, instead of losing its tooltip.
 #[test]
