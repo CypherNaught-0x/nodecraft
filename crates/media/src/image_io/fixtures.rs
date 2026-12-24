@@ -5,7 +5,10 @@ use moxcms::ColorProfile;
 fn png_with(profile: &ColorProfile, width: u32, height: u32, rgb: [u8; 3]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = PngEncoder::new(&mut out);
-    encoder.set_icc_profile(profile.encode().ok()?).ok()?;
+    let mut icc = profile.encode().ok()?;
+    // Year, month, day, hour, minute, second: moxcms writes the time it is, and the picture is a different file then.
+    icc.get_mut(24..36)?.copy_from_slice(&[0x07, 0xD0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
+    encoder.set_icc_profile(icc).ok()?;
     let pixels = rgb.repeat(usize::try_from(width.checked_mul(height)?).ok()?);
     encoder.write_image(&pixels, width, height, ExtendedColorType::Rgb8).ok()?;
     Some(out)
@@ -38,4 +41,20 @@ pub fn photo_jpeg(coded: (u32, u32), claimed: (u16, u16), turned: bool) -> Optio
     let sides = [claimed.1.to_be_bytes(), claimed.0.to_be_bytes()].concat();
     out.get_mut(size..size.checked_add(4)?)?.copy_from_slice(&sides);
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageDecoder, codecs::png::PngDecoder};
+    use std::io::Cursor;
+
+    /// A test that makes a picture twice has the same file twice, whatever the clock says.
+    #[test]
+    fn a_picture_with_a_profile_doesnt_say_when_it_was_made() {
+        for png in [display_p3_png(4, 4, [200, 100, 50]).unwrap(), unusable_profile_png().unwrap()] {
+            let icc = PngDecoder::new(Cursor::new(png)).unwrap().icc_profile().unwrap().unwrap();
+            assert_eq!(icc[24..36], [2000u16, 1, 1, 0, 0, 0].map(u16::to_be_bytes).concat());
+        }
+    }
 }
