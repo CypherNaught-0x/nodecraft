@@ -929,7 +929,10 @@ connection is the page's `WebSocket`, and the same work runs in the frame, a bat
 ([decision](decisions/2026-10-23-browser-live-sharing.md)).
 Each peer also says where it is (`Presence`: canvas, pointer, selection); the relay names it and
 passes that on, and the app draws the others over the canvas. Presence never enters the document
-([decision](decisions/2026-10-23-presence.md)).
+([decision](decisions/2026-10-23-presence.md)). The Share panel manages links, people and private
+canvases with the same commands everything else uses (`share.link_*`, `share.set_name`,
+`canvas.set_private`); a link's key exists only in memory in the window that made it
+([decision](decisions/2026-12-24-share-links-in-the-panel.md)).
 `nodecraft-cli relay [--listen <addr>] [--store <folder>]` hosts the rooms; with a store it keeps
 each room, its links and its media on disk, bounded and expired, so they survive a restart
 ([decision](decisions/2026-11-06-relay-room-store.md)), saving what changed rather than the whole

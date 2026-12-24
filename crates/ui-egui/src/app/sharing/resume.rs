@@ -288,9 +288,9 @@ impl NodeCraftApp {
         let sharing = self.sharing.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "this window can't share live"))?;
         let typed = sharing.typed_token()?;
         let Key::Room(room) = link.key().clone() else { return Err(Error::new(ErrorKind::InvalidInput, "a share link joins a project; it can't share one")) };
-        let (keys, relay) = (Arc::clone(&sharing.keys), link.relay().to_owned());
+        let (keys, relay, called) = (Arc::clone(&sharing.keys), link.relay().to_owned(), sharing.called.clone());
         let make = move || {
-            let collab = Collab::resume(room, &*held.wait()?)?;
+            let collab = Collab::resume(room, &*held.wait()?)?.called(called);
             Ok(match access(&*keys, &relay, typed) {
                 Some(token) => collab.with_access(token),
                 None => collab,

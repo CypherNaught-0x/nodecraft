@@ -91,7 +91,7 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
                     joined = true;
                     to.insert(peer, sender.clone());
                     match frame {
-                        Frame::Hello { .. } => room.join(peer),
+                        Frame::Hello { name, .. } => room.join_as(peer, name),
                         Frame::HelloLink { link, .. } => room.join_link(peer, link.hash(), now()),
                         _ => panic!("a connection starts with a hello"),
                     }
@@ -99,7 +99,12 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
                 deliver(outs, to);
             }
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                // As `nodecraft-cli relay` does every so often.
+                let mut peers = peers.lock().unwrap();
+                let (room, to) = &mut *peers;
+                deliver(room.expire(now()), to);
+            }
             Err(_) => {
                 let mut peers = peers.lock().unwrap();
                 let (room, to) = &mut *peers;
@@ -157,6 +162,10 @@ fn until(apps: &mut [&mut NodeCraftApp], done: impl Fn(&[&mut NodeCraftApp]) -> 
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn entered(app: &NodeCraftApp) -> bool {
+    app.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_some_and(|live| live.entered)
 }
 
 fn link(app: &NodeCraftApp) -> String {
@@ -674,6 +683,8 @@ fn seen_by_owner(opened: &Rc<RefCell<Vec<String>>>, note: NodeId, at: [f32; 2]) 
     let mut owner = app(opened);
     owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
     until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    // The panel says who is here once the relay has taken the project in.
+    until(&mut [&mut owner], |apps| entered(apps[0]));
     text_note(&mut owner, note);
     let presence = nodecraft_sync::Presence { canvas: Some(owner.canvas), cursor: Some(at), selection: vec![note] };
     // The harness doesn't tick sharing, so nothing reported replaces this.
@@ -1752,3 +1763,5 @@ fn a_new_project_says_it_ends_live_sharing_and_sends_nothing() {
     assert_eq!(joiner.session.document(), &shared);
     assert!(!full(&mut owner));
 }
+
+mod panel;

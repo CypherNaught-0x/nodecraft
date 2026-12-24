@@ -65,8 +65,9 @@ the inputs, settings and connections beside the work instead of hiding them in a
   [FFmpeg and ffprobe](docs/install.md#optional-ffmpeg-tools).
 - **Present and share**: turn a selection into a Deck, edit its slides and export PDF or PNG.
   Use **Share** on desktop or in the browser to work on a canvas together. A relay carries edits,
-  images, discussions and named pointers. Links grant view, comment or edit access, and private
-  canvases stay out of the room. See [the relay setup](docs/install.md#live-sharing-in-the-browser).
+  images, discussions and named pointers. Give each person a link of their own, to look, comment or
+  edit, and change or revoke it while they are here. Canvases you keep private
+  are never sent to the others. See [sharing with other people](docs/install.md#sharing-with-other-people).
 - **Never lose work**: every edit is an invertible changeset, so undo/redo covers everything, and
   command dispatch runs under a panic guard. No `unsafe` and no `unwrap` outside tests.
 - **Keep your keys yours**: an API keys panel over the OS keychain.
