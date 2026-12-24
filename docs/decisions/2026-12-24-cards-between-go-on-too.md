@@ -25,6 +25,12 @@ B made from the old A.
   batch got the whole quote refused. Going on now leaves out that card and what comes after it, as a
   run of the whole canvas does and by the same code (`Links::going_on`), and the question says how many
   cards wait and that Run changed runs them. `run.quote` with named cards still refuses them.
+- **The canvas as it is now decides, not as it was when the run failed.** A card bypassed since is left out
+  and one that is back is taken along. Where the card that failed is bypassed itself, the queue still
+  offers to go on: with the cards that waited for it, which read past it now. A failure that may have
+  been charged is told on after its card is bypassed, as nobody has settled it.
+- **Where the first card's result is used as it is**, nothing comes that the cards after a batch could
+  wait for. The question then says that they aren't part of this, and that Run changed runs them.
 
 Not changed: `run.selected`, and a run of several cards selected by hand, make exactly the cards they
 name.

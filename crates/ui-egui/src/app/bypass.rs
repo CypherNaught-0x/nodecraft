@@ -165,8 +165,9 @@ impl NodeCraftApp {
     }
 
     pub(super) fn set_bypass(&mut self, nodes: Vec<NodeId>, bypassed: bool) -> bool {
-        // What went wrong on a card that is left out now is over.
-        let over: Vec<_> = nodes.iter().filter(|_| bypassed).map(|node| (self.canvas, *node)).collect();
+        // What went wrong on a card that is left out now is over, unless it may have been charged.
+        let charged = |node: &NodeId| self.runs.as_ref().is_some_and(|runs| runs.failed_charged(self.canvas, *node));
+        let over: Vec<_> = nodes.iter().filter(|node| bypassed && !charged(node)).map(|node| (self.canvas, *node)).collect();
         match self.session.dispatch(SET, &self.switch_params(nodes, bypassed)) {
             Ok(_) => {
                 self.notice = None;

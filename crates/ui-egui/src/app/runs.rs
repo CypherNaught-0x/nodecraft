@@ -310,7 +310,8 @@ pub(super) struct LeftWaiting {
 impl LeftWaiting {
     /// `node`, the cards that were waiting for its result, any other failed card those need too, and
     /// whatever lies between two of them; only `node` when none was waiting, or when its result is
-    /// there by now (a held one was kept): making it again would only charge for it twice.
+    /// there by now (a held one was kept): making it again would only charge for it twice. A card that
+    /// was bypassed since is out of it: with `node` itself bypassed, these are the others.
     ///
     /// What lies between is there whatever became of it since. A card can have its result by now
     /// (worked out live, run by hand, put on it), and that is still made from what the card before it
@@ -320,7 +321,10 @@ impl LeftWaiting {
             return vec![node];
         }
         let waited = |id: &NodeId| self.failed.get(id) == Some(&true);
-        let mut cards: BTreeSet<NodeId> = self.links.after(&[node].into()).into_iter().filter(waited).chain([node]).collect();
+        let mut cards: BTreeSet<NodeId> = self.links.after(&[node].into()).into_iter().filter(waited).collect();
+        if cards.is_empty() || !self.links.is_bypassed(node) {
+            cards.insert(node);
+        }
         if cards.len() > 1 {
             cards.extend(self.links.before(&cards).into_iter().filter(|id| self.failed.contains_key(id)));
             cards.extend(self.links.between(&cards));

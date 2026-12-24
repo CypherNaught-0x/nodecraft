@@ -402,11 +402,17 @@ fn priced_while_running(jobs: u64) -> String {
     if jobs == 1 { "1 job is priced only while it runs.".into() } else { format!("{jobs} jobs are priced only while they run.") }
 }
 
-/// `again`: the run is one of the whole canvas already.
-fn wait_for_batch(cards: usize, shortcut: &str, again: bool) -> String {
-    let who = if cards == 1 { "1 card after a batch waits".to_owned() } else { format!("{cards} cards after a batch wait") };
-    let again = if again { " again" } else { "" };
-    format!("{who} for this run's results: press {shortcut} (Run changed){again} once it finishes.")
+/// `again`: the run is one of the whole canvas already. `makes`: it makes results, so there are some to
+/// wait for; one that only uses those that are there leaves the cards out all the same.
+fn wait_for_batch(cards: usize, shortcut: &str, again: bool, makes: bool) -> String {
+    let (one, again) = (cards == 1, if again { " again" } else { "" });
+    let who = if one { "1 card after a batch".to_owned() } else { format!("{cards} cards after a batch") };
+    if makes {
+        format!("{who} {} for this run's results: press {shortcut} (Run changed){again} once it finishes.", if one { "waits" } else { "wait" })
+    } else {
+        let (are, them) = if one { ("isn't", "it") } else { ("aren't", "them") };
+        format!("{who} {are} part of this: press {shortcut} (Run changed){again} to run {them}.")
+    }
 }
 
 fn still_running(cards: usize) -> String {
@@ -584,11 +590,16 @@ impl NodeCraftApp {
         }
         if !kind.finds_cards()
             && let Some(canvas) = self.session.document().canvases().get(&self.canvas)
-            && let Some(node) =
-                nodes.iter().filter_map(|id| canvas.nodes().get(id)).find(|node| nodecraft_nodes::bypass::is_on(canvas, self.session.kinds(), node))
         {
-            let who = bypass::named(node, self.session.kinds());
-            return Err(Error::new(ErrorKind::Conflict, format!("“{who}” is bypassed. Switch bypass off to run it.")));
+            let off = |id: &NodeId| canvas.nodes().get(id).filter(|node| nodecraft_nodes::bypass::is_on(canvas, self.session.kinds(), node));
+            // Going on is with what is left of the run: a card that was bypassed since is out of it.
+            if kind.goes_on() && nodes.iter().any(|id| off(id).is_none()) {
+                nodes.retain(|id| off(id).is_none());
+            }
+            if let Some(node) = nodes.iter().find_map(off) {
+                let who = bypass::named(node, self.session.kinds());
+                return Err(Error::new(ErrorKind::Conflict, format!("“{who}” is bypassed. Switch bypass off to run it.")));
+            }
         }
         if kind.whole() {
             // What the run starts from, for its providers; the engine plans the run itself.
@@ -935,7 +946,8 @@ impl NodeCraftApp {
                     ui.label(line);
                 }
                 if quote.waiting > 0 {
-                    ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter"), confirm.kind.whole()));
+                    let shortcut = crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter");
+                    ui.label(wait_for_batch(quote.waiting, &shortcut, confirm.kind.whole(), !quote.cached_only));
                 }
                 if busy > 0 {
                     remark(ui, &t, Tone::Error, still_running(busy));
@@ -1309,13 +1321,18 @@ mod tests {
         assert_eq!(priced_by_quote(1), "1 step is priced by its provider's quote.");
         assert_eq!(priced_by_quote(3), "3 steps are priced by their provider's quote.");
         assert_eq!(
-            wait_for_batch(1, "Ctrl+Enter", true),
+            wait_for_batch(1, "Ctrl+Enter", true, true),
             "1 card after a batch waits for this run's results: press Ctrl+Enter (Run changed) again once it finishes."
         );
-        assert!(wait_for_batch(2, "Ctrl+Enter", true).starts_with("2 cards after a batch wait for this run's results"));
+        assert!(wait_for_batch(2, "Ctrl+Enter", true, true).starts_with("2 cards after a batch wait for this run's results"));
         assert_eq!(
-            wait_for_batch(2, "Ctrl+Enter", false),
+            wait_for_batch(2, "Ctrl+Enter", false, true),
             "2 cards after a batch wait for this run's results: press Ctrl+Enter (Run changed) once it finishes."
+        );
+        assert_eq!(wait_for_batch(1, "Ctrl+Enter", false, false), "1 card after a batch isn't part of this: press Ctrl+Enter (Run changed) to run it.");
+        assert_eq!(
+            wait_for_batch(2, "Ctrl+Enter", true, false),
+            "2 cards after a batch aren't part of this: press Ctrl+Enter (Run changed) again to run them."
         );
         assert!(still_running(1).starts_with("1 card in this run is still running") && still_running(1).contains("so it isn't generated"));
         assert!(still_running(2).starts_with("2 cards in this run are still running") && still_running(2).contains("so they aren't generated"));

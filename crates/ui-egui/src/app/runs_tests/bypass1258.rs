@@ -423,6 +423,21 @@ fn a_failure_is_no_longer_told_once_its_card_is_bypassed() {
     assert_eq!((bypassed(&h), told(&h)), (vec![], [false, true]));
 }
 
+/// One that may have been charged is told on until somebody has looked: leaving the card out settles nothing.
+#[test]
+fn a_failure_that_may_have_been_charged_is_told_over_the_switch() {
+    use crate::app::notices::{NoticeKind, Work};
+    let (mut h, _) = made();
+    let app = h.state_mut();
+    app.runs.as_mut().unwrap().test_failed(C, GRADE, "the connection broke, and the job may have been charged");
+    app.notice = app.notices.failure(NoticeKind::Error, "Grade may have been charged.", [((C, GRADE), Work::Run)], None);
+    choose(&mut h, &[GRADE]);
+    for off in [vec![GRADE], vec![]] {
+        keys(&mut h, egui::Modifiers::COMMAND, egui::Key::B);
+        assert_eq!((bypassed(&h), h.state().notices.kind_of("Grade may have been charged.").is_some()), (off, true));
+    }
+}
+
 /// Gives the picture cards results with something to see: a dune at dusk, and the same warmer.
 fn painted(h: &mut Harness<'static, NodeCraftApp>) {
     let session = &mut h.state_mut().session;

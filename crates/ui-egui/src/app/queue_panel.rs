@@ -466,7 +466,7 @@ impl NodeCraftApp {
     fn try_again(&self, ui: &mut egui::Ui, view: &JobView, exists: bool, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
         let can = view.canvas == self.canvas && exists && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
         const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
-        let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
+        let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.iter().any(|id| *id != view.node));
         // Nothing already paid for is paid for again on the side: a held result waits for its
         // own decision, and another card that may have been charged for its own Retry.
         let now = left.zip(waiting.as_ref()).map(|(left, cards)| left.now(cards)).unwrap_or_default();
@@ -504,6 +504,9 @@ impl NodeCraftApp {
             if let Some(cards) = waiting {
                 let others = now.iter().filter(|id| **id != view.node).count();
                 let hint = match (others, if others == 1 { "" } else { "s" }) {
+                    (_, s) if !cards.contains(&view.node) => {
+                        format!("This card is bypassed. Quote the {others} card{s} that waited for it, with what goes on past it, as one run")
+                    }
                     (_, s) if !now.contains(&view.node) => format!("Quote the {others} card{s} whose results this one waits for as one run"),
                     (0, _) => "Quote this card again. The cards after a batch wait for its result".into(),
                     (_, s) => format!("Quote this card and the {others} card{s} that couldn't run without it as one run"),
