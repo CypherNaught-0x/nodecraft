@@ -5,6 +5,7 @@
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
 //! be (see [`super::RunHost::resume`]): a batch's item in a partial result (#1239).
 use super::held::{self, Held};
+use super::made::{Came, Made};
 use super::unfinished::GIVEN_UP;
 use super::{RunNotice, assets, held_note, lock};
 use crate::Session;
@@ -18,7 +19,7 @@ use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, ProviderJob, RunLimits, RunUpdate};
-use nodecraft_types::{CanvasId, NodeId};
+use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -234,6 +235,7 @@ impl Resumes {
         session: &mut Session,
         budget: &JobBudget,
         held: &Mutex<Held>,
+        made: &mut Made,
         notices: &mut Vec<RunNotice>,
         busy: &dyn Fn(CanvasId, NodeId) -> bool,
     ) -> (Vec<Ended>, bool) {
@@ -259,6 +261,10 @@ impl Resumes {
             let runner = self.runner.clone();
             let mut entry = entry;
             recall_technique(session, &mut entry);
+            // While a run of the card goes on, that one tells how it fares.
+            let how = if busy(canvas, node) { Came::Kept } else { Came::Followed };
+            let key = entry.key.clone();
+            let mut tell = |generation| made.came((canvas, node), Some(&key), how, generation);
             let forget = || {
                 if let Some(runner) = &runner {
                     runner.forget(id);
@@ -267,7 +273,8 @@ impl Resumes {
             match (outcome, delivery) {
                 (Outcome::Done, Some(delivery)) => {
                     forget();
-                    let notice = record(session, &entry, delivery, held);
+                    let (notice, generation) = record(session, &entry, delivery, held);
+                    tell(generation);
                     self.jobs.end(id, if matches!(notice, RunNotice::Recorded { .. }) { JobState::Done } else { failed(&notice) });
                     notices.push(notice);
                     ended.push(Ended::Settled);
@@ -284,7 +291,8 @@ impl Resumes {
                         }
                     }
                     forget();
-                    let notice = record(session, &entry, delivery, held);
+                    let (notice, generation) = record(session, &entry, delivery, held);
+                    tell(generation);
                     self.jobs.end(id, if matches!(notice, RunNotice::Recorded { .. }) { JobState::Done } else { failed(&notice) });
                     notices.push(notice);
                     ended.push(Ended::Settled);
@@ -305,6 +313,7 @@ impl Resumes {
                             "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
                         ),
                     };
+                    tell(None);
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
@@ -313,6 +322,7 @@ impl Resumes {
                     forget();
                     let sent = entry.sent_key();
                     held::hold(held, super::completed_result(entry, sent, super::CANCELLED_HELD.into(), delivery.completion.completed));
+                    tell(None);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
@@ -322,6 +332,7 @@ impl Resumes {
                     forget();
                     // Stopped before the runner took its charge over: it may still be billed.
                     super::settle_unresolved(budget, &entry);
+                    tell(None);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     // Sent before the restart, maybe, and stopped before the provider said it has
@@ -341,6 +352,7 @@ impl Resumes {
                 (Outcome::Done, None) => {
                     forget();
                     let reason = "the model's result went missing".to_owned();
+                    tell(None);
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(Ended::Settled);
@@ -424,7 +436,7 @@ fn recall_technique(session: &Session, entry: &mut Submitted) {
 /// Records a restored job's result on its card, when its step can be assembled from it alone and
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
-fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
+fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> (RunNotice, Option<GenerationId>) {
     let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
     let cut_short = delivery.completed.cut_short.is_some();
@@ -440,16 +452,16 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let sent = entry.sent_key();
     let note = held_note(false, entry.is_paid());
     match outcome {
-        Ok(()) => {
+        Ok(generation) => {
             let mut held = lock(held);
             held.recorded(entry.target.adapter(), &sent);
             if let Some(recipe) = &entry.recipe {
                 held.recorded_with(entry.project, canvas, recipe);
             }
-            RunNotice::Recorded { canvas, node }
+            (RunNotice::Recorded { canvas, node }, Some(generation))
         }
         Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => {
-            RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }
+            (RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }, None)
         }
         Err(reason) => {
             let mut result = super::completed_result(entry.clone(), sent, reason.clone(), delivery.completed);
@@ -457,14 +469,14 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 result.mark_cut_short();
             }
             held::hold(held, result);
-            RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }
+            (RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }, None)
         }
     }
 }
 
 /// Records `completed` as the whole result of the single-job step `recipe` describes, on
 /// `node` on `canvas`: converted by `routes`, its assets imported, assembled and recorded with
-/// `run.record`.
+/// `run.record`. Returns the result.
 pub(super) fn record_prepared(
     session: &mut Session,
     (canvas, node): (CanvasId, NodeId),
@@ -473,7 +485,7 @@ pub(super) fn record_prepared(
     sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
-) -> Result<(), String> {
+) -> Result<GenerationId, String> {
     if recipe.item.is_some() {
         let usage = &completed.usage;
         let outputs = u32::try_from(completed.outputs.len()).map_err(|_| "it has too many outputs")?;
@@ -485,7 +497,7 @@ pub(super) fn record_prepared(
     let has = |id: NodeId| on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == recipe.generation));
     // Recorded before NodeCraft stopped, and saved until after it.
     if has(node) || has(card) {
-        return Ok(());
+        return Ok(recipe.generation);
     }
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
     let generation = recipe.assemble(outputs, sent, completed.usage.billable_units, completed.usage.execution_ms)?;
@@ -496,7 +508,7 @@ pub(super) fn record_prepared(
         false => json!({"node": node, "generation": generation, "later": recipe.later}),
     };
     let params = json!({"canvas": canvas, "results": [entry]});
-    session.dispatch("run.record", &params).map(|_| ()).map_err(|error| format!("the result could not be saved: {}", error.message))
+    session.dispatch("run.record", &params).map(|_| recipe.generation).map_err(|error| format!("the result could not be saved: {}", error.message))
 }
 
 #[cfg(test)]
@@ -532,11 +544,11 @@ mod tests {
             resumes.live.insert(JobId(1), (entry(), CancelToken::default()));
             let mut notices = Vec::new();
             if !before {
-                let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices, &|_, _| false);
+                let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut Made::default(), &mut notices, &|_, _| false);
                 assert!(ended.is_empty() && !handled, "nothing came yet");
             }
             push(&resumes);
-            let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices, &|_, _| false);
+            let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut Made::default(), &mut notices, &|_, _| false);
             assert!(handled, "the handle was taken in");
             let [Ended::Kept(kept)] = ended.as_slice() else { panic!("the job is kept for the next launch") };
             assert_eq!(kept.handle.remote_id, "sent-once", "followed by its handle, never sent again");

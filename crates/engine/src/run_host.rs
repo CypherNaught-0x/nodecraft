@@ -69,6 +69,7 @@ mod land;
 mod left;
 #[cfg(test)]
 mod local_output_tests;
+mod made;
 mod news;
 mod partial;
 mod resume;
@@ -434,7 +435,7 @@ pub struct RunHost {
     /// `recent`, which forgets old views, so "retry failed" never loses track of one.
     charged: BTreeSet<(CanvasId, NodeId)>,
     /// See [`Self::made`].
-    made: BTreeMap<(CanvasId, NodeId), (u64, Vec<GenerationId>)>,
+    made: made::Made,
     /// Where the journal is saved, shared with the runners' write-ahead.
     journal: Arc<Mutex<Shared>>,
     /// Restored jobs waiting for their provider, or for their project to be open.
@@ -582,7 +583,7 @@ impl RunHost {
             next_run: 1,
             recent: VecDeque::new(),
             charged: BTreeSet::new(),
-            made: BTreeMap::new(),
+            made: made::Made::default(),
             journal: Arc::default(),
             parked: Vec::new(),
             finished: BTreeMap::new(),
@@ -1375,7 +1376,7 @@ impl RunHost {
     /// The results the run that last told how `node` fared put on it, and that run's number. A run
     /// that ends short of all it was asked for (#480) both records a result and fails.
     pub fn made(&self, canvas: CanvasId, node: NodeId) -> Option<(u64, &[GenerationId])> {
-        self.made.get(&(canvas, node)).map(|(run, results)| (*run, results.as_slice()))
+        self.made.of(canvas, node)
     }
 
     /// Stops every run: runs not yet started are dropped, queued jobs are cancelled, running ones
@@ -1539,7 +1540,7 @@ impl RunHost {
             (Vec::new(), self.resumes.note_submitted())
         } else {
             let busy = |canvas, node| is_going(&self.runs, canvas, node);
-            self.resumes.absorb(session, &self.budget, &self.results, &mut notices, &busy)
+            self.resumes.absorb(session, &self.budget, &self.results, &mut self.made, &mut notices, &busy)
         };
         if following || self.followed.lost() {
             let holds = lock(&self.results).last() != held;
@@ -1564,7 +1565,7 @@ impl RunHost {
         self.note_charges(any_ended);
         if !deferred {
             let busy = |canvas, node| is_going(&self.runs, canvas, node);
-            act_on_held(session, &self.results, &mut notices, &self.runtime, &mut self.held_preparation, &busy);
+            act_on_held(session, &self.results, &mut self.made, &mut notices, &self.runtime, &mut self.held_preparation, &busy);
         }
         held::save_rest(&self.results, false);
         self.estimates.pump(session, &self.runtime, &mut notices);
@@ -1845,14 +1846,10 @@ fn keep_recent(recent: &mut VecDeque<JobView>, charged: &mut BTreeSet<(CanvasId,
     }
 }
 
-/// Adds what `active` put on its cards since the last time to `made`, in place of what an earlier run did.
-fn keep_made(made: &mut BTreeMap<(CanvasId, NodeId), (u64, Vec<GenerationId>)>, active: &mut Active) {
+/// Tells `made` what `active` put on its cards since the last time.
+fn keep_made(made: &mut made::Made, active: &mut Active) {
     for (node, results) in std::mem::take(&mut active.made) {
-        let kept = made.entry((active.canvas, node)).or_default();
-        if kept.0 != active.seq {
-            *kept = (active.seq, Vec::new());
-        }
-        kept.1.extend(results);
+        made.told((active.canvas, node), active.seq, &active.id, results);
     }
 }
 
@@ -2814,9 +2811,11 @@ fn is_going(runs: &[Active], canvas: CanvasId, node: NodeId) -> bool {
 
 /// Retries or places the held results asked for since the last pump. A result is let go only
 /// once that worked; otherwise it stays held and the failure is reported.
+#[allow(clippy::too_many_arguments)]
 fn act_on_held(
     session: &mut Session,
     results: &Mutex<held::Held>,
+    made: &mut made::Made,
     notices: &mut Vec<RunNotice>,
     runtime: &Arc<dyn Runtime>,
     preparation: &mut assets::Actions,
@@ -2846,18 +2845,21 @@ fn act_on_held(
         let outcome = match (action, &result.recipe) {
             _ if session.document().id() != result.project => Err("its project isn't open".to_owned()),
             (HeldAction::Retry, _) if !items.is_empty() => {
-                land::record_items(session, (canvas, node), &result.routes, &items, &result.sent, &result.completed, prepared)
+                land::record_items(session, (canvas, node), &result.routes, &items, &result.sent, &result.completed, prepared).map(Some)
             }
             (HeldAction::Retry, Some(recipe)) => {
-                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared)
+                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared).map(Some)
             }
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
-            (HeldAction::Place, _) => held::place_prepared(session, &result, prepared),
+            (HeldAction::Place, _) => held::place_prepared(session, &result, prepared).map(|()| None),
             // Not asked of the canvas: a run has it.
             (HeldAction::Use, _) => continue,
         };
+        if let Ok(Some(generation)) = &outcome {
+            made.came((canvas, node), result.sent.first().map(String::as_str), made::Came::Kept, Some(*generation));
+        }
         let tried = match &outcome {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(reason) => Err(reason.as_str()),
         };
         let done = lock(results).settle(&held, tried);
@@ -2872,8 +2874,8 @@ fn act_on_held(
             continue;
         }
         notices.push(match (outcome, action) {
-            (Ok(()), HeldAction::Retry) => RunNotice::Recorded { canvas, node },
-            (Ok(()), HeldAction::Place | HeldAction::Use) => RunNotice::Placed { canvas, node },
+            (Ok(_), HeldAction::Retry) => RunNotice::Recorded { canvas, node },
+            (Ok(_), HeldAction::Place | HeldAction::Use) => RunNotice::Placed { canvas, node },
             (Err(reason), _) => {
                 let paid = if result.free { "" } else { "paid " };
                 RunNotice::Failed { canvas, node, reason: format!("{reason}; the {paid}result is still held"), unsent: false }

@@ -8,13 +8,14 @@ use nodecraft_exec::run::{Layout, Part, land, layout};
 use nodecraft_graph::Canvas;
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::Completed;
-use nodecraft_types::{CanvasId, Error, NodeId, ProviderTarget, Value};
+use nodecraft_types::{CanvasId, Error, GenerationId, NodeId, ProviderTarget, Value};
 use serde_json::json;
 use std::borrow::Cow;
 
 /// Puts `completed`, the results of batch `items` in order, on `node` on `canvas` as items of a
 /// partial result. `sent` are the keys their jobs were sent under, one for each item; where there
-/// aren't as many, which item is whose isn't known, and none is kept with the result. Ones that are there already go nowhere. `Err` says why they can't go there.
+/// aren't as many, which item is whose isn't known, and none is kept with the result. Ones that are there already go nowhere.
+/// Returns the result they are in. `Err` says why they can't go there.
 pub(super) fn record_items(
     session: &mut Session,
     (canvas, node): (CanvasId, NodeId),
@@ -23,7 +24,7 @@ pub(super) fn record_items(
     sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
-) -> Result<(), String> {
+) -> Result<GenerationId, String> {
     let prepared = assets::ready(routes, completed, prepared)?;
     let mut outputs = prepared.outputs().iter().cloned();
     let mut parts = Vec::with_capacity(items.len());
@@ -44,10 +45,13 @@ pub(super) fn record_items(
     }
     let on = session.document().canvases().get(&canvas).ok_or("its canvas is gone")?;
     let card = on.nodes().get(&node).ok_or("its card is gone")?;
-    let Some(generation) = land(card, parts, || now(session, on, node))? else { return Ok(()) };
+    let Some(generation) = land(card, parts, || now(session, on, node))? else {
+        return items.first().map(|item| item.recipe.generation).ok_or_else(|| "it has no items".to_owned());
+    };
+    let id = generation.id;
     prepared.adopt(session)?;
     let params = json!({"canvas": canvas, "results": [{"node": node, "generation": generation, "fill": true}]});
-    session.dispatch("run.record", &params).map(|_| ()).map_err(|error| format!("the result could not be saved: {}", error.message))
+    session.dispatch("run.record", &params).map(|_| id).map_err(|error| format!("the result could not be saved: {}", error.message))
 }
 
 /// What `node` would run now. A provider that isn't set up (yet, just after a start) doesn't keep a
