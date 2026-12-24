@@ -24,5 +24,9 @@ picture was bought twice.
 - **Digests saved before this still match.** The saved form is the same. `Asks` compares a kept request with
   today's digest, and with the two an earlier version may have saved for it: of the reference as a result has it,
   and as it is now. Each of them is of the same file with the same profile, so no other request can match.
-- **One case is not covered:** a job kept by a development build between 0.6.0 and this change with a full
-  description, asked for again with a different one. It is bought anew. No release saved such digests.
+- **Two cases are not covered**, both of jobs kept by a development build between 0.6.0 and this change. They are
+  bought anew. No release saved such digests.
+  - A file kept with a full description, asked for again with a different one.
+  - A request with several files of which only some were described, such as a model's bare result as the first
+    frame and an imported picture as the last, asked for again once all of them are. The two earlier digests are
+    of all files as a result has them and of all as they are now, not of a mixture.
