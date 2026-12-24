@@ -56,11 +56,28 @@ pub(crate) fn keep(project: &Project, id: VersionId, name: String, note: String,
 }
 
 /// The edit that turns `current` into the state `target` holds, its versions left alone, after
-/// keeping `current` as `kept`.
+/// keeping `current` as `kept`. A canvas there is now stays as private as it is: who may see it
+/// is decided today, not when the version was kept.
 pub(crate) fn restoring(current: &Project, target: Project, kept: Option<&Version>) -> Result<Changeset, Error> {
     let mut changes: Vec<Change> = kept.map(|version| Change::PutVersion { version: version.clone() }).into_iter().collect();
-    let target = target.with_versions_of(current);
-    for set in nodecraft_graph::diff::diff(current, &target)? {
+    let mut target = target.with_versions_of(current);
+    let flags: Vec<Change> = target
+        .canvases()
+        .values()
+        .filter_map(|canvas| current.canvases().get(&canvas.id()).filter(|now| now.is_private() != canvas.is_private()))
+        .map(|now| Change::SetCanvasPrivate { canvas: now.id(), private: now.is_private() })
+        .collect();
+    if !flags.is_empty() {
+        Changeset::new(flags).apply(&mut target)?;
+    }
+    let difference = nodecraft_graph::diff::diff(current, &target)?;
+    if difference.iter().all(|set| set.changes.is_empty()) {
+        return Err(Error::new(
+            ErrorKind::Conflict,
+            "the project is already as this version kept it, but for which canvases are private; restoring leaves that as it is",
+        ));
+    }
+    for set in difference {
         changes.extend(set.changes);
     }
     if changes.len() > MAX_CHANGES {

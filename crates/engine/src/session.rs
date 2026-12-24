@@ -421,6 +421,12 @@ impl Session {
     pub fn can_undo(&self) -> bool {
         !self.undo.entries.is_empty()
     }
+    /// The private canvases the next `edit.undo` (or `edit.redo`, if `redo`) would share: a host
+    /// asks the person first while the project is shared live ([`crate::private_cmds::MayShare`]).
+    pub fn step_would_share(&self, redo: bool) -> Vec<CanvasId> {
+        let entries = if redo { &self.redo.entries } else { &self.undo.entries };
+        entries.back().map(|entry| crate::private_cmds::would_share(&self.document, &entry.inverse)).unwrap_or_default()
+    }
     /// Whether the next `edit.undo` puts canvas `id` back, or takes it away again: a notice that
     /// offers Undo for one of those must not take back something else.
     pub fn undoes_canvas(&self, id: CanvasId) -> bool {
@@ -1965,6 +1971,9 @@ impl Session {
         if !remote {
             self.access.permits(&forward)?;
             crate::canvas_cmds::takes_no_paid_canvas(&context, &forward)?;
+            if matches!(direction, Direction::Undo | Direction::Redo) {
+                crate::private_cmds::shares_nothing_unasked(&context, &forward)?;
+            }
         }
         let bytes = history_bytes(&inverse)?;
         if imported && self.persistence.is_none() {

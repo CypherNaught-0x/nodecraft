@@ -775,7 +775,12 @@ fn publish(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::InvalidInput, format!("can't publish yet: {}", built.issues.problems.join(" "))));
     };
     let count = published.nodes().len();
-    let changes = crate::canvas_cmds::with_room(c, vec![Change::AddCanvas { canvas: published }])?;
+    let mut changes = vec![Change::AddCanvas { canvas: published }];
+    // It holds copies of the canvas's cards, so it is no less private.
+    if source(c, p.canvas)?.is_private() {
+        changes.push(Change::SetCanvasPrivate { canvas: p.published, private: true });
+    }
+    let changes = crate::canvas_cmds::with_room(c, changes)?;
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result: json!({"canvas": p.published, "technique": p.technique, "version": built.version, "nodes": count}), gesture: None })
 }

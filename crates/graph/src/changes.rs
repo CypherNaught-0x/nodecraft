@@ -614,7 +614,8 @@ impl Change {
                 Self::SetCanvasTitle { canvas: *canvas, title: std::mem::replace(&mut target.title, title.clone()) }
             }
             Self::SetCanvasPrivate { canvas, private } => {
-                let target = canvas_mut(project, *canvas)?;
+                // Who may see a canvas is no part of what is on it, so a published version has it too.
+                let target = project.canvases.get_mut(canvas).ok_or_else(missing)?;
                 Self::SetCanvasPrivate { canvas: *canvas, private: std::mem::replace(&mut target.private, *private) }
             }
             Self::SetCanvasVariationCards { canvas, cards } => {
