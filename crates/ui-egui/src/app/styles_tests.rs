@@ -35,6 +35,8 @@ fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, x: f32, title: 
 }
 
 fn right_click(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) {
+    super::tests::pictures(h);
+    super::tests::cards_done(h);
     let pos = {
         let app = h.state();
         let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
