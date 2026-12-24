@@ -271,6 +271,7 @@ struct Encoded<'a> {
 impl LocalActions {
     /// The image `value` names, decoded within the actions' limits: one of the project's, or one
     /// an earlier action in this run made (chains).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn raster(&self, value: Option<&Value>, step: &Step<'_>) -> Result<Raster, String> {
         self.raster_within(value, None, ImageLimits::default(), step).map(|(raster, _)| raster)
     }
