@@ -1141,6 +1141,17 @@ impl RunHost {
         refresh(session, &self.budget);
     }
 
+    /// Holds every run, those under way too, to the jobs at once `settings` gives each ComfyUI
+    /// server. What runs already carries on; jobs that wait look again.
+    pub fn set_server_limits(&self, settings: &crate::settings::ProviderSettings) {
+        for server in settings.comfy_servers() {
+            let target = crate::provider_setup::comfy_instance(&server.name).and_then(|id| nodecraft_types::ProviderTarget::named("comfyui", id).ok());
+            if let Some(target) = target {
+                let _ = self.lanes.set_target_limit(&target, server.max_jobs());
+            }
+        }
+    }
+
     /// What this session, everything and `project` have spent so far, as reported (not the
     /// admission bound).
     pub fn spent(&self, project: Option<nodecraft_types::ProjectId>) -> Spent {
@@ -1551,6 +1562,9 @@ impl RunHost {
         let order = Arc::new(run.card_order());
         // A provider's or server's own cap on jobs at once is counted over every run.
         let lane_limits = run.lane_limits().unwrap_or_default();
+        for (target, limit) in run.target_limits() {
+            self.lanes.set_target_limit(target, limit)?;
+        }
         let mailbox: Arc<Mutex<Mailbox>> = Arc::default();
         let preparation = assets::Scope::default();
         #[cfg(test)]
@@ -2002,6 +2016,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
             active.queued.insert(node);
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
+            active.jobs.queue(spec.id, &spec.lane);
             if unfinished::on_its_way(session, active, node, spec.id) {
                 return Err(ON_ITS_WAY.into());
             }
@@ -2076,6 +2091,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
             active.queued.insert(node);
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
+            active.jobs.queue(spec.id, &spec.lane);
             active.runner.sources.register(spec.id, work.clone());
             lock(&active.runner.local).insert(spec.id);
         }
@@ -2200,6 +2216,10 @@ fn absorb(
             }
             Event::Retrying { job, next_attempt, error, .. } => {
                 active.jobs.retrying(job, next_attempt, &error);
+                continue;
+            }
+            Event::LaneHeld { lane, held } => {
+                active.jobs.lane_held(&lane, held);
                 continue;
             }
             Event::Queued { .. } => continue,

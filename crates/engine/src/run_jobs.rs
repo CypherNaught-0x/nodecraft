@@ -82,6 +82,11 @@ pub struct JobView {
     /// [`Self::estimate`] is the most it can cost: the provider measures what it bills.
     pub up_to: bool,
     pub state: JobState,
+    /// It waits in the queue because other runs' jobs have all the slots its provider or server
+    /// allows at once.
+    pub behind_run: bool,
+    /// The scheduler lane it waits on.
+    pub(crate) lane: Option<nodecraft_exec::scheduler::Lane>,
     /// A model job that started: it may have reached the provider, so it may be billed even if
     /// it is cancelled or fails. `false` proves nothing was sent.
     pub sent: bool,
@@ -265,6 +270,8 @@ impl JobView {
             priced: false,
             up_to: false,
             state: if skipped { JobState::Cancelled } else { JobState::Queued },
+            behind_run: false,
+            lane: None,
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
@@ -328,6 +335,7 @@ impl JobView {
     pub fn status(&self) -> String {
         match &self.state {
             JobState::Queued if self.cancel_requested => "Cancelling…".into(),
+            JobState::Queued if self.behind_run => BEHIND_RUN.into(),
             JobState::Queued => "Queued".into(),
             JobState::Running { .. } if self.cancel_refused || self.stopping => {
                 let what = if self.cancel_refused { "Cancel refused" } else { "Asked to stop" };
@@ -377,6 +385,9 @@ impl JobView {
         }
     }
 }
+
+/// What a job says that waits for a slot of its provider which other runs' jobs have.
+pub const BEHIND_RUN: &str = "Waiting for another run";
 
 /// Whether a job admitted at `estimate` costs something: a price of zero is free, one that isn't
 /// known is not.
@@ -582,6 +593,8 @@ pub(crate) struct RunJobs {
     pub(crate) ended: Vec<JobView>,
     /// What finished jobs reported about their results, for the host to raise as notices.
     pub(crate) notes: Vec<(CanvasId, NodeId, String)>,
+    /// Lanes whose slots other runs' jobs have.
+    held: std::collections::BTreeSet<nodecraft_exec::scheduler::Lane>,
 }
 
 impl RunJobs {
@@ -657,8 +670,29 @@ impl RunJobs {
         }
     }
 
+    /// Puts a new job on `lane`'s queue.
+    pub(crate) fn queue(&mut self, job: JobId, lane: &nodecraft_exec::scheduler::Lane) {
+        let behind = self.held.contains(lane);
+        if let Some(view) = self.live.get_mut(&job) {
+            (view.behind_run, view.lane) = (behind, Some(lane.clone()));
+        }
+    }
+
+    /// Notes whether the jobs waiting on `lane` wait for other runs' jobs.
+    pub(crate) fn lane_held(&mut self, lane: &nodecraft_exec::scheduler::Lane, held: bool) {
+        for view in self.live.values_mut().filter(|view| view.lane.as_ref() == Some(lane)) {
+            view.behind_run = held && view.state == JobState::Queued;
+        }
+        if held {
+            self.held.insert(lane.clone());
+        } else {
+            self.held.remove(lane);
+        }
+    }
+
     pub(crate) fn started(&mut self, job: JobId, attempt: u32) {
         if let Some(view) = self.live.get_mut(&job) {
+            view.behind_run = false;
             view.state = JobState::Running { attempt, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
             // From here a request may be in flight, whether or not the provider says so.
             view.sent |= view.provider.is_some();
@@ -696,6 +730,7 @@ impl RunJobs {
     /// Ends a job, moving it to `ended`. A job that already ended is left as it was.
     pub(crate) fn end(&mut self, job: JobId, state: JobState) {
         let Some(mut view) = self.live.remove(&job) else { return };
+        view.behind_run = false;
         let first_attempt = match &view.state {
             JobState::Queued => true,
             JobState::Running { attempt, .. } => *attempt <= 1,
@@ -783,6 +818,8 @@ mod tests {
             priced: true,
             up_to: false,
             state,
+            behind_run: false,
+            lane: None,
             sent: false,
             cancel_requested: false,
             cancel_refused: false,

@@ -242,7 +242,7 @@ agents can still review those charges with `usage.ownership`, `usage.unsettled` 
 results with `run.held` and retry or place them with `run.held_retry` and `run.held_place`.
 Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167), or everything
 or one card with `run.cancel_all`. `run.jobs` gives state, queue position and progress where the
-provider says, `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
+provider says, `waiting_for_another_run` (it could start but for another run's jobs at the same provider), `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
 model usually takes, when known), `estimate` (with `up_to` when it is the most the job can cost, not
 what it will cost), `charge` (what the usage log has for it by now: settled, and whether the provider
 said so, or unresolved), `may_be_billed` (it reached the

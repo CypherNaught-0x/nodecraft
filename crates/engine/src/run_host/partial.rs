@@ -58,6 +58,8 @@ mod tests {
             priced: true,
             up_to: false,
             state: JobState::Cancelled,
+            behind_run: false,
+            lane: None,
             sent: true,
             cancel_requested: false,
             cancel_refused: false,

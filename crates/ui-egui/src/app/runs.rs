@@ -770,6 +770,7 @@ impl Runs {
         if let Some(waiting) = &mut self.waiting {
             waiting.settings = settings.clone();
         }
+        self.host.set_server_limits(settings);
         self.setup.forget(&provider_setup::comfy_slot(name));
         // A card that found no server tries again.
         self.setup.forget("comfyui");
@@ -807,6 +808,7 @@ impl Runs {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.keep_key_settings(settings);
+        self.host.set_server_limits(settings);
         self.forget_adapters(session)
     }
 

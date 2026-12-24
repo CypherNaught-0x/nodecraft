@@ -1,5 +1,7 @@
 ## 2026-12-22 · A provider's own limit on jobs at once holds over every run
 
+Amended by [turns, changed limits and saying what a job waits for](2026-12-22-provider-limits-take-turns.md).
+
 - **Which limits are shared.** Limits that belong to an account or a machine: an adapter's
   `Provider::max_jobs_at_once`, a ComfyUI server's `max_jobs` and a provider package's
   `concurrency`. The general limits (16 jobs, 4 on a provider) still hold within each run. This

@@ -1133,6 +1133,10 @@ impl AuthorizedRun {
         }
         Ok(limits)
     }
+    /// Each bound target with its own cap on jobs at once, or `None` where it has none.
+    pub fn target_limits(&self) -> impl Iterator<Item = (&nodecraft_types::ProviderTarget, Option<usize>)> {
+        self.bindings.iter().map(|(_, binding)| (binding.target(), binding.limit()))
+    }
     pub fn binding(&self, job: nodecraft_exec::scheduler::JobId) -> Result<&crate::provider_routing::RegisteredProvider, Error> {
         let Some(nodecraft_nodes::JobSpec::Generate { node, provider, instance, .. }) = self.run.work(job) else {
             return Err(invalid("job has no provider binding"));
