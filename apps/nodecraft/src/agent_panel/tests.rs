@@ -802,10 +802,24 @@ fn a_low_window_keeps_the_answers_the_settings_and_the_message_apart() {
         wait_for_a_yes(&mut h, &script);
         h.run_steps(8);
         let top = bottom(&h);
-        for answer in ["Approve next", "Approve all 2", "Decline"] {
+        let in_sight = |h: &Harness<'_, crate::shell::Shell>, answer: &str| {
             let rect = h.get_by_label(answer).rect();
             assert!(rect.min.y > 0.0 && rect.max.y <= top, "{size:?}: {answer} {rect:?}, message from {top}");
+        };
+        for answer in ["Approve next", "Decline"] {
+            in_sight(&h, answer);
         }
+        // Whoever agrees to all of them has them above: in a low window below the last one.
+        let last = h.get_all_by_label("needs your approval").last().unwrap().rect();
+        assert!(h.get_by_label("Approve all 2").rect().min.y >= last.max.y, "{size:?}");
+        if size.y < 560.0 {
+            h.get_by_label_contains("The others follow below.");
+            h.get_by_label("Approve all 2").scroll_to_me();
+            h.run_steps(20);
+        }
+        in_sight(&h, "Approve all 2");
+        h.get_by_label("Decline").scroll_to_me();
+        h.run_steps(20);
         h.get_by_label("Decline").click();
         h.run_steps(2);
         assert_ne!(h.state().agent.agent().status(), Status::Waiting, "{size:?}: the answer can't be clicked");

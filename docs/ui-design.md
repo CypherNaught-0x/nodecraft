@@ -885,7 +885,7 @@ cards are icons. In a short window (`floating::roomy`) the tools scroll away wit
 a menu in their row, so that the page is in sight as soon as the reader opens; in a narrow one the thumbnails
 go. A thumbnail has the room its page's shape needs. Pages have a 1-point edge so a white
 page shows on a light window; the current thumbnail has an outline in the accent colour that stands off it, and its number under it. Dragging over the page selects a rectangle drawn with `marquee_fill` and
-`marquee_stroke`, the canvas's box-select tokens; "New Text node from selection" reads the text inside it.
+`marquee_stroke`, the canvas's box-select tokens; "New Text card from selection" reads the text inside it.
 
 ## Agent sidebar
 
@@ -899,7 +899,7 @@ a `floating::facts` box, what the agent says doesn't. The message and what waits
 bottom; in a sidebar lower than `agent_roomy_height` (560) only the message does, one line high, and the
 rest scrolls: down to the question, or to the start of the settings while they are open. While steps wait for a yes
 the settings fold away and keep what was typed, and the list goes to the first of them, which **Approve next** runs. In a low sidebar
-the answers stand right under that step, before the other ones, and what is mentioned is left out of the message until they are given. Steps waiting
+its answers stand right under that step, before the other ones, **Approve all** under the last one, and what is mentioned is left out of the message until they are given. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, after a red
 sign; all parameters are under Details. Several steps are approved together or one at a time
