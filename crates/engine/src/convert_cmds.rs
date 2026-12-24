@@ -1,5 +1,6 @@
 //! Putting a Convert for editing card after a video that can't be edited as it is. One undo step; the
 //! original stays on its card, and the wire from it says what the converted video was made from.
+use crate::command_schemas::{id, object, position};
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
 use nodecraft_graph::{Canvas, Change, Changeset, Edge, Endpoint, Position};
 use nodecraft_nodes::video_convert::ID as CONVERT;
@@ -65,12 +66,7 @@ fn enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 }
 
 fn schema() -> Json {
-    let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas", "id", "convert", "edge", "pos"],
-        "properties": {"canvas": uuid, "id": uuid, "convert": uuid, "edge": uuid,
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}}}})
+    object(json!({"canvas": id(), "id": id(), "convert": id(), "edge": id(), "pos": position()}), &["canvas", "id", "convert", "edge", "pos"])
 }
 
 pub fn specs() -> Vec<CommandSpec> {

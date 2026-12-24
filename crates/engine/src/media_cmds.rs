@@ -1,6 +1,7 @@
 //! Making media the canvas holds fit to work on: using the colour profile an image embeds, and
 //! making a large photo smaller for a card that can't take it.
 //! Each command is one undo step and leaves the original file as it is.
+use crate::command_schemas::{id, object, position};
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
 use nodecraft_actions::image::ImageLimits;
 use nodecraft_graph::{Canvas, Change, Changeset, Edge, Endpoint, Node, Position};
@@ -115,13 +116,13 @@ fn large(value: &Value) -> Option<u32> {
 /// The first connection of card `id` whose photo is too large for most tools, by what its reference
 /// says. Reads results that are there; nothing is run or decoded.
 pub fn large_photo(canvas: &Canvas, kinds: &Registry, id: NodeId) -> Option<LargePhoto> {
-    let mut edges: Vec<&Edge> = canvas.edges().values().filter(|edge| edge.to.node == id).collect();
-    edges.sort_by(|a, b| (&a.to.port, a.order, a.id).cmp(&(&b.to.port, b.order, b.id)));
-    edges.into_iter().find_map(|edge| {
+    let photo = |edge: &Edge| {
         let sources = nodecraft_exec::routing::output_sources(canvas, kinds, &edge.from).ok()?;
         let values = sources.iter().filter_map(|source| nodecraft_exec::planner::value_without_running(kinds, source.node, &source.port.name));
         Some(LargePhoto { edge: edge.id, percent: values.filter_map(|value| large(&value)).min()? })
-    })
+    };
+    let photos = canvas.edges().values().filter(|edge| edge.to.node == id).filter_map(|edge| Some((edge, photo(edge)?)));
+    photos.min_by(|(a, _), (b, _)| (&a.to.port, a.order, a.id).cmp(&(&b.to.port, b.order, b.id))).map(|(_, photo)| photo)
 }
 
 #[derive(Deserialize)]
@@ -171,18 +172,11 @@ fn enabled_reduce(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 }
 
 fn reduce_schema() -> Json {
-    let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas", "id", "resize", "edge", "pos"],
-        "properties": {"canvas": uuid, "id": uuid, "resize": uuid, "edge": uuid,
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}}}})
+    object(json!({"canvas": id(), "id": id(), "resize": id(), "edge": id(), "pos": position()}), &["canvas", "id", "resize", "edge", "pos"])
 }
 
 fn use_profile_schema() -> Json {
-    let uuid = json!({"type": "string", "format": "uuid"});
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas", "id"], "properties": {"canvas": uuid, "id": uuid, "apply": {"type": "boolean", "default": true}}})
+    object(json!({"canvas": id(), "id": id(), "apply": {"type": "boolean", "default": true}}), &["canvas", "id"])
 }
 
 pub fn specs() -> Vec<CommandSpec> {

@@ -141,8 +141,10 @@ pub enum ColorSpace {
 /// The embedded RGB profile an image's colours are read with. A reference that carries one says
 /// "convert these pixels to sRGB"; one without it (every image added before profiles were applied)
 /// keeps being read as sRGB, so its pixels and what was made from them stay as they were.
+///
+/// Its serde goes through its name: a derived one is a copy per format in the browser module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "String", into = "&'static str")]
 pub enum ColorProfile {
     /// The profile is sRGB: nothing to convert.
     Srgb,
@@ -151,8 +153,27 @@ pub enum ColorProfile {
     ProPhotoRgb,
     Rec2020,
     /// Another RGB profile made of primaries and curves, or one a newer build has a name for.
-    #[serde(other)]
     OtherRgb,
+}
+
+impl From<ColorProfile> for &'static str {
+    fn from(profile: ColorProfile) -> Self {
+        match profile {
+            ColorProfile::Srgb => "srgb",
+            ColorProfile::DisplayP3 => "display_p3",
+            ColorProfile::AdobeRgb => "adobe_rgb",
+            ColorProfile::ProPhotoRgb => "pro_photo_rgb",
+            ColorProfile::Rec2020 => "rec2020",
+            ColorProfile::OtherRgb => "other_rgb",
+        }
+    }
+}
+
+impl From<String> for ColorProfile {
+    fn from(name: String) -> Self {
+        let known = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb, Self::ProPhotoRgb, Self::Rec2020];
+        known.into_iter().find(|profile| <&str>::from(*profile) == name).unwrap_or(Self::OtherRgb)
+    }
 }
 
 impl ColorProfile {

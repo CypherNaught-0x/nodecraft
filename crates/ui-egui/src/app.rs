@@ -417,6 +417,8 @@ mod library_view;
 mod live;
 mod mask_badges;
 mod mask_editor;
+#[cfg(not(target_arch = "wasm32"))]
+mod media_convert;
 mod media_fixes;
 mod mentions;
 #[cfg(test)]

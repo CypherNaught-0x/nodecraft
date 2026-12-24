@@ -87,10 +87,10 @@ fn a_card_that_was_given_such_a_video_offers_the_same() {
     let h = app_with(&clip);
     let app = h.state();
     let why = "a connected video is AV1, which can't be edited as it is; convert it for editing first";
-    let message = media_fixes::message(&app.session, &app.videos, app.canvas, id(TRIM), why).unwrap();
+    let message = media_convert::message(&app.session, &app.videos, app.canvas, id(TRIM), why).unwrap();
     assert!(message.about.contains("AV1") && message.main.is_some_and(|(label, ..)| label == "Convert for editing"));
-    assert!(media_fixes::message(&app.session, &app.videos, app.canvas, id(TRIM), "the render failed").is_none());
-    assert!(media_fixes::message(&app.session, &app.videos, app.canvas, id(VIDEO), why).is_none(), "nothing is connected to it");
+    assert!(media_convert::message(&app.session, &app.videos, app.canvas, id(TRIM), "the render failed").is_none());
+    assert!(media_convert::message(&app.session, &app.videos, app.canvas, id(VIDEO), why).is_none(), "nothing is connected to it");
 }
 
 /// The whole way with a real clip: `NODECRAFT_VIDEO_TEST_SHOT=/abs/dir` also saves pictures of it.

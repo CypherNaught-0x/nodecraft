@@ -14,6 +14,9 @@ FFmpeg decodes them all, so NodeCraft now offers to convert them.
   the whole run is free; otherwise the usual question comes first.
 - **Only cards that edit get the converted video.** A model or an export may want the original, and quality
   lost for it can't be won back.
+- **The offer and `video.convert` are desktop-only.** A browser can't run the conversion, so its module
+  doesn't carry them. It still knows the card's kind: a project with one opens, and the card says it
+  needs the desktop app.
 - **The video is named from a list.** What the file says about itself is hostile input, so a codec is
   matched to a name written here, never repeated.
 - **The tone mapping is our own table.** FFmpeg's `zscale` and `libplacebo` are missing from common builds,
