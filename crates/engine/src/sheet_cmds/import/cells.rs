@@ -81,12 +81,12 @@ pub(super) fn shown(spec: &ParamSpec, value: &Value) -> String {
     }
 }
 
-/// Up to [`LISTED`] of `names`, for a message.
 /// A choice as it can be written: its value, and the name people know it by.
 fn choice(option: &nodecraft_types::Choice) -> String {
     if option.label.is_empty() || option.label == option.value { option.value.clone() } else { format!("{} ({})", option.value, option.label) }
 }
 
+/// Up to [`LISTED`] of `names`, for a message.
 fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let mut names = names.map(clip);
     let mut out = names.by_ref().take(LISTED).collect::<Vec<_>>().join(", ");
