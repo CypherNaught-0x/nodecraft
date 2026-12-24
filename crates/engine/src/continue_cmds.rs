@@ -10,38 +10,28 @@
 //! - **All or nothing.** A result that is gone, whose file is missing or that is of another kind
 //!   refuses the whole request.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
-use crate::history_cmds::{fan_of, list_items, result_value, source_kind};
-use crate::library_attach_cmds::{DEFAULT_STEP, MAX_COORDINATE, MAX_ITEMS, MAX_STEP, columns, within};
+use crate::history_cmds::{fan_of, list_items, result_value, source_kind, uuid};
+use crate::library_attach_cmds::{MAX_ITEMS, columns};
 use crate::library_browse_cmds::{kind_of, short_label};
+/// One result to go on with, or one value of it. Without an output it is the one that feeds other cards, else
+/// the first; without a place in a list output, all of the list.
+pub use crate::results_export::ResultSelector as Chosen;
+use crate::source_grid::{Card, Grid, result_value_schema, schema as grid_schema};
 use nodecraft_exec::node_mentions;
 use nodecraft_graph::{Canvas, CanvasKind, Change, Changeset, Edge, Endpoint, Generation, Node, Position};
 use nodecraft_nodes::{Registry, batch, router};
-use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, GenerationId, Modality, NodeId, ParamValues, Value};
-use serde::{Deserialize, Serialize};
+use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, Modality, NodeId, ParamValues, Value};
+use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The node config key recording which result a card made this way holds: JSON text.
 pub const ORIGIN_CONFIG: &str = "nodecraft.from_result";
 
-/// One result to go on with, or one value of it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Chosen {
-    pub node: NodeId,
-    pub generation: GenerationId,
-    /// The output; when absent the one that feeds other cards, else the first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<String>,
-    /// The value of a list output; every one when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item: Option<usize>,
-}
-
 /// What a card made this way recorded of the result it holds.
 pub fn origin(node: &Node) -> Option<Chosen> {
     match node.config.get(ORIGIN_CONFIG) {
-        Some(Value::Text(text)) => serde_json::from_str(text).ok(),
+        Some(Value::Text(text)) => params(&serde_json::from_str(text).ok()?).ok(),
         _ => None,
     }
 }
@@ -67,16 +57,12 @@ struct Piece<'a> {
     title: String,
 }
 
-/// How a card takes several values wired into `port`: one run for each, or all in one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Takes {
-    Each,
-    Together,
-}
-
 fn refused(message: String) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
+}
+
+fn internal(message: &str) -> Error {
+    Error::new(ErrorKind::Internal, message)
 }
 
 fn not_found(message: &str) -> Error {
@@ -87,6 +73,17 @@ fn not_found(message: &str) -> Error {
 pub fn output_of<'a>(canvas: &Canvas, node: &'a Node) -> Option<&'a str> {
     let feeds = |port: &str| canvas.edges().values().any(|edge| edge.from.node == node.id && edge.from.port == port);
     node.outputs.iter().find(|port| feeds(&port.name)).or_else(|| node.outputs.first()).map(|port| port.name.as_str())
+}
+
+/// What `chosen` names of its card `node`, on the output it says.
+pub fn value_of<'a>(node: &'a Node, chosen: &Chosen) -> Option<&'a Value> {
+    let result = node.history.iter().find(|result| result.id == chosen.generation)?;
+    let output = node.outputs.iter().position(|output| Some(&output.name) == chosen.port.as_ref())?;
+    match (result.outputs.get(output)?, chosen.item) {
+        (Value::List(items), Some(item)) => list_items(items, !result.items.is_empty()).nth(item),
+        (value, None) => Some(value),
+        _ => None,
+    }
 }
 
 /// How many values a list holds on output `port` of `result`; `None` where it isn't a list. Counts no
@@ -114,7 +111,6 @@ pub fn values_of_item(node: &Node, result: &Generation, port: &str, item: usize)
 /// Every value the request names, in its order.
 fn pieces<'a>(c: &'a Context<'_>, canvas: &Canvas, p: &ContinueParams) -> Result<Vec<Piece<'a>>, Error> {
     let mut found: Vec<Piece<'a>> = Vec::new();
-    let mut seen = BTreeSet::new();
     for chosen in &p.results {
         let node = canvas.nodes().get(&chosen.node).ok_or_else(|| not_found("a chosen result's card is not on this canvas"))?;
         let port = match &chosen.port {
@@ -142,7 +138,7 @@ fn pieces<'a>(c: &'a Context<'_>, canvas: &Canvas, p: &ContinueParams) -> Result
                 return Err(refused(format!("at most {MAX_ITEMS} results go on at once; choose fewer")));
             }
             let (value, modality) = result_value(c, p.canvas, node.id, result.id, Some(port), from.item)?;
-            if !seen.insert((node.id, result.id, port, from.item)) {
+            if found.iter().any(|piece| piece.from == from) {
                 return Err(invalid("the same result is chosen twice"));
             }
             source_kind(modality)?;
@@ -187,39 +183,40 @@ fn noun(modality: Modality) -> &'static str {
     }
 }
 
-/// How `node` takes several values wired into `port`.
-fn takes(kinds: &Registry, node: &Node, port: &str) -> Takes {
+/// How `node` takes several values wired into `port`: one run for each, or all in one.
+fn takes(kinds: &Registry, node: &Node, port: &str) -> &'static str {
     let list = node.inputs.iter().any(|input| input.name == port && input.port_type.many);
     let each = !list
         || kinds
             .get(&node.kind)
             .and_then(|kind| kind.instance_contract(node))
             .is_ok_and(|contract| contract.inputs.iter().any(|input| input.port == port && input.fans_out));
-    if each { Takes::Each } else { Takes::Together }
+    if each { "each" } else { "together" }
 }
 
-/// The cards the values wired into `inputs` reach, looking through routers and other batches,
-/// which only pass them on.
-fn reached(kinds: &Registry, canvas: &Canvas, inputs: &[Endpoint]) -> BTreeMap<(NodeId, String), Takes> {
-    let mut found = BTreeMap::new();
+/// The inputs of other cards that what is wired into `open` reaches, looking through routers and other
+/// batches, which only pass it on.
+fn reached<'a>(canvas: &'a Canvas, mut open: Vec<(NodeId, &'a str)>) -> BTreeSet<(NodeId, &'a str)> {
+    let mut found = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    let mut open: Vec<Endpoint> = inputs.to_vec();
-    let mut onward: BTreeMap<NodeId, Vec<&Endpoint>> = BTreeMap::new();
+    let mut onward: BTreeMap<NodeId, Vec<(NodeId, &str)>> = BTreeMap::new();
     for edge in canvas.edges().values() {
-        onward.entry(edge.from.node).or_default().push(&edge.to);
+        onward.entry(edge.from.node).or_default().push((edge.to.node, &edge.to.port));
     }
-    while let Some(to) = open.pop() {
-        let Some(node) = canvas.nodes().get(&to.node) else { continue };
-        if node.kind == router::ID || node.kind == batch::ID {
-            if seen.insert(node.id) {
-                open.extend(onward.get(&node.id).into_iter().flatten().map(|to| (*to).clone()));
-            }
-        } else {
-            let how = takes(kinds, node, &to.port);
-            found.insert((to.node, to.port), how);
+    while let Some((id, port)) = open.pop() {
+        let Some(node) = canvas.nodes().get(&id) else { continue };
+        if node.kind != router::ID && node.kind != batch::ID {
+            found.insert((id, port));
+        } else if seen.insert(id) {
+            open.extend(onward.get(&id).into_iter().flatten().copied());
         }
     }
     found
+}
+
+/// An input, and one more word about it.
+fn about(node: NodeId, port: &str, what: &str, word: &str) -> Json {
+    json!({"node": node, "port": port, what: word})
 }
 
 /// Everything the request changes, and what it answers.
@@ -231,14 +228,8 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
     if p.results.len() > MAX_ITEMS {
         return Err(refused(format!("at most {MAX_ITEMS} results go on at once; choose fewer")));
     }
-    let step = p.step.unwrap_or(DEFAULT_STEP);
-    if !(step.is_finite() && step > 0.0 && step <= MAX_STEP) {
-        return Err(invalid("step must be more than 0 and at most 10000"));
-    }
-    if !(within(p.at.x) && within(p.at.y)) {
-        return Err(invalid("position is outside the canvas"));
-    }
-    let canvas = c.document.canvases().get(&p.canvas).ok_or_else(|| not_found("canvas does not exist"))?;
+    let mut grid = Grid::new(c, p.canvas, p.results.len(), p.at, p.step)?;
+    let canvas = grid.canvas;
     match canvas.kind() {
         CanvasKind::Canvas => {}
         CanvasKind::Sheet => return Err(invalid("a sheet's rows feed no cards; send the results to a canvas first")),
@@ -247,16 +238,11 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
     let pieces = pieces(c, canvas, &p)?;
     let modality = pieces.first().map(|piece| piece.modality).ok_or_else(|| invalid("choose at least one result to go on with"))?;
     let one = pieces.len() == 1;
+    grid.columns = columns(pieces.len());
 
-    let mut taken: BTreeSet<NodeId> = c.document.canvases().values().flat_map(|canvas| canvas.nodes().keys().copied()).collect();
-    let mut fresh = |id: NodeId| {
-        if taken.insert(id) { Ok(id) } else { Err(Error::new(ErrorKind::Conflict, "a new card id is already taken; choose a fresh id")) }
-    };
-    let columns = columns(pieces.len());
-    let down = crate::card_layout_cmds::source_step(canvas, step);
-    let place = |column: usize, row: usize| {
-        let pos = Position { x: p.at.x + step * column as f32, y: p.at.y + down * row as f32 };
-        if within(pos.x) && within(pos.y) { Ok(pos) } else { Err(invalid("the cards would go outside the canvas")) }
+    let fresh = |id: NodeId| {
+        let taken = c.document.canvases().values().any(|canvas| canvas.nodes().contains_key(&id));
+        if taken { Err(Error::new(ErrorKind::Conflict, "a new card id is already taken; choose a fresh id")) } else { Ok(id) }
     };
 
     let mut changes = Vec::new();
@@ -264,16 +250,12 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
     let mut joins = Vec::new();
     for (index, piece) in pieces.iter().enumerate() {
         let id = fresh(if one { p.id } else { NodeId::from_bytes(derive(p.id, "source", index)) })?;
-        let (kind, parameter) = source_kind(piece.modality)?;
-        let supplied: ParamValues = [(parameter.to_owned(), piece.value.clone())].into_iter().collect();
-        let record = serde_json::to_string(&piece.from).map_err(|_| Error::new(ErrorKind::Internal, "where a result came from couldn't be recorded"))?;
-        let config = [(ORIGIN_CONFIG.to_owned(), Value::Text(record))].into_iter().collect();
-        let mut node = c.kinds.get(kind)?.instantiate_instance(id, config, &supplied)?;
-        node.pos = place(index % columns, index / columns)?;
-        node.title = piece.title.clone();
-        let port = node.outputs.first().map(|port| port.name.clone()).ok_or_else(|| Error::new(ErrorKind::Internal, "a source card has no output"))?;
+        let record = json!(piece.from);
+        let config = BTreeMap::from([(ORIGIN_CONFIG.to_owned(), Value::Text(record.to_string()))]);
+        let node = grid.card(index, Card { id, modality, value: piece.value, config, title: piece.title.clone() })?;
+        let port = node.outputs.first().map(|port| port.name.clone()).ok_or_else(|| internal("a source card has no output"))?;
+        sources.push(json!({"id": id, "kind": node.kind, "from": record}));
         changes.push(Change::AddNode { canvas: p.canvas, node });
-        sources.push(json!({"id": id, "kind": kind, "from": piece.from}));
         joins.push(Endpoint { node: id, port });
     }
     let mut wires = 0usize;
@@ -283,14 +265,14 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         Change::Connect { canvas: p.canvas, edge: Edge { id, from, to, order } }
     };
     let giver = if one {
-        joins.pop().ok_or_else(|| Error::new(ErrorKind::Internal, "no source card was made"))?
+        joins.pop().ok_or_else(|| internal("no source card was made"))?
     } else {
         let mut node = c.kinds.get(batch::ID)?.instantiate_instance(fresh(p.id)?, batch::config(modality), &ParamValues::new())?;
-        node.pos = place(columns, 0)?;
+        node.pos = grid.position(grid.columns, 0)?;
         node.title = format!("{} chosen {}", pieces.len(), noun(modality));
         let name = |ports: &[nodecraft_graph::Port]| ports.first().map(|port| port.name.clone());
         let (Some(input), Some(output)) = (name(&node.inputs), name(&node.outputs)) else {
-            return Err(Error::new(ErrorKind::Internal, "a Batch has no input or output"));
+            return Err(internal("a Batch has no input or output"));
         };
         changes.push(Change::AddNode { canvas: p.canvas, node });
         for (order, from) in joins.into_iter().enumerate() {
@@ -307,41 +289,36 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
     let mut inputs: BTreeMap<(NodeId, &str), u32> = BTreeMap::new();
     for edge in canvas.edges().values().filter(|edge| outputs.contains(&(edge.from.node, edge.from.port.as_str()))) {
         if cards.contains(&edge.to.node) {
-            kept.push(json!({"node": edge.to.node, "port": edge.to.port, "reason": "it is one of the cards you go on from"}));
+            kept.push(about(edge.to.node, &edge.to.port, "reason", "it is one of the cards you go on from"));
             continue;
         }
         replaced.push(edge.id);
         inputs.entry((edge.to.node, edge.to.port.as_str())).and_modify(|order| *order = edge.order.min(*order)).or_insert(edge.order);
     }
-    let targets: Vec<Endpoint> = inputs.keys().map(|(node, port)| Endpoint { node: *node, port: (*port).to_owned() }).collect();
-    let feeds = reached(c.kinds, canvas, &targets);
+    let feeds = reached(canvas, inputs.keys().copied().collect());
     // A card fed by another output too goes on taking that from the result in use.
     let rest = canvas.edges().values().filter(|edge| cards.contains(&edge.from.node) && !outputs.contains(&(edge.from.node, edge.from.port.as_str())));
-    for edge in rest.filter(|edge| feeds.keys().any(|(node, _)| *node == edge.to.node)) {
-        kept.push(json!({"node": edge.to.node, "port": edge.to.port, "reason": "another output of the card feeds it, from the result in use"}));
+    for edge in rest.filter(|edge| feeds.iter().any(|(node, _)| *node == edge.to.node)) {
+        kept.push(about(edge.to.node, &edge.to.port, "reason", "another output of the card feeds it, from the result in use"));
     }
     // A prompt that names the card (`@mention`) takes one text, so it has no wire to take over.
     if modality == Modality::Text {
         for node in canvas.nodes().values() {
             let named = node_mentions::of(canvas, node, &BTreeSet::new());
             if named.iter().any(|mention| mention.resolved.is_ok_and(|port| outputs.contains(&(mention.id, port)))) {
-                kept.push(json!({"node": node.id, "port": nodecraft_nodes::generation::PROMPT, "reason": "its prompt names the card, which gives it the result in use"}));
+                kept.push(about(node.id, nodecraft_nodes::generation::PROMPT, "reason", "its prompt names the card, which gives it the result in use"));
             }
         }
     }
     changes.extend(replaced.iter().map(|id| Change::Disconnect { canvas: p.canvas, id: *id }));
-    for (to, order) in targets.iter().zip(inputs.values()) {
-        changes.push(connect(giver.clone(), to.clone(), *order));
+    let mut wired = Vec::new();
+    for ((node, port), order) in inputs {
+        let to = Endpoint { node, port: port.to_owned() };
+        wired.push(json!(to));
+        changes.push(connect(giver.clone(), to, order));
     }
-    let feeds: Vec<Json> = feeds.into_iter().map(|((node, port), takes)| json!({"node": node, "port": port, "takes": takes})).collect();
-    let answer = json!({
-        "batch": (!one).then_some(p.id),
-        "sources": sources,
-        "wired": targets,
-        "feeds": feeds,
-        "replaced": replaced,
-        "kept": kept,
-    });
+    let feeds: Vec<Json> = feeds.into_iter().filter_map(|(id, port)| Some(about(id, port, "takes", takes(c.kinds, canvas.nodes().get(&id)?, port)))).collect();
+    let answer = json!({"batch": (!one).then_some(p.id), "sources": sources, "wired": wired, "feeds": feeds, "replaced": replaced, "kept": kept});
     Ok((changes, answer))
 }
 
@@ -363,18 +340,7 @@ fn enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 }
 
 fn schema() -> Json {
-    let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    let chosen = json!({"type": "object", "additionalProperties": false, "required": ["node", "generation"],
-        "properties": {"node": uuid, "generation": uuid, "port": {"type": "string", "maxLength": 256}, "item": {"type": "integer", "minimum": 0}}});
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas", "results", "id", "at"],
-        "properties": {
-            "canvas": uuid,
-            "results": {"type": "array", "minItems": 1, "maxItems": MAX_ITEMS, "items": chosen},
-            "id": uuid,
-            "at": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
-            "step": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_STEP}}})
+    grid_schema("results", result_value_schema(&["node", "generation"]), "id", uuid())
 }
 
 pub fn specs() -> Vec<CommandSpec> {

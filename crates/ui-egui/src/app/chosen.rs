@@ -8,7 +8,7 @@ use super::generate::{Quote, RunKind};
 use super::notices::{NoticeKind, Target};
 use super::*;
 use crate::history::Choosing;
-use nodecraft_engine::continue_cmds::{Chosen, origin, output_of, values_of, values_of_item};
+use nodecraft_engine::continue_cmds::{Chosen, origin, output_of, value_of, values_of, values_of_item};
 use nodecraft_engine::library_attach_cmds::MAX_ITEMS;
 use nodecraft_engine::result_settings::{Recorded, call_of};
 use nodecraft_engine::run_cmds::quote_ahead;
@@ -20,7 +20,7 @@ const NAMED: usize = 3;
 /// The ticks of every canvas looked at, and what is shown of those on the open one.
 #[derive(Default)]
 pub(super) struct ChosenResults {
-    ticks: BTreeMap<CanvasId, Vec<Chosen>>,
+    ticks: Vec<(CanvasId, Vec<Chosen>)>,
     /// What [`Self::shown`] was worked out for.
     key: Option<(CanvasId, u64, usize, bool, usize)>,
     /// Counts what the person changed.
@@ -33,33 +33,34 @@ impl ChosenResults {
     pub(super) fn shown(&self) -> Arc<Choosing> {
         self.shown.clone()
     }
+
+    /// Changes the ticks of `canvas`; one without any is forgotten.
+    fn change(&mut self, canvas: CanvasId, change: impl FnOnce(&mut Vec<Chosen>)) {
+        let at = self.ticks.iter().position(|(of, _)| *of == canvas);
+        let mut ticks = at.map(|at| self.ticks.swap_remove(at).1).unwrap_or_default();
+        change(&mut ticks);
+        if !ticks.is_empty() {
+            self.ticks.push((canvas, ticks));
+        }
+    }
 }
 
-/// What `history.continue` answers, as far as it is said.
-#[derive(serde::Deserialize)]
-struct Answer {
-    batch: Option<NodeId>,
-    sources: Vec<Source>,
-    feeds: Vec<Feed>,
-    kept: Vec<Kept>,
+/// The cards `history.continue` names under `list` in its answer, by the word it says about each.
+fn cards(answer: &serde_json::Value, list: &str, card: &str, about: &str) -> Vec<(NodeId, String)> {
+    let entries = answer.get(list).and_then(serde_json::Value::as_array);
+    let read = |entry: &serde_json::Value| Some((entry.get(card)?.as_str()?.parse().ok()?, entry.get(about)?.as_str()?.to_owned()));
+    entries.into_iter().flatten().filter_map(read).collect()
 }
 
-#[derive(serde::Deserialize)]
-struct Source {
-    id: NodeId,
-    kind: String,
-}
-
-#[derive(serde::Deserialize)]
-struct Feed {
-    node: NodeId,
-    takes: String,
-}
-
-#[derive(serde::Deserialize)]
-struct Kept {
-    node: NodeId,
-    reason: String,
+/// Each card once, in the order they are named.
+fn once(cards: impl Iterator<Item = NodeId>) -> Vec<NodeId> {
+    let mut seen = Vec::new();
+    for id in cards {
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    seen
 }
 
 /// "4 pictures".
@@ -98,15 +99,9 @@ fn values(canvas: &Canvas, node: NodeId, generation: GenerationId, item: Option<
 
 /// The values of several results, card by card from the oldest result to the newest.
 pub(super) fn values_of_all(canvas: &Canvas, results: &[(NodeId, GenerationId)]) -> Vec<Chosen> {
-    let mut placed: Vec<(NodeId, Option<usize>, GenerationId)> = results
-        .iter()
-        .map(|(id, generation)| {
-            let at = canvas.nodes().get(id).and_then(|node| node.history.iter().position(|result| result.id == *generation));
-            (*id, at, *generation)
-        })
-        .collect();
-    placed.sort();
-    placed.into_iter().flat_map(|(node, _, generation)| values(canvas, node, generation, None)).collect()
+    let cards: BTreeSet<NodeId> = results.iter().map(|(node, _)| *node).collect();
+    let history = cards.iter().filter_map(|id| canvas.nodes().get(id)).flat_map(|node| node.history.iter().map(|result| (node.id, result.id)));
+    history.filter(|result| results.contains(result)).flat_map(|(node, generation)| values(canvas, node, generation, None)).collect()
 }
 
 /// Why `results` can't go on as they are, if there are any.
@@ -134,9 +129,11 @@ impl NodeCraftApp {
         let there = |node: NodeId, generation: GenerationId| {
             canvas.and_then(|canvas| canvas.nodes().get(&node)).is_some_and(|node| node.history.iter().any(|result| result.id == generation))
         };
-        let picks = self.chosen.ticks.entry(self.canvas).or_default();
-        picks.retain(|pick| there(pick.node, pick.generation));
-        let picks = picks.clone();
+        let mut picks = Vec::new();
+        self.chosen.change(self.canvas, |ticks| {
+            ticks.retain(|pick| there(pick.node, pick.generation));
+            picks.clone_from(ticks);
+        });
         let has_several = |node: &NodeId| canvas.and_then(|canvas| canvas.nodes().get(node)).is_some_and(|node| node.history.len() > 1);
         let open = self.chosen.open.filter(|(canvas, node)| *canvas == self.canvas && has_several(node)).map(|(_, node)| node);
         let why_not = if edits { why_not(&self.session, self.canvas, &picks) } else { None };
@@ -151,7 +148,7 @@ impl NodeCraftApp {
         self.chosen.changed = self.chosen.changed.wrapping_add(1);
         self.chosen.open = node.map(|node| (self.canvas, node));
         if node.is_none() {
-            self.chosen.ticks.remove(&self.canvas);
+            self.chosen.change(self.canvas, Vec::clear);
         }
         self.keep_chosen();
     }
@@ -176,17 +173,23 @@ impl NodeCraftApp {
         if !self.session.access().role.edits() {
             return;
         }
-        let ticks = self.chosen.ticks.entry(self.canvas).or_default();
+        // What is shown then is what is ticked here.
+        self.keep_chosen();
+        let mut ticks = self.chosen.shown.picks.clone();
         if values.iter().all(|value| ticks.contains(value)) {
             ticks.retain(|tick| !values.contains(tick));
         } else {
-            let new: Vec<Chosen> = values.iter().filter(|value| !ticks.contains(value)).cloned().collect();
-            if ticks.len().saturating_add(new.len()) > MAX_ITEMS {
-                self.notice = self.notices.warning(format!("{}. This would make it {}.", crate::history::choose::FULL, ticks.len().saturating_add(new.len())));
+            for value in values {
+                if !ticks.contains(value) {
+                    ticks.push(value.clone());
+                }
+            }
+            if ticks.len() > MAX_ITEMS {
+                self.notice = self.notices.warning(format!("{}. This would make it {}.", crate::history::choose::FULL, ticks.len()));
                 return;
             }
-            ticks.extend(new);
         }
+        self.chosen.change(self.canvas, |old| *old = ticks);
         self.chosen.changed = self.chosen.changed.wrapping_add(1);
         self.keep_chosen();
     }
@@ -218,7 +221,7 @@ impl NodeCraftApp {
         }
     }
 
-    fn place_chosen(&mut self, results: &[Chosen], t: &Tokens) -> Result<Answer, Error> {
+    fn place_chosen(&mut self, results: &[Chosen], t: &Tokens) -> Result<serde_json::Value, Error> {
         let document = self.session.document();
         let id = ids::node_id(document, ("continue", self.canvas, self.session.revision(), results))
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn’t allocate a node id; try again."))?;
@@ -234,23 +237,26 @@ impl NodeCraftApp {
         let by = self.free_spot(wanted, block.size()) - block.center();
         params["at"] = json!({"x": by.x, "y": by.y});
         let answer = self.session.dispatch("history.continue", &params)?;
-        let answer: Answer =
-            serde_json::from_value(answer).map_err(|_| Error::new(ErrorKind::Internal, "what was made couldn’t be read; it is on the canvas"))?;
-        let made: Vec<NodeId> = answer.sources.iter().map(|source| source.id).chain(answer.batch).collect();
+        let mut made = once(cards(&answer, "sources", "id", "kind").into_iter().map(|(id, _)| id));
+        // The first one's id is the one asked for where there is no Batch.
+        if !made.contains(&id) {
+            made.push(id);
+        }
         // What was made is to be seen.
         self.viewer = None;
         self.bring_into_view(&made);
         // The one card the rest is about: all of them together have nothing to set.
-        if let Some(giver) = answer.batch.or_else(|| made.first().copied()) {
-            self.selection.only(giver);
-        }
+        self.selection.only(id);
         Ok(answer)
     }
 
     /// Says what goes on where, how many jobs that will be and what they cost.
-    fn say_continued(&mut self, answer: &Answer) {
-        let count = answer.sources.len();
-        let what = answer.sources.first().map(|source| several(&source.kind, count)).unwrap_or_default();
+    fn say_continued(&mut self, answer: &serde_json::Value) {
+        let sources = cards(answer, "sources", "id", "kind");
+        let feeds = cards(answer, "feeds", "node", "takes");
+        let kept = cards(answer, "kept", "node", "reason");
+        let count = sources.len();
+        let what = sources.first().map(|(_, kind)| several(kind, count)).unwrap_or_default();
         let goes = if count == 1 { "goes" } else { "go" };
         let canvas = self.session.document().canvases().get(&self.canvas);
         let named = |id: &NodeId| {
@@ -260,23 +266,12 @@ impl NodeCraftApp {
                 sheet_view::line(&title)
             })
         };
-        let unique = |ids: &mut dyn Iterator<Item = NodeId>| {
-            let mut seen = Vec::new();
-            ids.for_each(|id| {
-                if !seen.contains(&id) {
-                    seen.push(id);
-                }
-            });
-            seen
-        };
-        let nodes = unique(&mut answer.feeds.iter().map(|feed| feed.node));
+        let nodes = once(feeds.iter().map(|(node, _)| *node));
         let (mut kind, mut action) = (NoticeKind::Success, None);
         let mut text = if nodes.is_empty() {
             let them = if count == 1 { "it" } else { "them" };
-            match answer.batch {
-                Some(_) => format!("{what} are in a Batch now. Connect it to the card that should go on with {them}."),
-                None => format!("{what} is on a card of its own now. Connect it to the card that should go on with {them}."),
-            }
+            let are = if count == 1 { "is on a card of its own" } else { "are in a Batch" };
+            format!("{what} {are} now. Connect it to the card that should go on with {them}.")
         } else {
             let into = list(&nodes.iter().map(named).collect::<Vec<_>>());
             let request = json!({"canvas": self.canvas, "mode": RunKind::Generate.mode(), "nodes": nodes});
@@ -304,20 +299,16 @@ impl NodeCraftApp {
                 _ => format!("{what} {goes} on into {into}."),
             }
         };
-        let together = unique(&mut answer.feeds.iter().filter(|feed| feed.takes == "together").map(|feed| feed.node));
+        let together = once(feeds.iter().filter(|(_, takes)| takes == "together").map(|(node, _)| *node));
         if count > 1 && !together.is_empty() {
             let takes = if together.len() == 1 { "takes" } else { "take" };
             text.push_str(&format!(" {} {takes} all {count} together, in one job.", list(&together.iter().map(named).collect::<Vec<_>>())));
         }
-        if let Some(first) = answer.kept.first() {
+        if let Some((_, reason)) = kept.first() {
             kind = NoticeKind::Warning;
-            let kept = unique(&mut answer.kept.iter().map(|kept| kept.node));
+            let kept = once(kept.iter().map(|(node, _)| *node));
             let names = list(&kept.iter().map(named).collect::<Vec<_>>());
-            text.push_str(&if kept.len() == 1 {
-                format!(" {names} keeps the result in use: {}.", first.reason)
-            } else {
-                format!(" {names} keep the result in use.")
-            });
+            text.push_str(&if kept.len() == 1 { format!(" {names} keeps the result in use: {reason}.") } else { format!(" {names} keep the result in use.") });
         }
         self.notice = match action {
             Some((label, target)) => self.notices.with_target(kind, text, label, target),
@@ -332,15 +323,10 @@ impl NodeCraftApp {
         let holder = nodes.get(&id)?;
         let from = origin(holder)?;
         let card = nodes.get(&from.node)?;
-        let result = card.history.iter().find(|result| result.id == from.generation)?;
-        let port = from.port.as_deref()?;
-        let value = card.outputs.iter().position(|output| output.name == port).and_then(|at| result.outputs.get(at))?;
-        let mut budget = nodecraft_engine::export_leaves::Budget::default();
-        let mut leaves = nodecraft_engine::export_leaves::iter(value, !result.items.is_empty(), &mut budget).flatten();
-        let value = leaves.find(|leaf| leaf.item == from.item)?.value;
+        let value = value_of(card, &from)?;
         // Another file or text may have been put into it since.
         holder.params.values().find(|held| *held == value)?;
-        let call = call_of(card, from.generation, port, from.item);
+        let call = call_of(card, from.generation, from.port.as_deref()?, from.item);
         Some(Recorded { canvas: self.canvas, id: from.node, generation: from.generation, call })
     }
 }
