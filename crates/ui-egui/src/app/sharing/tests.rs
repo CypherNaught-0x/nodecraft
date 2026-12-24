@@ -264,6 +264,13 @@ fn live(app: &mut NodeCraftApp) -> &mut Live {
     app.sharing.as_mut().unwrap().live.as_mut().unwrap()
 }
 
+/// Puts `people` in the room, in a window that goes on hearing from the relay: each report says anew who is there.
+fn cast(app: &mut NodeCraftApp, people: Vec<nodecraft_sync::Person>) {
+    let live = live(app);
+    live.status.people.clone_from(&people);
+    live.cast = Some(people);
+}
+
 /// Review of #714: a plan taken while the connection was down, then an edit before it came back,
 /// once settled the edit as the room's, and the next merge took it away.
 #[test]
