@@ -297,6 +297,49 @@ fn copied(h: &App) -> Option<String> {
     commands.iter().find_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None })
 }
 
+/// Presses Copy, and says what was copied in the frames after.
+fn copy(h: &mut App) -> String {
+    h.query_all_by_role_and_label(Role::Button, "Copy").last().unwrap().scroll_to_me();
+    settle(h);
+    let at = one(h, "Copy").center();
+    h.hover_at(at);
+    h.step();
+    let mut words = None;
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
+        words = words.or(copied(h));
+    }
+    for _ in 0..4 {
+        h.step();
+        words = words.or(copied(h));
+    }
+    words.expect("something was copied")
+}
+
+/// Copy takes all of a text, of which only the beginning is shown, and only the item looked at.
+#[test]
+fn copy_takes_all_of_the_text_looked_at_and_nothing_else() {
+    let mut h = opened();
+    let photo = image(&mut h, &picture(32, 20));
+    let long: String = (0..40_000).map(|n| format!("{n} ")).collect();
+    record(&mut h, value(1, vec![Value::Text(long.clone()), photo.clone()]));
+    press(&mut h, "1 of 2, text, Swapped");
+    assert!(says(&h, "only its beginning is shown"));
+    assert!(copy(&mut h) == long, "all of it, as it is");
+
+    let words = |words: &str| Value::Text(words.into());
+    let mut batch = value(2, vec![Value::List(vec![words("Fox"), words("Owl"), words("Hare")]), Value::List(vec![photo.clone(), photo.clone(), photo])]);
+    let key = |n: u8| nodecraft_graph::ItemKey { batch: NodeId::from_bytes([0xb1; 16]), item: nodecraft_types::ItemId::from_bytes([n; 16]) };
+    batch.items = (1..4).map(|n| vec![key(n)]).collect();
+    record(&mut h, batch);
+    for (n, item) in [(1, "Fox"), (2, "Owl"), (3, "Hare")] {
+        assert!(says(&h, &format!("{n} of 6 · ")), "{:?}", names(&h));
+        assert_eq!(copy(&mut h), item);
+        press(&mut h, "Next in this result");
+    }
+}
+
 /// A run nobody agreed to is not waited for: a result that comes later by itself leaves the form where it is.
 #[test]
 fn only_an_accepted_run_brings_its_result_into_sight() {
