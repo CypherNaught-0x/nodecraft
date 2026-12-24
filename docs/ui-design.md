@@ -1754,6 +1754,8 @@ the place of the results' card in what comes next. One undo step, and nothing ru
   **Review and run**, which opens the question every run asks. A card that takes several files gets them
   all in one job, and the notice says that. What keeps the result in use is named with the reason. Where nothing was
   connected yet it says to connect the Batch, and where only a Batch or router with nothing behind it was, it names that.
+- **A Timeline or Layer Editor** keeps its cuts and layers: a chosen result takes the place of the one in use, and
+  the others come last. The notice says so, and also when fewer were chosen than the edit used.
 - **The run question** says how many jobs a card runs beside its model, when it is more than one.
 - Who may not edit sees **Choose** switched off with the reason, and no boxes in the viewer.
 

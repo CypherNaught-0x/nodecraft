@@ -7,6 +7,7 @@
 //!   card the results came from, its results and the one in use stay as they are.
 //! - **Nothing runs.** The answer names the cards that take the results, so their price can be
 //!   asked for (`run.quote`) before anything is bought.
+//! - **Edits stay.** Clips and layers cut from the result in use go on with a chosen one ([`edits`]).
 //! - **All or nothing.** A result that is gone, whose file is missing or that is of another kind
 //!   refuses the whole request.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
@@ -24,6 +25,8 @@ use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, Modality, NodeId, Para
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod edits;
 
 /// The node config key recording which result a card made this way holds: JSON text.
 pub const ORIGIN_CONFIG: &str = "nodecraft.from_result";
@@ -330,8 +333,10 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         wired.push(json!(to));
         changes.push(connect(giver.clone(), to, order));
     }
+    let edits = edits::carry(c, canvas, &feeds, &pieces, &mut changes)?;
     let feeds: Vec<Json> = feeds.into_iter().filter_map(|(id, port)| Some(about(id, port, "takes", takes(c.kinds, canvas.nodes().get(&id)?, port)))).collect();
-    let answer = json!({"batch": (!one).then_some(p.id), "sources": sources, "wired": wired, "feeds": feeds, "replaced": replaced, "kept": kept});
+    let answer =
+        json!({"batch": (!one).then_some(p.id), "sources": sources, "wired": wired, "feeds": feeds, "replaced": replaced, "kept": kept, "edits": edits});
     Ok((changes, answer))
 }
 
@@ -363,7 +368,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, results: [{node, generation, port?: output (the one that feeds other cards, else the first), item?: list index as history.extract (every item when absent)}] (1-32 values of one kind), id: new NodeId, at: {x, y}, step?: grid spacing (320)} -> {batch: id | null, sources: [{id, kind, from}], wired: [{node, port}], feeds: [{node, port, takes: \"each\" | \"together\"}], replaced: [EdgeId], kept: [{node, port, reason}]}; goes on with several results at once: each becomes a source card, a Batch (`id`) collects them in the order given, and the Batch takes over the wires that left those outputs, so the cards behind run once per result. The old wires are removed (`replaced`), the results' own cards stay as they are, and nothing runs: price it with run.quote {canvas, mode: \"selected\", nodes: the `feeds` nodes} first. `feeds` looks through routers and batches; a card that `takes` them \"together\" gets all of them in one job. `kept` lists wires left alone and why. One value needs no Batch: its source card (`id`) is wired in directly. Cards that feed nothing yet give the cards and the Batch without wires. One undo step; refused whole if a result is gone, its file is missing or the kinds differ.",
+        params_doc: "{canvas, results: [{node, generation, port?: output (the one that feeds other cards, else the first), item?: list index as history.extract (every item when absent)}] (1-32 values of one kind), id: new NodeId, at: {x, y}, step?: grid spacing (320)} -> {batch: id | null, sources: [{id, kind, from}], wired: [{node, port}], feeds: [{node, port, takes: \"each\" | \"together\"}], replaced: [EdgeId], kept: [{node, port, reason}], edits: [{node, port, edits: \"moved\" | \"left\"}]}; goes on with several results at once: each becomes a source card, a Batch (`id`) collects them in the order given and takes over the wires that left those outputs (`replaced`), so the cards behind run once per result. The results' own cards stay as they are, and nothing runs: price it with run.quote {canvas, mode: \"selected\", nodes: the `feeds` nodes} first. `feeds` looks through routers and batches; a card that `takes` them \"together\" gets all in one job. `kept`: wires left alone, and why. `edits`: Timeline and Layer Editor inputs whose clips or layers used the result in use; `moved`, they show a chosen one now, with their trims and place; `left`, some show nothing. One value needs no Batch: its source card (`id`) is wired in directly. Cards that feed nothing yet give the cards and the Batch without wires. One undo step; refused whole if a result is gone, its file is missing or the kinds differ.",
         enabled,
         run,
     }]

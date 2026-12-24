@@ -629,3 +629,141 @@ fn values_of_an_item_are_found_wherever_it_is_in_a_large_batch() {
         assert_eq!(canvas(&f.s).nodes()[&first].params["text"], text(&format!("line {line}")));
     }
 }
+
+fn film(n: u8) -> Vec<u8> {
+    [b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom".as_slice(), &[n]].concat()
+}
+
+/// Two video cards and a Timeline: takes 1 to 3 of the first, the third in use, and take 4 of the second.
+/// Take 1 is result 0x81, and so on.
+fn cut() -> Fixture {
+    const CUT: NodeId = NodeId::from_bytes([0x73; 16]);
+    let mut f = fixture_with(|kinds| {
+        let takes = |id, results: &[u8]| {
+            let results = results.iter().map(|k| (g(0x80 + *k), vec![asset(&film(*k), "video/mp4")])).collect();
+            made(id, "Take", vec![port("out", Modality::Video, false)], results)
+        };
+        vec![
+            takes(n(0x71), &[1, 2, 3]),
+            takes(n(0x72), &[4]),
+            kinds.get("video.timeline").unwrap().instantiate_instance(CUT, Default::default(), &Default::default()).unwrap(),
+        ]
+    });
+    for k in 1..=4 {
+        f.s.import_asset(&film(k)).unwrap();
+    }
+    f
+}
+
+/// A Timeline's clips: the file each shows, where it starts in it, and its fade.
+fn clips(s: &mut Session) -> Vec<(Json, u64, u64)> {
+    let listed = s.dispatch("timeline.list", &json!({"canvas": C, "id": n(0x73)})).unwrap();
+    let file = |hash: &Json| (1..=4u8).find(|k| json!(blake3::hash(&film(*k)).to_hex().as_str()) == *hash);
+    let clip = |clip: &Json| (json!(file(&clip["source_hash"])), clip["in_us"].as_u64().unwrap(), clip["fade_in_us"].as_u64().unwrap());
+    listed["clips"].as_array().unwrap().iter().map(clip).collect()
+}
+
+/// Trims the first card's clip, splits it and puts the second card's between.
+fn edit(s: &mut Session, origins: [(NodeId, u32); 2]) {
+    let clip = |id: &str, (origin, nth): (NodeId, u32), from: u64| json!({"id": id, "origin": origin, "nth": nth, "in_us": from, "out_us": from + 500_000, "fade_in_us": from / 10});
+    let clips = [clip("a", origins[0], 1_000_000), clip("b", origins[1], 0), clip("c", origins[0], 2_000_000)];
+    s.dispatch("node.timeline_set", &json!({"canvas": C, "id": n(0x73), "clips": clips})).unwrap();
+}
+
+#[test]
+fn a_timeline_keeps_its_cuts_with_a_chosen_take_in_the_place_of_the_one_in_use() {
+    let (scene, other, cutting) = (n(0x71), n(0x72), n(0x73));
+    let edited = |takes: [u8; 2]| {
+        let [a, b] = takes.map(|k| json!(k));
+        vec![(a.clone(), 1_000_000, 100_000), (b, 0, 0), (a, 2_000_000, 200_000)]
+    };
+    let mut f = cut();
+    wire(&mut f.s, (scene, "out"), (cutting, "clips"), 0);
+    wire(&mut f.s, (other, "out"), (cutting, "clips"), 1);
+    edit(&mut f.s, [(scene, 0), (other, 0)]);
+    assert_eq!(clips(&mut f.s), edited([3, 4]));
+    let before = f.s.document().clone();
+
+    // The first chosen take has its place in the edit; the second comes last, whole.
+    let answer = go(&mut f.s, chosen(scene, &[0x82, 0x81]));
+    assert_eq!(answer["edits"], json!([{"node": cutting, "port": "clips", "edits": "moved"}]));
+    assert_eq!(clips(&mut f.s), [edited([2, 4]), vec![(json!(1), 0, 0)]].concat());
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(f.s.document(), &before, "one step");
+
+    // One result, without a Batch.
+    let answer = go(&mut f.s, chosen(scene, &[0x81]));
+    assert_eq!((&answer["batch"], &answer["edits"][0]["edits"]), (&Json::Null, &json!("moved")));
+    assert_eq!(clips(&mut f.s), edited([1, 4]));
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+
+    // The take the cuts were made for keeps them where it is chosen too.
+    go(&mut f.s, chosen(scene, &[0x81, 0x83]));
+    assert_eq!(clips(&mut f.s), [edited([3, 4]), vec![(json!(1), 0, 0)]].concat());
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+
+    // Of two cards, each clip goes on with a take of its own card, whatever the order.
+    let answer = go(&mut f.s, [chosen(other, &[0x84]), chosen(scene, &[0x81])].concat());
+    assert_eq!(answer["edits"], json!([{"node": cutting, "port": "clips", "edits": "moved"}]));
+    assert_eq!(clips(&mut f.s), edited([1, 4]));
+}
+
+/// The clips name places in a Batch then, which move when more is wired into it.
+#[test]
+fn a_timeline_behind_a_batch_keeps_each_clip_with_its_file() {
+    let (scene, other, cutting, through) = (n(0x71), n(0x72), n(0x73), n(0x74));
+    let mut f = cut();
+    let node = batch(f.s.kinds(), through, Modality::Video, "");
+    f.s.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    wire(&mut f.s, (scene, "out"), (through, "in"), 0);
+    wire(&mut f.s, (other, "out"), (through, "in"), 1);
+    wire(&mut f.s, (through, "item"), (cutting, "clips"), 0);
+    edit(&mut f.s, [(through, 0), (through, 1)]);
+    let shows = |f: &mut Fixture| clips(&mut f.s).into_iter().map(|clip| clip.0).collect::<Vec<_>>();
+    assert_eq!(shows(&mut f), [3, 4, 3].map(|k| json!(k)), "the editor sees a Batch's items");
+    go(&mut f.s, chosen(scene, &[0x81, 0x82]));
+    assert_eq!(shows(&mut f), [1, 4, 1, 2].map(|k| json!(k)), "what comes after them moved up a place");
+}
+
+#[test]
+fn layers_of_what_wasnt_chosen_are_named_and_layers_keep_their_look() {
+    let (sheet, editor) = (n(0x75), n(0x76));
+    let mut f = fixture_with(|kinds| {
+        let result = |k: u8, shades: [u8; 2]| (g(0x80 + k), vec![Value::List(shades.map(|shade| asset(&png(shade), "image/png")).into())]);
+        vec![
+            made(sheet, "Pair", vec![port("out", Modality::Image, true)], vec![result(1, [1, 2]), result(2, [3, 4])]),
+            photo(),
+            kinds.get("image.layers").unwrap().instantiate_instance(editor, Default::default(), &Default::default()).unwrap(),
+        ]
+    });
+    wire(&mut f.s, (sheet, "out"), (editor, "layers"), 0);
+    wire(&mut f.s, (n(0x21), "out"), (editor, "layers"), 1);
+    let layer = |id: &str, origin: NodeId, nth: u32, x: u32| {
+        let content = json!({"kind": "source", "origin": origin, "nth": nth, "fit": true});
+        json!({"id": id, "name": id, "x": x, "y": 50, "width": 80, "height": 90, "opacity": 0.5, "content": content})
+    };
+    let layers = json!([layer("photo", n(0x21), 0, 10), layer("left", sheet, 0, 20), layer("right", sheet, 1, 30)]);
+    f.s.dispatch("node.layers_set", &json!({"canvas": C, "id": editor, "layers": layers})).unwrap();
+    let list = |f: &mut Fixture| {
+        let listed = f.s.dispatch("layers.list", &json!({"canvas": C, "id": editor})).unwrap();
+        let place =
+            |layer: &Json| (layer["x"].as_f64().unwrap(), layer["opacity"].as_f64(), layer["content"]["origin"].clone(), layer["content"]["nth"].clone());
+        listed["layers"].as_array().unwrap().iter().map(place).collect::<Vec<_>>()
+    };
+    let before = list(&mut f);
+    let one = |item: usize| json!({"node": sheet, "generation": g(0x81), "item": item});
+    // Both pictures of the other result: each layer takes the one in its place.
+    let answer = go(&mut f.s, vec![one(0), one(1)]);
+    assert_eq!(answer["edits"], json!([{"node": editor, "port": "layers", "edits": "moved"}]));
+    let batch = |nth: u32, x: f64| (x, Some(0.5), json!(NEW), json!(nth));
+    assert_eq!(list(&mut f), [before[0].clone(), batch(0, 20.0), batch(1, 30.0)]);
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+    // One of them: the other layer has nothing to show, and the answer says so.
+    let answer = go(&mut f.s, vec![one(1)]);
+    assert_eq!(answer["edits"], json!([{"node": editor, "port": "layers", "edits": "moved"}, {"node": editor, "port": "layers", "edits": "left"}]));
+    assert_eq!(list(&mut f), [before[0].clone(), batch(0, 20.0), before[2].clone()]);
+    f.s.dispatch("edit.undo", &json!({})).unwrap();
+    // An editor nobody changed has nothing to keep.
+    f.s.dispatch("node.layers_set", &json!({"canvas": C, "id": editor, "layers": []})).unwrap();
+    assert_eq!(go(&mut f.s, vec![one(1)])["edits"], json!([]));
+}

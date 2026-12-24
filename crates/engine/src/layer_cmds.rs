@@ -18,7 +18,7 @@ fn not_found(what: &str) -> Error {
     Error::new(ErrorKind::NotFound, format!("{what} does not exist"))
 }
 
-fn unusable(e: nodecraft_actions::image::ImageError) -> Error {
+pub(crate) fn unusable(e: nodecraft_actions::image::ImageError) -> Error {
     Error::new(ErrorKind::InvalidInput, format!("the layers aren't valid: {e}"))
 }
 

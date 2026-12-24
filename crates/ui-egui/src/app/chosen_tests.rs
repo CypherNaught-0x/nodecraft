@@ -472,6 +472,41 @@ fn a_batch_that_feeds_nothing_yet_is_named_and_not_to_be_connected_again() {
     assert_eq!(told(&h), "2 texts go on into “Lines to read”. No card is connected behind that yet.");
 }
 
+/// A Layer Editor behind the snow, with a layer placed for its result in use.
+fn poster(h: &mut Window) -> NodeId {
+    let editor = NodeId::from_bytes([0xa8; 16]);
+    let mut node = h.state().session.kinds().get("image.layers").unwrap().instantiate_instance(editor, Default::default(), &Default::default()).unwrap();
+    node.title = "Poster".into();
+    node.pos = nodecraft_graph::Position { x: 340.0, y: 760.0 };
+    let from = Endpoint { node: SNOW, port: canvas(h).nodes()[&SNOW].outputs[0].name.clone() };
+    let edge = Edge { id: EdgeId::from_bytes([9; 16]), from, to: Endpoint { node: editor, port: "layers".into() }, order: 0 };
+    let content = json!({"kind": "source", "origin": SNOW, "nth": 0, "fit": true});
+    let layers = json!([{"id": "snow", "name": "Snow", "x": 300, "y": 300, "width": 500, "height": 400, "content": content}]);
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    session.dispatch("node.layers_set", &json!({"canvas": C, "id": editor, "layers": layers})).unwrap();
+    settle(h);
+    editor
+}
+
+/// Layers placed for the result in use go on with a chosen one, and the notice says so.
+#[test]
+fn a_layer_editor_behind_it_keeps_its_layers_and_the_notice_says_so() {
+    let (mut h, _) = window();
+    let editor = poster(&mut h);
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(SNOW, g(20)), (SNOW, g(21))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    let said = told(&h);
+    assert!(said.contains("What you cut or placed in “Poster” is kept, now with chosen results."), "{said}");
+    let listed = h.state_mut().session.dispatch("layers.list", &json!({"canvas": C, "id": editor})).unwrap();
+    let shown: Vec<_> = listed["layers"].as_array().unwrap().iter().map(|layer| (layer["x"].as_f64().unwrap(), layer["content"]["nth"].clone())).collect();
+    assert_eq!(shown[0], (300.0, json!(0)));
+    assert_eq!(shown.len(), 2, "the other one is a layer of its own");
+}
+
 #[test]
 fn the_history_tab_goes_on_with_ticked_results() {
     let (mut h, _) = window();
@@ -685,6 +720,13 @@ fn pictures_of_chosen_results() {
         press(&mut h, Access::CheckBox, name);
     }
     save_both(&mut h, &folder, "history");
+    let mut h = open(big);
+    poster(&mut h);
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(SNOW, g(20)), (SNOW, g(21))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    save_both(&mut h, &folder, "layers-kept");
     let ticked = |size, percent| {
         let mut h = open(size);
         h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();

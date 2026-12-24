@@ -311,6 +311,20 @@ impl NodeCraftApp {
             let takes = if together.len() == 1 { "takes" } else { "take" };
             text.push_str(&format!(" {} {takes} all {count} together, in one job.", names(&together)));
         }
+        // Timelines and Layer Editors, which keep what was cut and placed there.
+        let edits = cards(answer, "edits", "node", "edits");
+        for (word, before, after) in [
+            ("moved", "What you cut or placed in", " is kept, now with chosen results"),
+            ("left", "Fewer were chosen than you used in", ", so some of it shows nothing now"),
+        ] {
+            let nodes = once(edits.iter().filter(|(_, edits)| edits == word).map(|(node, _)| *node));
+            if !nodes.is_empty() {
+                text.push_str(&format!(" {before} {}{after}.", names(&nodes)));
+            }
+        }
+        if edits.iter().any(|(_, edits)| edits == "left") {
+            kind = NoticeKind::Warning;
+        }
         if let Some((_, reason)) = kept.first() {
             kind = NoticeKind::Warning;
             let kept = once(kept.iter().map(|(node, _)| *node));

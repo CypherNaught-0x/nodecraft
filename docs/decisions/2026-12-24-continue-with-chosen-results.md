@@ -22,6 +22,15 @@ the Batch work by themselves as they do after any change to what feeds them.
 **A card that feeds nothing** gets the source cards and the Batch without wires, and the shell says what to connect.
 That is more use than a refusal: the choice is made, and the next card may not exist yet.
 
+**Edits made for the result in use go on with a chosen one.** A Timeline's clips and a Layer Editor's image
+layers are stored by the card their file comes from, so with only the wire replaced a trimmed clip would drop out of
+the edit and the chosen takes would come at its end, whole. The same step therefore stores them under the new card:
+with the same file where that is among the chosen, else with the next chosen one of the same card. That is what they do
+as well when another result of the card is put in use, so a cut that ends after a shorter take does is refused by the
+run in the same words. Chosen results without a clip or layer come last, as anything newly wired does. Where fewer
+were chosen than the edit used, the rest show nothing. The answer names both (`edits`), and the shell says so. For
+this the editors list a Batch's items as a run receives them, not one empty place for all of it.
+
 **One value needs no Batch.** Its source card is wired in directly.
 
 **All or nothing.** A Batch holds one kind of thing, so pictures and texts together are refused, as are a result
