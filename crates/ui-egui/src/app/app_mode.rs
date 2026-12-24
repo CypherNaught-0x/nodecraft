@@ -217,6 +217,7 @@ impl NodeCraftApp {
             masks: self.mask_badges.as_ref(),
         };
         let said = facts.of(app.canvas, app.node, &t);
+        let made = self.runs.as_ref().map(|runs| runs.made(app.canvas, app.node)).unwrap_or_default().to_vec();
         if app.stage.follow(&node, said.going.is_some()) {
             self.hush_stage();
         }
@@ -240,7 +241,7 @@ impl NodeCraftApp {
         let shell = egui::Frame::NONE.fill(t.panel_fill);
         egui::Modal::new(layer().id).frame(shell).backdrop_color(t.canvas_bg).show(&ctx, |ui| {
             let media = results::Media { assets: self.session.assets(), previews: &mut self.previews, videos: &mut self.videos, gpu: self.mesh_gpu };
-            let results = results::Results { node: &node, shown, said: &said, picture, locked: locked.as_deref() };
+            let results = results::Results { node: &node, shown, said: &said, made: &made, picture, locked: locked.as_deref() };
             let mut view = view::View { app: &mut app, form: &form, media, results, loading: loading.as_deref(), status: status.as_ref(), t: &t };
             close |= view.window(ui, content.size(), &node.title, &mut asks);
         });

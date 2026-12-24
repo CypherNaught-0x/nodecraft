@@ -32,7 +32,7 @@ use nodecraft_exec::cost::{Budgets, UsageLog};
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_exec::driver::{Runtime, TaskFuture};
 use nodecraft_providers::{Provider, http::Http};
-use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
+use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -1137,6 +1137,12 @@ impl Runs {
             before.entry(edge.to.node).or_default().push(edge.from.node);
         }
         Some(LeftWaiting { failed, after, before })
+    }
+
+    /// The results that the run card `node` tells about put on it: the one going on, else its last one.
+    pub(super) fn made(&self, canvas: CanvasId, node: NodeId) -> &[GenerationId] {
+        let going = self.jobs.iter().rev().find(|job| job.canvas == canvas && job.node == node && !job.state.is_final());
+        self.host.made(canvas, node).filter(|(run, _)| going.is_none_or(|job| job.key.run == *run)).map_or(&[], |(_, made)| made)
     }
 
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {

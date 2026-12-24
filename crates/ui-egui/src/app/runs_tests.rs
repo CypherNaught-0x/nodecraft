@@ -2193,6 +2193,7 @@ fn budgets201_visual() {
     h.render().unwrap().save(dir.join("budgets201-panel.png")).unwrap();
 }
 
+mod app_mode;
 mod card_says;
 mod known_media795;
 mod pictures;

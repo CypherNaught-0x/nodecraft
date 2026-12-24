@@ -16,6 +16,10 @@ ending what plays is dropping that player. The frame that tidies up players of c
 for a run to end, with an action of its own, needs nothing here. **Show details** and **Show in the queue** go back to the canvas, since that is where
 the queue is. **Try again** and **Run** ask for the price as before.
 
+**A run that fails can have made something.** A batch that ends short of its items records a result and then says why it is short (#480), so a
+failure alone doesn't make the result below it an older one. `RunHost::made` says which results the run a card tells about put on it, and the form
+goes by that. The form scrolls to its result only for a run that was accepted, not for a price that was looked at.
+
 **Two columns in a wide window.** At 1280 points and more the result stands beside the form, so that a change to an input and what
 came of it are seen together. Run stays below the form, where its price is about what was filled in.
 

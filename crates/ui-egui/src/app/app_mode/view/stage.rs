@@ -76,7 +76,9 @@ impl View<'_> {
         }
         let room = stage_room(ui.ctx().content_rect().size(), t).min(Vec2::new(ui.available_width(), f32::INFINITY));
         let result = self.app.stage.result(node);
-        let said = self.run(ui, room, result.is_some(), asks);
+        // Whether the run it tells about made it: one can end short of all it was asked for, and still leave a result.
+        let made = result.map(|result| self.results.made.contains(&result.id));
+        let said = self.run(ui, room, made, asks);
         let Some(result) = result else {
             if !said {
                 controls::note(ui, t, "Run it to see results here.");
@@ -92,8 +94,8 @@ impl View<'_> {
     }
 
     /// What the node's run does, how it ended, or what is wrong with its result, and the way on. Returns
-    /// whether there was anything to say. `older`: there is a result from before.
-    fn run(&mut self, ui: &mut egui::Ui, room: Vec2, older: bool, asks: &mut Vec<Ask>) -> bool {
+    /// whether there was anything to say. `made`: whether the result below, if there is one, is of that run.
+    fn run(&mut self, ui: &mut egui::Ui, room: Vec2, made: Option<bool>, asks: &mut Vec<Ask>) -> bool {
         use states::Kind as Mark;
         let t = self.t;
         let said = self.results.said;
@@ -129,9 +131,9 @@ impl View<'_> {
                 let (stage, previews) = (&mut self.app.stage, &mut *self.media.previews);
                 crate::app::card_states::sketch(ui, &mut stage.sketches, previews, self.results.node.id, picture, area, 1.0, t);
             }
-            if older {
+            if let Some(made) = made {
                 ui.add_space(t.space_s);
-                controls::note(ui, t, "The result below is from before this run.");
+                controls::note(ui, t, if made { "The result below is what this run has made so far." } else { "The result below is from before this run." });
             }
             ui.add_space(t.space_m);
             return true;
@@ -159,15 +161,15 @@ impl View<'_> {
                     }
                 }
             });
-            if older {
+            if let Some(made) = made {
                 ui.add_space(t.space_s);
-                controls::note(ui, t, "The result below is from an earlier run.");
+                controls::note(ui, t, if made { "What it did finish is below." } else { "The result below is from an earlier run." });
             }
             ui.add_space(t.space_m);
             return true;
         }
         let wrong = said.marks.iter().find(|mark| matches!(mark.kind, Mark::Stale | Mark::Unchecked | Mark::Drifted(_)));
-        if let Some(mark) = wrong.filter(|_| older) {
+        if let Some(mark) = wrong.filter(|_| made.is_some()) {
             let (icon, color, words) = match mark.kind {
                 Mark::Stale => {
                     let changed = said.note.as_deref().map(|note| format!(" {}", end_with_stop(note))).unwrap_or_default();

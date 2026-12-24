@@ -1162,7 +1162,7 @@ line, never over the price.
 **Result** (`app/app_mode/view/stage.rs`) is one place for what a run does and what it made, from top to bottom:
 
 - What the run does now, with **Stop**, or how it ended and what to do next, in the words its card has (`card::states`). An older result stays
-  below it and is said to be older.
+  below it and is said to be older; what a run made before it failed or was stopped is said to be what it did finish.
 - Which result this is, when there are several, and whether it is the one in use.
 - Its pieces, when it has more than one: all outputs, and every item of a batch. **‹** and **›** go through them, and the tiles between go to one.
   Tiles this small show a sign in place of a word that wouldn't fit. A window without room for them has only the arrows.

@@ -266,6 +266,8 @@ pub(super) struct Results<'a> {
     pub node: &'a Node,
     pub shown: Option<Shown>,
     pub said: &'a crate::card::states::Status,
+    /// What the run it tells about has made.
+    pub made: &'a [GenerationId],
     /// The picture a run sent of what it is making.
     pub picture: Option<&'a nodecraft_engine::run_jobs::PicturePreview>,
     /// Why nothing can be changed here.
