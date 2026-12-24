@@ -372,7 +372,8 @@ fn an_item_of_a_fanned_technique_that_ends_early_is_the_only_one_run_again() {
 #[test]
 fn calls_stopped_before_they_were_sent_are_none_of_the_results_calls() {
     let mut slow = MockModel::new(MockOutput::Text);
-    slow.polls = 60;
+    // Half a second and more, so that no other call can start before the ones that wait are stopped.
+    slow.polls = 500;
     let mut f = fixture_with(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
     batch_into_placed(&mut f, "a fox\nan owl\na hare\na deer\na crow\na wolf\na mole");
     let request = json!({"canvas": C, "mode": "with_upstream", "nodes": [PLACED]});
