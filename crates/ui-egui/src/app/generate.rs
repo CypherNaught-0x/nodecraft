@@ -541,8 +541,25 @@ impl NodeCraftApp {
     /// about cards that have some: those are never bought again without a word.
     fn part_made(&self, nodes: &[NodeId], kind: RunKind) -> (Left, Vec<String>) {
         let (mut left, mut said) = (Left::new(), Vec::new());
-        let Some(runs) = self.runs.as_ref().filter(|_| kind.mode() == RunKind::Generate.mode()) else { return (left, said) };
+        let Some(runs) = self.runs.as_ref() else { return (left, said) };
         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return (left, said) };
+        let mut say = |node: &nodecraft_graph::Node, about: String| {
+            if said.len() < NAMED {
+                let title = || line(&card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())));
+                said.push(if nodes.len() > 1 { format!("“{}”: {about}", title()) } else { about });
+            }
+        };
+        // What was paid for but isn't on its card is no part of what the card has: a run makes it anew.
+        for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
+            match runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && runs.held_paid(held)).count() {
+                0 => {}
+                1 => say(node, "A paid result waits in the queue panel. This run doesn't use it, so it may be charged again.".into()),
+                held => say(node, format!("{held} paid results wait in the queue panel. This run doesn't use them, so they may be charged again.")),
+            }
+        }
+        if kind.mode() != RunKind::Generate.mode() {
+            return (left, said);
+        }
         let goes_on = if kind.goes_on() { runs.variations_left(&self.session, self.canvas, nodes) } else { Default::default() };
         for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
             let all = nodecraft_exec::variations::requested(node);
@@ -563,10 +580,7 @@ impl NodeCraftApp {
                     _ => continue,
                 },
             };
-            if said.len() < NAMED {
-                let title = || line(&card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())));
-                said.push(if nodes.len() > 1 { format!("“{}”: {about}", title()) } else { about });
-            }
+            say(node, about);
         }
         (left, said)
     }
@@ -589,7 +603,7 @@ impl NodeCraftApp {
             }
         };
         if unquoted > 0 {
-            confirm.estimate_note = Some(format!("The provider couldn't price {unquoted} job(s) before they run."));
+            confirm.estimate_note = Some("The provider couldn't price every job before it runs.".into());
         }
         // A canvas edited since is quoted again by hand, from the stale notice.
         if confirm.revision != self.session.revision() || confirm.error.is_some() {

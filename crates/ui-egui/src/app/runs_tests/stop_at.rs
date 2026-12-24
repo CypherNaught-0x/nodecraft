@@ -459,5 +459,6 @@ fn a_technique_never_offers_only_what_is_missing() {
     asked(&mut h);
     assert!(h.query_by_label_contains("missing").is_none());
     assert_eq!(unpriced(&h), all, "all of it");
+    assert!(h.query_by_label_contains("A paid result waits in the queue panel").is_some(), "the finished one isn't bought again without a word");
     pictured(&mut h, "technique-again-price");
 }
