@@ -405,10 +405,15 @@ fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote
         .collect()
 }
 
-/// The steps whose catalog price is the most they can cost, not what they will cost.
-pub(crate) fn up_to(catalog: &Catalog, steps: &[StepQuote]) -> Vec<NodeId> {
-    let bounded = |id: &String| catalog.get(id).is_some_and(|model| model.up_to);
-    steps.iter().filter(|step| matches!(step.per_job, Ok(Some(_))) && step.models.iter().any(bounded)).map(|step| step.node).collect()
+/// The steps whose catalog price is the most they can cost, not what they will cost. With
+/// `later`, the steps fed by another one of the run: what they read isn't there to be measured
+/// yet, so a price that goes by its length is the dearest it can be.
+pub(crate) fn up_to(catalog: &Catalog, steps: &[StepQuote], later: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    let measured = |model: &nodecraft_catalog::ModelDescriptor| {
+        matches!(model.pricing, nodecraft_catalog::Pricing::ByTextLength { .. }) || model.modes.iter().any(|mode| mode.document.is_some())
+    };
+    let bounded = |step: &StepQuote, id: &String| catalog.get(id).is_some_and(|model| model.up_to || (later.contains(&step.node) && measured(model)));
+    steps.iter().filter(|step| matches!(step.per_job, Ok(Some(_))) && step.models.iter().any(|id| bounded(step, id))).map(|step| step.node).collect()
 }
 
 fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error> {
@@ -508,9 +513,10 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         |nodes: &mut dyn Iterator<Item = NodeId>| nodes.map(|id| expanded.owner(id)).collect::<BTreeSet<_>>().into_iter().take(MAX_LISTED).collect::<Vec<_>>();
     let estimated = owned(&mut priced.estimated());
     let resumable = owned(&mut run_plan.resumable(canvas));
+    let later = run_plan.steps.iter().filter(|step| step.jobs.is_none()).map(|step| step.node).collect();
     let provisional = owned(&mut admission.provisional.iter().copied());
     let quoted = owned(&mut quoted.into_iter());
-    let up_to = owned(&mut up_to(catalog, &priced.steps).into_iter());
+    let up_to = owned(&mut up_to(catalog, &priced.steps, &later).into_iter());
     let response = json!({
         "steps": priced.steps.iter().take(MAX_LISTED).map(|step| step_json(step, expanded.owner(step.node))).collect::<Vec<_>>(),
         "steps_total": priced.steps.len(),
@@ -1039,7 +1045,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: quote_schema,
-            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, quoted, up_to, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
+            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, quoted, up_to, usual, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `usual` lists [{node, model, jobs, currency, each}] for nodes without a price: `each` is the most one of the last jobs of that model cost here, or null when none did. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
             enabled: enabled_quote,
             run: run_quote,
         },

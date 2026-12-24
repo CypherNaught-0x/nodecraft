@@ -724,9 +724,6 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
 /// [`chain_asked`], started.
 fn chain_running(make: Make) -> Harness<'static, NodeCraftApp> {
     let mut h = chain_asked(make);
-    // The second card's price is certain only once it has the first one's image.
-    h.get_by_role_and_label(Role::CheckBox, "Accept the unknown part of the price").click();
-    h.run();
     accept(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.sent)));
     h

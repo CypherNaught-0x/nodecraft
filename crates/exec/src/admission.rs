@@ -540,18 +540,21 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             }
         }
         let per_job = reason.map_or(Ok(total), Err);
+        // A fanned step (#92) planned later runs at least one job per item it runs, and one of
+        // several variations (#81) at least one per variation; exactly as many as its kind says
+        // where that is fixed. Its items are known now even when what they bring isn't.
+        let jobs = match (&step.jobs, &step.fanout) {
+            (Some(jobs), _) => jobs.len(),
+            (None, Some(fanout)) => step.jobs_each.unwrap_or(1).checked_mul(fanout.running().max(1)).ok_or_else(cap)?,
+            (None, None) => step.jobs_each.unwrap_or(1).checked_mul(step.variations.max(1)).ok_or_else(cap)?,
+        };
+        let jobs = u64::try_from(jobs).unwrap_or(u64::MAX);
         let item = StepQuote {
             node: step.node,
             models,
             per_job,
-            // A fanned step (#92) planned later runs at least one job per item it runs, and one
-            // of several variations (#81) at least one per variation.
-            jobs: match (&step.jobs, &step.fanout) {
-                (Some(jobs), _) => u64::try_from(jobs.len()).unwrap_or(u64::MAX),
-                (None, Some(fanout)) => u64::try_from(fanout.running().max(1)).unwrap_or(u64::MAX),
-                (None, None) => u64::try_from(step.variations.max(1)).unwrap_or(u64::MAX),
-            },
-            jobs_known: step.jobs.is_some(),
+            jobs,
+            jobs_known: step.jobs.is_some() || step.jobs_each.is_some(),
             up_to,
         };
         if let Ok(Some(m)) = item.total() {

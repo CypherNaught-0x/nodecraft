@@ -119,6 +119,7 @@ fn plan(jobs: Option<Vec<JobSpec>>) -> RunPlan {
             jobs,
             fanout: None,
             variations: 1,
+            jobs_each: None,
         }],
         edges: vec![],
         inner: Default::default(),
@@ -377,6 +378,7 @@ fn deferred_input_copies_and_jobs_keep_the_same_transferred_ledger() {
             jobs: Some(vec![JobSpec::Source { node: id(2), output: "out".into(), value: Value::Text("upstream".into()) }]),
             fanout: None,
             variations: 1,
+            jobs_each: None,
         },
     );
     plan.edges = vec![(id(2), id(1))];

@@ -106,6 +106,8 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         priced: true,
         up_to: false,
         state,
+        behind_run: false,
+        lane: None,
         sent,
         cancel_requested: false,
         cancel_refused: false,

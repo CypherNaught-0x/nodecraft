@@ -1395,3 +1395,6 @@ fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
         hen_survives(what, f, &before, stop);
     }
 }
+
+#[path = "batch_keys517/exact_quotes.rs"]
+mod exact_quotes;

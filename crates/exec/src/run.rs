@@ -1030,6 +1030,7 @@ impl Run {
         let instance = self.canvas.nodes().get(&node).ok_or("the node is gone")?;
         let kind = kinds.get(&instance.kind).map_err(|e| e.message)?;
         let fanned = state.step.fanout.is_some();
+        let each = state.step.jobs_each;
         let mut jobs = Vec::new();
         let mut counts = Vec::with_capacity(if fanned { cells.len() } else { 0 });
         for (planned, skip) in cells.iter().zip(&skip) {
@@ -1063,6 +1064,10 @@ impl Run {
                     inputs: &inputs,
                 })
                 .map_err(|e| e.message)?;
+            // The quote counted the step with this number: more would be charged than was accepted.
+            if each.is_some_and(|each| each != planned.len()) {
+                return Err("it planned another number of jobs than its price was given for".into());
+            }
             if fanned {
                 counts.push(planned.len());
             }
