@@ -17,7 +17,9 @@
   that can't be read, written or locked within 15 seconds. Without such a cap the run goes on with a
   warning. A lost app journal goes on counting with what the app last said it had spent.
 - **The app too.** It used to start without caps after moving a damaged settings file aside. It now sets
-  the total cap to 0, which blocks paid runs, and says so until the caps are saved again.
+  the total cap to 0, which blocks paid runs, and says so until the caps are saved again. That is
+  saved at once. Where it couldn't be (the disk was full, the app was stopped), the damaged copy
+  without a settings file beside it says the same to the next launch and to every other program.
 - **A session is a launch.** The session cap holds for each launch of `nodecraft-cli`.
 - **What isn't covered.** Other computers, other settings folders, other programs on the same provider
   account, and the browser, which counts only its own page. No cap is per day or month, so a changed

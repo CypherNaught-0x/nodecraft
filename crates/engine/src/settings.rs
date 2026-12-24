@@ -640,8 +640,8 @@ fn read_text(dir: &std::path::Path) -> Option<String> {
 }
 
 /// The caps on spending saved in `dir`, for a program that spends without the app (#1239). Unlike
-/// [`peek_at`] it never takes what it can't read for "no cap": only a file that isn't there has none.
-/// The error says what is wrong with which file.
+/// [`peek_at`] it never takes what it can't read for "no cap": only a file that isn't there has none, and
+/// not when a damaged one was moved out of its place and none was saved since. The error says what is wrong with which file.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn budgets_at(dir: &std::path::Path) -> Result<BudgetSettings, nodecraft_types::Error> {
     // The app replaces the file in one step, but on Windows a reader can meet that step.
@@ -663,13 +663,33 @@ pub fn budgets_at(dir: &std::path::Path) -> Result<BudgetSettings, nodecraft_typ
     }
 }
 
+/// Whether a damaged settings file was moved aside in `dir`, or that can't be told.
+#[cfg(not(target_arch = "wasm32"))]
+fn moved_aside(dir: &std::path::Path) -> bool {
+    let (stem, extension) = craft_settings::store::CONFIG_FILE.split_once('.').unwrap_or((craft_settings::store::CONFIG_FILE, ""));
+    let start = format!("{stem}.broken-");
+    match std::fs::read_dir(dir) {
+        // An entry that can't be read may be one.
+        Ok(mut entries) => entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&start) && name.ends_with(extension)
+            })
+        }),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_budgets(dir: &std::path::Path) -> Result<BudgetSettings, String> {
     use craft_settings::migrate::Upgrade;
     use std::io::Read;
     let file = match std::fs::File::open(dir.join(craft_settings::store::CONFIG_FILE)) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BudgetSettings::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return if moved_aside(dir) { Err("was damaged and moved aside, and no other was saved yet".into()) } else { Ok(BudgetSettings::default()) };
+        }
         Err(error) => return Err(format!("couldn't be opened ({error})")),
     };
     let mut text = String::new();
@@ -741,16 +761,24 @@ pub const CAPS_LOST: &str =
     "NodeCraft couldn't read its settings, so your spending caps are unknown. Nothing that costs money runs until you save them again in Budgets.";
 
 /// Keeps a cap that can't be read from counting as no cap (#1239): when `report` says that the file or
-/// its caps were lost, the total cap becomes 0, which blocks paid runs until a person sets the caps
-/// again. Returns whether it did.
+/// its caps were lost, now or by a launch that couldn't save them again, the total cap becomes 0, which
+/// blocks paid runs until a person sets the caps again. It is saved at once, for the next launch and for
+/// other programs; where it can't be, they still find the damaged file moved aside. Returns whether it
+/// did.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_lost_caps(store: &mut SettingsStore, report: &LoadReport) -> bool {
     let unread = report.read_only.is_some() && store.get().budgets == BudgetSettings::default();
     // Cut off by a full disk or an editor, as `budgets_at` sees it too.
     let empty = store.path().and_then(|path| std::fs::metadata(path).ok()).is_some_and(|file| file.len() == 0);
-    let lost = unread || empty || report.broken_moved_to.is_some() || report.section_errors.iter().any(|error| error.section == "budgets");
+    let left = store.path().is_some_and(|path| !path.exists()) && store.dir().is_some_and(moved_aside);
+    let lost = unread || empty || left || report.broken_moved_to.is_some() || report.section_errors.iter().any(|error| error.section == "budgets");
     if lost {
         store.update(|settings| settings.budgets.total_usd_cents = Some(0));
+        if !store.is_read_only()
+            && let Err(error) = store.flush()
+        {
+            log::warn!("the blocked spending caps couldn't be saved yet: {error}");
+        }
     }
     lost
 }
@@ -956,6 +984,35 @@ mod tests {
         let (mut store, report) = open_in(dir.path());
         block_lost_caps(&mut store, &report);
         assert!(store.get().budgets.total_usd_cents.is_some(), "{report:?}");
+    }
+
+    /// The app may be stopped, or the disk full, before the blocked caps are saved: the damaged file is
+    /// out of its place then, and no file is in it.
+    #[test]
+    fn caps_moved_aside_with_a_damaged_file_stay_lost_until_a_file_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "schema_version = 2\n[budgets\ntotal_usd_cents = 500\n");
+        let (store, report) = open_in(dir.path());
+        assert!(report.broken_moved_to.is_some());
+        drop(store);
+        assert!(!dir.path().join("config.toml").exists(), "nothing took its place");
+        let error = budgets_at(dir.path()).unwrap_err();
+        assert!(error.message.contains("moved aside"), "{}", error.message);
+        // The next launch finds no file at all, and blocks as the first one did; that is saved at once.
+        let (mut store, report) = open_in(dir.path());
+        assert!(report.broken_moved_to.is_none());
+        assert!(block_lost_caps(&mut store, &report));
+        drop(store);
+        assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, Some(0));
+        // The person saves caps: the copy that lies there still says nothing about them.
+        let (mut store, report) = open_in(dir.path());
+        assert!(!block_lost_caps(&mut store, &report));
+        store.update(|settings| settings.budgets.total_usd_cents = Some(700));
+        store.flush().unwrap();
+        assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, Some(700));
+        let (mut store, report) = open_in(dir.path());
+        assert!(!block_lost_caps(&mut store, &report));
+        assert_eq!(store.get().budgets.total_usd_cents, Some(700));
     }
 
     #[test]
