@@ -554,14 +554,21 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), first: bool, 
         return;
     }
     let label = if count < 2 { "Cancel all".to_owned() } else { format!("Cancel all {count} jobs") };
-    let line = Vec2::new(ui.available_width(), t.card_row_height);
-    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Max), |ui| {
-        let button = controls::button(label).size(Size::Card).show(ui, t);
-        if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
-            *action = Some(Action::CancelAll);
-        }
-        head(ui);
-    });
+    // The button is taller than the head: the middle of both is on one line.
+    let half = t.card_row_height / 2.0;
+    let middle = t.space_xs + Role::Caps.line_height() / 2.0;
+    if first {
+        ui.add_space(half - middle);
+    }
+    let bottom = head(ui).rect.right_bottom();
+    let button = controls::button(label).size(Size::Card);
+    let width = button.width(ui, t);
+    let place = egui::Rect::from_min_max(bottom - Vec2::new(width, middle + half), bottom + Vec2::new(0.0, half - middle));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let button = ui.scope_builder(egui::UiBuilder::new().max_rect(place).layout(layout), |ui| button.show(ui, t)).inner;
+    if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
+        *action = Some(Action::CancelAll);
+    }
     let (billed, may_be) = may_be_billed(jobs);
     let unsent = match waiting {
         0 if more => "Their next steps won't be sent".to_owned(),

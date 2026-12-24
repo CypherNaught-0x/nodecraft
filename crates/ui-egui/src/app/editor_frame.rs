@@ -200,14 +200,19 @@ fn row<K: Copy>(ui: &mut egui::Ui, t: &Tokens, head: &Head<'_, K>, asked: &mut O
             Face::Menu => 0.0,
         })
         .sum();
-    ui.add_space((ui.available_width() - ends - apart - after - menu).max(0.0));
+    // The menu stands beside what it goes on from: the last tool that kept its place.
+    let rest: Vec<&Tool<'_, K>> = tools.iter().zip(&faces).filter(|(_, face)| **face == Face::Menu).map(|((_, tool), _)| *tool).collect();
+    let beside = after == 0.0;
+    if beside && !rest.is_empty() {
+        more(ui, t, &rest, asked);
+    }
+    ui.add_space((ui.available_width() - ends - apart - after - if beside { 0.0 } else { menu }).max(0.0));
     for ((_, tool), face) in shown {
         if *face != Face::Menu {
             stand(ui, t, tool, *face, asked);
         }
     }
-    let rest: Vec<&Tool<'_, K>> = tools.iter().zip(&faces).filter(|(_, face)| **face == Face::Menu).map(|((_, tool), _)| *tool).collect();
-    if !rest.is_empty() {
+    if !beside && !rest.is_empty() {
         more(ui, t, &rest, asked);
     }
     if apart > 0.0 {
