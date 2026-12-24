@@ -404,7 +404,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
-        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared),
+        Some(recipe) => record_prepared(session, (canvas, node), &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
     // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
@@ -448,8 +448,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
 /// `run.record`.
 pub(super) fn record_prepared(
     session: &mut Session,
-    canvas: CanvasId,
-    node: NodeId,
+    (canvas, node): (CanvasId, NodeId),
     routes: &[GenerateOutput],
     recipe: &ResumeRecipe,
     sent: &[String],
