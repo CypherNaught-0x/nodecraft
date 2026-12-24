@@ -137,6 +137,9 @@ pub struct JobView {
     /// What the usage log says it cost, once it ended. `None` while it runs, for a job without a
     /// price, and when the log doesn't say.
     pub charge: Option<JobCharge>,
+    /// Its result reached NodeCraft, so what it costs is owed whatever became of that here: it may not
+    /// fit its card, or have come as the job was cancelled.
+    pub(crate) arrived: bool,
     /// It got a held result ([`crate::run_host::HeldAction::Use`]) that an earlier run paid for, so
     /// nothing is sent and nothing charged for it.
     pub paid_before: bool,
@@ -295,6 +298,7 @@ impl JobView {
             detail: None,
             timing: Timing::default(),
             charge: None,
+            arrived: false,
             paid_before: false,
             charged_as: None,
         }
@@ -739,6 +743,13 @@ impl RunJobs {
         }
     }
 
+    /// Notes that job `job`'s result reached NodeCraft, before what becomes of it is known.
+    pub(crate) fn arrived(&mut self, job: JobId) {
+        if let Some(view) = self.live.get_mut(&job) {
+            view.arrived = true;
+        }
+    }
+
     /// Notes the media in the result `outputs` that job `job` is about to finish with (#875).
     pub(crate) fn made(&mut self, job: JobId, outputs: &[(String, nodecraft_types::Value)]) {
         let Some(view) = self.live.get_mut(&job) else { return };
@@ -862,6 +873,7 @@ mod tests {
             detail: None,
             timing: Timing::default(),
             charge: None,
+            arrived: false,
             paid_before: false,
             charged_as: None,
         }

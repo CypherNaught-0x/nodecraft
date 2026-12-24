@@ -38,7 +38,7 @@ impl JobView {
     fn by_its_end(&self) -> Billed {
         let maybe = |maybe| if maybe { Billed::Maybe } else { Billed::No };
         match &self.state {
-            JobState::Done if self.sent => Billed::Yes,
+            _ if self.arrived || self.state == JobState::Done && self.sent => Billed::Yes,
             JobState::Failed { cause, .. } => maybe(self.sent && (self.unrefused_attempt || self.reported_sent || !refusal(*cause))),
             _ => maybe(self.sent),
         }
@@ -158,6 +158,7 @@ mod tests {
         assert_eq!(job(lost()).billed(), Billed::Maybe);
         assert_eq!(job(JobState::Cancelled).billed(), Billed::Maybe);
         assert_eq!(job(JobState::Done).billed(), Billed::Yes);
+        assert_eq!(JobView { arrived: true, ..job(lost()) }.billed(), Billed::Yes, "its result is there");
         assert_eq!(job(running()).billed(), Billed::Maybe);
         assert!(job(running()).may_still_be_billed() && !job(running()).may_have_been_charged() && !job(running()).is_open_charge());
         assert_eq!(job(JobState::Failed { reason: "x".into(), cause: Some(Cause::Auth) }).billed(), Billed::No, "refused outright");

@@ -65,6 +65,7 @@ mod assets;
 mod charges;
 mod doubtful;
 mod estimates;
+mod give_up;
 mod held;
 mod land;
 mod left;
@@ -442,6 +443,8 @@ pub struct RunHost {
     journal: Arc<Mutex<Shared>>,
     /// Restored jobs waiting for their provider, or for their project to be open.
     parked: Vec<Submitted>,
+    /// Those that can't be followed any more, and why, until the next pump tells it.
+    given_up: Vec<(Submitted, String)>,
     /// Finished jobs of steps that aren't done, whose results aren't on disk (yet): still
     /// journaled, so a restart asks the provider for them again.
     finished: BTreeMap<held::SpareKey, Submitted>,
@@ -591,6 +594,7 @@ impl RunHost {
             made: made::Made::default(),
             journal: Arc::default(),
             parked: Vec::new(),
+            given_up: Vec::new(),
             finished: BTreeMap::new(),
             resumes: resume::Resumes::default(),
             saved_log: None,
@@ -689,7 +693,8 @@ impl RunHost {
                 canvas: entry.canvas,
                 node: entry.node,
                 reason: format!(
-                    "it was given up on after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached; it may have been charged"
+                    "it was given up on after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached{}",
+                    give_up::charge_note(&self.budget, &entry)
                 ),
                 unsent: false,
             });
@@ -721,7 +726,8 @@ impl RunHost {
     }
 
     /// Follows the restored jobs of the open project that ran on `binding`'s endpoint. A job that
-    /// can't be followed is reported and its charge settled as unresolved.
+    /// can't be followed is reported, as possibly charged if it costs something, and its charge settled
+    /// as unresolved.
     pub fn resume(&mut self, session: &Session, binding: &RegisteredProvider) {
         #[cfg(test)]
         self.resumes.preparation_hook(self.preparation_hook.clone());
@@ -739,15 +745,7 @@ impl RunHost {
             }
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
-                settle_unresolved(&self.budget, &entry);
-                self.followed.lose(&entry);
-                self.held.push(RunNotice::Failed {
-                    canvas: entry.canvas,
-                    node: entry.node,
-                    reason: format!("it couldn't be followed after a restart: {reason}"),
-                    unsent: false,
-                });
-                self.journal_changed = true;
+                self.give_up(entry, &reason);
             }
         }
         self.publish_following();
@@ -776,21 +774,13 @@ impl RunHost {
 
     /// Gives up on the restored jobs of `project` that ran on `adapter`, which can't be followed
     /// any more (its plugin's grant is gone, #174): each is reported with `reason`, and as possibly
-    /// charged, and its charge settled as unresolved, since it may have been billed.
+    /// charged if it costs something, and its charge settled as unresolved, since it may have been billed.
     pub fn abandon(&mut self, project: ProjectId, adapter: &str, reason: &str) {
         let (gone, waiting): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.parked).into_iter().partition(|entry| entry.project == project && entry.target.adapter() == adapter);
         self.parked = waiting;
         for entry in gone {
-            settle_unresolved(&self.budget, &entry);
-            self.followed.lose(&entry);
-            self.held.push(RunNotice::Failed {
-                canvas: entry.canvas,
-                node: entry.node,
-                reason: format!("it couldn't be followed after a restart: {reason}; it may have been charged"),
-                unsent: false,
-            });
-            self.journal_changed = true;
+            self.give_up(entry, reason);
         }
         self.publish_following();
     }
@@ -805,19 +795,11 @@ impl RunHost {
             .partition(|entry| entry.project == project && entry.target.adapter() == adapter && entry.plugin.as_ref() != Some(current));
         self.parked = waiting;
         for entry in gone {
-            settle_unresolved(&self.budget, &entry);
-            self.followed.lose(&entry);
             let why = match entry.plugin {
-                Some(_) => "its plugin was updated or granted again since it was sent; it may have been charged",
-                None => "it was saved without the grant its plugin ran under, so it isn't followed under today's; it may have been charged",
+                Some(_) => "its plugin was updated or granted again since it was sent",
+                None => "it was saved without the grant its plugin ran under, so it isn't followed under today's",
             };
-            self.held.push(RunNotice::Failed {
-                canvas: entry.canvas,
-                node: entry.node,
-                reason: format!("it couldn't be followed after a restart: {why}"),
-                unsent: false,
-            });
-            self.journal_changed = true;
+            self.give_up(entry, why);
         }
         self.publish_following();
     }
@@ -1439,6 +1421,7 @@ impl RunHost {
     }
     fn pump_with(&mut self, session: &mut Session, start: bool) -> Vec<RunNotice> {
         let mut notices = std::mem::take(&mut self.held);
+        self.tell_given_up(session, &mut notices);
         self.news.clear();
         // Cancels asked through `run.cancel` (#167), as the queue panel's would be. One that ended
         // meanwhile has nothing left to stop.
@@ -2563,6 +2546,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
         return Ok((outputs, nodecraft_providers::Usage::default()));
     }
     let assets::Delivery { completion: mut delivery, prepared, .. } = lock(&active.mailbox).deliveries.remove(&job).ok_or("the model's result went missing")?;
+    active.jobs.arrived(job);
     let Some(JobSpec::Generate { node: step, outputs: routes, .. }) = active.run.work(job) else { return Err("the job is not a model call".into()) };
     let step = *step;
     let cut_short = delivery.completed.cut_short.take();
@@ -2633,6 +2617,7 @@ fn sent_key(active: &Active, job: JobId, template: &Submitted) -> String {
 
 fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, reason: &str) {
     let Some(delivery) = lock(&active.mailbox).deliveries.remove(&job) else { return };
+    active.jobs.arrived(job);
     if lock(held).give_back((active.seq, job), None) {
         return;
     }

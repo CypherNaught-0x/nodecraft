@@ -21,3 +21,11 @@ charged" of a charge a person had released while the card still said "It may sti
   stays open in the log until the refusal is proven.
 - **Another job of the card that finished settles nothing.** Before, a batch's last finished item made
   the host forget the item before it that may have been billed.
+- **A job of an earlier session ends like any other.** One that can't be followed any more is listed as a
+  failed job, keeps its card out of a bulk retry and says that it may have been charged, whichever way it
+  was given up. Before, a refused one said nothing about money, and none was listed. One whose provider
+  reports that it failed says so too, as long as the log has its charge open.
+- **A result that arrived is owed, whatever became of it here.** If it no longer fits its card, or came as the
+  job was cancelled, it is held and its job counts as billed, also where its price was never known. It
+  isn't an open question that a person would have to settle.
+- **Of free work nothing is said about money** when it is lost, nor that running it again avoids paying twice.

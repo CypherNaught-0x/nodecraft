@@ -444,6 +444,7 @@ mod tests {
             detail: None,
             timing: Default::default(),
             charge: None,
+            arrived: false,
             paid_before: false,
             charged_as: None,
         }

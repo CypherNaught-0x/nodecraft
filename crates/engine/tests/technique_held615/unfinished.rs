@@ -427,6 +427,27 @@ fn only_what_is_known_to_be_a_techniques_waits_for_its_next_run() {
     }
 }
 
+/// The result came after a restart, but its card is gone. It is held, so nobody is told that it may still
+/// be billed: it was, whatever it cost, and it is there.
+#[test]
+fn a_result_that_no_longer_fits_its_card_after_a_restart_is_billed_and_not_in_doubt() {
+    for pricing in [r#"type = "per_call", price = "0.01 USD""#, r#"type = "by_usage", currency = "USD""#] {
+        let of_technique = || batch_into(fixture_of(false, false, pricing), PLACED, "a fox\nan owl");
+        let (store, journal) = quit_at_the_owl(of_technique, PLACED, false);
+        let (mut f, owl) = owl_after(of_technique, &store, &journal, |f| {
+            f.session.dispatch("node.remove", &json!({"canvas": C, "id": PLACED})).unwrap();
+        });
+        assert!(owl.paid, "{pricing}: {owl:?}");
+        f.host.pump(&mut f.session);
+        let jobs = f.host.jobs();
+        let [job] = jobs.as_slice() else { panic!("{jobs:?}") };
+        assert!(matches!(&job.state, nodecraft_engine::run_jobs::JobState::Failed { reason, .. } if reason.contains("paid result is held")), "{job:?}");
+        assert_eq!(job.billed(), nodecraft_engine::run_jobs::Billed::Yes, "{pricing}: {job:?}");
+        assert!(f.host.open_charges().is_empty(), "{pricing}: nobody has to settle it");
+        assert!(f.host.possibly_charged().contains(&(C, PLACED)), "and a bulk retry leaves it alone");
+    }
+}
+
 /// A result its provider cut short is a person's to judge, also when it comes after a restart.
 #[test]
 fn a_result_cut_short_is_never_given_to_the_next_run() {

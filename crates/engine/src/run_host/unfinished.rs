@@ -238,7 +238,8 @@ pub(super) fn stop_kept(active: &Active, project: ProjectId) -> bool {
 }
 
 /// Keeps what is left of `job`, which ended without a result, before the run lets go of it; what
-/// its card should say, if running it again can still get a result that may be paid for.
+/// its card should say, if running it again can still get a result that may be paid for. Of free work
+/// nothing is said: there is no charge, and it is simply done again.
 pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     if !active.provider_jobs.contains(&job) {
         return None;
@@ -261,7 +262,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     // times, not forever: a link that expired never works again.
     if (billed.unusable && recalled.is_some()) || answered >= MAX_ANSWERS {
         active.journal_changed = true;
-        return template.priced.then_some(Left::GivenUp);
+        return template.is_paid().then_some(Left::GivenUp);
     }
     if billed.resend {
         active.run.job_may_be_billed(job, &billed.key);
@@ -279,7 +280,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         None if billed.bills_again => Left::LostUnlessKnown,
         None => Left::Lost,
     };
-    let priced = template.priced;
+    let (priced, paid) = (template.priced, template.is_paid());
     if !priced && billed.handle.is_none() {
         return None;
     }
@@ -289,7 +290,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     shared.keep_unfinished(kept);
     drop(shared);
     active.journal_changed = true;
-    priced.then_some(left)
+    paid.then_some(left)
 }
 
 #[cfg(test)]
