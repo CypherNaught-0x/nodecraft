@@ -85,7 +85,7 @@ impl NodeCraftApp {
             return;
         }
         self.attention.asking = true;
-        log::debug!("asked for attention: a run is over or needs a decision");
+        log::info!("asked for attention: a run is over or needs a decision");
         ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
     }
 
