@@ -1272,8 +1272,8 @@ by hand: a row someone added is there again in the draft they added it to, a cha
 doesn't have waits until it is back in one that does, and only a row a person took out stays out. A name or
 a description nobody typed, each for itself, is that of the draft the row is in, also
 when it is put back or its card is back. The menu names five Techniques at most, the panel all of them. A row whose card is deleted goes with
-it and is back when that is undone. While the panel holds changes, asking to publish again brings it
-to the front instead of filling in another. **Add to library** is off, with the reason below it, for a version the
+it and is back when that is undone. While the panel holds changes, those of the draft
+that isn't shown included, asking to publish again brings it to the front instead of filling in another, and says so. **Add to library** is off, with the reason below it, for a version the
 library can't keep.
 
 Going back to a named version of the project, or undoing, can take away what the panel is about. **Published**

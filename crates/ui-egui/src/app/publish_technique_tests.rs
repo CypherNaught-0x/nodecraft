@@ -809,6 +809,54 @@ fn a_row_added_to_one_draft_goes_by_what_another_calls_it() {
     assert_eq!(rows(&h, "Input"), ["Town"]);
 }
 
+/// Looking at a card's setting in one draft and deciding against it says nothing about the next version.
+#[test]
+fn a_row_added_and_taken_out_again_leaves_the_other_draft_alone() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    choose_as(&mut h, NEW);
+    click(&mut h, "Add a setting");
+    click(&mut h, "Template");
+    retype(&mut h, "Setting name", "Words");
+    click(&mut h, "Take out Words");
+    assert!(rows(&h, "Setting").is_empty());
+    choose_as(&mut h, NEXT);
+    its_own_words(&h);
+    assert!(says(&h, "Nothing has changed."));
+    // What was taken out of the version that has it stays out of it, also when the new one had it for a while.
+    let setting = rows(&h, "Setting").remove(0);
+    click(&mut h, &format!("Take out {setting}"));
+    choose_as(&mut h, NEW);
+    click(&mut h, "Add a setting");
+    click(&mut h, "Template");
+    let added = rows(&h, "Setting").remove(0);
+    click(&mut h, &format!("Take out {added}"));
+    choose_as(&mut h, NEXT);
+    assert!(rows(&h, "Setting").is_empty());
+}
+
+/// Changes of the draft that isn't shown are as good as those in sight: asked to publish something else,
+/// the panel says so and keeps them.
+#[test]
+fn changes_of_the_draft_out_of_sight_are_kept_too() {
+    let mut h = harness(postcard());
+    next_from_another_card(&mut h);
+    retype(&mut h, "Input name", "Town");
+    choose_as(&mut h, NEW);
+    h.state_mut().selection.replace([PHOTO, SOFT].into_iter().collect());
+    h.run_steps(4);
+    assert!(!h.state_mut().open_publishing(C, vec![PLACE, LINE], None) || h.state().notice.is_some());
+    h.run_steps(4);
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("under another choice")), "{:?}", h.state().notice);
+    choose_as(&mut h, NEXT);
+    assert_eq!(rows(&h, "Input"), ["Town"]);
+    // Nor does another project take their place.
+    choose_as(&mut h, NEW);
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().ready_to_leave(&ctx, "joining a shared project"));
+    assert_eq!(h.state().notice.as_deref(), Some(HELD));
+}
+
 /// Takes a card away for as long as `meanwhile` takes.
 fn without(h: &mut App, card: NodeId, meanwhile: impl FnOnce(&mut App)) {
     h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": card})).unwrap();
@@ -957,6 +1005,11 @@ struct Done {
     typed: BTreeMap<Place, [Option<String>; 2]>,
     added: BTreeSet<Place>,
     taken: BTreeSet<Place>,
+    /// Which of the rows added to a draft without it were taken out before, and the words typed in the draft
+    /// that is shown: a row added and taken out again leaves the others as they were.
+    was_taken: BTreeSet<Place>,
+    typed_here: BTreeSet<(Place, usize)>,
+    dropped: BTreeMap<Place, [Option<String>; 2]>,
     /// The drafts in which something was typed about a row, or it was added.
     at: BTreeSet<(Place, Option<TechniqueId>)>,
     count: usize,
@@ -1032,6 +1085,8 @@ fn what_a_person_did_is_there_whenever_they_come_back_to_the_draft_they_did_it_i
                     }
                     if drafts.choose(all[pick(3)]) {
                         whole = gone == 0;
+                        done.typed_here.clear();
+                        done.dropped.clear();
                     }
                     if let Some((_, before)) = left.get(&drafts.of).filter(|(count, _)| whole && gone == 0 && *count == done.count) {
                         assert_eq!(&drafts.rows(), before, "seed {seed}, step {step}: as it was left");
@@ -1047,6 +1102,10 @@ fn what_a_person_did_is_there_whenever_they_come_back_to_the_draft_they_did_it_i
                     let place = (n, row.at.node, row.at.of.clone());
                     let typed = done.typed.entry(place.clone()).or_default();
                     for field in [0, 1].into_iter().filter(|field| *field == which || which == 2) {
+                        // Words that came along stay the person's own, whatever is written over them.
+                        if typed[field].is_none() {
+                            done.typed_here.insert((place.clone(), field));
+                        }
                         typed[field] = Some(word.clone());
                     }
                     done.at.insert((place, of));
@@ -1058,10 +1117,25 @@ fn what_a_person_did_is_there_whenever_they_come_back_to_the_draft_they_did_it_i
                     let has = drafts.form.section(part).own(&at).is_some();
                     drafts.form.section_mut(part).take_out(&at);
                     let place = (n, at.node, at.of);
-                    if !has {
-                        done.added.remove(&place);
+                    if !has && done.added.remove(&place) {
+                        if !done.was_taken.contains(&place) {
+                            done.taken.remove(&place);
+                        } else {
+                            done.taken.insert(place.clone());
+                        }
+                        let mut dropped = [None, None];
+                        for (field, kept) in dropped.iter_mut().enumerate() {
+                            if done.typed_here.remove(&(place.clone(), field)) {
+                                *kept = done.typed.get_mut(&place).and_then(|typed| typed[field].take());
+                            }
+                        }
+                        done.typed.retain(|_, typed| typed.iter().any(Option::is_some));
+                        // Neither this draft nor any other it isn't in by itself has it.
+                        done.at.retain(|(at, _)| *at != place);
+                        done.dropped.insert(place, dropped);
+                    } else {
+                        done.taken.insert(place);
                     }
-                    done.taken.insert(place);
                     done.count += 1;
                     "took a row out"
                 }
@@ -1072,8 +1146,21 @@ fn what_a_person_did_is_there_whenever_they_come_back_to_the_draft_they_did_it_i
                     let has = drafts.form.section(part).own(&at).is_some();
                     drafts.form.section_mut(part).put(&at, name);
                     let place = (n, at.node, at.of);
-                    done.taken.remove(&place);
+                    let taken = done.taken.remove(&place);
                     if !has {
+                        if !done.added.contains(&place) {
+                            if taken {
+                                done.was_taken.insert(place.clone())
+                            } else {
+                                done.was_taken.remove(&place)
+                            };
+                        }
+                        for (field, kept) in done.dropped.remove(&place).unwrap_or_default().into_iter().enumerate() {
+                            if let Some(kept) = kept {
+                                done.typed.entry(place.clone()).or_default()[field].get_or_insert(kept);
+                                done.typed_here.insert((place.clone(), field));
+                            }
+                        }
                         done.added.insert(place.clone());
                         done.at.insert((place, of));
                     }

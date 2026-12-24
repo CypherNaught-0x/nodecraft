@@ -35,6 +35,8 @@ pub(super) const COMMAND: &str = "technique.draft";
 const MAX_OFFERED: usize = 5;
 /// Said when another panel than the one asked for has to be dealt with first.
 const ANOTHER_FIRST: &str = "Publish or cancel this one first. It has changes of yours.";
+/// Nothing in sight was changed, but there is something to lose.
+const ANOTHER_DRAFT_FIRST: &str = "Publish or cancel this one first. It has changes of yours under another choice of “Publish as”.";
 /// Longest description, in characters: it is a line or two, not a manual.
 const MAX_DESCRIPTION: usize = 1000;
 /// The parts of a draft that are lists.
@@ -66,7 +68,7 @@ impl Publishing {
 
     /// Whether it holds what a person filled in, which would be lost with it.
     fn edited(&self) -> bool {
-        matches!(&self.stage, Stage::Fill(form) if form.edited())
+        matches!(&self.stage, Stage::Fill(form) if form.holds())
     }
 }
 
@@ -141,6 +143,11 @@ struct Did {
     added: bool,
     /// Taken out. Only a person takes a row out for good.
     taken: bool,
+    /// Whether it was taken out before it was added to a draft that doesn't have it by itself.
+    was_taken: bool,
+    /// Added to such a draft and taken out again, with the words typed meanwhile. That says nothing about a
+    /// draft that has it by itself.
+    dropped: Option<[Typed; 2]>,
     /// Whether this draft has it or has offered it. If not, what was done about it waits for one that does.
     here: bool,
     /// The name of its row in a draft that doesn't have it by itself.
@@ -270,7 +277,7 @@ impl Typed {
 impl Did {
     fn new(at: &At) -> Self {
         let (name, description) = Default::default();
-        Self { at: at.clone(), name, description, added: false, taken: false, here: true, given: String::new() }
+        Self { at: at.clone(), name, description, added: false, taken: false, was_taken: false, dropped: None, here: true, given: String::new() }
     }
 
     fn typed(&self) -> bool {
@@ -314,7 +321,7 @@ impl Section {
 
     /// The rows as they are shown and published: the draft's own, then those there because of a person.
     fn rows(&self) -> Vec<Line> {
-        let more = self.did.iter().filter(|did| did.here && (did.added || did.typed()) && self.own(&did.at).is_none());
+        let more = self.did.iter().filter(|did| did.here && did.dropped.is_none() && (did.added || did.typed()) && self.own(&did.at).is_none());
         let more = more.map(|did| Line { at: did.at.clone(), name: did.given.clone(), description: String::new(), key: None });
         let there = self.own.iter().cloned().chain(more).filter(|row| !self.gone.contains(&row.at.node));
         let done = |mut row: Line| {
@@ -345,8 +352,13 @@ impl Section {
     fn edited(&self) -> bool {
         self.did.iter().any(|did| {
             let own = self.own(&did.at).is_some();
-            did.here && (did.typed() || if did.taken { own } else { did.added && !own })
+            did.here && ((did.typed() && (own || did.dropped.is_none())) || if did.taken { own } else { did.added && !own })
         })
+    }
+
+    /// Whether anything a person did is in it, for this draft or for one before.
+    fn holds(&self) -> bool {
+        self.did.iter().any(|did| did.typed() || did.added || did.taken)
     }
 
     /// Notes what a person does there, given what the draft has by itself.
@@ -374,7 +386,20 @@ impl Section {
     }
 
     fn take_out(&mut self, at: &At) {
-        self.act(at, |did, own| (did.taken, did.added) = (true, did.added && own.is_some()));
+        self.act(at, |did, own| {
+            if own.is_some() || !did.added {
+                did.taken = true;
+                return;
+            }
+            (did.added, did.taken) = (false, did.was_taken);
+            let mut typed = [Typed::default(), Typed::default()];
+            for (words, kept) in [&mut did.name, &mut did.description].into_iter().zip(&mut typed) {
+                if !words.before {
+                    std::mem::swap(words, kept);
+                }
+            }
+            did.dropped = Some(typed);
+        });
     }
 
     /// Puts a row in, or back as it was; `name` is for one that never had any. It comes last, unless it has
@@ -387,8 +412,20 @@ impl Section {
             self.did.push(did);
         }
         self.act(at, |did, own| {
+            if own.is_none() && !did.added {
+                did.was_taken = did.taken;
+            }
             (did.taken, did.here) = (false, true);
             did.added |= own.is_none();
+            if own.is_none()
+                && let Some(typed) = did.dropped.take()
+            {
+                for (words, kept) in [&mut did.name, &mut did.description].into_iter().zip(typed) {
+                    if words.text.is_none() {
+                        *words = kept;
+                    }
+                }
+            }
             if did.given.is_empty() {
                 did.given = name;
             }
@@ -434,6 +471,9 @@ impl Section {
         (self.gone, self.did) = (from.gone, from.did);
         for did in &mut self.did {
             did.here = false;
+            if let Some(dropped) = &mut did.dropped {
+                *dropped = Default::default();
+            }
             for typed in [&mut did.name, &mut did.description] {
                 typed.before = typed.text.is_some();
             }
@@ -505,6 +545,11 @@ impl Form {
         let texts = [&self.of.name, &self.of.description, &self.of.category, &self.tags];
         texts.iter().zip(&self.drafted).any(|(text, drafted)| drafted.as_ref() != Some(text))
             || [&self.inputs, &self.outputs, &self.settings].into_iter().any(Section::edited)
+    }
+
+    /// Whether it holds anything a person did, also for what else it can be published as.
+    fn holds(&self) -> bool {
+        self.edited() || [&self.inputs, &self.outputs, &self.settings].into_iter().any(Section::holds)
     }
 
     /// Takes over what a person did in `from`, which was filled in for something else.
@@ -1193,10 +1238,10 @@ impl NodeCraftApp {
         if let Some(Publishing { canvas: open, nodes: picked, stage: Stage::Fill(form), front, .. }) = &mut self.publishing {
             let same = *open == canvas && form.of.technique == technique;
             let same_cards = technique.is_some() || *picked == nodes;
-            if (same && same_cards) || form.edited() {
+            if (same && same_cards) || form.holds() {
                 *front = true;
                 if !(same && same_cards) {
-                    self.notice = self.notices.warning(ANOTHER_FIRST);
+                    self.notice = self.notices.warning(if form.edited() { ANOTHER_FIRST } else { ANOTHER_DRAFT_FIRST });
                 }
                 self.leave_filled_dock();
                 return same;
