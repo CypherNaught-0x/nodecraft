@@ -3,7 +3,10 @@
 //!
 //! Switching puts what follows out of date, since it reads something else now. A card there whose
 //! history holds a result made from exactly what it reads after the switch shows that one again, in
-//! the same undo step: comparing with and without a card buys each side once.
+//! the same undo step: comparing with and without a card buys each side once. Where it has several of
+//! those, or showed something else, a bypassed card remembers which one it was ([`bypass::SHOWN_CONFIG`]);
+//! nothing of that is left once no card is bypassed.
+use crate::cache::{Shown, note};
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
 use nodecraft_graph::{Canvas, CanvasKind, Change, Changeset, Node};
 use nodecraft_nodes::{Registry, bypass};
@@ -57,7 +60,7 @@ fn read(c: &Context<'_>, value: &Value) -> Result<(CanvasId, Vec<Node>), Error> 
             if p.bypassed {
                 node.config.insert(bypass::BYPASS_CONFIG.into(), Wire::Bool(true));
             } else {
-                node.config.remove(bypass::BYPASS_CONFIG);
+                bypass::clear(&mut node);
             }
             changing.push(node);
         }
@@ -65,24 +68,65 @@ fn read(c: &Context<'_>, value: &Value) -> Result<(CanvasId, Vec<Node>), Error> 
     Ok((p.canvas, changing))
 }
 
+/// What the bypassed cards of `canvas` remember, as far as it is still there.
+fn remembered(canvas: &Canvas) -> Shown {
+    let mut shown = Shown::new();
+    for line in canvas.nodes().values().filter_map(|node| node.config.get(bypass::SHOWN_CONFIG)) {
+        let Wire::List(lines) = line else { continue };
+        for line in lines {
+            let Wire::Text(line) = line else { continue };
+            let mut parts = line.split(' ');
+            let (Some(node), Some(hash), Some(result)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            let (Ok(node), Ok(hash), Ok(result)) = (node.parse::<NodeId>(), hash.parse(), result.parse()) else { continue };
+            if canvas.nodes().get(&node).is_some_and(|node| node.history.iter().any(|g| g.id == result)) {
+                note(&mut shown, node, hash, Some(result));
+            }
+        }
+    }
+    shown
+}
+
+/// Adds to `changing`, the cards `changed` as they will be, what makes the first card of `canvas` that is
+/// bypassed after it keep `shown`, and no other.
+fn remember(canvas: &Canvas, kinds: &Registry, changed: &BTreeSet<NodeId>, changing: &mut Vec<Node>, shown: &Shown) {
+    let on = changing.first().is_some_and(Node::bypass_switch);
+    let off = |node: &&Node| if changed.contains(&node.id) { on } else { bypass::is_on(canvas, kinds, node) };
+    let keeper = canvas.nodes().values().find(|node| !shown.is_empty() && off(node)).map(|node| node.id);
+    let lines = Wire::List(shown.iter().map(|(node, hash, result)| Wire::Text(format!("{node} {hash} {result}"))).collect());
+    for node in canvas.nodes().values().filter(|node| !changed.contains(&node.id)) {
+        if node.config.get(bypass::SHOWN_CONFIG) != (keeper == Some(node.id)).then_some(&lines) {
+            changing.push(node.clone());
+        }
+    }
+    for node in changing {
+        node.config.remove(bypass::SHOWN_CONFIG);
+        if keeper == Some(node.id) {
+            node.config.insert(bypass::SHOWN_CONFIG.into(), lines.clone());
+        }
+    }
+}
+
 fn set(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
-    let (canvas, changing) = read(c, value)?;
+    let (id, mut changing) = read(c, value)?;
     let mut changed = BTreeSet::new();
     let mut reselected: Vec<NodeId> = Vec::new();
     let done = |changed: &BTreeSet<NodeId>, reselected: &[NodeId]| json!({"changed": changed, "reselected": reselected});
-    if c.phase == Phase::Preview || changing.is_empty() {
-        return Ok(Effect::None { result: done(&changed, &reselected) });
-    }
+    let canvas = c.document.canvases().get(&id).filter(|_| c.phase != Phase::Preview && !changing.is_empty());
+    let Some(canvas) = canvas else { return Ok(Effect::None { result: done(&changed, &reselected) }) };
     changed.extend(changing.iter().map(|node| node.id));
-    let mut changes: Vec<Change> = changing.into_iter().map(|node| Change::SetNode { canvas, node }).collect();
+    // A canvas too large to compare switches all the same; what follows is then out of date.
+    let mut after = nodecraft_exec::routing::after(canvas, c.kinds, &changed).unwrap_or_default();
+    // A card that is back may have an earlier result for what it reads now, too.
+    after.extend(changed.iter().copied());
+    let mut shown = remembered(canvas);
+    let _ = crate::cache::note_shown(canvas, c.kinds, &after, &mut shown);
+    remember(canvas, c.kinds, &changed, &mut changing, &shown);
+    let mut changes: Vec<Change> = changing.into_iter().map(|node| Change::SetNode { canvas: id, node }).collect();
     let mut document = c.document.clone();
     Changeset::new(changes.clone()).apply(&mut document)?;
-    // A canvas too large to compare switches all the same; what follows is then out of date.
-    let after = document.canvases().get(&canvas).and_then(|canvas| nodecraft_exec::routing::after(canvas, c.kinds, &changed).ok()).unwrap_or_default();
-    let found = crate::cache::own_again(&document, canvas, c.kinds, after).unwrap_or_default();
-    for (id, generation) in found {
-        reselected.push(id);
-        changes.push(Change::SetActiveGeneration { canvas, id, generation: Some(generation) });
+    for (node, generation) in crate::cache::own_again(&document, id, c.kinds, after, &shown).unwrap_or_default() {
+        reselected.push(node);
+        changes.push(Change::SetActiveGeneration { canvas: id, id: node, generation: Some(generation) });
     }
     Ok(Effect::Edit { result: done(&changed, &reselected), changes: Changeset::new(changes), gesture: None })
 }

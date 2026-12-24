@@ -1,6 +1,6 @@
 use crate::Session;
 use crate::live_actions::{apply, compute, pending};
-use nodecraft_nodes::bypass::BYPASS_CONFIG;
+use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
 use nodecraft_types::{AssetRef, CanvasId, GenerationId, MediaMeta, NodeId, Number, Value};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -148,6 +148,139 @@ fn cards_with_nothing_to_leave_out_refuse_the_switch() {
         json!({"canvas": CANVAS, "nodes": [SOFT], "bypassed": "yes"}),
     ] {
         refused(&mut s, bad);
+    }
+}
+
+/// Another take of `id`, which is up to date, as running it again makes: from the same inputs, but a
+/// picture of its own.
+fn another(s: &mut Session, id: NodeId, seed: u8) -> GenerationId {
+    let canvas = s.document().canvases().get(&CANVAS).unwrap();
+    let hash = nodecraft_exec::staleness::input_hash(canvas, s.kinds(), id).unwrap();
+    let pixels = [seed, 1, 2, 255].repeat(16 * 12);
+    let png = nodecraft_media::encode_png(16, 12, &pixels, &nodecraft_media::Limits::default()).unwrap();
+    let asset = AssetRef { hash: s.import_asset(&png).unwrap(), mime: "image/png".parse().unwrap(), meta: MediaMeta::default() };
+    let mut made = nodecraft_graph::Generation::new(GenerationId::from_bytes([seed; 16]), vec![Value::Media(asset)]);
+    made.input_hash = Some(hash);
+    let made_id = made.id;
+    let changes = nodecraft_exec::run::record_changes(CANVAS, &node(s, id), made).unwrap();
+    s.apply_remote(nodecraft_graph::Changeset::new(changes)).unwrap();
+    made_id
+}
+fn show(s: &mut Session, id: NodeId, generation: GenerationId) {
+    s.dispatch("history.select", &json!({"canvas": CANVAS, "id": id, "generation": generation})).unwrap();
+}
+
+/// Two takes of one card, the older one chosen and gone on from: that one comes back, not the newer.
+#[test]
+fn switching_back_shows_the_result_that_was_shown_not_the_newest() {
+    let mut s = session();
+    settle(&mut s);
+    let (b1, c1) = (shown(&s, SOFTER), shown(&s, LAST));
+    let b2 = another(&mut s, SOFTER, 101);
+    assert_eq!(shown(&s, SOFTER), b2);
+    show(&mut s, SOFTER, b1);
+    assert!(stale(&s).is_empty());
+    let hash = |s: &Session, id| nodecraft_exec::staleness::input_hash(s.document().canvases().get(&CANVAS).unwrap(), s.kinds(), id).unwrap();
+    let before = [SOFT, SOFTER, LAST].map(|id| hash(&s, id));
+
+    set(&mut s, &[SOFT], true);
+    assert!(settle(&mut s) > 0);
+    let without = [shown(&s, SOFTER), shown(&s, LAST)];
+    assert_eq!(set(&mut s, &[SOFT], false), json!({"changed": [SOFT], "reselected": [SOFTER, LAST]}));
+    assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], [b1, c1]);
+    assert!(stale(&s).is_empty(), "and nothing has to be made again");
+    assert_eq!([SOFT, SOFTER, LAST].map(|id| hash(&s, id)), before);
+    // Nothing of it is left in the project once no card is bypassed.
+    assert!(!node(&s, SOFT).config.contains_key(SHOWN_CONFIG));
+
+    // The same the other way round, and for the last card, which nothing follows.
+    let c2 = another(&mut s, LAST, 102);
+    show(&mut s, LAST, c1);
+    set(&mut s, &[SOFT], true);
+    assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], without);
+    set(&mut s, &[SOFT], false);
+    assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], [b1, c1]);
+    // The newer one when that is what is shown.
+    show(&mut s, LAST, c2);
+    set(&mut s, &[SOFT], true);
+    set(&mut s, &[SOFT], false);
+    assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], [b1, c2]);
+}
+
+/// Bypassed again after everything was off, nothing says what was shown while it last was: of several
+/// takes the one the next card was made from, so nothing has to be paid for again.
+#[test]
+fn of_several_takes_the_one_that_was_gone_on_from_comes_back() {
+    let mut s = session();
+    settle(&mut s);
+    set(&mut s, &[SOFT], true);
+    settle(&mut s);
+    let without = [shown(&s, SOFTER), shown(&s, LAST)];
+    another(&mut s, SOFTER, 101);
+    show(&mut s, SOFTER, without[0]);
+    set(&mut s, &[SOFT], false);
+    set(&mut s, &[SOFT], true);
+    assert_eq!([shown(&s, SOFTER), shown(&s, LAST)], without);
+    assert!(stale(&s).is_empty());
+}
+
+/// A card whose shown result was out of date before is that again, as it was.
+#[test]
+fn an_out_of_date_result_that_was_shown_comes_back_too() {
+    let mut s = session();
+    settle(&mut s);
+    let old = shown(&s, LAST);
+    let sigma = json!({"canvas": CANVAS, "id": LAST, "name": "sigma", "value": Value::Number(Number::new(7.0).unwrap())});
+    s.dispatch("node.param_set", &sigma).unwrap();
+    assert_eq!(stale(&s), [LAST]);
+    set(&mut s, &[SOFT], true);
+    settle(&mut s);
+    assert_ne!(shown(&s, LAST), old);
+    set(&mut s, &[SOFT], false);
+    assert_eq!(shown(&s, LAST), old);
+    assert_eq!(stale(&s), [LAST]);
+}
+
+/// Two bypassed cards switched off one after the other: what is remembered stays until the last one.
+#[test]
+fn what_was_shown_is_remembered_until_the_last_card_is_back() {
+    let mut s = session();
+    settle(&mut s);
+    let c1 = shown(&s, LAST);
+    another(&mut s, LAST, 101);
+    show(&mut s, LAST, c1);
+    set(&mut s, &[SOFT], true);
+    settle(&mut s);
+    set(&mut s, &[SOFTER], true);
+    settle(&mut s);
+    let keepers = |s: &Session| [SOFT, SOFTER, LAST].into_iter().filter(|id| node(s, *id).config.contains_key(SHOWN_CONFIG)).collect::<Vec<_>>();
+    assert_eq!(keepers(&s), [SOFT], "in one place");
+    // The card that remembers goes back first, and hands it on.
+    set(&mut s, &[SOFT], false);
+    assert_eq!(keepers(&s), [SOFTER]);
+    settle(&mut s);
+    set(&mut s, &[SOFTER], false);
+    assert_eq!(shown(&s, LAST), c1);
+    assert_eq!(keepers(&s), []);
+    assert!(stale(&s).is_empty());
+}
+
+/// What a project says a card remembers may be anything: it is never taken for a result that isn't there.
+#[test]
+fn a_damaged_memory_is_ignored() {
+    let mut s = session();
+    settle(&mut s);
+    set(&mut s, &[SOFT], true);
+    settle(&mut s);
+    let gone = format!("{LAST} {} {}", nodecraft_types::Blake3::from_bytes([1; 32]), GenerationId::from_bytes([77; 16]));
+    for value in [Value::Text("x".into()), Value::List(vec![Value::Bool(true), Value::Text(String::new()), Value::Text("a b c d".into()), Value::Text(gone)])] {
+        let mut soft = node(&s, SOFT);
+        soft.config.insert(SHOWN_CONFIG.into(), value);
+        s.apply_remote(nodecraft_graph::Changeset::new(vec![nodecraft_graph::Change::SetNode { canvas: CANVAS, node: soft }])).unwrap();
+        set(&mut s, &[SOFT], false);
+        assert!(!node(&s, SOFT).config.contains_key(SHOWN_CONFIG));
+        assert!(stale(&s).is_empty());
+        set(&mut s, &[SOFT], true);
     }
 }
 

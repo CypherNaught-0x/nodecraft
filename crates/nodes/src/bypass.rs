@@ -13,7 +13,17 @@ use crate::{Category, Registry, element, technique};
 pub use nodecraft_graph::BYPASS_CONFIG;
 use nodecraft_graph::{Canvas, CanvasKind, Node, Port};
 
+/// The `config` key under which a bypassed card keeps which results the cards after it showed before
+/// (#1258), as `node.bypass_set` wrote it. Only a bypassed card has it.
+pub const SHOWN_CONFIG: &str = "nodecraft.bypass.shown";
+
 const MASK: &str = "mask";
+
+/// Switches bypass off on `node`, leaving nothing of it behind.
+pub fn clear(node: &mut Node) {
+    node.config.remove(BYPASS_CONFIG);
+    node.config.remove(SHOWN_CONFIG);
+}
 
 /// Whether the switch means something on `node`.
 pub fn offered(kinds: &Registry, node: &Node) -> bool {

@@ -30,7 +30,7 @@
 
 use crate::variations::VARIATIONS_CONFIG;
 use nodecraft_graph::{Canvas, Node};
-use nodecraft_nodes::bypass::BYPASS_CONFIG;
+use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
 use nodecraft_nodes::{Category, Registry, mention};
 use nodecraft_types::{Blake3, Error, ErrorKind, NodeId, ParamValues, Value};
 use std::{
@@ -445,7 +445,7 @@ impl InputHasher {
         // leave them out, so changing them never makes a result stale. Nor does the bypass switch
         // (#1258): switched back on, the card's own result is what it was.
         let pinned = node.kind == nodecraft_nodes::shader::ID && node.config.contains_key(nodecraft_nodes::shader::FROM_CONFIG);
-        const APART: [&str; 4] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG];
+        const APART: [&str; 5] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG, SHOWN_CONFIG];
         if APART.iter().any(|key| node.config.contains_key(*key)) || pinned {
             let mut config = node.config.clone();
             for key in APART {
