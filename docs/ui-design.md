@@ -147,7 +147,7 @@ the top-left corner (`panel_fill` behind the status colour) and an `accent` outl
 selected; the Sheets panel has the new sheet's title and its button in one row, and below it the project's canvases and sheets as rows with how much each holds. The Layer Editor's layers and
 properties panels are 250 wide; a dragged layer snaps within 6 points of a guide, and its rotate
 handle sits 24 points above it. App mode's form is 640 wide, and its media and result
-thumbnails 120 across. The Timeline editor shares the Layer Editor's panel width; its clip track
+thumbnails 120 across ([App mode](#app-mode)). The Timeline editor shares the Layer Editor's panel width; its clip track
 is 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
@@ -1092,6 +1092,18 @@ goes under it. **Rows from a template** opens between the tools and the rows, an
 both. An empty sheet says so and offers **Add row** and **From template**.
 
 `sheet_tests/place.rs` checks all of this in windows from 1440 × 900 to 320 × 200 and at 200 %.
+
+### App mode
+
+A Technique as a form (`app/app_mode/view.rs`) has the whole window, in three parts with a hairline between them. At the top: its
+name, version and title, **Undo** and **Redo** (`Quiet`) and **Done**. In the middle one column, `app_form_width` (640) wide, that scrolls: the
+description, what is wrong with its settings, **Inputs**, **Settings** and **Results**, each under a `section_head`. At the bottom, always in sight: how its run
+stands, the price, and **Run**, the only `Primary`. In a window narrower than the form, how the run stands is a line above the price.
+
+An input's name has at its right that it still holds the Technique's example, or **Use the example** once it doesn't. Text is a field
+(`card::words`), and a setting is the row a card has for it (`card::setting`) with **Reset** after it; what is wrong with something typed is said
+below its field. A result shows itself on the node when pressed; **Export…** is in its corner and **Send to canvas** below it. Pictures in tiles go through
+`card::show_tile_image`, which keeps their corners inside the tile's. Notices stand above the bottom line, never over the price.
 
 ## Starter templates in the Techniques panel
 

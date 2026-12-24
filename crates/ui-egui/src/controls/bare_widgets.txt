@@ -1,5 +1,4 @@
 # egui's own buttons and selectable labels still in each file. Only ever lower a number.
-12 crates/ui-egui/src/app/app_mode.rs
 10 crates/ui-egui/src/app/deck_editor.rs
 16 crates/ui-egui/src/app/layer_editor.rs
 9 crates/ui-egui/src/app/mask_editor.rs

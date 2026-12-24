@@ -101,6 +101,23 @@ pub(super) fn show(ui: &mut egui::Ui, row: Row<'_>, block: f32, editor: &mut Edi
     }
 }
 
+/// The row a form has for `spec`, as a card shows it. Returns what [`show`] does.
+pub(crate) fn setting(ui: &mut egui::Ui, spec: &ParamSpec, value: Option<&Value>, editor: &mut EditorState, t: &Tokens) -> Option<Option<Value>> {
+    show(ui, Row { spec, value, editable: true, choices: None, empty: "" }, block_least(t), editor, t)
+}
+
+/// A form's field for several lines of text, `label` to a screen reader and `name` to the editor. The
+/// caller says above it what it is.
+pub(crate) fn words(ui: &mut egui::Ui, label: &str, value: &Value, name: &str, editor: &mut EditorState, t: &Tokens) -> Option<Value> {
+    const TEXT: ParamControl = ParamControl::Text { multiline: true, max_bytes: 1024 * 1024 };
+    let height = block_least(t);
+    let rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(ui.available_width(), height));
+    let changed = framed(ui, height, t, |ui, height| entry(ui, &TEXT, Some(value), name, editor, Place::Block { label, height, hint: "", off: false }, t));
+    let stroke = if editor.text.contains_key(name) { ui.visuals().selection.stroke } else { Stroke::new(t.stroke_hairline, t.control_stroke) };
+    ui.painter().rect_stroke(rect, t.control_radius, stroke, StrokeKind::Inside);
+    changed.flatten()
+}
+
 /// The colour a row holds, before its value.
 fn swatch(ui: &egui::Ui, row: Rect, color: &str, t: &Tokens) {
     let Ok(fill) = egui::Color32::from_hex(color) else { return };

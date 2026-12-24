@@ -347,6 +347,15 @@ fn gallery(
 /// An image preview fitted in `area`, keeping its aspect; or a placeholder saying why not. For the
 /// places outside a card, which have a ground of their own.
 pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, t: &Tokens) {
+    show_in(ui, area, 0.0, image, grid, t);
+}
+
+/// [`show_image`] in a tile whose corners are round: the picture never sticks out of them.
+pub(crate) fn show_tile_image(ui: &mut egui::Ui, area: Rect, radius: f32, image: &crate::preview::Preview, t: &Tokens) {
+    show_in(ui, area, radius, image, None, t);
+}
+
+fn show_in(ui: &mut egui::Ui, area: Rect, radius: f32, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, t: &Tokens) {
     use crate::preview::Preview;
     let response = ui.interact(area, ui.id().with("image").with((0, 0)), Sense::hover());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
@@ -355,7 +364,10 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
             let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
             let scale = (area.width() / w).min(area.height() / h);
             let fitted = Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale));
-            painter.image(*texture, fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+            // Where the picture ends short of the area, its corners are clear of the round ones.
+            let short = (area.width() - fitted.width()).max(area.height() - fitted.height()) / 2.0;
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.add(egui::epaint::RectShape::filled(fitted, (radius - short).max(0.0), egui::Color32::WHITE).with_texture(*texture, whole));
             if let Some((rows, columns, full)) = grid {
                 draw_grid(&painter, fitted, rows, columns, full.unwrap_or(*source_size), t);
                 let label = format!("Image {}×{}, split preview {rows} rows by {columns} columns", source_size[0], source_size[1]);

@@ -59,7 +59,7 @@ impl NodeCraftApp {
                 let edge = side * ui.ctx().pixels_per_point();
                 let assets = self.session.assets();
                 let preview = self.previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset));
-                crate::card::show_image(ui, rect.shrink(t.stroke_hairline), &preview, None, t);
+                crate::card::show_tile_image(ui, rect.shrink(t.stroke_hairline), radius, &preview, t);
             }
             Preview::Text(text) => {
                 // Below the badge.

@@ -283,6 +283,12 @@ impl NodeCraftApp {
     /// What notices keep clear of.
     pub(super) fn notice_ground(&self, ctx: &egui::Context) -> notice_place::Ground {
         let t = self.theme.tokens();
+        if self.app_mode.is_some() {
+            // Over the form, not over its price and its run.
+            let (viewport, margin) = super::app_mode::notices(ctx.content_rect(), t);
+            let (center, strip) = (viewport.center().x, viewport.height() / 2.0);
+            return notice_place::Ground { viewport, margin, center, fixed: Vec::new(), left: None, strip, panels: Vec::new() };
+        }
         let frame = self.shell_frame();
         let beside = self.beside_dock();
         let mut fixed: Vec<_> = frame.pieces().filter(|(name, _)| !matches!(*name, "rail" | "dock")).map(|(_, rect)| rect).collect();
