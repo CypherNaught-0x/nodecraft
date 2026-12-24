@@ -4,7 +4,7 @@
 use nodecraft_actions::layers::{BUILTIN_FONT, Fonts, MAX_FONT_BYTES, TextReport, quoted, same_name};
 use nodecraft_types::{AssetRef, Blake3};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -19,24 +19,53 @@ pub(super) struct HeldFont {
     pub(super) font: AssetRef,
 }
 
-/// Each held font's bytes, by asset; None for one that can't be read, which draws as Lato. One not
-/// here yet is read with a later frame.
+/// Each held font's bytes, by asset; None for one that can't be read, which draws as Lato.
 #[derive(Clone, Default)]
 pub(super) struct FontFiles {
     pub(super) bytes: HashMap<Blake3, Option<Arc<[u8]>>>,
+    /// Those the project's storage was too busy to give, which a later frame reads (#1256).
+    pub(super) waiting: HashSet<Blake3>,
 }
 
+/// When a frame looks again for the fonts that busy storage didn't give.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl FontFiles {
-    /// Reads any of `held` not read yet, and forgets fonts the node no longer holds.
-    pub(super) fn load(&mut self, assets: &nodecraft_format::AssetStore, held: &[HeldFont]) {
+    /// Reads any of `held` not read yet, and forgets fonts the node no longer holds. It asks for
+    /// another frame when the storage was too busy for one.
+    pub(super) fn load(&mut self, ctx: &egui::Context, assets: &nodecraft_format::AssetStore, held: &[HeldFont]) {
         self.bytes.retain(|hash, _| held.iter().any(|f| &f.font.hash == hash));
+        self.waiting.clear();
         for font in held {
-            if !self.bytes.contains_key(&font.font.hash)
-                && let Ok(bytes) = read(assets, &font.font)
-            {
-                self.bytes.insert(font.font.hash, bytes);
+            if !self.bytes.contains_key(&font.font.hash) {
+                self.insert(font.font.hash, read(assets, &font.font));
             }
         }
+        self.look_again(ctx);
+    }
+
+    /// Keeps what reading a font gave.
+    pub(super) fn insert(&mut self, font: Blake3, read: Result<Option<Arc<[u8]>>, StorageBusy>) {
+        match read {
+            Ok(bytes) => {
+                self.bytes.insert(font, bytes);
+            }
+            Err(StorageBusy) => {
+                self.waiting.insert(font);
+            }
+        }
+    }
+
+    /// Asks for the frame that reads what is still waited for: nothing else may bring one.
+    pub(super) fn look_again(&self, ctx: &egui::Context) {
+        if !self.waiting.is_empty() {
+            ctx.request_repaint_after(LOOK_AGAIN);
+        }
+    }
+
+    /// Whether the held font `name` draws as Lato only until the project's storage is free.
+    pub(super) fn waits(&self, held: &[HeldFont], name: &str) -> bool {
+        !same_name(name, BUILTIN_FONT) && held.iter().any(|font| same_name(&font.name, name) && self.waiting.contains(&font.font.hash))
     }
 
     /// Whether the held font `name` was read and draws with its own outlines; one that wasn't
@@ -132,6 +161,9 @@ pub(super) fn key(held: &[HeldFont]) -> u64 {
     }
     hasher.finish()
 }
+
+#[cfg(test)]
+pub(super) mod busy;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use pick::Picking;
