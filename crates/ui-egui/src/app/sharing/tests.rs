@@ -704,13 +704,14 @@ fn another_persons_initial_takes_you_to_their_pointer() {
     h.run();
     use egui_kittest::kittest::Queryable;
     // In the bar, and in the panel, which sharing opened.
-    let faces: Vec<Rect> = h.query_all_by_label("Robin").map(|face| face.rect()).collect();
+    let button = egui::accesskit::Role::Button;
+    let faces: Vec<Rect> = h.query_all_by_role_and_label(button, "Robin").map(|face| face.rect()).collect();
     let bar = h.state().shell_frame().actions;
     assert!(faces.len() == 2 && faces.iter().filter(|face| bar.contains_rect(**face)).count() == 1, "{faces:?} in {bar:?}");
     for face in 0..faces.len() {
         h.state_mut().view = Default::default();
         h.run();
-        h.query_all_by_label("Robin").nth(face).unwrap().click();
+        h.query_all_by_role_and_label(button, "Robin").nth(face).unwrap().click();
         h.run();
         let app = h.state();
         let centre = app.view.to_screen(app.viewport.min, egui::pos2(at[0], at[1]));

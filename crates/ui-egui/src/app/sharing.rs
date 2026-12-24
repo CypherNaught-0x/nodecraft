@@ -1255,8 +1255,8 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, about: &Abou
     }
     controls::section_head(ui, t, JOIN_LABEL, "");
     // Masked: whoever sees a join link can use it.
-    controls::Field { label: "Join link", empty: Some("Paste a join link"), secret: true, ..Default::default() }.text(ui, t, &mut panel.join);
-    let why_not = panel.join.trim().is_empty().then_some("Paste a join link first");
+    controls::Field { label: "Link", empty: Some("Paste the link you were given"), secret: true, ..Default::default() }.text(ui, t, &mut panel.join);
+    let why_not = panel.join.trim().is_empty().then_some("Paste a link first");
     if controls::button("Join").enabled(why_not).show(ui, t).clicked() {
         *asked = Some(Act::Run("share.join", json!({"link": panel.join.trim()})));
         panel.join.clear();
