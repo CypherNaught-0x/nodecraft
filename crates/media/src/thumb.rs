@@ -73,6 +73,12 @@ pub fn thumbnail(image: &DynamicImage, max_edge: u32) -> Result<Thumbnail, Media
     Ok(Thumbnail { width: small.width(), height: small.height(), rgba: small.into_raw() })
 }
 
+/// All pixels of `image`, as they are. Reuses its memory when it is RGBA8 already.
+pub fn pixels(image: DynamicImage) -> Thumbnail {
+    let all = image.into_rgba8();
+    Thumbnail { width: all.width(), height: all.height(), rgba: all.into_raw() }
+}
+
 struct Entry {
     thumb: Arc<Thumbnail>,
     last_used: u64,

@@ -333,6 +333,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "view.spending",
         "view.versions",
         "view.details",
+        "view.viewer",
         "view.api_keys",
         "view.comfyui",
         "view.providers",

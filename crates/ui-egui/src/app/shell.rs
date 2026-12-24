@@ -328,7 +328,7 @@ impl NodeCraftApp {
             project.want(ui, room, t),
             project_bar::chip_want(ui, room, self.tag_filter.results.len(), t),
             run_bar::steps(ui, room, &controls, &says, t),
-            layout::format_width(ui, room, t),
+            layout::format_width(ui, room, self.compares_two(), t),
         );
         if measured != (self.shell.project, self.shell.chip, self.shell.actions, self.shell.format) {
             (self.shell.project, self.shell.chip, self.shell.actions, self.shell.format) = measured;
