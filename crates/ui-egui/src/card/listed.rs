@@ -159,18 +159,17 @@ pub fn row(
             if count == 0 && complete {
                 ui.menu_note("No matches");
             }
+            // Whole rows, with the gap between each two: scrolled to its end, too, the first one in sight isn't cut.
+            let gap = ui.spacing().item_spacing.y;
+            let one = row + gap;
+            let rows = ((rows + gap) / one).floor().max(1.0) * one - gap;
             // Keep the virtual viewport when an incremental scan briefly has no matches;
             // otherwise the surrounding combo's scroll area can collapse it to zero height.
             let mut scroll = egui::ScrollArea::vertical().id_salt("option_rows").max_height(rows).min_scrolled_height(rows).auto_shrink([false, false]);
             if opening || replaced || query.changed() {
                 // Installed indices are bounded by MAX_OPTIONS, so this offset stays finite.
-                let offset = if state.filter.is_empty() {
-                    // Whole rows, so that the first one in sight isn't cut.
-                    let one = row + ui.spacing().item_spacing.y;
-                    selected.map_or(0.0, |index| ((index as f32 * one - rows * 0.5) / one).floor().max(0.0) * one)
-                } else {
-                    0.0
-                };
+                let offset =
+                    if state.filter.is_empty() { selected.map_or(0.0, |index| ((index as f32 * one - rows * 0.5) / one).floor().max(0.0) * one) } else { 0.0 };
                 scroll = scroll.vertical_scroll_offset(offset);
             }
             scroll.show_rows(ui, row, count, |ui, range| {

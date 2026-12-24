@@ -100,6 +100,35 @@ fn opening_reveals_the_current_choice_and_reopening_drops_the_old_filter() {
     assert_eq!(stored(h.state()), Some(Value::Text("checkpoint-0001.safetensors".into())));
 }
 
+/// Wherever the choice stands, up to the end of the list, no row the list opens on is cut.
+#[test]
+fn the_list_opens_on_whole_rows_wherever_the_choice_is() {
+    for height in [1000.0, 700.0, 480.0, 400.0] {
+        for choice in [0, 3, 2500, 4990, 4994, 4996, 4998, 4999] {
+            let mut h = harness(scene(Some(&format!("checkpoint-{choice:04}.safetensors")), choices()));
+            h.set_size(egui::Vec2::new(1400.0, height));
+            h.run();
+            let field = h.get_by_role_and_label(Role::ComboBox, "Checkpoint").rect();
+            h.state_mut().view.pan.y += height / 2.0 - field.center().y;
+            open(&mut h);
+            let shown = h.get_by_label(&format!("Studio model {choice:04}")).rect();
+            let popup = h.ctx.layer_id_at(shown.center()).unwrap();
+            let (mut whole, mut cut) = (0, Vec::new());
+            h.ctx.viewport(|viewport| {
+                for widget in viewport.prev_pass.widgets.get_layer(popup).filter(|widget| widget.sense.senses_click()) {
+                    let (all, seen) = (widget.rect.height(), widget.interact_rect.height());
+                    if seen > 0.5 && seen < all - 0.5 {
+                        cut.push((widget.rect, widget.interact_rect));
+                    } else if seen > 0.5 {
+                        whole += 1;
+                    }
+                }
+            });
+            assert!(whole >= 3 && cut.is_empty(), "{height}, {choice}: {whole} whole, cut {cut:?}");
+        }
+    }
+}
+
 #[test]
 fn default_clears_a_stale_override_and_the_same_parameter_edit_is_undoable() {
     let mut h = harness(scene(Some("removed.safetensors"), choices()));
