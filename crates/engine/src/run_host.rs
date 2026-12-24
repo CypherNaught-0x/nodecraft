@@ -447,6 +447,8 @@ pub struct RunHost {
     journal: Arc<Mutex<Shared>>,
     /// Restored jobs waiting for their provider, or for their project to be open.
     parked: Vec<Submitted>,
+    /// Whose keys were replaced since the start ([`Self::keys_replaced`]).
+    replaced_keys: crate::provider_keys::Replaced,
     /// Those that can't be followed any more, and why, until the next pump tells it.
     given_up: Vec<(Submitted, String)>,
     /// Finished jobs of steps that aren't done, whose results aren't on disk (yet): still
@@ -598,6 +600,7 @@ impl RunHost {
             made: made::Made::default(),
             journal: Arc::default(),
             parked: Vec::new(),
+            replaced_keys: Default::default(),
             given_up: Vec::new(),
             finished: BTreeMap::new(),
             resumes: resume::Resumes::default(),

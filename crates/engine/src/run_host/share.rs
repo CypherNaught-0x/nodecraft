@@ -185,6 +185,14 @@ impl RunHost {
         taken
     }
 
+    /// The keys of `accounts` were replaced or removed, or some key was (`None`). A run asks for a request
+    /// whose reply was lost under the key it had, and another account doesn't know that: from now on
+    /// `run.quote` says that it may be bought again.
+    pub fn keys_replaced(&mut self, session: &mut Session, accounts: Option<&[String]>) {
+        self.replaced_keys.add(accounts);
+        self.refresh_budget(session);
+    }
+
     /// Puts the budget, and what others spent, where quotes read them.
     pub(super) fn refresh_budget(&self, session: &mut Session) {
         session.swap_resource(Some(self.spent_elsewhere()));
@@ -192,7 +200,10 @@ impl RunHost {
         let again = {
             let shared = lock(&self.journal);
             let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
-            let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed);
+            // One without a handle is asked for by sending it again under its key, which only the account
+            // it was sent to knows.
+            let elsewhere = |entry: &&Submitted| entry.handle.remote_id.is_empty() && self.replaced_keys.concerns(entry.target.adapter());
+            let kept = shared.unfinished.iter().map(|job| &job.entry).filter(|entry| !elsewhere(entry)).chain(followed);
             MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept)
         };
         session.swap_resource(Some(again));

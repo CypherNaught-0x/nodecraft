@@ -65,3 +65,16 @@ charged" of a charge a person had released while the card still said "It may sti
 - **Switching projects isn't asked about because a run is going.** Nothing is lost by it, and nothing is bought
   that wasn't confirmed. It is said: in the question about unsaved changes, with the advice to save a project
   that has no file yet, and after the other project has opened. Starting a new project said it already.
+- **A replaced key holds at once, also for runs that are going.** New runs read it already; a run in progress
+  went on with the adapters it began with, so its later jobs went out with the old key. An adapter's key can
+  now change under a run (`crates/engine/src/provider_keys.rs`): what wasn't sent yet waits until the new key is
+  read, and a removed or unreadable one ends it before anything is sent, saying what to do. Only runs with a
+  key of that account are touched. Where nobody says whose key changed, as in the browser, all read theirs again.
+- **A job that was sent is followed with whichever key works.** First with the one it was sent with. If the
+  provider refuses that, the others of this session are asked, the newest first. Only one that has the job
+  settles anything: another account answers that it knows no such job, and then the job still may have been
+  charged.
+- **A request whose reply was lost goes only to the account it was sent to,** within its run: under another one
+  its idempotency key means nothing, and it would be bought twice. A later run has the new key alone. If the key
+  was replaced in this session, `run.quote` counts such a request in `may_pay_again`, since nobody here knows
+  whether both keys are of one account. After a restart that is no longer known.

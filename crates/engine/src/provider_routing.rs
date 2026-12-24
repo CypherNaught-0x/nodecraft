@@ -1,4 +1,5 @@
 //! Host endpoint authority. Bindings never retain their registry or another binding.
+use crate::provider_keys::Keyed;
 use nodecraft_providers::Provider;
 use nodecraft_types::{Error, ErrorKind, NodeId, ProviderInstanceId, ProviderTarget, TargetSelection};
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
@@ -10,9 +11,12 @@ fn invalid() -> Error {
 fn cap() -> Error {
     Error::new(ErrorKind::Budget, "provider routing ownership exceeds its limit")
 }
+#[derive(Clone)]
 struct Binding {
     target: ProviderTarget,
     provider: Arc<dyn Provider>,
+    /// `provider`, and those that took its place when its key changed (#1264).
+    keys: Arc<Keyed>,
     serial: [u8; 32],
     /// Most jobs sent to this target at once; `None` keeps the scheduler's default.
     limit: Option<usize>,
@@ -46,7 +50,7 @@ impl RegisteredProvider {
         let metered_comfy = provider.metered_comfy_workflows();
         let custom_endpoint = custom_endpoint(provider.as_ref());
         let limit = own_limit(provider.as_ref());
-        Ok(Self(Arc::new(Binding { target, provider, serial, limit, metered_comfy, custom_endpoint })))
+        Ok(Self(Arc::new(Binding { target, keys: Keyed::new(Arc::clone(&provider)), provider, serial, limit, metered_comfy, custom_endpoint })))
     }
     /// A named instance that runs at most `limit` jobs at once (#864), such as a
     /// ComfyUI server with one GPU. An adapter that sets its own cap keeps the lower of the two.
@@ -59,7 +63,15 @@ impl RegisteredProvider {
             (Some(set), Some(own)) => Some(set.min(own)),
             (set, own) => set.or(own),
         };
-        Ok(Self(Arc::new(Binding { target, provider, serial, limit, metered_comfy, custom_endpoint })))
+        Ok(Self(Arc::new(Binding { target, keys: Keyed::new(Arc::clone(&provider)), provider, serial, limit, metered_comfy, custom_endpoint })))
+    }
+    /// The same registration, sharing `keys` with whoever changes them. `keys` began with this adapter.
+    pub fn with_keys(self, keys: Arc<Keyed>) -> Self {
+        Self(Arc::new(Binding { keys, ..self.0.as_ref().clone() }))
+    }
+    /// The adapter over the changes of its key: jobs are sent and followed through it.
+    pub(crate) fn keys(&self) -> &Keyed {
+        &self.0.keys
     }
     pub(crate) fn metered_comfy(&self) -> bool {
         self.0.metered_comfy
@@ -75,6 +87,7 @@ impl RegisteredProvider {
     pub fn target(&self) -> &ProviderTarget {
         &self.0.target
     }
+    /// The adapter it was registered with, whichever key holds by now: for what doesn't depend on one.
     pub fn provider(&self) -> &Arc<dyn Provider> {
         &self.0.provider
     }
@@ -103,7 +116,8 @@ impl ProviderRouting {
     pub const fn new() -> Self {
         Self { bindings: BTreeMap::new(), targets: TargetSelection::empty(), bytes: size_of::<RoutingAuthority>(), count: 0 }
     }
-    fn bind(&mut self, binding: RegisteredProvider) -> Result<RegisteredProvider, Error> {
+    /// Adds `binding`, which must be the only one of its target.
+    pub fn bind(&mut self, binding: RegisteredProvider) -> Result<RegisteredProvider, Error> {
         let adapter = binding.target().adapter();
         let instance = binding.target().instance();
         if self.bindings.get(adapter).is_some_and(|instances| instances.contains_key(&instance)) {

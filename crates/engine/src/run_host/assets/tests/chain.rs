@@ -2,6 +2,7 @@
 //! run has (#1239): a step that waited in vain leaves no money behind that nothing was sent for, and
 //! going on buys only what is missing.
 use super::*;
+mod new_key;
 mod switched;
 use crate::{
     commands::{Registry, Resources},

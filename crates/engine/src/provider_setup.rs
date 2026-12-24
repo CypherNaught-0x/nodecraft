@@ -15,7 +15,8 @@
 //!
 //! Reading keys can show a keychain prompt: hosts call [`ProviderSetup::ensure`] (and [`build`])
 //! off the UI thread, and only for the adapters a run needs.
-use crate::provider_routing::ProviderRouting;
+use crate::provider_keys::Keyed;
+use crate::provider_routing::{ProviderRouting, RegisteredProvider};
 use crate::secrets::{Account, Secret, SecretError, SecretStore};
 use crate::settings::ProviderSettings;
 use nodecraft_catalog::Catalog;
@@ -483,7 +484,7 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
 /// The adapters built so far, and why the others can't run.
 #[derive(Default)]
 pub struct ProviderSetup {
-    adapters: BTreeMap<String, Arc<dyn Provider>>,
+    adapters: BTreeMap<String, (Arc<dyn Provider>, Arc<Keyed>)>,
     readiness: BTreeMap<String, Readiness>,
 }
 
@@ -504,7 +505,8 @@ impl ProviderSetup {
         if !self.readiness.contains_key(adapter) {
             let ready = match maker(adapter) {
                 Ok(provider) if provider.id() == slot_adapter(adapter) => {
-                    self.adapters.insert(adapter.to_owned(), provider);
+                    let keys = Keyed::new(Arc::clone(&provider));
+                    self.adapters.insert(adapter.to_owned(), (provider, keys));
                     Readiness::Ready
                 }
                 Ok(_) => Readiness::Failed("the adapter reports a different id".into()),
@@ -524,7 +526,24 @@ impl ProviderSetup {
 
     /// The built `adapter`, when it is ready.
     pub fn provider(&self, adapter: &str) -> Option<&Arc<dyn Provider>> {
-        self.adapters.get(adapter)
+        self.adapters.get(adapter).map(|(provider, _)| provider)
+    }
+
+    /// What every run routed to the built `adapter` takes its key from: whoever changes the key tells
+    /// it, so what such a run sends later goes out with the new one (#1264).
+    pub fn keys(&self, adapter: &str) -> Option<&Arc<Keyed>> {
+        self.adapters.get(adapter).map(|(_, keys)| keys)
+    }
+
+    /// The built `adapter`, registered for the jobs of `instance`.
+    pub fn registered(&self, adapter: &str, instance: Option<nodecraft_types::ProviderInstanceId>) -> Option<Result<RegisteredProvider, Error>> {
+        let (provider, keys) = self.adapters.get(adapter)?;
+        let provider = Arc::clone(provider);
+        let registered = match instance {
+            Some(instance) => RegisteredProvider::named(provider, instance),
+            None => RegisteredProvider::default_instance(provider),
+        };
+        Some(registered.map(|registered| registered.with_keys(Arc::clone(keys))))
     }
 
     /// Whether `adapter` can run, and if not why; `None` before it was tried.
@@ -561,7 +580,7 @@ impl ProviderSetup {
         let mut bound = BTreeMap::new();
         for (node, slot) in chosen {
             if !bound.contains_key(slot) {
-                let provider = match self.readiness.get(slot) {
+                let (provider, keys) = match self.readiness.get(slot) {
                     Some(Readiness::Ready) => self.adapters.get(slot).ok_or_else(|| Error::new(ErrorKind::Internal, "a ready adapter is missing"))?,
                     Some(other) => return Err(Error::new(ErrorKind::Unsupported, other.message(slot_adapter(slot)).unwrap_or_default())),
                     None => {
@@ -575,10 +594,11 @@ impl ProviderSetup {
                     Some(name) => {
                         let instance = comfy_instance(name).ok_or_else(|| Error::new(ErrorKind::Internal, "a server's instance id can't be made"))?;
                         let limit = settings.comfy_server(name).and_then(crate::settings::ComfyServer::max_jobs);
-                        routing.bind_named_with_limit(provider.clone(), instance, limit)?
+                        RegisteredProvider::named_with_limit(provider.clone(), instance, limit)?
                     }
-                    None => routing.bind_default(provider.clone())?,
+                    None => RegisteredProvider::default_instance(provider.clone())?,
                 };
+                let binding = routing.bind(binding.with_keys(Arc::clone(keys)))?;
                 bound.insert(slot, binding);
             }
             if let Some(binding) = bound.get(slot) {

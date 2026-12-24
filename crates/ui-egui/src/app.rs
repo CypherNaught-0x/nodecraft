@@ -3326,11 +3326,13 @@ impl NodeCraftApp {
         ui.ctx().request_repaint();
     }
 
-    /// Stops new quotes and runs using an adapter that captured the previous key.
-    fn forget_key_adapters(&mut self) {
-        if let Some(runs) = &mut self.runs
-            && let Err(error) = runs.forget_adapters(&mut self.session)
-        {
+    /// Stops new quotes and runs using an adapter that captured the previous key, and gives runs that
+    /// go on one with the new key. `accounts` are those whose key changed, where that is known.
+    fn forget_key_adapters(&mut self, accounts: Option<&[String]>) {
+        let Some(runs) = &mut self.runs else { return };
+        let forgotten = runs.forget_adapters(&mut self.session);
+        runs.keys_changed(&mut self.session, accounts);
+        if let Err(error) = forgotten {
             self.notice = self.notices.error(error.message);
         }
     }
@@ -3344,15 +3346,19 @@ impl NodeCraftApp {
         if let Some(results) = &self.key_results {
             self.keys.tick(ctx.input(|i| i.time));
             let (changes, others) = self.keys.receive(results.drain());
-            let changed_elsewhere = others.iter().any(|outcome| {
-                use nodecraft_engine::secrets::KeyOperation;
-                outcome.result.is_ok() && matches!(outcome.operation, KeyOperation::Set | KeyOperation::Remove)
-            });
+            let changed_elsewhere: Vec<String> = others
+                .iter()
+                .filter(|outcome| {
+                    use nodecraft_engine::secrets::KeyOperation;
+                    outcome.result.is_ok() && matches!(outcome.operation, KeyOperation::Set | KeyOperation::Remove)
+                })
+                .map(|outcome| outcome.account.clone())
+                .collect();
             // The panel owns its rows, but a command from another caller also changes the
             // keychain. Never inspect or log a key, only the success and operation kind.
             self.save_accounts(changes);
-            if changed_elsewhere {
-                self.forget_key_adapters();
+            if !changed_elsewhere.is_empty() {
+                self.forget_key_adapters(Some(&changed_elsewhere));
             }
             if self.keys.is_waiting() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -3364,7 +3370,7 @@ impl NodeCraftApp {
         }
         #[cfg(any(test, target_arch = "wasm32"))]
         if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-            self.forget_key_adapters();
+            self.forget_key_adapters(None);
         }
     }
 
@@ -3379,8 +3385,15 @@ impl NodeCraftApp {
         if changes.is_empty() {
             return;
         }
-        if changes.iter().any(|change| !matches!(change, AccountChange::Found(_))) {
-            self.forget_key_adapters();
+        let replaced: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                AccountChange::Remember(account) | AccountChange::Forget(account) => Some(account.as_str().to_owned()),
+                AccountChange::Found(_) => None,
+            })
+            .collect();
+        if !replaced.is_empty() {
+            self.forget_key_adapters(Some(&replaced));
         }
         // A key found by a check may not take a place held for a new account still being saved.
         let reserved = self.keys.reserved();

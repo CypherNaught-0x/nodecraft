@@ -18,7 +18,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     plugin_providers::GrantCheck,
     plugin_runtime::{PluginSnapshot, is_plugin},
-    provider_routing::{ProviderRouting, RegisteredProvider},
+    provider_routing::ProviderRouting,
     provider_setup::{self, HostEnv, ProviderSetup, Readiness},
     run_host::{HeldView, RunHost, RunNotice, VariationsLeft},
     run_jobs::{JobKey, JobState, JobView},
@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod new_key;
 mod put_back;
 
 /// Adapters the provider thread may be asked for before it answers; more fail as busy.
@@ -116,9 +117,18 @@ impl Drop for Timer {
 /// The notice while a card waits for its provider.
 pub(super) const SETTING_UP: &str = "Setting up the provider…";
 
-/// An adapter asked for in one key epoch, and what building it gave.
-type Ask = (u64, String, ProviderSettings);
-type Made = (u64, String, Result<Arc<dyn Provider>, Readiness>);
+/// Who an adapter is built for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// The runs to come, in one key epoch.
+    Next(u64),
+    /// Runs that go on, whose key changed ([`new_key`]).
+    Going(u64),
+}
+
+/// An adapter asked for, and what building it gave.
+type Ask = (For, String, ProviderSettings);
+type Made = (Ask, Result<Arc<dyn Provider>, Readiness>);
 /// Builds one adapter; the app's reads the keychain ([`provider_setup::make`]), tests pass mocks.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness> + Send>;
@@ -182,11 +192,12 @@ impl Maker {
         std::thread::Builder::new()
             .name("nodecraft-providers".into())
             .spawn(move || {
-                for (epoch, adapter, settings) in inbox {
+                for ask in inbox {
+                    let (_, adapter, settings) = &ask;
                     // A keychain backend that panics fails this adapter, not the thread.
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&adapter, &settings)))
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(adapter, settings)))
                         .unwrap_or_else(|_| Err(Readiness::Failed("setting it up failed unexpectedly".into())));
-                    if outbox.send((epoch, adapter, result)).is_err() {
+                    if outbox.send((ask, result)).is_err() {
                         break;
                     }
                 }
@@ -215,9 +226,8 @@ impl Maker {
             },
             #[cfg(any(test, target_arch = "wasm32"))]
             Self::Inline { make, made } => {
-                let (epoch, adapter, settings) = ask;
-                let result = make(&adapter, &settings);
-                made.push((epoch, adapter, result));
+                let result = make(&ask.1, &ask.2);
+                made.push((ask, result));
                 Ok(())
             }
         }
@@ -363,6 +373,8 @@ pub(super) struct Runs {
     asked: BTreeSet<String>,
     /// Bumped when a key changes: adapters asked for before then are built with the old key.
     epoch: u64,
+    /// The adapters that runs may go on with, for when their key changes.
+    new_keys: new_key::NewKeys,
     /// The run waiting for its adapters.
     waiting: Option<Waiting>,
     /// Why the last run of a card failed, until it runs again.
@@ -542,6 +554,7 @@ impl Runs {
             maker,
             asked: BTreeSet::new(),
             epoch: 0,
+            new_keys: Default::default(),
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
@@ -713,17 +726,11 @@ impl Runs {
                 _ => adapter.clone(),
             };
             match self.setup.readiness(&slot) {
-                Some(Readiness::Ready) => {
-                    let binding = self.setup.provider(&slot).map(|provider| match target.instance() {
-                        Some(instance) => RegisteredProvider::named(Arc::clone(provider), instance),
-                        None => RegisteredProvider::default_instance(Arc::clone(provider)),
-                    });
-                    match binding {
-                        Some(Ok(binding)) => self.host.resume(session, &binding),
-                        Some(Err(error)) => log::warn!("can't resume jobs on {adapter}: {}", error.message),
-                        None => {}
-                    }
-                }
+                Some(Readiness::Ready) => match self.setup.registered(&slot, target.instance()) {
+                    Some(Ok(binding)) => self.host.resume(session, &binding),
+                    Some(Err(error)) => log::warn!("can't resume jobs on {adapter}: {}", error.message),
+                    None => {}
+                },
                 Some(_) => {}
                 None => {
                     // Asked again on a later frame if the thread is busy.
@@ -813,7 +820,7 @@ impl Runs {
         if self.asked.contains(adapter) {
             return Ok(());
         }
-        self.maker.ask((self.epoch, adapter.to_owned(), settings.clone()))?;
+        self.maker.ask((For::Next(self.epoch), adapter.to_owned(), settings.clone()))?;
         self.asked.insert(adapter.to_owned());
         Ok(())
     }
@@ -899,13 +906,19 @@ impl Runs {
     pub(super) fn tick(&mut self, session: &mut Session, canvas: CanvasId) -> Tick {
         let mut tick = Tick::default();
         let made = self.maker.made();
-        for (epoch, adapter, result) in made {
-            if epoch != self.epoch {
-                continue;
+        for ((whom, adapter, settings), result) in made {
+            match whom {
+                For::Next(epoch) if epoch == self.epoch => {}
+                For::Next(_) => continue,
+                For::Going(id) => {
+                    self.key_made(id, result);
+                    continue;
+                }
             }
             self.asked.remove(&adapter);
             self.setup.forget(&adapter);
             self.setup.ensure(&adapter, |_| result);
+            self.built(&adapter, settings);
             if let Some(waiting) = &mut self.waiting
                 && waiting.pending.remove(&adapter)
                 && waiting.pending.is_empty()
@@ -918,6 +931,7 @@ impl Runs {
                 self.waiting = None;
             }
         }
+        self.ask_for_keys();
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
         // The cards that failed, and the first of them with what is said of it.
         let mut failed = Vec::new();

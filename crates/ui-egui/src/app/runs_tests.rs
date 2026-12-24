@@ -2230,6 +2230,7 @@ mod batch_back;
 mod card_says;
 mod going_on;
 mod known_media795;
+mod new_key;
 mod pictures;
 mod put_back;
 mod queue_costs;

@@ -602,7 +602,7 @@ impl NodeCraftApp {
             // A synchronous browser key command can finish later in this same UI frame.
             #[cfg(any(test, target_arch = "wasm32"))]
             if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-                self.forget_key_adapters();
+                self.forget_key_adapters(None);
             }
             if kind == RunKind::Refresh {
                 self.refresh_stale_badges();
@@ -939,7 +939,7 @@ impl NodeCraftApp {
                     remark(ui, &t, Tone::Warning, ALIKE);
                 }
                 if quote.pay_again > 0 {
-                    remark(ui, &t, Tone::Warning, &pays_again(quote.pay_again));
+                    remark(ui, &t, Tone::Warning, pays_again(quote.pay_again));
                 }
                 if quote.resumable {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");

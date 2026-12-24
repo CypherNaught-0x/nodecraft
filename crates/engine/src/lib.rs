@@ -104,6 +104,7 @@ pub mod plugin_text;
 pub mod plugin_try;
 pub mod private_cmds;
 pub mod project_storage;
+pub mod provider_keys;
 pub mod provider_names;
 pub mod provider_quotes;
 pub mod recipe;
