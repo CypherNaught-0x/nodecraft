@@ -83,6 +83,12 @@ fn fetchable(wanted: &[Wanted]) -> Vec<String> {
     ids.into_iter().map(str::to_owned).collect()
 }
 
+/// The lists that a ComfyUI server answers, to read them and nothing from anyone else.
+pub fn comfy_sources(session: &Session) -> Vec<String> {
+    let wanted = session.generation_catalog().map(wanted).unwrap_or_default();
+    fetchable(&wanted).into_iter().filter(|id| comfy_source(id).is_some()).collect()
+}
+
 /// One source's values as the server listed them, or why they can't be used.
 type Listed = Result<Values, String>;
 
@@ -240,10 +246,9 @@ fn not_set_up(adapter: &str) -> impl FnOnce(crate::provider_setup::Readiness) ->
 /// The ComfyUI lists in `wanted`, read from the server's node catalog.
 async fn comfy_lists(env: &HostEnv<'_>, wanted: &[(&String, (&str, &str))]) -> Result<Vec<(String, Listed)>, Failure> {
     let provider = crate::provider_setup::comfy_profile::catalog_provider(env).map_err(not_set_up("ComfyUI"))?;
-    let catalog = provider
-        .catalog()
-        .await
-        .map_err(|error| Failure::Failed(Error::new(provider_kind(error.kind), format!("ComfyUI's node list couldn't be read: {}", error.message))))?;
+    let catalog = provider.catalog().await.map_err(|error| {
+        Failure::Failed(Error::new(provider_kind(error.kind), crate::provider_guide::comfy_unread(crate::comfy_workflow_cmds::default_url(env), &error)))
+    })?;
     Ok(wanted
         .iter()
         .map(|(id, (class, input))| {

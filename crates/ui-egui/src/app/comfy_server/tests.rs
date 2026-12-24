@@ -47,6 +47,14 @@ impl Http for Server {
             self.0.lock().unwrap().push(request.url);
             return Box::pin(async { Ok(HttpResponse { status: 503, headers: Vec::new(), body: b"busy".to_vec() }) });
         }
+        // Nothing there, and another program.
+        if request.url.starts_with("http://127.0.0.1:8188/") && self.0.lock().unwrap().iter().any(|url| url == "off") {
+            self.0.lock().unwrap().push(request.url);
+            return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "can't reach 127.0.0.1")) });
+        }
+        if request.url.starts_with("http://website:") {
+            return Box::pin(async { Ok(HttpResponse { status: 200, headers: Vec::new(), body: b"<html>Studio</html>".to_vec() }) });
+        }
         let body = match request.url.rsplit('/').next().unwrap_or_default() {
             "object_info" => OBJECT_INFO,
             "system_stats" => SYSTEM_STATS,
@@ -169,7 +177,19 @@ fn each_server_is_checked_on_its_own_and_only_the_default_gives_the_node_list() 
     let spare = comfy_server_cmds::report(&h.state().session, "spare").unwrap();
     assert!(spare.error.is_some(), "{spare:?}");
     assert_eq!(nodes(&h), Some(1), "another server failing keeps the default's nodes");
-    assert!(h.state().notice.as_deref().unwrap_or_default().starts_with("spare: "), "{:?}", h.state().notice);
+    let notice = h.state().notice.clone().unwrap_or_default();
+    assert!(notice.starts_with("spare: "), "{notice}");
+    // Its button opens the panel, whose row says it as well: the notice goes, and one doesn't come back
+    // for a check while the person is there.
+    click_shown(&mut h, Role::Button, "Open ComfyUI");
+    h.run();
+    let failed = |h: &Harness<'static, NodeCraftApp>| h.query_all_by_label_contains("Check failed: ").count();
+    assert!(h.state().comfy_server.open && h.state().notice.is_none() && failed(&h) == 1);
+    h.state_mut().check_comfy_server("spare").unwrap();
+    answered(&mut h);
+    assert!(h.state().notice.is_none() && failed(&h) == 1, "{:?}", h.state().notice);
+    h.state_mut().comfy_server.open = false;
+    h.run();
     assert!(comfy_server_cmds::report(&h.state().session, "studio").unwrap().error.is_none());
 
     assert_eq!(h.state_mut().add_comfy_server("spare", "http://other:8188", "").unwrap_err().kind, ErrorKind::Conflict);
@@ -629,4 +649,47 @@ fn servers_another_window_changed_are_followed() {
     assert_eq!(nodes(&h), None, "they were the old server's");
     let rows: Vec<_> = h.state().comfy_server.rows.iter().map(|row| (row.name.as_str(), row.url.as_str(), row.jobs.as_str())).collect();
     assert_eq!(rows, [("studio", "http://new-box:8188", ""), ("spare", "http://spare:8188", "3"), ("fourth", "http://fourth:8188", "")]);
+}
+
+/// One button for the server that ComfyUI usually is, and a clear word on each way it can go wrong (#1261).
+#[test]
+fn the_server_on_this_computer_takes_one_press_and_says_what_it_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Mutex::new(vec!["off".to_owned()]));
+    let mut h = app(dir.path(), asked.clone());
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    h.state_mut().comfy_server.new_url = "http://studio:8188".into();
+    h.run();
+    assert_eq!(asked.lock().unwrap().len(), 1, "nothing is asked before the press");
+    click_shown(&mut h, Role::Button, USE_LOCAL);
+    answered(&mut h);
+    assert_eq!(servers(&h), [("This computer".to_owned(), "http://127.0.0.1:8188".to_owned(), None)]);
+    assert_eq!(h.state().comfy_server.new_url, "http://studio:8188", "what was typed for another one stays");
+    assert!(h.query_all_by_label_contains("Check failed: nothing answers at http://127.0.0.1:8188. Start ComfyUI, then check again").next().is_some());
+    assert!(h.query_by_role_and_label(Role::Button, USE_LOCAL).is_none(), "its row checks it now");
+    // It was started meanwhile.
+    asked.lock().unwrap().clear();
+    click_shown(&mut h, Role::Button, "Check");
+    answered(&mut h);
+    assert_eq!(asked.lock().unwrap().first().map(String::as_str), Some("http://127.0.0.1:8188/object_info"));
+    assert!(h.query_all_by_label_contains("ComfyUI 0.3.40").next().is_some());
+    h.state_mut().add_comfy_server("web", "http://website:9000", "").unwrap();
+    answered(&mut h);
+    assert!(h.query_all_by_label_contains("what answers at http://website:9000 isn't ComfyUI.").next().is_some());
+}
+
+/// A check that failed is told in a notice while the panel is closed. The panel's row says it too, so the
+/// notice goes however the panel is opened.
+#[test]
+fn opening_the_panel_takes_back_the_notice_of_a_failed_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = app(dir.path(), Arc::default());
+    h.state_mut().add_comfy_server("studio", "http://down:8188", "").unwrap();
+    answered(&mut h);
+    assert!(h.state().notice.is_some());
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    assert_eq!(h.state().notice, None);
+    assert_eq!(h.query_all_by_label_contains("Check failed: ").count(), 1, "in its row");
 }

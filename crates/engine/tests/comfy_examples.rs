@@ -744,6 +744,48 @@ fn live() -> Option<String> {
         .then(|| std::env::var("NODECRAFT_COMFYUI_URL").unwrap_or_else(|_| "http://127.0.0.1:8188".into()))
 }
 
+/// What the app says of a server at `url` when somebody asks for its nodes, over a real connection.
+fn check(url: &str) -> Result<bool, String> {
+    let settings = ProviderSettings::with_comfyui(url, "examples");
+    let env =
+        HostEnv { keys: &MemoryStore::default(), http: Arc::new(ReqwestHttp::new().unwrap()), settings: &settings, now_ms: Arc::new(|| 0), progress: None };
+    let reactor = Reactor::start();
+    reactor.0.block_on(comfy_workflow_cmds::fetch(&env)).map(|fetched| fetched.nodes.contains("KSampler")).map_err(|error| error.message)
+}
+
+#[test]
+fn an_address_that_isnt_comfyui_is_told_from_one_where_nothing_runs() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{address}");
+    // Another program's page, for every address it is asked for, and then none at all.
+    for reply in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>",
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let listener = listener.try_clone().unwrap();
+        let page = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        let said = check(&url).unwrap_err();
+        assert!(said.starts_with(&format!("what answers at {url} isn't ComfyUI.")), "{said}");
+        page.join().unwrap();
+    }
+    drop(listener);
+    let said = check(&url).unwrap_err();
+    assert!(said.starts_with(&format!("nothing answers at {url}. Start ComfyUI, then check again")), "{said}");
+}
+
+#[test]
+fn live_comfyui_answers_with_its_nodes() {
+    let Some(url) = live() else { return };
+    assert!(check(&url).unwrap(), "KSampler is a core node");
+}
+
 /// The width and height of each PNG file, from its header.
 fn sizes(studio: &Studio, files: &[AssetRef]) -> Vec<(u32, u32)> {
     let size = |file: &AssetRef| {

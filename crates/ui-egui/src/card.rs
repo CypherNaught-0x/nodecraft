@@ -111,7 +111,8 @@ pub enum Intent {
     /// Review changing to this model, the one that replaces a model its provider switches off.
     ReplaceModel(String),
     History(HistoryIntent),
-    /// Quote a run of this card and ask before starting it (#83).
+    /// The person pressed for a run of this card (#83): it is quoted, and asked about unless their settings
+    /// let one that small start at once.
     Generate,
     /// Quote a run of this card and what follows it (#1258).
     FromHere,
@@ -755,6 +756,12 @@ impl EditorState {
     pub(crate) fn error_of(&self, name: &str) -> Option<&str> {
         self.error.as_ref().filter(|(target, _)| matches!(target, EditTarget::Parameter(field) if field == name)).map(|(_, message)| message.as_str())
     }
+    /// A title being typed that isn't saved yet.
+    #[cfg(test)]
+    pub(crate) fn draft_title(&mut self, text: &str) {
+        self.title = Some(Draft { original: String::new(), text: text.to_owned(), focus: false, was_focused: true });
+    }
+
     /// Drafts remain recoverable view state while a model preview is open. Applying a model
     /// cannot silently discard them or copy them into a semantically different parameter.
     pub(crate) fn has_uncommitted(&self) -> bool {

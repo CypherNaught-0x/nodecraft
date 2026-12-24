@@ -2,6 +2,7 @@
 //! anything blocking it, and starts it only when the person accepts. `run.start` carries the
 //! quote's token and totals, so a canvas or price that changed after the quote is refused by
 //! the engine rather than charged.
+use super::provider_guide::Missing;
 use super::*;
 use crate::controls::{self, Look};
 use crate::feedback::{Tone, remark};
@@ -9,7 +10,9 @@ use nodecraft_engine::run_host::VariationsLeft;
 use serde_json::Value as Json;
 
 mod reads;
+mod start_at_once;
 mod stop_at;
+pub(super) use start_at_once::StartAtOnce;
 use stop_at::StopAt;
 
 const MAX_LINES: usize = 8;
@@ -162,9 +165,16 @@ pub(super) struct RunConfirm {
     estimating: Option<u64>,
     /// What the providers couldn't price, once they answered.
     estimate_note: Option<String>,
+    /// Which providers it needs aren't set up.
+    lacks: Option<Missing>,
 }
 
 impl RunConfirm {
+    /// Whether it asks for a key or a server, and not about the run: it can't start before that.
+    fn asks_for_setup(&self) -> bool {
+        self.lacks.as_ref().is_some_and(Missing::explains)
+    }
+
     /// What its button and its window are called: a run that leaves finished variations alone goes on.
     fn title(&self) -> &'static str {
         if self.left.is_empty() { self.kind.title() } else { RunKind::Further.title() }
@@ -193,6 +203,11 @@ impl RunConfirm {
         self.quote.unpriced_jobs
     }
 
+    /// What it was quoted, for a failing test to print.
+    pub(super) fn told(&self) -> &Quote {
+        &self.quote
+    }
+
     /// Whether it warns that unsaved edits are not part of the run.
     pub(super) fn drafts(&self) -> bool {
         self.drafts
@@ -205,7 +220,7 @@ impl RunConfirm {
 
     pub(super) fn set_quote(&mut self, value: &Json) {
         self.quote = Quote::read(value).expect("test quote must be readable");
-        self.stop_at = StopAt::read(value);
+        self.stop_at = StopAt::read(value, &str::to_owned);
     }
 }
 
@@ -251,6 +266,8 @@ pub(super) struct Quote {
     capped: bool,
     /// The project has no room for the media it makes; the Project storage panel can make some.
     no_room: bool,
+    /// Some of the price is an estimate, or what such jobs usually cost.
+    loose: bool,
 }
 
 /// How many cards a question about a run names.
@@ -267,6 +284,13 @@ struct CardCost {
     /// Some of it is only known while it runs.
     unknown: bool,
     up_to: bool,
+}
+
+impl Quote {
+    /// The models its cards run, as the catalog names them.
+    pub(super) fn models(&self) -> impl Iterator<Item = &str> {
+        self.cards.iter().flat_map(|card| card.models.iter().map(String::as_str))
+    }
 }
 
 impl CardCost {
@@ -321,26 +345,31 @@ impl CardCost {
         cards
     }
 
-    /// Its models, after how many jobs it runs when they are several.
-    fn work(&self) -> String {
+    /// Its models by `name`, after how many jobs it runs when they are several.
+    fn work(&self, name: &dyn Fn(&str) -> String) -> String {
         let jobs = self.jobs.filter(|jobs| *jobs > 1).map(|jobs| format!("{jobs} jobs"));
-        jobs.into_iter().chain((!self.models.is_empty()).then(|| self.models.join(", "))).collect::<Vec<_>>().join(" · ")
+        jobs.into_iter()
+            .chain((!self.models.is_empty()).then(|| self.models.iter().map(|id| name(id)).collect::<Vec<_>>().join(", ")))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     fn price(&self) -> String {
-        let totals: Vec<String> = self
-            .totals
-            .iter()
-            .map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency: *currency, micros: *micros }))
-            .collect();
-        price_words(&totals, !self.unknown, self.up_to)
+        let totals = self.totals.iter().map(|(currency, micros)| nodecraft_types::Money { currency: *currency, micros: *micros });
+        price_words(&amounts(totals, !self.unknown), !self.unknown, self.up_to)
     }
+}
+
+/// `totals` in words, for [`price_words`]. Nothing is no amount where it is known to be all of the price;
+/// where more may come it still says how much is known.
+pub(super) fn amounts(totals: impl Iterator<Item = nodecraft_types::Money>, complete: bool) -> Vec<String> {
+    totals.filter(|total| !complete || total.micros > 0).map(nodecraft_exec::cost::format_money).collect()
 }
 
 /// What amounts come to: all of the price when it is `complete`, and at most that when it is `up_to`.
 pub(super) fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
     match (totals.is_empty(), complete) {
-        (true, true) => "No charge".into(),
+        (true, true) => "Free".into(),
         (true, false) => "Unknown price".into(),
         (false, true) if up_to => format!("Up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),
@@ -442,7 +471,11 @@ impl Quote {
         let mut amounts = serde_json::Map::new();
         let mut totals = Vec::new();
         for (code, total) in value.get("totals")?.as_object()? {
-            amounts.insert(code.clone(), json!(total.get("micros")?.as_u64()?));
+            let micros = total.get("micros")?.as_u64()?;
+            amounts.insert(code.clone(), json!(micros));
+            if complete && micros == 0 {
+                continue;
+            }
             totals.push(line(total.get("text").and_then(Json::as_str).unwrap_or(code)));
         }
         let strings = |key: &str| value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(line);
@@ -465,6 +498,7 @@ impl Quote {
             value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect()
         };
         let cards = CardCost::read(steps, &nodes("up_to"), &nodes("estimated"));
+        let loose = ["provisional", "estimated", "usual"].iter().any(|key| value.get(key).and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty()));
         let up_to = value.get("up_to").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let alike = value.get("alike").and_then(Json::as_array).map_or(0, Vec::len);
         let reused = value.get("reused").and_then(Json::as_array).map_or(0, Vec::len);
@@ -498,6 +532,7 @@ impl Quote {
             planned,
             capped,
             no_room,
+            loose,
         })
     }
 
@@ -539,9 +574,10 @@ impl Quote {
 }
 
 impl NodeCraftApp {
-    /// Quote a run of one card and ask before starting it. Selection alone never starts a run.
+    /// The person pressed for a run of one card, on it: it is quoted, and asked about unless
+    /// [`Self::press_run`] may start it at once. Selection alone never starts a run.
     pub(super) fn request_generate(&mut self, id: NodeId) -> Result<(), Error> {
-        self.request_run(id, RunKind::Generate)
+        self.press_run(vec![id], RunKind::Generate)
     }
 
     /// Keeps or discards the partial answer a cancelled or failed run left on text card `id` (#504).
@@ -568,10 +604,11 @@ impl NodeCraftApp {
         self.request_runs(vec![id], kind)
     }
 
-    /// Quote a run of the whole canvas (#965), Run changed or Run workflow, and ask before
-    /// starting it. Nothing starts from here; a canvas with nothing to run says so.
+    /// The person pressed for a run of the whole canvas (#965), Run changed or Run workflow: it is
+    /// quoted, and asked about unless [`Self::press_run`] may start it at once. A canvas with nothing to
+    /// run says so. What isn't a person's own press calls [`Self::request_runs`], which always asks.
     pub(super) fn request_whole(&mut self, kind: RunKind) -> Result<(), Error> {
-        self.request_runs(Vec::new(), kind)
+        self.press_run(Vec::new(), kind)
     }
 
     /// Quote one run of the cards `nodes` together and ask before starting it. A run of the
@@ -616,6 +653,7 @@ impl NodeCraftApp {
                 later.extend(waiting);
             }
         }
+        let mut lacks = None;
         if self.runs.is_some() {
             // A synchronous browser key command can finish later in this same UI frame.
             #[cfg(any(test, target_arch = "wasm32"))]
@@ -636,8 +674,10 @@ impl NodeCraftApp {
                         return Ok(());
                     }
                     super::runs::Route::NotReady(unready) => {
-                        self.providers_not_ready(&unready);
-                        return Ok(());
+                        lacks = self.run_lacks_providers((&nodes, &later), kind, &unready);
+                        if lacks.is_none() {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -669,11 +709,12 @@ impl NodeCraftApp {
             runs.dedup();
             (_, makes) = self.part_made(&runs, &[], kind);
         }
+        let lacks = lacks.or_else(|| self.run_lacks(&nodes, &quote));
         let request = kind.estimate_request(self.canvas, &nodes, &left, &between);
         // Jobs priced only while they run may have a price their provider can give now (#663),
         // which may also be what a budget needs to allow them; a host that can't ask refuses the
         // command.
-        let estimating = (quote.planned && quote.unpriced_jobs > 0)
+        let estimating = (quote.planned && quote.unpriced_jobs > 0 && !lacks.as_ref().is_some_and(Missing::explains))
             .then(|| self.session.dispatch("run.estimate", &request).ok())
             .flatten()
             .and_then(|answer| answer.get("request").and_then(Json::as_u64));
@@ -685,6 +726,8 @@ impl NodeCraftApp {
         } else {
             nodes.iter().chain(&quote.steps).any(|id| self.editors.get(id).is_some_and(EditorState::has_uncommitted) || self.sheet_draft_pending(*id))
         };
+        self.run_is_asked();
+        self.start_at_once.asks = None;
         self.run_confirm = Some(RunConfirm {
             session: self.session.view_identity(),
             canvas: self.canvas,
@@ -698,10 +741,11 @@ impl NodeCraftApp {
             quote,
             drafts,
             partial: false,
-            stop_at: StopAt::read(&value),
+            stop_at: StopAt::read(&value, &model_names(&self.session)),
             error: None,
             estimating,
             estimate_note: None,
+            lacks,
         });
         Ok(())
     }
@@ -781,7 +825,9 @@ impl NodeCraftApp {
             return;
         }
         let (command, request) = confirm.kind.quote_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between);
-        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?.leaving(&confirm.later), StopAt::read(&value)))) {
+        let names = model_names(&self.session);
+        match self.session.dispatch(command, &request).ok().and_then(|value| Some((Quote::read(&value)?.leaving(&confirm.later), StopAt::read(&value, &names))))
+        {
             Some((quote, stop_at)) => {
                 confirm.quote = quote;
                 // Consent was to the price shown before.
@@ -841,14 +887,19 @@ impl NodeCraftApp {
         // Quoted last: if it can't be, that is the newest thing to say.
         #[cfg(not(target_arch = "wasm32"))]
         let waited = tick.ready.is_some();
+        if tick.ready.is_some() {
+            self.renew_run_settings();
+        }
         if let Some((nodes, kind)) = tick.ready
             && let Err(error) = self.request_runs(nodes, kind)
         {
             self.notice = self.notices.error(error.message);
         }
+        #[cfg_attr(target_arch = "wasm32", expect(unused_variables, reason = "only a desktop calls for attention"))]
+        let started = self.start_pressed();
         // The canvas may need another provider by now: then the run waits on, for that one.
         #[cfg(not(target_arch = "wasm32"))]
-        let unquoted = waited && self.run_confirm.is_none() && !self.runs.as_ref().is_some_and(super::runs::Runs::is_waiting);
+        let unquoted = waited && !started && self.run_confirm.is_none() && !self.runs.as_ref().is_some_and(super::runs::Runs::is_waiting);
         #[cfg(not(target_arch = "wasm32"))]
         self.attention_frame(ctx, &tick.news, unquoted);
     }
@@ -859,18 +910,22 @@ impl NodeCraftApp {
             return false;
         };
         let t = *self.theme.tokens();
-        let stale =
-            !Arc::ptr_eq(&confirm.session, &self.session.view_identity()) || confirm.canvas != self.canvas || confirm.revision != self.session.revision();
+        // One that asks for a key says nothing of the canvas; the run is quoted anew once there is one.
+        let setup = confirm.asks_for_setup();
+        let stale = !Arc::ptr_eq(&confirm.session, &self.session.view_identity())
+            || confirm.canvas != self.canvas
+            || !setup && confirm.revision != self.session.revision();
         let mut close = false;
         let mut start = false;
         let mut requote = false;
         let mut change_caps = false;
         let mut make_room = false;
         let costs = if stale { Vec::new() } else { self.cost_rows(&confirm.quote, &confirm.nodes) };
-        // A run of the whole canvas names the cards it runs (#965); a card's own run is that card.
         let reads = if stale { Vec::new() } else { self.read_lines(&confirm.quote.reads) };
         let blocks = if stale { Vec::new() } else { self.block_lines(&confirm.quote.reasons) };
-        let runs = (confirm.kind.finds_cards() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
+        // Which cards it runs (#965, #1261); one card's own run is that card, named with its price.
+        let several = || confirm.quote.steps.iter().any(|card| Some(card) != confirm.quote.steps.first());
+        let runs = (!stale && (confirm.kind.finds_cards() || several())).then(|| self.steps_line(&confirm.quote)).flatten();
         // A card still running from an earlier run would be generated, and charged, twice: a
         // whole-canvas run waits until it finishes (#965). Only listed steps are checked; a quote
         // with more steps than are listed can't be started from here at all.
@@ -883,20 +938,17 @@ impl NodeCraftApp {
             }
             _ => 0,
         };
-        let providers_ready = self.providers_ready();
-        let (mut open_keys, mut open_comfy) = (false, false);
+        let mut set_up = None;
         let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.title(), &t, |ui| {
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
-            if !providers_ready {
-                remark(ui, &t, Tone::Warning, super::empty_canvas::NO_PROVIDER);
-                ui.horizontal(|ui| {
-                    open_keys = controls::button("Open API keys").show(ui, &t).clicked();
-                    open_comfy = controls::button("Open ComfyUI").show(ui, &t).clicked();
-                });
+            if let Some(lacks) = &confirm.lacks {
+                set_up = lacks.show(ui, &t);
             }
             let quote = &confirm.quote;
             if stale {
                 ui.label("The canvas changed after this price was quoted. Nothing was started.");
+            } else if setup {
+                // Said above, with the way there.
             } else if !quote.allowed {
                 ui.label("This run can't start:");
                 for line in &reads {
@@ -985,12 +1037,15 @@ impl NodeCraftApp {
                     ui.label(reason);
                 }
             }
-            if confirm.drafts {
+            if confirm.drafts && !setup {
                 ui.label(if confirm.kind.finds_cards() {
                     "Unsaved edits on cards are not part of this run."
                 } else {
                     "Unsaved edits on this card are not part of this run."
                 });
+            }
+            if let Some(asks) = self.start_at_once.asks.as_ref().filter(|_| !stale && confirm.error.is_none()) {
+                controls::note(ui, &t, asks);
             }
             if let Some(error) = &confirm.error {
                 remark(ui, &t, Tone::Error, error);
@@ -1004,6 +1059,8 @@ impl NodeCraftApp {
                 let failed = confirm.error.is_some();
                 if stale && !failed {
                     requote = controls::button("Quote again").look(Look::Primary).show(ui, &t).clicked();
+                } else if setup {
+                    // The run starts from the question that comes after, with its price.
                 } else if quote.allowed && !failed {
                     let title = confirm.title();
                     let label = if quote.cached_only {
@@ -1022,11 +1079,11 @@ impl NodeCraftApp {
                     };
                     start = controls::button(label).look(Look::Primary).enabled(why_not).show(ui, &t).clicked();
                 }
-                if quote.no_room && !quote.allowed && !stale {
+                if quote.no_room && !quote.allowed && !stale && !setup {
                     let button = controls::button("Project storage…").show(ui, &t);
                     make_room = button.on_hover_text("See what the project holds and make room for this run").clicked();
                 }
-                if quote.capped && !quote.allowed && !stale {
+                if quote.capped && !quote.allowed && !stale && !setup {
                     let button = controls::button("Change budgets…").show(ui, &t);
                     change_caps = button.on_hover_text("Raise or remove the cap that blocks this run").clicked();
                 }
@@ -1042,34 +1099,14 @@ impl NodeCraftApp {
             self.project_storage.open();
             close = true;
         }
-        if open_keys || open_comfy {
-            self.keys.open |= open_keys;
-            if open_comfy {
-                self.open_comfy_setup();
-            }
+        if let (Some(way), Some(lacks)) = (set_up, &confirm.lacks) {
+            self.set_up_for((confirm.nodes.clone(), confirm.later.clone()), confirm.kind, lacks, way);
             close = true;
         }
         close |= modal.should_close();
-        if start && busy == 0 && !stale && confirm.error.is_none() {
-            let quote = &confirm.quote;
-            let mut accept = json!({"token": quote.token, "amounts": quote.amounts});
-            if !quote.complete {
-                accept["partial"] = json!(true);
-            }
-            if quote.unpriced_jobs > 0 {
-                accept["unpriced_jobs"] = json!(quote.unpriced_jobs);
-            }
-            if let Ok(Some(amounts)) = confirm.stop_at.accept() {
-                accept["stop_at"] = amounts;
-            }
-            match self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between, accept)) {
-                Ok(_) => {
-                    self.notice = None;
-                    close = true;
-                    self.form_awaits(confirm.canvas, &confirm.nodes);
-                    let cards: Vec<NodeId> = confirm.quote.steps.iter().chain(&confirm.nodes).copied().collect();
-                    self.notices.started(confirm.canvas, &cards, confirm.kind.goes_on(), &mut self.notice);
-                }
+        if start && !setup && busy == 0 && !stale && confirm.error.is_none() {
+            match self.start_quoted(&confirm) {
+                Ok(()) => close = true,
                 Err(error) => confirm.error = Some(error.message),
             }
         }
@@ -1087,6 +1124,27 @@ impl NodeCraftApp {
         true
     }
 
+    /// Starts the run `confirm` quotes, accepting exactly its price.
+    fn start_quoted(&mut self, confirm: &RunConfirm) -> Result<(), Error> {
+        let quote = &confirm.quote;
+        let mut accept = json!({"token": quote.token, "amounts": quote.amounts});
+        if !quote.complete {
+            accept["partial"] = json!(true);
+        }
+        if quote.unpriced_jobs > 0 {
+            accept["unpriced_jobs"] = json!(quote.unpriced_jobs);
+        }
+        if let Ok(Some(amounts)) = confirm.stop_at.accept() {
+            accept["stop_at"] = amounts;
+        }
+        self.session.dispatch("run.start", &confirm.kind.start_request(confirm.canvas, &confirm.nodes, &confirm.left, &confirm.between, accept))?;
+        self.notice = None;
+        self.form_awaits(confirm.canvas, &confirm.nodes);
+        let cards: Vec<NodeId> = quote.steps.iter().chain(&confirm.nodes).copied().collect();
+        self.notices.started(confirm.canvas, &cards, confirm.kind.goes_on(), &mut self.notice);
+        Ok(())
+    }
+
     /// What a quoted run costs, card by card, and in one line with all of it when its cards can't be
     /// told apart: a quote that doesn't list every step, or more of them than are worth reading.
     fn cost_rows(&self, quote: &Quote, asked: &[NodeId]) -> Vec<CostRow> {
@@ -1097,11 +1155,12 @@ impl NodeCraftApp {
                 .map(|node| line(&card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor()))))
                 .unwrap_or_else(|| "A card that is gone".to_owned())
         };
+        let names = model_names(&self.session);
         if quote.listed && (2..=NAMED).contains(&quote.cards.len()) {
-            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.work(), price: card.price() }).collect();
+            return quote.cards.iter().map(|card| CostRow { name: named(&card.node), model: card.work(&names), price: card.price() }).collect();
         }
         let (name, model) = match (quote.cards.as_slice(), asked) {
-            ([card], _) if quote.listed => (named(&card.node), card.work()),
+            ([card], _) if quote.listed => (named(&card.node), card.work(&names)),
             ([], [card]) => (named(card), String::new()),
             (_, _) if !quote.listed => (format!("{} steps", quote.steps_total), String::new()),
             (cards, _) => (format!("{} cards", cards.len().max(asked.len())), String::new()),
@@ -1109,7 +1168,7 @@ impl NodeCraftApp {
         vec![CostRow { name, model, price: quote.price() }]
     }
 
-    /// Which cards a quoted run of the whole canvas runs, in run order: the first few by title.
+    /// Which cards a quoted run runs, in run order: the first few by title.
     fn steps_line(&self, quote: &Quote) -> Option<String> {
         let canvas = self.session.document().canvases().get(&self.canvas)?;
         let mut cards: Vec<NodeId> = Vec::new();
@@ -1159,6 +1218,13 @@ impl NodeCraftApp {
             Err(error) => self.notice = self.notices.error(error.message),
         }
     }
+}
+
+/// What a model is called on its card and in the model picker, by the id a quote names it with; the id
+/// itself where the catalog has no such model.
+pub(super) fn model_names(session: &Session) -> impl Fn(&str) -> String + use<> {
+    let catalog = session.generation_catalog().ok().map(|snapshot| snapshot.run_catalog());
+    move |id| catalog.as_ref().and_then(|catalog| catalog.catalog().get(id)).map_or_else(|| line(id), |model| line(&model.label))
 }
 
 /// Whether Improve prompt can act on `node`, or why not, cheaply enough for every frame; the
@@ -1259,7 +1325,7 @@ mod tests {
         value["up_to"] = json!([node(1)]);
         let cards = Quote::read(&value).unwrap().cards;
         let read: Vec<_> = cards.iter().map(|card| (card.node, card.models.join(", "), card.price())).collect();
-        let expected = [(1, "a, c", "Up to 1.04 USD"), (2, "b", "0.01 USD so far"), (3, "d", "Unknown price"), (4, "e", "No charge")];
+        let expected = [(1, "a, c", "Up to 1.04 USD"), (2, "b", "0.01 USD so far"), (3, "d", "Unknown price"), (4, "e", "Free")];
         assert_eq!(read, expected.map(|(n, models, price)| (node(n), models.to_owned(), price.to_owned())));
         // A list that leaves something out, or an amount no one can add, would look like the whole price.
         for broken in [json!({"jobs": 1}), json!({"node": node(1), "price": {"micros": 5}}), step(1, "a", Some(u64::MAX), None)] {
@@ -1299,9 +1365,9 @@ mod tests {
             (1, "0.04 USD so far"),
             (2, "Up to 0.04 USD so far"),
             (3, "0.04 USD so far"),
-            (4, "No charge"),
+            (4, "Free"),
             (5, "0.04 USD"),
-            (6, "No charge"),
+            (6, "Free"),
             (7, "Unknown price"),
             (8, "0.04 USD so far"),
         ];
@@ -1337,6 +1403,25 @@ mod tests {
             assert_eq!(said.contains("uses"), reuse, "{said}");
             assert!(said.contains("may be charged again") && said.contains(if held == 1 { "A paid result waits" } else { "2 paid results wait" }), "{said}");
         }
+    }
+
+    /// The engine gives a card that runs on a ComfyUI of one's own a price of nothing.
+    #[test]
+    fn a_price_of_nothing_is_free_only_where_it_is_the_whole_price() {
+        let node = |n: u8| NodeId::from_bytes([n; 16]);
+        let nothing = json!({"currency": "USD", "micros": 0, "text": "0.00 USD"});
+        let step = |n: u8, unpriced: Json| json!({"node": node(n), "jobs": 1, "price": nothing, "unpriced": unpriced});
+        let read = |steps: Json, complete: bool| {
+            let mut value = quote(steps, complete);
+            value["totals"]["USD"] = nothing.clone();
+            Quote::read(&value).unwrap()
+        };
+        let free = read(json!([step(1, json!(null))]), true);
+        assert_eq!((free.price(), free.cards[0].price(), free.totals.len()), ("Free".into(), "Free".into(), 0));
+        assert_eq!(free.amounts["USD"], 0, "it is accepted as it was quoted");
+        let open = read(json!([step(1, json!(null)), step(2, json!("by usage"))]), false);
+        assert_eq!((open.price(), open.cards[0].price()), ("0.00 USD so far".into(), "Free".into()));
+        assert_eq!(open.cards[1].price(), "0.00 USD so far");
     }
 
     #[test]

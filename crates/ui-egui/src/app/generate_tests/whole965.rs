@@ -170,3 +170,27 @@ fn the_dialog_counts_every_step_past_the_listed_ones_and_says_what_waits_for_a_b
     assert!(h.query_by_label("Accept the unknown part of the price first").is_none());
     assert!(h.query_by_label_contains("700 cards after a batch wait for this run's results").is_some());
 }
+
+#[test]
+fn a_run_that_makes_nothing_leaves_the_cards_after_a_batch_out_and_they_wait_for_no_result_of_it() {
+    let (mut h, _) = two_cards();
+    ctrl_enter(&mut h);
+    let mut quote = h.state_mut().session.dispatch("run.changed", &json!({"canvas": C})).unwrap();
+    quote["waiting"] = json!([M]);
+    quote["waiting_total"] = json!(1);
+    let says = |h: &Harness<'static, NodeCraftApp>, words: &str| h.query_by_label_contains(words).is_some();
+    h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
+    h.run();
+    assert!(says(&h, "1 card after a batch waits for this run's results"), "a run that makes something says what waits for it");
+    // Everything it would make is there already.
+    quote["reused"] = json!([N]);
+    quote["steps"] = json!([]);
+    quote["steps_total"] = json!(0);
+    quote["totals"] = json!({});
+    h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Button, "Continue without generating").is_some());
+    assert!(!says(&h, "waits for this run's results"), "nothing is made, so nothing waits for it");
+    // What it leaves out is still named, or it would look done.
+    assert!(says(&h, "1 card after a batch isn't part of this: press"));
+}

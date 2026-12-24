@@ -100,9 +100,10 @@ kind is refused with what would do, and an unknown name with the names there are
 
 An agent, an MCP client or the control channel may set `appearance.theme`, `appearance.motion`,
 `appearance.interface_size`, `canvas.scroll` and `canvas.zoom_speed`
-(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether exports hold their recipe, whether a run's
+(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether small runs start without asking and up to what amount, whether exports hold their recipe, whether a run's
 end calls for attention, updates and the paths of FFmpeg and FFprobe are the person's: setting them is `forbidden`, and `settings.get` leaves out their
 values. Budgets, keys, servers and the automation settings aren't settings of this command at all.
+**Start without asking** is about the person's own press in the window: a run started here needs its price accepted either way.
 Opening the panel (`view.settings`) is human-only like every panel.
 
 ## Bridge to the running app
@@ -149,7 +150,8 @@ runs in the background whatever `background` says: it replies `{saving:true}` or
 at once. While any save or open is still running (the agent's or the person's), another file
 command or a command that would change the project is refused as `busy`, naming `file.cancel`,
 rather than held until the disk finishes. `file.status` (read-only, no path) tells when it has
-finished and, if it failed, why; retry once it is done (see `docs/control.md`). A save is refused as
+finished and, if it failed, why, and as `read_only_reason` why a project can only be read, with what the
+person can do; retry once it is done (see `docs/control.md`). A save is refused as
 `conflict`, with nothing written, when something else changed the project's file since NodeCraft last
 read or wrote it: save a copy with `file.save_as`, or pass `overwrite: true` to replace the other
 version. While the window asks whether to recover unsaved work, everything but reads is refused as

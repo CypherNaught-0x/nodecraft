@@ -438,6 +438,7 @@ mod notice_actions;
 mod notices;
 mod price_cache;
 mod project_storage;
+mod provider_guide;
 mod publish_technique;
 mod recipe;
 mod versions;
@@ -464,6 +465,9 @@ mod plugin_cards;
 #[cfg(test)]
 mod ports638_tests;
 mod queue_panel;
+mod read_only;
+#[cfg(test)]
+mod read_only_tests;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
@@ -572,6 +576,8 @@ pub struct NodeCraftApp {
     pub notice: Option<String>,
     /// What the canvas shows for `notice` and the typed notices beside it (#1110); view state.
     notices: notices::Notices,
+    /// The project last said to be read-only.
+    read_only: Option<read_only::Told>,
     /// The *Include recipe* choice, its preview, and offers to rebuild dropped images.
     recipes: recipe::Recipes,
     stale_snapshot: Option<stale::StaleSnapshot>,
@@ -675,6 +681,12 @@ pub struct NodeCraftApp {
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
+    /// The run that waits until its provider is set up (#1261).
+    guide: provider_guide::Guide,
+    /// Whether a run may start without a question, and what did.
+    start_at_once: generate::StartAtOnce,
+    /// The model picker lists only models whose provider is set up, until this window closes.
+    ready_models_only: bool,
     /// The card whose menu a button opened, and where.
     menu_at: Option<card_toolbar::MenuAt>,
     /// Where the toolbar over the selected card is, for what keeps clear of it.
@@ -1070,6 +1082,7 @@ impl NodeCraftApp {
         self.canvas_prefs = settings.canvas.clone();
         self.navigation.visible = self.map_was_open();
         self.recipes.include = settings.export.include_recipe;
+        self.start_at_once.settings = settings.runs.clone();
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
         self.set_budget_caps(settings.budgets.clone());
@@ -1470,6 +1483,7 @@ impl NodeCraftApp {
             viewport: Rect::NOTHING,
             notice: None,
             notices: notices::Notices::default(),
+            read_only: None,
             recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,
@@ -1537,6 +1551,9 @@ impl NodeCraftApp {
             shell: Default::default(),
             model_choice: None,
             run_confirm: None,
+            guide: Default::default(),
+            start_at_once: Default::default(),
+            ready_models_only: false,
             menu_at: None,
             toolbar: None,
             viewer: None,
@@ -1633,6 +1650,8 @@ impl NodeCraftApp {
         next.canvas_prefs = self.canvas_prefs.clone();
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.start_at_once.carry(&mut self.start_at_once);
+        next.ready_models_only = self.ready_models_only;
         next.settings.carry(&mut self.settings);
         #[cfg(not(target_arch = "wasm32"))]
         next.attention.carry(&self.attention);
@@ -1944,8 +1963,8 @@ impl NodeCraftApp {
                     // Invalid drafts remain view state across unrelated undo/redo.
                 }
             }
-            // Command+Enter quotes a run of everything that changed or hasn't run (#965); nothing
-            // starts until the person confirms the price. A focused text field keeps its own
+            // Command+Enter quotes a run of everything that changed or hasn't run (#965), and asks
+            // with the price unless the person's settings let a run that small start (#1261). A focused text field keeps its own
             // Command+Enter (a prompt quotes its card, a multiline value commits), and so do a
             // gesture in flight and an open menu or panel. Not while the recovery question is open
             // either: its answer may replace the document the run would be quoted on.
@@ -3413,6 +3432,16 @@ impl NodeCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = before;
+        let saved: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                AccountChange::Remember(account) => Some(account.as_str().to_owned()),
+                AccountChange::Found(_) | AccountChange::Forget(_) => None,
+            })
+            .collect();
+        if !saved.is_empty() {
+            self.keys_saved(&saved);
+        }
         if !refused.is_empty() {
             let (keys, them) = if refused.len() == 1 { ("key", "it") } else { ("keys", "they") };
             self.keys.notice = Some(format!(

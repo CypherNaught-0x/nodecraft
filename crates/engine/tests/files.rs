@@ -34,7 +34,11 @@ impl ProjectStorage for Storage {
     }
     fn save_with_access(&mut self, l: &StorageLocation, b: &[u8]) -> Result<nodecraft_format::ProjectAccess, Error> {
         self.save(l, b)?;
-        Ok(if self.0.borrow().published_readonly { nodecraft_format::ProjectAccess::ReadOnly } else { nodecraft_format::ProjectAccess::ReadWrite })
+        Ok(if self.0.borrow().published_readonly {
+            nodecraft_format::ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::OpenElsewhere)
+        } else {
+            nodecraft_format::ProjectAccess::ReadWrite
+        })
     }
     fn checkpoint(&mut self, b: &[u8]) -> Result<(), Error> {
         let mut f = self.0.borrow_mut();
@@ -280,7 +284,10 @@ fn published_readonly_save_adopts_location_savepoint_and_recovery_without_discar
         storage.0.borrow_mut().checkpoint = failed_checkpoint;
         assert_eq!(
             session.dispatch("file.save_as", &json!({"location":"published.ncraft"})).unwrap(),
-            json!({"saved":true,"recovery_ready":!failed_checkpoint,"read_only":true})
+            json!({"saved":true,"recovery_ready":!failed_checkpoint,"read_only":true,"read_only_reason":{
+                "code":"open_elsewhere",
+                "message":"Another NodeCraft window has this file open. Close it there, then open the project again. To keep changes, use Save as in another folder.",
+            }})
         );
         assert_eq!(session.document(), &document);
         assert_eq!(session.revision(), revision);

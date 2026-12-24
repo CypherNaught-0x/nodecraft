@@ -41,6 +41,8 @@ mod legacy;
 pub mod media_zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod project_locks;
+/// Why a project can be read but not written here.
+pub mod read_only;
 /// Disk-space inventory and advisory preflight for saves and opens (#367).
 pub mod space;
 pub mod storage;
@@ -61,6 +63,7 @@ pub use assets::{AssetStore, MAX_ASSET_BYTES, MAX_ASSETS, MAX_TOTAL_ASSET_BYTES,
 pub use baseline::{FileBaseline, FileChange, is_changed_on_disk};
 pub use checkpoint_plan::CheckpointPlan;
 pub use frame_plan::{FramePlan, MAX_STREAM_JOURNAL_BYTES, MAX_STREAM_TAIL_BYTES, RecordedAssets};
+pub use read_only::ReadOnlyReason;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::{EarlierLimits, NativeStorage, SpaceReport};
 pub use storage::{EarlierSave, KeptCopy, LoadedProject, MemoryStorage, PreparedSnapshot, ProjectAccess, ProjectStorage, StorageLocation};

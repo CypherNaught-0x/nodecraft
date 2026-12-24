@@ -88,7 +88,7 @@ the time to look for the next saving.
 ### The budget is 25,000,000 bytes
 
 The second budget lasted until 24 December 2026. With #1249 merged the module had 23,686,164 bytes, and
-eight changes took the rest. Each was built and measured on top of the ones before:
+seven changes took the rest. Each was built and measured on top of the ones before:
 
 | With | Module, bytes | More |
 |---|---|---|
@@ -100,16 +100,24 @@ eight changes took the rest. Each was built and measured on top of the ones befo
 | going on with chosen variations (#1259) | 23,996,236 | 40,698 |
 | small rough edges (#1260) | 23,997,441 | 1,205 |
 | steps that wait for storage, and the cards between (#1256) | 24,024,098 | 26,657 |
-| bypassed cards and Run from here (#1258) | 24,077,421 | 53,323 |
 
-These are features people asked for, and no crate came in that wasn't there. The last two were looked
-through for savings first. #1256 brought no second copy of anything and no single large piece, and waiting
-is left out of the browser app, which has one thread; what remains is spread over planning, prices and the
-texts that explain them. #1258 was cut from 100 kB
-([how](2026-12-24-bypassed-cards-and-run-from-here.md#size-in-the-browser)). A rebuild of the same commit
-can differ by a few bytes.
+These are features people asked for, and no crate came in that wasn't there. The last one was looked through
+for savings first, function by function. It brought no second copy of anything and no single large piece, and
+waiting is left out of the browser app, which has one thread; what remains is spread over planning, prices and
+the texts that explain them.
 
-The new budget has room for 922,579 bytes, about nineteen changes like these eight. The cap stays the limit
-that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than the budget. The warning at 90 % of
-the cap (23,592,960 bytes) now shows on every build. Before the budget is raised a third time, take the
-next saving instead ("What is next" above).
+The new budget had room for 975,902 bytes, about twenty changes like these seven or ten as large as the
+first ones. What has used some of it since:
+
+| With | Module, bytes | More |
+|---|---|---|
+| the way to a missing provider, and starting without asking (#1261) | 24,056,895 | 32,797 |
+| why a project is read-only (#1263) | 24,060,836 | 3,941 |
+| bypassed cards and Run from here (#1258) | 24,114,159 | 53,323 |
+
+#1258 was cut from 100 kB ([how](2026-12-24-bypassed-cards-and-run-from-here.md#size-in-the-browser)). A rebuild
+of the same commit can differ by a few bytes.
+
+That leaves 885,841 bytes. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
+the budget. The warning at 90 % of the cap (23,592,960 bytes) now shows on every build. Before the budget
+is raised a third time, take the next saving instead ("What is next" above).

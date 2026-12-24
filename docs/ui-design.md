@@ -368,7 +368,11 @@ The **Model details** button in the header opens a pane under the list about the
 provider and the model's ID, the whole rate and the day it was checked, the description, limits and
 what it takes. The highlight follows the pointer when it moves, and the keyboard.
 
-**Fits | All** beside the search is on **Fits** each time the picker opens, which hides what can't be
+Beside a provider's name stands **Ready**, or what is missing: **No key yet**, **No server yet**, **Not set up yet**. That
+goes by the settings; no provider is asked.
+
+**Ready | Fits | All** beside the search is on **Fits** each time the picker opens, unless **Ready** was chosen last in this window: that lists what
+fits and belongs to a provider that is set up. **Fits** hides what can't be
 chosen for the card: catalog models, server entries and imported workflows alike. A line below the
 list says how many that are, and **Show why** there, or **All**, lists them switched off with the
 reason in their second line. The other line says that rates are not a quote. In a window too low for
@@ -567,12 +571,13 @@ Further out it is a poster. See the decisions on
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how
   sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
+  **Free** is said wherever a price is, in **Run changed**, the question and the queue as well, and only where the whole price is known to be nothing.
   While the card runs it is what that whole run was admitted at, in the same words. It comes from the local quote behind
   `run.quote`, for what the button would run and as if its provider were set up already, never from
   `run.estimate`, which sends inputs to a provider. Nothing stands there
   until it is known. Only cards in sight at 55 % and more are priced, the selected one first, one a frame,
-  once the project has been left alone for 250 ms. Pressing the button still quotes again and asks. See
-  [the decision](decisions/2026-12-22-the-price-on-a-card.md).
+  once the project has been left alone for 250 ms. Pressing the button still quotes again and asks, unless
+  [Start without asking](#settings) covers it. See [the decision](decisions/2026-12-22-the-price-on-a-card.md).
 - **Bypassed.** The only card that is see-through: a dashed outline (`bypass_dash`), no fill and no shadow, an
   outlined tile, muted words but for **Bypassed** itself, a picture at 40 % (`bypass_picture`), and dots (`bypass_dots`) in the type's
   colour from each wired input to the output it is passed to, along the margin. Ports and controls keep
@@ -944,7 +949,7 @@ Bars float over the canvas, 12 points from the window's edge and from each other
 
 | Piece | Where | Holds |
 |---|---|---|
-| Project bar | top left, 44 high | the app's mark, the project's name, whether it is saved, how full its storage is once that matters; it opens the project menu |
+| Project bar | top left, 44 high | the app's mark, the project's name, whether it is saved, **Read-only** in `stale` when its file can't be written (the tooltip and the menu say why and what to do), how full its storage is once that matters; it opens the project menu |
 | Tag chip | beside it, while a tag filter is active | how many cards match, and the way to clear the filter |
 | Selection bar | beside that, or below where there is no room, while several cards are selected | Format selection |
 | Rail | left, 48 wide, buttons 36 | `+` (the only lit one), Search, Techniques, Elements, Canvases, Comments, and below a line the Agent where the host has one |
@@ -962,9 +967,9 @@ else keeps a position. A new piece goes in there and into `Frame::pieces`; the t
 200 %. `shell::bar` draws the surface.
 
 **Small windows** (`shell::Room`): under 720 wide or 480 high, margins are 8, bars 36 high, the rail 40
-wide with buttons of 32, and the chip shows only its number; "Saved" goes, "Not saved" stays. Under
+wide with buttons of 32, and the chip shows only its number; "Saved" goes, "Not saved" and "Read-only" stay. Under
 480 wide or 320 high (640 × 400 at 200 %) the project bar is its mark and arrow, with a dot for
-unsaved work and an amber one for storage, the rail is only its `+`, at the bottom left, and the rest of the rail is in the
+unsaved work and an amber one for a read-only file and for storage, the rail is only its `+`, at the bottom left, and the rest of the rail is in the
 project menu. The run bar says less where it has less room (`run_bar::Fold`): the people go
 first, then words become icons with a number, then Run changed its icon and price, then what has nothing to
 tell moves into the project menu. Where even that is too wide, the tag chip becomes its sign alone (the panel
@@ -1273,7 +1278,7 @@ window it takes its place.
   below the field it is about; an input or a setting none of the outputs is made from says so and is left
   out. A row whose card has to be put right has **Show the card** below what is wrong. A setting on a choice its
   provider switched off (#1221) is one of these: nothing is chosen for the person, here or on the card.
-  The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
+  The footer says what one use does and costs ("Each use: 2 jobs · Free"), or how many
   things there are to fix. With little room the number of jobs goes first, then **Cancel**, which the
   header's button does too; the price stays. It is only local work: nothing
   is sent to a provider.
@@ -1421,8 +1426,12 @@ The two ways to begin are `controls::StartRow`: a tile, a name, one line on what
 
 While the canvas holds only a Text card with nothing wired, a tip beside it says **Drag from + to connect to a
 model** until it is dismissed or something is wired; where the frame leaves it no room there it waits. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
-a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
-and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
+a generation card's submit tooltip says so, and the run question names what the card's model needs and leads there: **Add a key for …** opens
+API keys with that provider chosen, **Set up ComfyUI** its panel. Only where the model isn't known does it offer **Open API keys** and **Open ComfyUI**.
+A run started in the window is told this in that question alone, never in a notice, also when other providers are set up. It is about the first
+provider that is missing and names the others ("Runway needs one too."), and has no button that starts the run.
+The run waits meanwhile, and the panel says which; once the key is saved or the server answered it is asked for again,
+with a new price ([decision](decisions/2026-12-24-from-a-missing-provider-back-to-the-run.md)). All of it is view state drawn by the shell: the CLI, MCP and control channel
 never see it, and a shared-room viewer who can't add nodes gets no prompt to. Files they drop are refused with
 that reason, which the drag already shows, before any of them is read.
 
@@ -1446,6 +1455,12 @@ A new setting is one entry in `SETTINGS`, and a test fails until it stands in `A
 something now gets a row; a section without rows has no head. What the
 browser can't do (`web: false`) isn't shown there, and the media tools only in a host that can look for them. See the
 [decision](decisions/2026-12-23-settings-panel-and-who-may-set-what.md).
+
+**Runs** has **Start without asking** (#1261, off by default) and **Amount per run**, from 0.00 USD (free runs only) to 2.00 USD. With it a
+person's own press starts a run at once if its price is known and no more than that. A notice says **Started “Fox” for 0.03 USD.**, with
+**Stop**. Anything the question would warn about still opens it, and it says why it asks where that isn't plain
+from the rest ("You are asked because only runs up to 0.10 USD start without asking."). A new way to start a run calls `press_run` only
+for a press in this window, else `request_runs`, which always asks ([decision](decisions/2026-12-24-start-without-asking.md)).
 
 **Media tools** names FFmpeg and FFprobe. **Check** looks for both on a thread of its own and asks their version;
 below each stands what was found, with a sign and where it comes from (chosen here, found on this
@@ -1621,9 +1636,12 @@ the same header, body and footer, its place and size from the shell, and is take
   that can't be given says why on hover. A question taller than the window scrolls, answers included.
 - **Money** in the window is written by `cost::format_money`: two decimals, or as many as the amount needs up to six
   ("0.10 USD", "0.0025 USD"). Only the exported CSV leaves out zeros at the end.
-- What a run costs is a list in the box: each card and its model at the left, its price at the right,
+- What a run costs is a list in the box: each card and its model at the left (by the name its card and the
+  model picker show, by its id only where the catalog has no name), its price at the right,
   and the total below when there are several. More than six cards, or a quote that doesn't list every
   step, is one line with the number of them and the whole price.
+  Above it **Runs 3 cards: …** names what runs, in order, whenever that is more than one card: a card
+  with what it needs first, a refresh, several selected cards and the whole canvas alike (#1261).
 - A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
   `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
@@ -1784,8 +1802,8 @@ check and the hidden-draft reminder). A timed notice's clock waits while the poi
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
 Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
 palette would (a staleness check that lost its context offers **Check again**) or goes to where the
-problem is: the card that failed, API keys with the account filled in, the ComfyUI panel, or a custom
-shader's editor. The same
+problem is: the card that failed, the ComfyUI panel, or a custom shader's editor. What a panel says itself
+is not said beside it: a check of a ComfyUI server is answered in the open panel, and a notice about one goes when the panel opens. The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`

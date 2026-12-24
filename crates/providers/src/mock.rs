@@ -359,6 +359,10 @@ impl Provider for MockProvider {
             }
             let model = *self.models.get(&job.model).ok_or_else(|| ProviderError::new(ErrorKind::UnsupportedInput, "unknown model"))?;
             match model.fail {
+                // There is no job yet that could be missing: it is the model, as real APIs say.
+                Some(MockFailure::Submit(ErrorKind::NotFound) | MockFailure::Refused(ErrorKind::NotFound)) => {
+                    return Err(ProviderError::new(ErrorKind::NotFound, format!("the model {} does not exist or you have no access to it", job.model)));
+                }
                 Some(MockFailure::Submit(kind) | MockFailure::Refused(kind)) => return Err(ProviderError::new(kind, "mock submit failure")),
                 Some(MockFailure::ContextLimit(window)) if text_tokens(job) > u64::from(window) => {
                     return Err(ProviderError::context_limit(&format!("this model's context window is {window} tokens; the request has {}", text_tokens(job))));

@@ -136,6 +136,17 @@ fn quoted(h: &Harness<'static, NodeCraftApp>) -> Vec<NodeId> {
     h.state().run_confirm.as_ref().unwrap().steps().to_vec()
 }
 
+/// The dialog names `cards`, those the quote is for, and no others.
+fn named(h: &Harness<'static, NodeCraftApp>, cards: &[NodeId]) {
+    let canvas = &h.state().session.document().canvases()[&C];
+    let title = |id: &NodeId| {
+        let node = &canvas.nodes()[id];
+        crate::card::title(node, h.state().session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor()))
+    };
+    let names: Vec<String> = cards.iter().map(title).collect();
+    h.get_by_label(&format!("Runs {} cards: {}.", cards.len(), names.join(", ")));
+}
+
 fn out_of_date(h: &mut Harness<'static, NodeCraftApp>) -> serde_json::Value {
     h.state_mut().session.dispatch("canvas.stale", &json!({"canvas": C})).unwrap()["nodes"].clone()
 }
@@ -160,11 +171,14 @@ fn continuing_runs_a_card_between_two_paid_ones_that_was_worked_out_live() {
     drawn_live(&mut h);
     assert_eq!(painter.painted.load(Ordering::SeqCst), 2, "the refused run bought nothing");
     painter.refuse.store(false, Ordering::SeqCst);
+    // Going on asks however little it costs.
+    h.state_mut().start_at_once.settings = nodecraft_engine::settings::RunSettings { start_without_asking: true, at_most_usd_cents: 200 };
     open_queue(&mut h);
     click(&mut h, CONTINUE);
     asked(&mut h);
     assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), CARDS);
     assert_eq!(quoted(&h), CARDS, "in the order they feed each other");
+    named(&h, &CARDS);
     shoot(&mut h, "continue-with-the-card-between.png");
     let start = start(&h);
     assert!(start.contains("0.08 USD"), "two paid cards: {start}");
@@ -189,6 +203,7 @@ fn a_higher_limit_goes_on_with_a_card_between_that_was_worked_out_live() {
     h.run();
     asked(&mut h);
     assert_eq!(quoted(&h), CARDS);
+    named(&h, &CARDS);
     assert_eq!(h.state().run_confirm.as_ref().unwrap().unpriced_jobs(), 2, "both paid cards");
     consent(&mut h, "1");
     go(&mut h);
@@ -297,6 +312,7 @@ fn a_paid_card_between_that_is_still_right_is_not_bought_again() {
     h.state_mut().session.dispatch("node.cache_set", &json!({"canvas": C, "id": N, "enabled": true})).unwrap();
     go_on(&mut h);
     assert_eq!(quoted(&h), [EDITED]);
+    assert!(h.query_by_label_contains("Runs ").is_none(), "one card is named with its price");
     let start = start(&h);
     assert!(start.contains("0.04 USD"), "{start}");
     click(&mut h, &start);
@@ -337,11 +353,21 @@ fn a_card_between_that_is_behind_a_batch_is_left_for_the_next_run() {
         asked(&mut h);
         assert_eq!((quoted(&h), h.state().run_confirm.as_ref().unwrap().nodes()), (vec![N], &[N][..]), "{kind:?} {broken}");
         assert!(told(&h), "{kind:?} {broken}");
+        assert!(h.query_by_label_contains("Runs ").is_none(), "the cards that wait aren't among those it runs");
         assert!(h.query_by_label_contains("again once it finishes").is_none(), "nobody pressed Run changed before");
         if (kind, broken) != (RunKind::Continue, false) {
             click(&mut h, "Cancel");
         }
     }
+    // Its provider's key was missing: once there is one it is asked for anew, with what it leaves for later.
+    click(&mut h, "Cancel");
+    let unready = [("mock".to_owned(), Readiness::NeedsKey { account: "mock".into() })];
+    let app = h.state_mut();
+    let missing = app.run_lacks_providers((&[N], &[MIDDLE, EDITED]), RunKind::Continue, &unready).unwrap();
+    app.set_up_for((vec![N], vec![MIDDLE, EDITED]), RunKind::Continue, &missing, missing.way().unwrap());
+    h.state_mut().keys_saved(&["mock".into()]);
+    asked(&mut h);
+    assert!(quoted(&h) == [N] && told(&h));
     shoot(&mut h, "continue-before-a-batch.png");
     // Where the first card's result is used as it is, nothing comes that the others could wait for.
     click(&mut h, "Cancel");

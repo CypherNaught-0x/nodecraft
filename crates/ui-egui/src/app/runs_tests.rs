@@ -587,7 +587,7 @@ fn the_queue_cancels_every_job_and_says_what_may_still_be_billed() {
     accept(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
     open_queue(&mut h);
-    h.get_by_label("3 are already running and may still be billed");
+    h.get_by_label("3 are already running and may still be billed.");
     shoot(&mut h, "queue-cancel-all.png");
     click(&mut h, "Cancel all 3 jobs");
     frames_until(&mut h, idle);
@@ -613,7 +613,7 @@ fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
     h.state_mut().runs.as_mut().unwrap().cancel(first).unwrap();
     open_queue(&mut h);
     h.get_by_label("Cancel all 2 jobs");
-    h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed");
+    h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed.");
     shoot(&mut h, "queue-one-stopping.png");
 
     // The others not sent yet: what is said is about them, and the one stopping is still named.
@@ -630,6 +630,15 @@ fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
         view.state = nodecraft_engine::run_jobs::JobState::Done;
     }
     assert_eq!(super::queue_panel::may_be_billed(&jobs), ("None of these has been sent yet".to_owned(), false));
+    // Every form of the note under "Cancel all" is whole sentences.
+    for (behind, unsent) in [
+        ((0, false), ""),
+        ((0, true), " Their next steps won't be sent."),
+        ((1, true), " 1 waiting card won't be sent."),
+        ((3, true), " 3 waiting cards won't be sent."),
+    ] {
+        assert_eq!(super::queue_panel::cancel_note(&jobs, behind), (format!("None of these has been sent yet.{unsent}"), false));
+    }
     // Nothing left to ask: "none" would read as if nothing could be billed.
     jobs.retain(|view| view.key == first);
     jobs.iter_mut().for_each(|view| view.state = nodecraft_engine::run_jobs::JobState::Queued);
@@ -752,7 +761,7 @@ fn cancel_all_is_offered_while_a_paid_card_waits_behind_one_job() {
     let mut h = chain_running(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
     open_queue(&mut h);
     shoot(&mut h, "queue-one-live-one-waiting.png");
-    h.get_by_label("1 is already running and may still be billed. 1 waiting card won't be sent");
+    h.get_by_label("1 is already running and may still be billed. 1 waiting card won't be sent.");
     click(&mut h, "Cancel all");
     frames_until(&mut h, |app| {
         provider.asked.load(Ordering::SeqCst) == 1 && app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.cancel_refused))
@@ -941,7 +950,7 @@ fn the_queue_fits_the_smallest_window() {
     }
     super::panel_check::check_open_panels(&h, "the queue at 640x400");
     let window = Rect::from_min_size(Pos2::ZERO, screen);
-    let billed = h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed").rect();
+    let billed = h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed.").rect();
     let cancel = h.get_by_label("Cancel all 2 jobs").rect();
     let close = h.get_by_label("Close window").rect();
     for (what, rect) in [("the billing line", billed), ("Cancel all", cancel), ("the close button", close)] {
@@ -1060,37 +1069,31 @@ fn a_provider_without_its_key_says_what_to_do_and_asks_again_next_time() {
         Err(Readiness::NeedsKey { account: "mock".into() })
     }));
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref() != Some(super::runs::SETTING_UP));
-    let notice = h.state().notice.clone().unwrap_or_default();
-    assert!(notice.contains("needs an API key"), "{notice}");
-    assert!(h.state().run_confirm.is_none(), "nothing is quoted for a provider that can't run");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label("mock needs an API key before this can run");
+    assert!(h.state().notice.is_none(), "{:?}", h.state().notice);
+    assert!(h.query_by_role_and_label(Role::Button, "Generate now").is_none(), "nothing is started for a provider that can't run");
+    click(&mut h, "Cancel");
     // The person adds the key; the next Generate reads it again rather than remembering the miss.
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref() != Some(super::runs::SETTING_UP));
+    frames_until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(*asked.lock().unwrap(), 2);
-    // The notice opens the panel on the account that needs the key.
-    click(&mut h, "Open API keys");
-    assert!(h.state().keys.open);
+    // The question opens the panel on the account that needs the key.
+    click(&mut h, "Add a key for mock");
+    assert!(h.state().keys.open && h.state().run_confirm.is_none());
     assert_eq!(h.state().keys.typed_account(), "mock");
 }
 
+/// What isn't put right by a key or a server is said in a notice, with nowhere to go.
 #[test]
-fn a_comfyui_card_without_a_server_leads_to_where_servers_are_set_up() {
-    let mut h = scene(Box::new(|_, _| Err(Readiness::NotSetUp("add a server".into()))));
-    // As the ComfyUI adapter's own readiness: only it leads to the ComfyUI panel.
-    h.state_mut().providers_not_ready(&[("comfyui".into(), Readiness::NotSetUp("add a server".into()))]);
-    h.run();
-    // By the name people know, not the adapter's id.
-    assert_eq!(h.state().notice.as_deref(), Some("ComfyUI isn't set up: add a server"));
-    click(&mut h, "Open ComfyUI");
-    assert!(h.state().comfy_server.open);
-    h.state_mut().providers_not_ready(&[("mock".into(), Readiness::Failed("the keychain is locked".into()))]);
-    h.run();
+fn a_provider_that_fails_for_another_reason_says_so_in_a_notice() {
+    let mut h = scene(Box::new(|_, _| Err(Readiness::Failed("the keychain is locked".into()))));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.notice.as_deref().is_some_and(|text| text != super::runs::SETTING_UP));
+    h.run_steps(2);
+    assert_eq!(h.state().notice.as_deref(), Some("mock can't be used: the keychain is locked"));
+    assert!(h.state().run_confirm.is_none());
     assert!(h.query_by_label("Open API keys").is_none() && h.query_by_label("Open ComfyUI").is_none(), "nowhere useful to go");
-    // Once for a key two adapters share.
-    let key = || Readiness::NeedsKey { account: "openai".into() };
-    h.state_mut().providers_not_ready(&[("openai".into(), key()), ("openai-images".into(), key())]);
-    assert_eq!(h.state().notice.as_deref(), Some("OpenAI needs an API key: add one for “openai” in API keys."));
 }
 
 /// A maker that answers once per message on the returned gate, counting what it built.
@@ -1195,9 +1198,10 @@ fn a_session_dispatched_key_remove_cannot_reuse_the_old_adapter() {
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| !runs.has_cached_adapters()));
     wait_for_generate(&mut h);
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref().is_some_and(|notice| notice.contains("needs an API key")));
+    frames_until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(*reads.lock().unwrap(), [Some(false), None]);
-    assert!(h.state().run_confirm.is_none());
+    h.get_by_label("mock needs an API key before this can run");
+    assert!(h.query_by_label_contains("Generate for").is_none(), "nothing to accept");
 }
 
 fn failed_native_write_preserves_adapter(command: &str, params: serde_json::Value) {
@@ -1285,7 +1289,8 @@ fn a_synchronous_key_service_change_outside_the_panel_forgets_browser_adapters()
     h.run();
     wait_for_generate(&mut h);
     press(&mut h, Role::Button, "Generate");
-    frames_until(&mut h, |app| app.notice.as_deref().is_some_and(|notice| notice.contains("needs an API key")));
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label("mock needs an API key before this can run");
     assert_eq!(*reads.lock().unwrap(), [Some(false), Some(true), None]);
 }
 
@@ -2358,8 +2363,12 @@ fn with_no_provider_set_up_the_submit_tooltip_and_quote_say_so() {
 
 #[path = "run_attention_tests.rs"]
 mod attention;
+#[path = "provider_guide_tests.rs"]
+mod guide;
 #[path = "shell/run_bar_tests.rs"]
 mod run_bar;
+#[path = "generate/start_at_once_tests.rs"]
+mod start_at_once;
 #[path = "shell/whole_tests.rs"]
 mod whole;
 #[path = "settings_panel/windows_tests.rs"]

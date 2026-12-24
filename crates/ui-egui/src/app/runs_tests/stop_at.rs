@@ -125,7 +125,7 @@ fn a_run_stops_at_the_amount_typed_and_goes_on_with_a_higher_one() {
     let (mut h, provider) = two_on("mock-metered", 0);
     ask(&mut h, &[N, SECOND]);
     assert_eq!(typed(&h), "", "nothing is made up for a model that never ran");
-    h.get_by_label_contains("No job of mock-metered was charged here before");
+    h.get_by_label_contains("No job of Mock metered image was charged here before");
     type_amount(&mut h, "0,05 or so");
     h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
     h.run();

@@ -29,6 +29,7 @@ pub(super) struct ModelChoice {
     /// Whether the picker lists only what fits, and whether it shows details, kept through a review
     /// and a rebuild.
     selectable_only: bool,
+    ready_only: bool,
     details: bool,
     /// Which read of the default ComfyUI server the picker's server section shows.
     server_read: ServerRead,
@@ -154,6 +155,10 @@ impl NodeCraftApp {
             _ => None,
         };
         picker = picker.with_current(exact_ids.iter().filter_map(used).collect(), exact_ids.len());
+        let settings = self.provider_settings();
+        let needs = |provider: &str| nodecraft_engine::provider_guide::needs(provider, &self.key_accounts, &settings);
+        let setups = crate::model_picker::Setups::of(snapshot.run_catalog().catalog(), needs);
+        picker = picker.with_setups(setups, self.ready_models_only, snapshot.run_catalog().catalog());
         self.selection.replace(exact_ids.iter().copied().collect());
         self.model_choice = Some(ModelChoice {
             stamp: snapshot.stamp(),
@@ -166,6 +171,7 @@ impl NodeCraftApp {
             error: None,
             server_model: None,
             selectable_only: picker.selectable_only(),
+            ready_only: picker.ready_only(),
             details: picker.details(),
             step: Step::Picking(Box::new(picker)),
             server_read: self.server_read(),
@@ -254,6 +260,8 @@ impl NodeCraftApp {
         let mut refresh = matches!(choice.step, Step::Picking(_)) && !choice.stale && choice.server_read != self.server_read();
         if let Step::Picking(picker) = &choice.step {
             choice.selectable_only = picker.selectable_only();
+            choice.ready_only = picker.ready_only();
+            self.ready_models_only = choice.ready_only;
             choice.details = picker.details();
         }
         let mut back = false;
@@ -436,7 +444,13 @@ impl NodeCraftApp {
             // Back from a review the search starts afresh; the toggle stays.
             let carried = match &choice.step {
                 Step::Picking(picker) => picker.carried(),
-                Step::Review(_) => Carried { query: String::new(), selectable_only: choice.selectable_only, details: choice.details, highlighted: None },
+                Step::Review(_) => Carried {
+                    query: String::new(),
+                    selectable_only: choice.selectable_only,
+                    ready_only: choice.ready_only,
+                    details: choice.details,
+                    highlighted: None,
+                },
             };
             match self.open_model_picker(choice.canvas, choice.nodes.clone(), self.session.revision()) {
                 Ok(()) => {

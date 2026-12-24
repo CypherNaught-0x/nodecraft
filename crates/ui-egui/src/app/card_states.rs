@@ -452,8 +452,7 @@ fn cost<'a>(jobs: impl Iterator<Item = &'a JobView>) -> Cost {
         let Some(sum) = total.checked_add(estimate.micros) else { return Cost::Unknown };
         *total = sum;
     }
-    let amounts: Vec<String> =
-        totals.into_iter().map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency, micros })).collect();
+    let amounts = generate::amounts(totals.into_iter().map(|(currency, micros)| nodecraft_types::Money { currency, micros }), complete);
     price_cache::on_card(&generate::price_words(&amounts, complete, most))
 }
 
@@ -495,7 +494,7 @@ impl NodeCraftApp {
         let done = match act {
             // The button says what stopping a job already sent may cost, so clicking it accepts that.
             Act::Stop => self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": node})).map(|_| ()),
-            Act::Refresh => self.request_run(node, generate::RunKind::Refresh),
+            Act::Refresh => self.press_run(vec![node], generate::RunKind::Refresh),
             Act::Again => self.request_run(node, generate::RunKind::Again),
             Act::Further => self.request_run(node, generate::RunKind::Further),
             Act::Mask => {

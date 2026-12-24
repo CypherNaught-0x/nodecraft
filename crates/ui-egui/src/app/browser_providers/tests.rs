@@ -5,7 +5,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::secrets::{OriginStorage, SecretError};
+use nodecraft_types::ErrorKind;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -144,4 +146,110 @@ fn an_unencrypted_comfyui_server_asks_before_its_token_is_sent() {
     assert_eq!(allowed(&origin), Some(false), "another address starts without it");
     retype(&mut h, "http://127.0.0.1:8188");
     assert!(h.query_by_label("Send the token anyway").is_none(), "nothing to ask for this machine");
+}
+
+/// The same press as on the desktop saves the address for this site, and a run that waited for a server
+/// is asked for again (#1261).
+#[test]
+fn the_server_on_this_computer_is_saved_with_one_press() {
+    let mut app = app(Arc::new(Origin::default()));
+    app.browser_providers.as_mut().unwrap().open = true;
+    let mut h = harness(app);
+    h.run();
+    click_shown(&mut h, Role::Button, "Use the server on this computer");
+    h.run();
+    let settings = h.state().provider_settings();
+    assert_eq!(nodecraft_engine::browser_providers::comfyui_url(&settings).as_deref(), Some("http://127.0.0.1:8188"));
+    assert!(h.query_by_label("Provider servers saved for this site.").is_some());
+}
+
+const WHY: &str = "nothing answers at http://127.0.0.1:8188";
+const CHECKING: &str = "Checking the ComfyUI server";
+
+/// The app whose ComfyUI server doesn't answer, which it says once the flag is set; and how often it was asked.
+fn unanswered() -> (Harness<'static, NodeCraftApp>, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    use crate::app::option_fetch::OptionFetcher;
+    let mut h = harness(app(Arc::new(Origin::default())));
+    let (open, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (gate, count) = (Arc::clone(&open), Arc::clone(&asked));
+    let fetch = move |_, _| -> crate::app::option_fetch::FetchFuture {
+        let gate = Arc::clone(&gate);
+        count.fetch_add(1, SeqCst);
+        Box::pin(std::future::poll_fn(move |_| match gate.load(SeqCst) {
+            true => std::task::Poll::Ready(Err(Error::new(ErrorKind::Network, WHY))),
+            false => std::task::Poll::Pending,
+        }))
+    };
+    h.state_mut().option_fetch = Some(OptionFetcher::asynchronous(Box::new(fetch)).0);
+    (h, open, asked)
+}
+
+fn said(h: &Harness<'static, NodeCraftApp>, words: &str) -> usize {
+    h.query_all_by_label_contains(words).count()
+}
+
+fn frames(h: &mut Harness<'static, NodeCraftApp>) {
+    for _ in 0..6 {
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_browser_providers();
+        h.state_mut().tick_option_fetch(&ctx);
+        h.step();
+    }
+}
+
+/// Opens the panel and has it check the server on this computer.
+fn check_local(h: &mut Harness<'static, NodeCraftApp>) {
+    h.state_mut().browser_providers.as_mut().unwrap().open = true;
+    h.step();
+    frames(h);
+    h.get_by_role_and_label(Role::Button, "Use the server on this computer").click();
+    frames(h);
+    assert_eq!((said(h, CHECKING), h.state().notice.clone()), (1, None));
+}
+
+/// A check that was asked for in the panel tells its answer there, and in a notice once the panel is closed.
+#[test]
+fn the_panel_tells_what_came_of_its_own_check() {
+    let (mut h, open, _) = unanswered();
+    for closed in [false, true] {
+        open.store(false, SeqCst);
+        check_local(&mut h);
+        h.state_mut().browser_providers.as_mut().unwrap().open = !closed;
+        open.store(true, SeqCst);
+        frames(&mut h);
+        assert_eq!((said(&h, WHY), said(&h, CHECKING)), (1, 0), "once, wherever the person is");
+        assert_eq!(h.state().notice.is_some(), closed);
+    }
+    // Opened again, the panel says it and the notice goes.
+    h.state_mut().browser_providers.as_mut().unwrap().open = true;
+    frames(&mut h);
+    assert!(h.state().notice.is_none());
+    assert_eq!((said(&h, WHY), said(&h, CHECKING)), (1, 0));
+}
+
+/// Saving another server's address while the check runs starts the check again: it isn't dropped without a word.
+#[test]
+fn a_check_goes_on_when_other_servers_are_saved() {
+    let (mut h, open, asked) = unanswered();
+    check_local(&mut h);
+    let before = asked.load(SeqCst);
+    h.state_mut().browser_providers.as_mut().unwrap().litellm = "https://proxy.example".into();
+    h.step();
+    h.get_by_role_and_label(Role::Button, "Save servers").click();
+    frames(&mut h);
+    assert_eq!(h.state().provider_settings().litellm_url.as_deref(), Some("https://proxy.example"));
+    assert_eq!((said(&h, CHECKING), asked.load(SeqCst)), (1, before + 1), "with the new settings");
+    open.store(true, SeqCst);
+    frames(&mut h);
+    assert_eq!((said(&h, WHY), said(&h, CHECKING)), (1, 0));
+}
+
+/// Without a ComfyUI address there is nothing left to check, and the panel says that the check ended.
+#[test]
+fn a_check_ends_with_a_word_when_its_server_is_taken_away() {
+    let (mut h, _, _) = unanswered();
+    check_local(&mut h);
+    h.state_mut().session.dispatch("providers.settings_set", &serde_json::json!({ "comfyui_url": "" })).unwrap();
+    frames(&mut h);
+    assert_eq!((said(&h, CHECKING), said(&h, "the provider server changed")), (0, 1));
 }

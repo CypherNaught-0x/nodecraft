@@ -8,6 +8,7 @@ use egui::containers::menu::{MenuConfig, MenuState, SubMenu, menu_style};
 use egui::{InnerResponse, Popup, PopupCloseBehavior, Response, RichText, Stroke, Ui, UiKind, UiStackInfo, Widget};
 
 use crate::controls::{Button, MenuRow};
+use crate::feedback::Tone;
 use crate::icons::Icon;
 use crate::theme::{ThemeKind, Tokens};
 use crate::type_roles::Role;
@@ -36,10 +37,23 @@ pub trait StockUi {
     fn menu_line(&mut self);
     /// What is wrong, in a menu.
     fn menu_problem(&mut self, text: &str);
+    /// What to know, in a menu.
+    fn menu_warning(&mut self, text: &str);
     /// `ui.heading`: the title of a panel, a dialog or a part of one.
     fn title(&mut self, text: impl Into<String>) -> Response;
     /// A link: underlined at rest, since its colour is the text's.
     fn text_link(&mut self, text: impl Into<String>) -> Response;
+}
+
+/// A sentence among a menu's rows, its sign where they have theirs and its words where they have their names.
+fn remark_row(ui: &mut Ui, tone: Tone, text: &str) {
+    let t = tokens(ui);
+    egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, t.space_xs)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
+        ui.spacing_mut().item_spacing.x = t.space_s;
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| crate::feedback::remark(ui, t, tone, text));
+    });
 }
 
 fn tokens(ui: &Ui) -> &'static Tokens {
@@ -157,14 +171,11 @@ impl StockUi for Ui {
     }
 
     fn menu_problem(&mut self, text: &str) {
-        let t = tokens(self);
-        // Its sign stands where the rows have theirs, and its words where they have their names.
-        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, t.space_xs)).show(self, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
-            ui.spacing_mut().item_spacing.x = t.space_s;
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| crate::feedback::inline_error(ui, t, text));
-        });
+        remark_row(self, Tone::Error, text);
+    }
+
+    fn menu_warning(&mut self, text: &str) {
+        remark_row(self, Tone::Warning, text);
     }
 
     fn title(&mut self, text: impl Into<String>) -> Response {

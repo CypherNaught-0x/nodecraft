@@ -13,6 +13,9 @@ use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 mod details;
 mod list;
 mod price;
+mod setup;
+
+pub use setup::Setups;
 
 const QUERY_CHARS: usize = 128;
 
@@ -119,6 +122,11 @@ pub struct ModelPicker {
     selectable_only: bool,
     /// What the search found but the last refilter left out because it cannot be chosen.
     hidden: usize,
+    /// Which providers are set up, where the host says so, and whether to list only their models.
+    setups: Setups,
+    ready_only: bool,
+    /// What fits but the last refilter left out because its provider isn't set up.
+    unready: usize,
     /// The row to scroll to, by its index in `rows`.
     reveal: Option<usize>,
     /// The models these cards use now, and how many cards there are.
@@ -178,6 +186,7 @@ fn copy(text: &str) -> Result<String, Error> {
 pub struct Carried {
     pub query: String,
     pub selectable_only: bool,
+    pub ready_only: bool,
     pub details: bool,
     /// The choice Enter would have made.
     pub highlighted: Option<Outcome>,
@@ -236,6 +245,9 @@ impl ModelPicker {
             text_bytes,
             selectable_only: true,
             hidden: 0,
+            setups: Setups::default(),
+            ready_only: false,
+            unready: 0,
             reveal: None,
             current: Vec::new(),
             cards: 1,
@@ -284,6 +296,7 @@ impl ModelPicker {
     pub fn set_selectable_only(&mut self, selectable_only: bool, catalog: &Catalog) {
         if self.selectable_only != selectable_only {
             self.selectable_only = selectable_only;
+            self.ready_only &= selectable_only;
             self.refilter(catalog);
         }
     }
@@ -294,7 +307,7 @@ impl ModelPicker {
             Row::Model(index) => self.choices.get(index).map(|choice| Outcome::Chosen(choice.id.clone())),
             _ => self.server_outcome(row),
         });
-        Carried { query: self.query.clone(), selectable_only: self.selectable_only, details: self.details, highlighted }
+        Carried { query: self.query.clone(), selectable_only: self.selectable_only, ready_only: self.ready_only, details: self.details, highlighted }
     }
 
     /// Takes over another picker's search, toggle and highlight; a choice that is gone or can no
@@ -302,6 +315,7 @@ impl ModelPicker {
     pub fn restore(&mut self, carried: Carried, catalog: &Catalog) {
         self.query = carried.query;
         self.selectable_only = carried.selectable_only;
+        self.ready_only = carried.ready_only && !self.setups.is_empty();
         self.details = carried.details;
         self.refilter(catalog);
         let Some(choice) = carried.highlighted else { return };
@@ -340,6 +354,7 @@ impl ModelPicker {
 
     fn rebuild_rows(&mut self, catalog: &Catalog) {
         self.hidden = 0;
+        self.unready = 0;
         self.filtered.clear();
         self.rows.clear();
         let query = self.query.trim().to_lowercase();
@@ -353,6 +368,10 @@ impl ModelPicker {
             }
             if self.selectable_only && choice.unavailable.is_some() {
                 self.hidden = self.hidden.saturating_add(1);
+                continue;
+            }
+            if self.ready_only && !self.setups.ready(&model.provider) {
+                self.unready = self.unready.saturating_add(1);
                 continue;
             }
             // Several adapters can reach one service, which has one head.
@@ -514,9 +533,9 @@ impl ModelPicker {
         let mut open = true;
         let mut done = None;
         let mut details = self.details;
-        let mut show_all = false;
+        let mut show_more = false;
         // The footer is drawn after the list, which a search may have changed.
-        let left_out = std::cell::Cell::new(0);
+        let left_out = std::cell::Cell::new((0, 0));
         let footer_below = crate::floating::roomy(ctx, t);
         // A tool the person works in, so a floating panel (#1116); its keys are read above.
         let id = egui::Id::new("model_picker157");
@@ -552,10 +571,10 @@ impl ModelPicker {
             if up || down {
                 self.reveal = self.highlighted_row();
             }
-            left_out.set(self.hidden);
+            left_out.set((self.hidden, self.unready));
             done = self.list(ui, catalog, footer_below, t);
         };
-        let footer = |ui: &mut egui::Ui| show_all = list::notes(ui, left_out.get(), cards, t);
+        let footer = |ui: &mut egui::Ui| show_more = list::notes(ui, left_out.get(), cards, t);
         crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t)
             .open(&mut open)
             .toggle(Icon::Info, "Model details", &mut details)
@@ -564,9 +583,8 @@ impl ModelPicker {
             .vscroll(false)
             .show_with_footer(ctx, body, footer);
         self.details = details;
-        if show_all {
-            self.set_selectable_only(false, catalog);
-            self.focus = true;
+        if show_more {
+            self.show_more(catalog);
         }
         // The canvas waits while a model is chosen, so nothing in the panel layer (another
         // panel, the card's toolbar) covers the picker.
@@ -577,17 +595,31 @@ impl ModelPicker {
         done.or_else(|| enter.then(|| self.highlighted_row().and_then(|at| self.outcome(catalog, at))).flatten()).unwrap_or(Outcome::Open)
     }
 
-    /// The search, and whether to list only what fits, in one line, so a small window keeps room for
-    /// the list. Returns the search and whether the other has changed.
+    /// The search, and whether to list only what fits or what could also run now, in one line, so a
+    /// small window keeps room for the list. Returns the search and whether the other has changed.
     fn search_row(&mut self, ui: &mut egui::Ui, t: &Tokens) -> (egui::Response, bool) {
-        const SHOWN: [(bool, &str); 2] = [(true, "Fits"), (false, "All")];
+        // Whether to leave out what doesn't fit, and what isn't set up: from the shortest list on.
+        const SHOWN: [((bool, bool), &str); 3] = [((true, true), "Ready"), ((true, false), "Fits"), ((false, false), "All")];
+        let shown = if self.setups.is_empty() { SHOWN.get(1..).unwrap_or_default() } else { SHOWN.as_slice() };
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = t.space_s;
-            let width = (ui.available_width() - t.space_s - controls::segmented_width(ui, t, &SHOWN)).max(t.control_height);
+            let width = (ui.available_width() - t.space_s - controls::segmented_width(ui, t, shown)).max(t.control_height);
             let search = controls::search_field(ui, t, &mut self.query, "Search models or providers…", QUERY_CHARS, width);
-            (search, controls::segmented(ui, t, "Models to list", &mut self.selectable_only, &SHOWN).changed())
+            let mut now = (self.selectable_only, self.ready_only);
+            let changed = controls::segmented(ui, t, "Models to list", &mut now, shown).changed();
+            (self.selectable_only, self.ready_only) = now;
+            (search, changed)
         });
         row.inner
+    }
+}
+
+/// What the "Ready" list leaves out of the matches that fit.
+fn unready_note(unready: usize) -> Option<String> {
+    match unready {
+        0 => None,
+        1 => Some("1 more model isn't set up yet.".into()),
+        n => Some(format!("{n} more models aren't set up yet.")),
     }
 }
 

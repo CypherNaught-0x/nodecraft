@@ -50,8 +50,8 @@ pub(super) struct StopAt {
 }
 
 impl StopAt {
-    /// What to ask for the `run.quote` result `quote`.
-    pub(super) fn read(quote: &Json) -> Self {
+    /// What to ask for the `run.quote` result `quote`, with its models called by `name`.
+    pub(super) fn read(quote: &Json, name: &dyn Fn(&str) -> String) -> Self {
         if quote.get("complete").and_then(Json::as_bool) != Some(false) {
             return Self::default();
         }
@@ -73,7 +73,7 @@ impl StopAt {
             }
         };
         for step in quote.get("usual").and_then(Json::as_array).into_iter().flatten() {
-            let model = line(step.get("model").and_then(Json::as_str).unwrap_or("this model"));
+            let model = step.get("model").and_then(Json::as_str).map_or_else(|| "this model".to_owned(), |id| line(&name(id)));
             let each = step.get("each").and_then(|each| Some((currency_of(each.get("currency"))?, each.get("micros")?.as_u64()?)));
             let Some((currency, each)) = each else {
                 known = false;
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn it_starts_at_the_known_part_and_what_the_rest_usually_costs() {
         let usual = json!([{"node": "a", "model": "writer", "jobs": 3, "currency": "USD", "each": {"currency": "USD", "micros": 12_500}}]);
-        let stop = StopAt::read(&quote(json!({"USD": {"micros": 40_000}}), usual));
+        let stop = StopAt::read(&quote(json!({"USD": {"micros": 40_000}}), usual), &str::to_owned);
         assert_eq!(texts(&stop), [("Stop at", "0.0775")]);
         assert!(stop.hint.contains("writer cost up to 0.0125 USD each"), "{}", stop.hint);
         assert_eq!(stop.accept(), Ok(Some(json!({"USD": 77_500}))));
@@ -212,19 +212,19 @@ mod tests {
     #[test]
     fn it_makes_no_amount_up_for_a_model_that_never_ran() {
         let usual = json!([{"node": "a", "model": "new", "jobs": 3, "currency": "EUR", "each": null}]);
-        let mut stop = StopAt::read(&quote(json!({}), usual));
+        let mut stop = StopAt::read(&quote(json!({}), usual), &str::to_owned);
         assert_eq!(texts(&stop), [("Stop at", "")]);
         assert_eq!((stop.accept(), stop.problem()), (Ok(None), None), "the count of jobs still limits it");
         stop.amounts[0].text = "0.5".into();
         assert_eq!(stop.accept(), Ok(Some(json!({"EUR": 500_000}))));
-        assert!(StopAt::read(&json!({"complete": true, "totals": {}})).amounts.is_empty());
-        assert_eq!(texts(&StopAt::read(&json!({"complete": false, "totals": 4, "usual": [7, {}], "steps": "x"}))), [("Stop at", "")]);
+        assert!(StopAt::read(&json!({"complete": true, "totals": {}}), &str::to_owned).amounts.is_empty());
+        assert_eq!(texts(&StopAt::read(&json!({"complete": false, "totals": 4, "usual": [7, {}], "steps": "x"}), &str::to_owned)), [("Stop at", "")]);
     }
 
     #[test]
     fn each_currency_has_its_own_amount_and_all_are_needed() {
         let usual = json!([{"model": "w", "jobs": 1, "each": {"currency": "EUR", "micros": 10}}, {"model": "v", "jobs": u64::MAX, "each": {"currency": "USD", "micros": 10}}]);
-        let mut stop = StopAt::read(&quote(json!({}), usual));
+        let mut stop = StopAt::read(&quote(json!({}), usual), &str::to_owned);
         assert_eq!(texts(&stop), [("Stop at (EUR)", ""), ("Stop at (USD)", "")], "one of them can't be counted");
         stop.amounts[0].text = "1".into();
         assert!(stop.problem().is_some() && !stop.is_given());
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(micros_of("  "), Ok(None));
         assert_eq!((micros_of(".5"), micros_of("5."), micros_of(" 0.000001 ")), (Ok(Some(500_000)), Ok(Some(5_000_000)), Ok(Some(1))));
         assert_eq!(micros_of("999999999.999999"), Ok(Some(999_999_999_999_999)));
-        let mut stop = StopAt::read(&quote(json!({"USD": {"micros": 40_000}}), json!([])));
+        let mut stop = StopAt::read(&quote(json!({"USD": {"micros": 40_000}}), json!([])), &str::to_owned);
         for low in ["0", "0.039999"] {
             stop.amounts[0].text = low.into();
             assert!(stop.problem().is_some(), "{low}");

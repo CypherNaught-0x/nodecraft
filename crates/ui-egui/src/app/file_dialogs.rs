@@ -1034,6 +1034,7 @@ impl NodeCraftApp {
         if self.files.menu_open {
             let log_blocked = self.log_folder_blocked();
             let unavailable = self.file_unavailable_message();
+            let read_only = self.read_only_words();
             let owner_busy = self.storage_owner_blocked();
             let focus_enabled = owner_busy && self.session.enabled("file.focus_owner", &json!({})).is_ok();
             let importing = self.folder_import_busy();
@@ -1056,6 +1057,10 @@ impl NodeCraftApp {
                         let why = "Switch to the other NodeCraft window with your window switcher. Its File menu can open or save projects.";
                         focus_owner = item(ui, None, "Focus the other window", None, (!focus_enabled).then_some(why), t).clicked();
                     }
+                    ui.separator();
+                }
+                if let Some(why) = &read_only {
+                    ui.menu_warning(why);
                     ui.separator();
                 }
                 let blocked = unavailable.as_deref();

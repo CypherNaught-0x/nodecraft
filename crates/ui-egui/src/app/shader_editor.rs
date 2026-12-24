@@ -453,7 +453,7 @@ impl NodeCraftApp {
             return;
         };
         params["id"] = json!(card);
-        let result = self.session.dispatch("shader.write", &params).and_then(|_| self.request_runs(vec![card], RunKind::Generate));
+        let result = self.session.dispatch("shader.write", &params).and_then(|_| self.press_run(vec![card], RunKind::Generate));
         let Some(editor) = &mut self.shader_editor else { return };
         match result {
             Ok(()) => {
