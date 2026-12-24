@@ -88,9 +88,9 @@ impl NodeCraftApp {
                 controls::empty(ui, t, Icon::Queue, "Nothing has run yet", "Jobs appear here while they run.", None);
                 return;
             }
-            let row = |ui: &mut egui::Ui, view: &JobView, action: &mut Option<Action>| {
+            let row = |ui: &mut egui::Ui, view: &JobView, offers: bool, action: &mut Option<Action>| {
                 let picture = pictures.get(&view.key).copied();
-                self.queue_row(ui, view, picture, stops, left.as_ref(), t, action);
+                self.queue_row(ui, view, picture, stops, left.as_ref(), offers, t, action);
             };
             if !filters.is_empty() {
                 controls::segmented(ui, t, "Jobs to show", &mut filter, &filters);
@@ -114,7 +114,7 @@ impl NodeCraftApp {
             };
             if live {
                 now(ui, &jobs, runs.behind(), !above, t, &mut action);
-                of(Group::Now).for_each(|view| row(ui, view, &mut action));
+                of(Group::Now).for_each(|view| row(ui, view, true, &mut action));
             }
             if yours {
                 head(ui, "Needs you", !live);
@@ -125,11 +125,13 @@ impl NodeCraftApp {
                 if held_too {
                     self.held_section(ui, &held, t, &mut action);
                 }
-                of(Group::NeedsYou).for_each(|view| row(ui, view, &mut action));
+                for (view, offers) in once_per_card(of(Group::NeedsYou).collect(), |view| self.goes_on(view)) {
+                    row(ui, view, offers, &mut action);
+                }
             }
             if of(Group::Finished).peek().is_some() {
                 head(ui, "Finished", !live && !yours);
-                of(Group::Finished).for_each(|view| row(ui, view, &mut action));
+                of(Group::Finished).for_each(|view| row(ui, view, true, &mut action));
             }
             if !yours && !jobs.iter().any(|view| filter.has(view)) {
                 ui.add_space(t.space_s);
@@ -298,7 +300,8 @@ impl NodeCraftApp {
     }
 
     /// One job. `stops` is the width kept free at the right for a stop button, whether this one has
-    /// it or not, so that every price, status and progress line ends at the same edge.
+    /// it or not, so that every price, status and progress line ends at the same edge. `offers`: what
+    /// can be done about it stands here, not on another row of its card.
     #[allow(clippy::too_many_arguments)]
     fn queue_row(
         &self,
@@ -327,6 +330,7 @@ impl NodeCraftApp {
                     ui.set_max_width(room);
                     if node.is_none() {
                         ui.add(egui::Label::new(Role::Name.text(&title, t.text)).truncate());
+        offers: bool,
                     } else if controls::name_link(ui, t, &title).on_hover_text("Show this card").clicked() {
                         *action = Some(Action::Show(view.canvas, view.node));
                     }
@@ -350,7 +354,7 @@ impl NodeCraftApp {
                 ui.add_space(t.space_s);
                 controls::progress(ui, t, *fraction);
             }
-            if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
+            if offers && matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
                 self.try_again(ui, view, node.is_some(), left, t, action);
             }
         });
@@ -442,7 +446,6 @@ impl NodeCraftApp {
                 !cards.iter().copied().any(paid)
             })
         });
-        // Every such job of the card says the same, and one run makes them all.
         if let Some(runs) = self.runs.as_ref().filter(|_| self.goes_on(view)) {
             // What is held may be what is missing, and paid for.
             let held = runs.card(view.canvas, view.node).held.then_some("Keep, place or discard its held result first");
@@ -491,6 +494,27 @@ fn totals_row<'a>(ui: &mut egui::Ui, jobs: impl Iterator<Item = &'a JobView>, t:
         ui.spacing_mut().item_spacing.x = t.space_m;
         ui.label(Role::Name.text("Total", t.text));
         ui.vertical(|ui| {
+/// `rows` with those of a card that `goes_on` next to each other, where the first of them is: one run
+/// makes them all, so only the last offers it. Whether each row offers what can be done.
+pub(super) fn once_per_card<'a>(rows: Vec<&'a JobView>, goes_on: impl Fn(&JobView) -> bool) -> Vec<(&'a JobView, bool)> {
+    let of = |view: &JobView| (view.canvas, view.node);
+    let mut cards: BTreeMap<(CanvasId, NodeId), Vec<&'a JobView>> = BTreeMap::new();
+    let rows: Vec<_> = rows.into_iter().map(|view| (view, goes_on(view))).collect();
+    for (view, _) in rows.iter().filter(|(_, goes_on)| *goes_on) {
+        cards.entry(of(view)).or_default().push(view);
+    }
+    let mut placed = Vec::with_capacity(rows.len());
+    for (view, goes_on) in rows {
+        if !goes_on {
+            placed.push((view, true));
+        } else if let Some(mut same) = cards.remove(&of(view)) {
+            let last = same.pop();
+            placed.extend(same.into_iter().map(|view| (view, false)).chain(last.map(|view| (view, true))));
+        }
+    }
+    placed
+}
+
             ui.spacing_mut().item_spacing.y = 0.0;
             for line in lines {
                 // An amount stays on one line with what it is.

@@ -287,10 +287,12 @@ fn a_batch_goes_on_with_the_items_it_lacks() {
     h.run();
     assert_eq!(limit_rows(&h), 3);
     pictured(&mut h, "items-left-queue");
-    // The panel is at the right of the window, beside the card.
+    // The panel is at the right of the window, beside the card. One run makes all three, so they
+    // offer it once, below the last.
     let buttons: Vec<_> = h.query_all_by_role_and_label(Role::Button, CONTINUE_HIGHER).map(|button| button.rect()).collect();
-    assert_eq!(buttons.len(), 4, "the card's, and one for each item: {buttons:?}");
+    assert_eq!(buttons.len(), 2, "the card's, and one for its three items: {buttons:?}");
     let queued = buttons.iter().max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+    assert!(h.query_all_by_label("Failed: the run reached its limit").all(|row| row.rect().bottom() <= queued.top()), "{queued:?}");
     h.hover_at(queued.center());
     h.run_steps(2);
     for pressed in [true, false] {
@@ -461,4 +463,19 @@ fn a_technique_never_offers_only_what_is_missing() {
     assert_eq!(unpriced(&h), all, "all of it");
     assert!(h.query_by_label_contains("A paid result waits in the queue panel").is_some(), "the finished one isn't bought again without a word");
     pictured(&mut h, "technique-again-price");
+}
+
+/// A run that goes on makes everything its card lacks: rows of other cards and other failures between
+/// them stay where they are, and each card offers it once.
+#[test]
+fn each_card_offers_to_go_on_once() {
+    let view = |card: u8, run: u64, job: u64| {
+        let mut view = nodecraft_engine::run_jobs::JobView::fixture(C, NodeId::from_bytes([card; 16]), nodecraft_engine::run_jobs::JobState::Queued);
+        (view.key.run, view.key.job) = (run, nodecraft_exec::scheduler::JobId(job));
+        view
+    };
+    let rows = [view(1, 2, 5), view(2, 2, 4), view(1, 2, 3), view(1, 1, 9), view(1, 2, 2), view(2, 2, 1)];
+    let placed = super::super::queue_panel::once_per_card(rows.iter().collect(), |view| view.key.run == 2);
+    let read: Vec<_> = placed.iter().map(|(view, offers)| (view.key.job.0, *offers)).collect();
+    assert_eq!(read, [(5, false), (3, false), (2, true), (4, false), (1, true), (9, true)]);
 }
