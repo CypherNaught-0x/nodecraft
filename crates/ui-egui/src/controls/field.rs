@@ -201,7 +201,7 @@ pub(crate) fn typed_row(ui: &mut Ui, t: &Tokens, label: &str, wide: bool, edit: 
 }
 
 /// From a row's edges to its words.
-const INSET: f32 = 10.0;
+pub(super) const INSET: f32 = 10.0;
 /// A switch in a row is a little smaller than one on its own.
 const SMALL_SWITCH: f32 = 0.8;
 
@@ -250,14 +250,14 @@ fn words(ui: &Ui, t: &Tokens, rect: Rect, label: &str, value: &str, right: f32, 
 
 /// The numbers a slider goes through. Whatever it is made with, `start <= end` and all are finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Scale {
-    start: f64,
-    end: f64,
+pub(super) struct Scale {
+    pub(super) start: f64,
+    pub(super) end: f64,
     step: f64,
 }
 
 impl Scale {
-    fn new(range: RangeInclusive<f64>, step: f64) -> Self {
+    pub(super) fn new(range: RangeInclusive<f64>, step: f64) -> Self {
         let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
         let (start, end) = (finite(*range.start()), finite(*range.end()));
         Self { start: start.min(end), end: start.max(end), step: finite(step).abs() }
@@ -276,16 +276,16 @@ impl Scale {
     }
 
     /// How far along the range `value` is, 0 to 1.
-    fn part(self, value: f64) -> f32 {
+    pub(super) fn part(self, value: f64) -> f32 {
         if self.span() > 0.0 { ((self.fit(value) - self.start) / self.span()).clamp(0.0, 1.0) as f32 } else { 0.0 }
     }
 
-    fn at(self, part: f32) -> f64 {
+    pub(super) fn at(self, part: f32) -> f64 {
         self.fit(self.start + f64::from(part.clamp(0.0, 1.0)) * self.span())
     }
 
     /// What one arrow key moves.
-    fn stride(self) -> f64 {
+    pub(super) fn stride(self) -> f64 {
         if self.step > 0.0 { self.step } else { self.span() / 100.0 }
     }
 
@@ -393,7 +393,7 @@ fn slider(ui: &mut Ui, t: &Tokens, label: &str, value: &mut f64, scale: Scale, o
 const TYPED: f32 = 72.0;
 
 /// `value` after this frame's arrow keys and a screen reader's requests.
-fn steps(ui: &Ui, response: &Response, value: f64, scale: Scale) -> f64 {
+pub(super) fn steps(ui: &Ui, response: &Response, value: f64, scale: Scale) -> f64 {
     use egui::accesskit::{Action, ActionData};
     let mut by = 0i32;
     if response.has_focus() {

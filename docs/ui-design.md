@@ -201,6 +201,7 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `tile` | the icon square that says what kind of thing a row is | any |
 | `chip` | one of a strip of small buttons on a card, such as its results | as high as its row |
 | `name_link` | the name of a thing in a row, which goes to it | 24 |
+| `scrubber` | where something that plays is: a line that fills up to a mark. Press or drag it, or use the arrow keys | 24 |
 | `progress` / `meter` | how far something is / how full it is, as a thin line below words that say the same | 2 |
 | `note` / `standing` | a quiet sentence about what is above or below it / how something stands now, with its icon | wraps |
 | `fold` | what few people need, closed until asked for | 28 |
