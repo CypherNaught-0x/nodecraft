@@ -122,8 +122,8 @@ fn clip(ffmpeg: &std::path::Path, seconds: u32, sound: bool) -> Vec<u8> {
 #[test]
 #[ignore = "runs a real ffmpeg"]
 fn each_action_renders_a_webm_of_the_length_it_says() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("tone.wav");
     let status = std::process::Command::new(&ffmpeg)

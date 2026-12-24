@@ -16,11 +16,8 @@ pub(super) fn service() -> VideoService {
     service_limits(VideoLimits::default())
 }
 fn service_limits(limits: VideoLimits) -> VideoService {
-    let paths = ToolPaths::new(
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").expect("explicit ffmpeg test path")),
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").expect("explicit ffprobe test path")),
-    )
-    .unwrap();
+    let paths = ToolPaths::new(crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap())
+        .unwrap();
     let mut opening = VideoService::begin_open(ServiceConfig::new(paths, std::env::temp_dir(), limits).unwrap()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -119,7 +116,7 @@ fn authored_rotation(untagged: bool, geometry: bool, angle: u16) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-video-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("input.mp4");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let mut args = process::args(&[
         "-v",
         "error",
@@ -798,7 +795,7 @@ fn generated(name: &str, size: &str, seconds: &str, tone: bool, webm: bool) -> V
     let dir = std::env::temp_dir().join(format!("nodecraft-compose-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join(if webm { format!("{name}.webm") } else { format!("{name}.mp4") });
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let card = format!("testsrc2=size={size}:rate=10:duration={seconds}");
     let mut args = process::args(&["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", &card]);
     if tone {
@@ -897,7 +894,7 @@ fn beep() -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-beep-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("beep.wav");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let args = process::args(&["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.5", "-c:a", "pcm_s16le", "-ar", "44100"]);
     let status = std::process::Command::new(tool).args(&args).arg(&path).status().unwrap();
     assert!(status.success());
@@ -953,7 +950,7 @@ fn actual_layers_align_sound_to_picture() {
     fs::create_dir(&dir).unwrap();
     let path = dir.join("out.webm");
     fs::write(&path, &bytes).unwrap();
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let out = std::process::Command::new(tool).args(["-v", "error", "-i"]).arg(&path).args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"]).output().unwrap();
     fs::remove_dir_all(&dir).unwrap();
     assert!(out.status.success());
@@ -1012,7 +1009,7 @@ fn long_red_then_green() -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-long-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("long.mp4");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let graph = "color=c=red:s=320x240:r=30:d=590[a];color=c=lime:s=320x240:r=30:d=10[b];[a][b]concat=n=2:v=1:a=0";
     let mut args = process::args(&["-v", "error", "-nostdin", "-y", "-filter_complex", graph]);
     args.extend(process::args(&["-c:v", "libx264", "-preset", "ultrafast", "-g", "300", "-pix_fmt", "yuv420p"]));
@@ -1052,7 +1049,7 @@ fn hard_cut(webm: bool) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-cut-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join(if webm { "cut.webm" } else { "cut.mp4" });
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let graph = "color=c=red:s=64x48:r=10:d=1.5[a];color=c=blue:s=64x48:r=10:d=1.5[b];[a][b]concat=n=2:v=1:a=0[v];sine=frequency=440:duration=3[s]";
     let mut args = process::args(&["-v", "error", "-nostdin", "-y", "-filter_complex", graph, "-map", "[v]", "-map", "[s]"]);
     if webm {
@@ -1112,7 +1109,7 @@ fn made(args: &[&str]) -> Arc<[u8]> {
     let dir = std::env::temp_dir().join(format!("nodecraft-made-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("out.mp4");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let status = std::process::Command::new(tool).args(["-v", "error", "-nostdin", "-y"]).args(args).arg(&path).status().unwrap();
     assert!(status.success());
     let bytes = fs::read(&path).unwrap();

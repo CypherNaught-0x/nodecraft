@@ -52,3 +52,11 @@ pub use document::{Document, DocumentInfo, DocumentLimits, PageImage, PageRegion
 /// Bounded native FFmpeg service (external tools are never bundled).
 #[cfg(feature = "video")]
 pub mod video;
+
+/// The tool an opt-in test runs, from the environment variable `name` (`NODECRAFT_VIDEO_TEST_FFMPEG`
+/// or `NODECRAFT_VIDEO_TEST_FFPROBE`). Without it the error says what to set.
+#[cfg(all(any(test, feature = "fixtures"), not(target_arch = "wasm32")))]
+pub fn video_test_tool(name: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::env::var_os(name).map(std::path::PathBuf::from).filter(|path| path.is_absolute());
+    path.ok_or_else(|| format!("this test runs a real FFmpeg: set {name} to the absolute path of the tool, or leave the ignored tests out"))
+}

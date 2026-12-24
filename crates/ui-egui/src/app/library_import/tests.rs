@@ -200,8 +200,8 @@ fn retry_is_disabled_while_files_are_imported_and_keeps_the_failed_paths() {
 #[ignore = "runs explicitly configured ffmpeg and ffprobe"]
 fn an_imported_video_keeps_the_length_the_video_service_measured() {
     use nodecraft_types::Value;
-    let ffmpeg = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fragmented.mp4");
     let status = std::process::Command::new(&ffmpeg)

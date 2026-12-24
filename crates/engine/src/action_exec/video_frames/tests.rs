@@ -210,8 +210,8 @@ fn a_frame_action_without_tools_says_what_to_do() {
 #[test]
 #[ignore = "runs a real ffmpeg"]
 fn each_action_makes_the_pictures_or_video_it_says() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("in.mp4");
     let status = std::process::Command::new(&ffmpeg)

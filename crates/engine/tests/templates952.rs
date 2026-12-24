@@ -15,10 +15,7 @@ use nodecraft_providers::{
 };
 use nodecraft_types::{AssetRef, CanvasId, Modality, ProjectId, ProviderTarget, TargetSelection, Value};
 use serde_json::json;
-use std::{
-    collections::{BTreeSet, VecDeque},
-    path::PathBuf,
-};
+use std::collections::{BTreeSet, VecDeque};
 
 fn image() -> Vec<u8> {
     nodecraft_media::encode_png(64, 64, &[150; 64 * 64 * 4], &Default::default()).unwrap()
@@ -102,8 +99,8 @@ fn run(entry: &templates::Entry, real_native: bool) -> Snapshot {
                 } else {
                     let tools = if real_native {
                         Some((
-                            PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-                            PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
+                            nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(),
+                            nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap(),
                         ))
                     } else {
                         None
@@ -403,8 +400,8 @@ fn marker_frames(snapshot: &Snapshot, asset: AssetRef, count: u64) -> Vec<f64> {
     let node = kind.instantiate_instance(nodecraft_types::NodeId::from_bytes([95; 16]), Default::default(), &params).unwrap();
     let params = kind.validate_instance(&node, true).unwrap().into_visible_values();
     let actions = LocalActions::new(snapshot.assets.clone()).with_video_tools(Some((
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
+        nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(),
+        nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap(),
     )));
     let Value::List(frames) = actions.execute("video.frames", &params, &[Value::Media(asset)]).unwrap() else { panic!("decoded frames") };
     let staged = actions.staged();

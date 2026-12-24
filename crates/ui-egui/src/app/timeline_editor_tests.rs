@@ -353,8 +353,8 @@ fn tracks_are_added_hold_clips_dragged_onto_them_and_remove_once_empty() {
 #[test]
 #[ignore = "needs installed ffmpeg and ffprobe"]
 fn measured_videos_show_their_lengths_and_trim_to_their_ends() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let make = |seconds: &str| {
         let path = std::env::temp_dir().join(format!("nodecraft-timeline-editor-{}-{seconds}.webm", std::process::id()));
         let status = std::process::Command::new(&ffmpeg)
