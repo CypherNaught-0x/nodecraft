@@ -202,7 +202,9 @@ pub enum CancelScope {
     Jobs(Vec<JobId>),
 }
 
-/// Something that happened, for the queue panel and status cards.
+/// Something that happened, for the queue panel and status cards. `LaneHeld` says whether jobs ready
+/// on `lane` wait because other schedulers' jobs have its shared slots: said when it changes, and a
+/// job that starts ends the wait for itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Queued { job: JobId },
@@ -212,8 +214,6 @@ pub enum Event {
     Failed { job: JobId, error: String },
     Cancelled { job: JobId },
     Skipped { job: JobId, because: JobId },
-    /// Whether jobs ready on `lane` wait because other schedulers' jobs have its shared slots.
-    /// Said when it changes; a job that starts ends the wait for itself.
     LaneHeld { lane: Lane, held: bool },
 }
 
@@ -511,8 +511,7 @@ impl Scheduler {
                 .filter(|(lane, q)| {
                     !q.is_empty()
                         && !held_back.contains(*lane)
-                        && self.running_per_lane.get(*lane).copied().unwrap_or(0)
-                            < self.shared_limit(lane).unwrap_or(self.limits.default_per_lane).max(1)
+                        && self.running_per_lane.get(*lane).copied().unwrap_or(0) < self.shared_limit(lane).unwrap_or(self.limits.default_per_lane).max(1)
                 })
                 .filter_map(|(lane, q)| q.first_key_value().map(|(seq, id)| (*seq, *id, lane)))
                 .min();

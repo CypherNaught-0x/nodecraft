@@ -549,14 +549,7 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             (None, None) => step.jobs_each.unwrap_or(1).checked_mul(step.variations.max(1)).ok_or_else(cap)?,
         };
         let jobs = u64::try_from(jobs).unwrap_or(u64::MAX);
-        let item = StepQuote {
-            node: step.node,
-            models,
-            per_job,
-            jobs,
-            jobs_known: step.jobs.is_some() || step.jobs_each.is_some(),
-            up_to,
-        };
+        let item = StepQuote { node: step.node, models, per_job, jobs, jobs_known: step.jobs.is_some() || step.jobs_each.is_some(), up_to };
         if let Ok(Some(m)) = item.total() {
             let old = result.totals.get(&m.currency).copied().unwrap_or(Money::zero(m.currency));
             if let Ok(sum) = old.checked_add(m) {
