@@ -277,8 +277,14 @@ impl NodeCraftApp {
         let (mut kind, mut action) = (NoticeKind::Success, None);
         let them = if count == 1 { "it" } else { "them" };
         let mut text = if nodes.is_empty() && !wired.is_empty() {
-            let off = |id: &NodeId| canvas.and_then(|canvas| canvas.nodes().get(id)).is_some_and(|node| node.bypass_switch());
-            let off: Vec<NodeId> = wired.iter().copied().filter(off).collect();
+            // The way goes on through routers and Batches to the card that takes them: one that is bypassed there
+            // is why nothing does.
+            let into = answer.get("wired").and_then(serde_json::Value::as_array).into_iter().flatten();
+            let into = into.filter_map(|wire| Some((serde_json::from_value(wire.get("node")?.clone()).ok()?, wire.get("port")?.as_str()?)));
+            let off: Vec<NodeId> = canvas.map_or_else(Vec::new, |canvas| {
+                let on_the_way = nodecraft_exec::routing::onward(canvas, self.session.kinds(), into.collect(), true).passed;
+                on_the_way.into_iter().filter(|id| canvas.nodes().get(id).is_some_and(|node| node.bypass_switch())).collect()
+            });
             if off.is_empty() {
                 format!("{what} {goes} on into {}. No card is connected behind that yet.", names(&wired))
             } else {

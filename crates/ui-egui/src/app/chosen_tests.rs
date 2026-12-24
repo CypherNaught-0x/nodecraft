@@ -526,6 +526,36 @@ fn a_bypassed_card_that_leads_nowhere_is_named_as_such() {
     assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [through]);
 }
 
+/// The same with a router or a Batch before the bypassed card: it is still that card that takes nothing. One
+/// that is on takes them.
+#[test]
+fn a_bypassed_card_behind_a_router_or_a_batch_is_named_too() {
+    for kind in [nodecraft_nodes::router::ID, nodecraft_nodes::batch::ID] {
+        let (mut h, _) = window();
+        let [between, swap] = [0xa7, 0xa9].map(|n| NodeId::from_bytes([n; 16]));
+        let config =
+            if kind == nodecraft_nodes::batch::ID { nodecraft_nodes::batch::config(Modality::Text) } else { nodecraft_nodes::router::config(Modality::Text) };
+        let mut through = h.state().session.kinds().get(kind).unwrap().instantiate_instance(between, config, &Default::default()).unwrap();
+        through.title = "Lines to read".into();
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": C, "node": through})).unwrap();
+        let make = json!({"canvas": C, "id": swap, "kind": "text.replace", "pos": {"x": 900, "y": 900}});
+        h.state_mut().session.dispatch("node.create", &make).unwrap();
+        for (n, from, (to, port)) in [(9, WORDS, (between, "in")), (10, between, (swap, "text"))] {
+            let from = Endpoint { node: from, port: canvas(&h).nodes()[&from].outputs[0].name.clone() };
+            let edge = Edge { id: EdgeId::from_bytes([n; 16]), from, to: Endpoint { node: to, port: port.into() }, order: 0 };
+            h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
+        h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [swap], "bypassed": true})).unwrap();
+        let t = *h.state().theme.tokens();
+        let results = values_of_all(canvas(&h), &[(WORDS, g(8)), (WORDS, g(9))]);
+        assert!(h.state_mut().continue_with(&results, &t));
+        settle(&mut h);
+        assert_eq!(told(&h), "2 texts go on into “Lines to read”. No card takes them now, as “Replace text” is bypassed.", "{kind}");
+        press(&mut h, Access::Button, "Show card");
+        assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [swap]);
+    }
+}
+
 /// A Layer Editor behind the snow, with a layer placed for its result in use.
 fn poster(h: &mut Window) -> NodeId {
     let editor = NodeId::from_bytes([0xa8; 16]);

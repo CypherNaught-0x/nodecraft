@@ -1954,7 +1954,7 @@ the place of the results' card in what comes next. One undo step, and nothing ru
 - **A notice says what comes next**: "4 pictures go on into “Clip”: 4 jobs, 1.00 USD. Nothing has run yet.", with
   **Review and run**, which opens the question every run asks. A card that takes several files gets them
   all in one job, and the notice says that. What keeps the result in use is named with the reason. Where nothing was
-  connected yet it says to connect the Batch, and where only a Batch or router with nothing behind it was, it names that. Where a bypassed card is why nothing takes them, it says so, with **Show card**.
+  connected yet it says to connect the Batch, and where only a Batch or router with nothing behind it was, it names that. Where a bypassed card is why nothing takes them, also one behind that Batch or router, it says so, with **Show card**.
 - **A Timeline or Layer Editor** keeps its cuts and layers: a chosen result takes the place of the one in use, and
   the others come last. The notice says so, and also when fewer were chosen than the edit used. Behind a Batch with a
   card that has no result yet, nobody can say which clip shows what: the edit stays as it is, and the notice says to check it and stays until it is taken or dismissed.
