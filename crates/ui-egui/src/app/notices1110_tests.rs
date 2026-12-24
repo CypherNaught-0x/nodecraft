@@ -1,5 +1,5 @@
 //! Typed, stacked, dismissible and announced notices (#1110).
-use super::notices::{DISMISS, NoticeKind, TIMEOUT_SECS, Target, VISIBLE, Work};
+use super::notices::{DISMISS, NoticeKind, Sent, TIMEOUT_SECS, Target, VISIBLE, Work};
 use super::*;
 use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -326,7 +326,7 @@ fn a_full_stack_keeps_its_errors_apart_from_what_comes_after() {
     for n in 0..8 {
         app.notice = app.notices.error(error(n));
     }
-    app.notice = app.notices.failure(NoticeKind::Warning, "It can't be split.", (card, Work::Live), None);
+    app.notice = app.notices.failure(NoticeKind::Warning, "It can't be split.", [(card, Work::Live)], None);
     app.notices.told((card, Work::Live), &mut app.notice);
     app.notices.settled(&[card], &mut app.notice);
     for n in 0..8 {
@@ -450,9 +450,14 @@ fn a_notice_about_a_card_leaves_that_card_in_sight() {
         h.state_mut().view.pan_by(foot - at);
         h.run();
         let mut plain = None;
-        for about in [false, true] {
+        for about in [None, Some("failed"), Some("comes next")] {
             let app = h.state_mut();
-            app.notice = if about { app.notices.failure(NoticeKind::Error, ERROR, ((canvas, node), Work::Run), None) } else { app.notices.error(ERROR) };
+            app.notice = match about {
+                None => app.notices.error(ERROR),
+                Some("failed") => app.notices.failure(NoticeKind::Error, ERROR, [((canvas, node), Work::Run)], None),
+                Some(_) => app.notices.sent_on(NoticeKind::Success, ERROR, Some(Sent { canvas, on: node, into: vec![node] }), None, false),
+            };
+            let about = about.is_some();
             h.run_steps(8);
             let close = h.get_by_role_and_label(Role::Button, DISMISS).rect();
             let notice = h.get_by_label(ERROR).rect().union(close);

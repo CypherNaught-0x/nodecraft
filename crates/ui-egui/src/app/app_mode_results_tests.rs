@@ -506,14 +506,14 @@ fn going(share: Option<f32>) -> Status {
         marks: vec![mark(Kind::Running(share), "Running 42 %")],
         note: Some("About 0:40 left".into()),
         going: Some(Going { share, stoppable: true, cost: Cost::Said("0.04 USD est.".into()) }),
-        message: None,
+        ..Status::default()
     }
 }
 
 fn failed() -> Status {
     let message =
         failure("rate limited: the provider asked to wait", nodecraft_engine::run_host::VariationsLeft::All, false, Some("Not charged."), Some(Act::Details));
-    Status { marks: vec![mark(Kind::Failed, "Failed")], message: Some(message), ..Status::default() }
+    Status { marks: vec![mark(Kind::Failed, "Failed")], message: Some(message), tells: Some(super::notices::Work::Run), ..Status::default() }
 }
 
 /// The form tells how its card failed, so no notice does too. What went wrong elsewhere is still told.
@@ -527,7 +527,7 @@ fn a_failure_the_form_shows_is_not_told_twice() {
     let canvas = app.canvas;
     let show = |node| super::notices::NoticeAction { label: "Show card", target: super::notices::Target::Card(canvas, node) };
     for (text, node) in [(ELSEWHERE, NodeId::from_bytes([9; 16])), (HERE, PLACED)] {
-        app.notice = app.notices.failure(super::notices::NoticeKind::Error, text, ((canvas, node), super::notices::Work::Run), Some(show(node)));
+        app.notice = app.notices.failure(super::notices::NoticeKind::Error, text, [((canvas, node), super::notices::Work::Run)], Some(show(node)));
     }
     settle(&mut h);
     let title = failed().message.unwrap().title;
@@ -541,6 +541,16 @@ fn a_failure_the_form_shows_is_not_told_twice() {
 /// A step that fails as an input or setting is edited has no message in the form: the notice tells it.
 #[test]
 fn a_failure_the_form_does_not_show_is_told_by_its_notice() {
+    fails_as_it_is_edited(false);
+}
+
+/// Nor when the form has something else to say, which a video that can't be played is.
+#[test]
+fn what_the_form_says_of_a_video_is_not_that_failure() {
+    fails_as_it_is_edited(true);
+}
+
+fn fails_as_it_is_edited(foreign: bool) {
     let mut h = every_kind(window(WINDOWS[0].0), &wav(), &webm());
     let app = h.state_mut();
     let canvas = app.canvas;
@@ -552,7 +562,7 @@ fn a_failure_the_form_does_not_show_is_told_by_its_notice() {
     let edge = json!({"id": EdgeId::from_bytes([0xa3; 16]), "from": {"node": words, "port": "out"}, "to": {"node": split, "port": "text"}, "order": 0});
     app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
     let publish = json!({"canvas": canvas, "published": version, "seed": NodeId::from_bytes([41; 16]), "technique": TechniqueId::from_bytes([0x7f; 16]),
-        "name": "Pieces", "inputs": [], "outputs": [{"node": split, "name": "Parts"}], "params": [{"node": split, "param": "separator", "name": "Between"}]});
+        "name": "Pieces", "inputs": [], "outputs": [{"node": NodeId::from_bytes([0x92; 16]), "name": "Clip"}, {"node": split, "name": "Parts"}], "params": [{"node": split, "param": "separator", "name": "Between"}]});
     app.session.dispatch("technique.publish", &publish).unwrap();
     let placed = NodeId::from_bytes([0xa4; 16]);
     app.session.dispatch("technique.place", &json!({"canvas": canvas, "version": version, "id": placed, "pos": {"x": 260.0, "y": 900.0}})).unwrap();
@@ -561,6 +571,12 @@ fn a_failure_the_form_does_not_show_is_told_by_its_notice() {
     settle(&mut h);
     let failed = |h: &App| h.state().live.failure(canvas, placed).map(str::to_owned);
     assert_eq!(failed(&h), None);
+    if foreign {
+        let hash = crate::video::video_of(&h.state().session.document().canvases()[&canvas].nodes()[&placed]).unwrap().hash;
+        h.state_mut().videos.test_foreign(hash, "10-bit HEVC in HDR (HLG)");
+        settle(&mut h);
+    }
+    assert_eq!(says(&h, "This video needs converting"), foreign, "{:?}", names(&h));
     h.state_mut().session.dispatch("node.param_set", &json!({"canvas": canvas, "id": placed, "name": "between", "value": Value::Text(String::new())})).unwrap();
     crate::app::tests::cards_done(&mut h);
     let why = failed(&h).expect("it can't split at nothing");
@@ -577,7 +593,7 @@ fn a_held_result_in_the_form_leaves_a_later_failure_to_its_notice() {
     let waits = Message { title: "A paid result isn't on its card".into(), about: "The disk was full.".into(), main: None, more: None };
     pose(&mut h, Status { marks: vec![mark(Kind::Held, "Needs you"), mark(Kind::Failed, "Failed")], message: Some(waits), ..Status::default() });
     let app = h.state_mut();
-    let failed = ((app.canvas, PLACED), super::notices::Work::Run);
+    let failed = [((app.canvas, PLACED), super::notices::Work::Run)];
     app.notice = app.notices.failure(super::notices::NoticeKind::Error, LATER, failed, None);
     settle(&mut h);
     assert!(h.query_by_label(LATER).is_some(), "{:?}", names(&h));

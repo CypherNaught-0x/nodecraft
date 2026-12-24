@@ -13,6 +13,7 @@
 //! [`VISIBLE`] show, newest on top. All of it is view state: nothing here touches the document.
 use super::shell::notice_place::{self, Ground, Place};
 use super::*;
+pub(crate) use crate::card::states::Work;
 use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
 use crate::type_roles::Role as Type;
@@ -112,13 +113,14 @@ pub(crate) enum Target {
 /// A card, and the canvas it is on.
 type Card = (nodecraft_types::CanvasId, nodecraft_types::NodeId);
 
-/// What failed on a card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Work {
-    /// A run somebody asked for.
-    Run,
-    /// Its recompute after an edit.
-    Live,
+/// What goes on with results that were sent on, which a notice says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sent {
+    pub canvas: nodecraft_types::CanvasId,
+    /// The card they are on now.
+    pub on: nodecraft_types::NodeId,
+    /// Those that take them, none of which has run yet.
+    pub into: Vec<nodecraft_types::NodeId>,
 }
 
 /// A button on a notice.
@@ -133,8 +135,10 @@ pub(crate) struct Notice {
     pub kind: NoticeKind,
     pub text: String,
     pub action: Option<NoticeAction>,
-    /// The card whose failure it tells, and of what.
-    failed: Option<(Card, Work)>,
+    /// The cards whose failures it tells and nothing else, and of what, as long as those stand.
+    failed: Vec<(Card, Work)>,
+    /// What it says goes on where. It goes when that is taken back or has run.
+    sent: Option<Sent>,
     /// Stays until dismissed (errors).
     pub sticky: bool,
     id: u64,
@@ -149,19 +153,36 @@ pub(crate) struct Notice {
 
 impl Notice {
     fn new(kind: NoticeKind, text: String, action: Option<NoticeAction>) -> Self {
-        Self { kind, text, action, failed: None, sticky: kind == NoticeKind::Error, id: 0, legacy: false, remaining: TIMEOUT_SECS, shown: false }
+        Self {
+            kind,
+            text,
+            action,
+            failed: Vec::new(),
+            sent: None,
+            sticky: kind == NoticeKind::Error,
+            id: 0,
+            legacy: false,
+            remaining: TIMEOUT_SECS,
+            shown: false,
+        }
     }
 
     fn timed(&self) -> bool {
         !self.sticky && !self.legacy
     }
 
-    /// The card it is about.
-    fn card(&self) -> Option<Card> {
-        self.failed.map(|(card, _)| card).or_else(|| match self.action.as_ref()?.target {
-            Target::Card(canvas, node) | Target::Shader(canvas, node) => Some((canvas, node)),
-            _ => None,
-        })
+    /// The cards it is about.
+    fn cards(&self) -> Vec<Card> {
+        if !self.failed.is_empty() {
+            return self.failed.iter().map(|(card, _)| *card).collect();
+        }
+        if let Some(sent) = &self.sent {
+            return sent.into.iter().map(|node| (sent.canvas, *node)).collect();
+        }
+        match self.action.as_ref().map(|action| &action.target) {
+            Some(Target::Card(canvas, node) | Target::Shader(canvas, node)) => vec![(*canvas, *node)],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -278,20 +299,70 @@ impl Notices {
         self.take_back(&|entry| entry.action.as_ref().is_some_and(|action| action.target == *target), slot);
     }
 
-    /// Queue `text`, which tells that this work of `card` failed, with a button that does something about it. It
-    /// goes when that is put right ([`Self::settled`]) or said elsewhere ([`Self::told`]).
-    pub(crate) fn failure(&mut self, kind: NoticeKind, text: impl Into<String>, failed: (Card, Work), action: Option<NoticeAction>) -> Option<String> {
-        self.push(Notice { failed: Some(failed), ..Notice::new(kind, text.into(), action) })
+    /// Queue `text`, which tells that this work of these cards failed, with a button that does something about it. It
+    /// goes when all of that is put right ([`Self::settled`]) or said elsewhere ([`Self::told`]). With no cards it
+    /// tells of something else as well, and stays.
+    pub(crate) fn failure(
+        &mut self,
+        kind: NoticeKind,
+        text: impl Into<String>,
+        failed: impl Into<Vec<(Card, Work)>>,
+        action: Option<NoticeAction>,
+    ) -> Option<String> {
+        self.push(Notice { failed: failed.into(), ..Notice::new(kind, text.into(), action) })
     }
 
     /// Take back what was said about the failures of `cards`: it was put right.
     pub(crate) fn settled(&mut self, cards: &[Card], slot: &mut Option<String>) {
-        self.take_back(&|entry| entry.failed.is_some_and(|(card, _)| cards.contains(&card)), slot);
+        self.stands_no_more(&|(card, _)| cards.contains(&card), slot);
     }
 
     /// Take back what was said about this failure: it is said where the person is.
     pub(crate) fn told(&mut self, failed: (Card, Work), slot: &mut Option<String>) {
-        self.take_back(&|entry| entry.failed == Some(failed), slot);
+        self.stands_no_more(&|each| each == failed, slot);
+    }
+
+    /// `which` of the failures were dealt with: a notice goes with the last of its own.
+    fn stands_no_more(&mut self, which: &dyn Fn((Card, Work)) -> bool, slot: &mut Option<String>) {
+        let mut over = Vec::new();
+        for entry in &mut self.entries {
+            let told = !entry.failed.is_empty();
+            entry.failed.retain(|failed| !which(*failed));
+            if told && entry.failed.is_empty() {
+                over.push(entry.id);
+            }
+        }
+        for id in over {
+            self.dismiss(id, slot);
+        }
+    }
+
+    /// Queue `text`, which says where results were sent on to and what comes next. `check`: it asks for something
+    /// to be looked at before that, which nothing else says, so it stays until it is taken or dismissed.
+    pub(crate) fn sent_on(
+        &mut self,
+        kind: NoticeKind,
+        text: impl Into<String>,
+        sent: Option<Sent>,
+        action: Option<NoticeAction>,
+        check: bool,
+    ) -> Option<String> {
+        let notice = Notice::new(kind, text.into(), action);
+        self.push(Notice { sticky: check || notice.sticky, sent, ..notice })
+    }
+
+    /// Take back what was said to come next for results whose card is gone: sending them on was undone.
+    pub(crate) fn follow(&mut self, there: impl Fn(Card) -> bool, slot: &mut Option<String>) {
+        self.take_back(&|entry| entry.sent.as_ref().is_some_and(|sent| !there((sent.canvas, sent.on))), slot);
+    }
+
+    /// A run of `cards` was accepted: take back that nothing of them has run yet. If it `goes_on` after one that
+    /// stopped at its limit, that they weren't finished as well.
+    pub(crate) fn started(&mut self, canvas: nodecraft_types::CanvasId, cards: &[nodecraft_types::NodeId], goes_on: bool, slot: &mut Option<String>) {
+        let ran = |sent: &Sent| sent.canvas == canvas && !sent.into.is_empty() && sent.into.iter().all(|card| cards.contains(card));
+        let went_on = |failed: (Card, Work)| goes_on && failed.1 == Work::Limit && failed.0.0 == canvas && cards.contains(&failed.0.1);
+        self.take_back(&|entry| entry.sent.as_ref().is_some_and(ran), slot);
+        self.stands_no_more(&went_on, slot);
     }
 
     fn take_back(&mut self, which: &dyn Fn(&Notice) -> bool, slot: &mut Option<String>) {
@@ -302,7 +373,7 @@ impl Notices {
 
     /// The cards the notices on screen are about.
     pub(crate) fn cards(&self) -> impl Iterator<Item = Card> {
-        self.visible().filter_map(Notice::card)
+        self.visible().flat_map(Notice::cards)
     }
 
     fn push(&mut self, notice: Notice) -> Option<String> {

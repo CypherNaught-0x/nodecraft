@@ -220,7 +220,7 @@ impl NodeCraftApp {
             videos: &self.videos,
         };
         let said = facts.of(app.canvas, app.node, &t);
-        if let Some(work) = super::card_states::told(&said) {
+        if let Some(work) = said.tells {
             // The form says it beside what puts it right.
             self.notices.told(((app.canvas, app.node), work), &mut self.notice);
         }

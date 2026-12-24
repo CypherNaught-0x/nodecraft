@@ -5,7 +5,7 @@
 //! step and runs nothing: what comes next is priced by the read-only quote the cards use, said with the
 //! number of jobs, and its button asks the question every run asks.
 use super::generate::{Quote, RunKind};
-use super::notices::{NoticeKind, Target};
+use super::notices::{NoticeAction, NoticeKind, Sent, Target};
 use super::*;
 use crate::history::Choosing;
 use nodecraft_engine::continue_cmds::{Chosen, holds, origin, output_of, value_of, values_of, values_of_item};
@@ -125,6 +125,8 @@ impl NodeCraftApp {
             return;
         }
         self.chosen.key = Some(key);
+        let canvases = self.session.document().canvases();
+        self.notices.follow(|(canvas, card)| canvases.get(&canvas).is_some_and(|canvas| canvas.nodes().contains_key(&card)), &mut self.notice);
         let canvas = self.session.document().canvases().get(&self.canvas);
         let there = |node: NodeId, generation: GenerationId| {
             canvas.and_then(|canvas| canvas.nodes().get(&node)).is_some_and(|node| node.history.iter().any(|result| result.id == generation))
@@ -293,7 +295,7 @@ impl NodeCraftApp {
                         "Unknown price" => "price unknown".into(),
                         price => price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}")),
                     };
-                    action = Some(("Review and run", Target::Run(self.canvas, nodes)));
+                    action = Some(("Review and run", Target::Run(self.canvas, nodes.clone())));
                     let rest = if free { "" } else { " Nothing has run yet." };
                     format!("{what} {goes} on into {into}: {jobs}{price}.{rest}")
                 }
@@ -338,11 +340,10 @@ impl NodeCraftApp {
             let names = names(&kept);
             text.push_str(&if kept.len() == 1 { format!(" {names} keeps the result in use: {reason}.") } else { format!(" {names} keep the result in use.") });
         }
-        self.notice = match action {
-            Some((label, target)) => self.notices.with_target(kind, text, label, target),
-            None if kind == NoticeKind::Warning => self.notices.warning(text),
-            None => self.notices.success(text),
-        };
+        let action = action.map(|(label, target)| NoticeAction { label, target });
+        // Only the first of several is looked for: one press made them, and one takes them back.
+        let on = cards(answer, "sources", "id", "kind").first().map(|(on, _)| *on);
+        self.notice = self.notices.sent_on(kind, text, on.map(|on| Sent { canvas: self.canvas, on, into: nodes }), action, !unfollowed.is_empty());
     }
 
     /// The result a card made this way holds, while that is there.

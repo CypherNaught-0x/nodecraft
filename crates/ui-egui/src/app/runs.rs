@@ -261,10 +261,10 @@ pub(super) struct Tick {
     /// Something to tell the person, with its kind: a run that couldn't start or a provider
     /// that can't run.
     pub notice: Option<(NoticeKind, String)>,
-    /// The card `notice` is about, when it says that card failed.
-    pub failed: Option<(CanvasId, NodeId)>,
-    /// `notice` tells of more than that.
-    pub others: bool,
+    /// The card `notice` names, when it says that card failed.
+    pub show: Option<(CanvasId, NodeId)>,
+    /// The cards whose failures are all that `notice` tells of.
+    pub failed: Vec<((CanvasId, NodeId), notices::Work)>,
     /// Providers answered `run.estimate` requests (#663), or they couldn't ask them.
     pub estimated: Vec<Estimated>,
     /// A Soul ID training was recorded, so the account's Soul IDs are worth fetching again (#680).
@@ -890,7 +890,9 @@ impl Runs {
             }
         }
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
-        let mut failed: Option<(String, (CanvasId, NodeId))> = None;
+        // The cards that failed, and the first of them with what is said of it.
+        let mut failed: BTreeMap<(CanvasId, NodeId), notices::Work> = BTreeMap::new();
+        let mut first: Option<(String, (CanvasId, NodeId))> = None;
         let mut any = false;
         for notice in self.host.pump(session) {
             any = true;
@@ -934,8 +936,9 @@ impl Runs {
                         }
                         None => format!("A run failed: {reason}"),
                     };
-                    if failed.is_none() {
-                        failed = card.is_some().then(|| (text.clone(), (canvas, node)));
+                    if card.is_some() {
+                        failed.insert((canvas, node), notices::Work::of_run(&reason));
+                        first.get_or_insert_with(|| (text.clone(), (canvas, node)));
                     }
                     say(text);
                     self.stopped.remove(&(canvas, node));
@@ -959,8 +962,11 @@ impl Runs {
         #[cfg(not(target_arch = "wasm32"))]
         tick.news.extend_from_slice(self.host.news());
         tick.notice = lead(&told);
-        tick.others = told.len() > 1;
-        tick.failed = failed.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
+        tick.show = first.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
+        // Where it tells of anything else, putting these right leaves that as it is.
+        if failed.len() == told.len() {
+            tick.failed = failed.into_iter().collect();
+        }
         self.running = self.host.running();
         self.waiting_cards = self.host.waiting_cards();
         self.holding = self.host.holding_cards();

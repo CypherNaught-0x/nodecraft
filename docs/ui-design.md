@@ -1762,8 +1762,10 @@ cue: each kind has its own icon, and the words keep the colour of all words. A n
 `notice_width` wide; several stand in one frame with a line between them. Over an editor that fills the
 window they stand in the same frame, clear of its tools. One about a card stands beside that card, if there
 is room, so that what the card says and offers stays in sight. The notice that a card failed goes when a
-press puts that right (**Reduce to 16 MP**, **Convert for editing**), and isn't shown over the App mode form of that
-card, which says it itself.
+press puts that right: **Reduce to 16 MP**, **Convert for editing** (also through a Batch, once none of its videos needs
+converting any more), or a run that goes on after one that stopped at its limit. It isn't shown over the App mode form of that
+card while the form's message tells that same failure (`Status::tells`). What was said to come next for results that were
+sent on goes when that step is undone or the cards named run (`Notices::sent_on`).
 
 | Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
@@ -1950,7 +1952,7 @@ the place of the results' card in what comes next. One undo step, and nothing ru
   connected yet it says to connect the Batch, and where only a Batch or router with nothing behind it was, it names that.
 - **A Timeline or Layer Editor** keeps its cuts and layers: a chosen result takes the place of the one in use, and
   the others come last. The notice says so, and also when fewer were chosen than the edit used. Behind a Batch with a
-  card that has no result yet, nobody can say which clip shows what: the edit stays as it is, and the notice says to check it.
+  card that has no result yet, nobody can say which clip shows what: the edit stays as it is, and the notice says to check it and stays until it is taken or dismissed.
 - **The run question** says how many jobs a card runs beside its model, when it is more than one.
 - **The new source cards are like those of files that were added**: the same colors, their embedded color profile in the
   menu, **Reduce to 16 MP** and **Convert for editing**, also where a Batch is in between.

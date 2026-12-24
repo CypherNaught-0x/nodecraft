@@ -27,7 +27,7 @@ fn mark(kind: Kind, word: &'static str, act: Option<Act>) -> Mark {
 }
 
 fn says(mark: Mark, note: Option<&'static str>, message: Option<Message>) -> Status {
-    Status { marks: vec![mark], note: note.map(Into::into), going: None, message }
+    Status { marks: vec![mark], note: note.map(Into::into), message, ..Status::default() }
 }
 
 /// Cards in each of the states, those from the sixth on with several results, and what they say.

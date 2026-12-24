@@ -456,7 +456,7 @@ impl NodeCraftApp {
             if self.live.failed.insert(*node, *hash) != Some(*hash) {
                 // A warning, timed: the card keeps showing the failure itself, and recomputes run
                 // after every edit, so sticky errors would pile up while the person types.
-                let failed = ((self.canvas, *node), super::notices::Work::Live);
+                let failed = [((self.canvas, *node), super::notices::Work::Live)];
                 self.notice = self.notices.failure(super::notices::NoticeKind::Warning, crate::palette::sentence(reason), failed, None);
             }
         }
