@@ -117,7 +117,7 @@ fn start(h: &Harness<'static, NodeCraftApp>) -> String {
     let starts =
         |label: &str| ["Generate for", "Generate now", "Retry and continue for", "Continue for", "Continue now"].iter().any(|start| label.starts_with(start));
     let labels = h.query_all_by_role(Role::Button).filter_map(|button| button.accesskit_node().label());
-    labels.filter(|label| starts(label)).next_back().unwrap()
+    labels.rev().find(|label| starts(label)).unwrap()
 }
 
 fn results(app: &NodeCraftApp, node: NodeId) -> usize {
