@@ -5,6 +5,7 @@
 //! clip whose wire is gone is still listed (and not played) until it is deleted or wired again.
 //! Editing stores the automatic clips too, so each keeps its place from then on. Nothing here runs.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::wired_media::wired_media;
 use nodecraft_graph::{Change, Changeset, Node};
 use nodecraft_nodes::timeline::{
     self, CONFIG, Caption, Clip, ID, Input, MAX_CAPTIONS, MAX_CLIPS, MAX_STRUCTURAL_CLIPS, MAX_TRACKS, Timeline, Track, TrackKind, Wire,
@@ -39,18 +40,14 @@ fn rendered_count(timeline: &Timeline, wires: &[Wire]) -> usize {
     timeline.resolve(wires).len()
 }
 
-/// The media type and source kind of what `input` takes.
-fn takes(input: Input) -> (&'static str, &'static str) {
-    match input {
-        Input::Clips => ("video/", "source.video"),
-        Input::Audio => ("audio/", "source.audio"),
-        Input::Stills => ("image/", "source.image"),
-    }
-}
-
 fn media(value: &Value, input: Input) -> Option<&AssetRef> {
+    let takes = match input {
+        Input::Clips => "video/",
+        Input::Audio => "audio/",
+        Input::Stills => "image/",
+    };
     match value {
-        Value::Media(asset) if asset.mime.essence().starts_with(takes(input).0) => Some(asset),
+        Value::Media(asset) if asset.mime.essence().starts_with(takes) => Some(asset),
         _ => None,
     }
 }
@@ -65,40 +62,13 @@ pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(Wire
     let incoming = nodecraft_exec::routing::incoming(canvas, c.kinds)?;
     let mut out = Vec::new();
     for input in Input::ALL {
-        let feeds = incoming.feeds.get(&id).into_iter().flatten().filter(|(port, ..)| *port == input.port());
-        for (_, _, from, from_port) in feeds {
-            let items = canvas.nodes().get(from).map(|node| shown(node, from_port, input)).unwrap_or_else(|| vec![None]);
-            out.extend(items.into_iter().map(|v| (Wire::new(input, from.to_string()), v.cloned())));
-            if out.len() > MAX_INPUTS {
-                return Err(Error::new(ErrorKind::InvalidInput, format!("a timeline has more than {MAX_INPUTS} wired inputs: disconnect some before editing")));
-            }
+        let wired = wired_media(canvas, c.kinds, incoming.feeds.get(&id), input.port(), MAX_INPUTS, &|value| media(value, input));
+        out.extend(wired.into_iter().map(|(origin, media)| (Wire::new(input, origin), media)));
+        if out.len() > MAX_INPUTS {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("a timeline has more than {MAX_INPUTS} wired inputs: disconnect some before editing")));
         }
     }
     Ok(out)
-}
-
-/// The media `node` sends on `port` now that `input` takes, one per value a run receives (a
-/// batch's per-item lists flattened, as the planner collects them), and one None without a result.
-fn shown<'a>(node: &'a Node, port: &str, input: Input) -> Vec<Option<&'a AssetRef>> {
-    if node.kind == takes(input).1 {
-        return vec![node.params.get("asset").and_then(|v| media(v, input))];
-    }
-    let result = node.outputs.iter().position(|p| p.name == port).and_then(|index| Some((node.history.iter().find(|g| Some(g.id) == node.active)?, index)));
-    let Some(value) = result.and_then(|(result, index)| result.outputs.get(index).map(|v| (v, !result.items.is_empty()))) else {
-        return vec![None];
-    };
-    match value {
-        (Value::List(items), fanned) => items
-            .iter()
-            .flat_map(|item| match item {
-                Value::List(inner) if fanned => inner.as_slice(),
-                single => std::slice::from_ref(single),
-            })
-            .take(MAX_INPUTS.saturating_add(1))
-            .map(|v| media(v, input))
-            .collect(),
-        (single, _) => vec![media(single, input)],
-    }
 }
 
 /// Each wire into the node, in input order.

@@ -167,6 +167,7 @@ pub mod provider_setup;
 pub mod shell_view_cmds;
 pub mod variation_cmds;
 pub mod version_cmds;
+mod wired_media;
 pub mod zip_export;
 
 /// Shipped versioned starter projects and commands (#952).

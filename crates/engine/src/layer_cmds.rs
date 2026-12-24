@@ -5,6 +5,7 @@
 //! listed (and not drawn) until it is deleted or its image is wired in again. Editing stores the automatic image layers too,
 //! so each keeps its place in the stack from then on. Nothing here runs.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::wired_media::wired_media;
 use nodecraft_actions::layers::{self, Content, Frame, Layer, Layers};
 use nodecraft_graph::{Change, Changeset, Node};
 use nodecraft_nodes::layers::{CONFIG, ID, INPUT};
@@ -53,41 +54,9 @@ const MAX_INPUTS: usize = 4 * layers::MAX_LAYERS;
 pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(String, Option<AssetRef>)>, Error> {
     let canvas = c.document.canvases().get(&canvas).ok_or_else(|| not_found("canvas"))?;
     let incoming = nodecraft_exec::routing::incoming(canvas, c.kinds)?;
-    let feeds = incoming.feeds.get(&id).into_iter().flatten().filter(|(port, ..)| *port == INPUT);
-    let mut out = Vec::new();
-    for (_, _, from, from_port) in feeds {
-        let images = canvas.nodes().get(from).map(|node| shown(node, from_port)).unwrap_or_else(|| vec![None]);
-        out.extend(images.into_iter().map(|image| (from.to_string(), image.cloned())));
-        if out.len() > MAX_INPUTS {
-            out.truncate(MAX_INPUTS);
-            break;
-        }
-    }
+    let mut out = wired_media(canvas, c.kinds, incoming.feeds.get(&id), INPUT, MAX_INPUTS, &crate::split::image);
+    out.truncate(MAX_INPUTS);
     Ok(out)
-}
-
-/// The images `node` sends on `port` now, one per value a run receives: each item of a list (a
-/// batch's per-item lists flattened, as the planner collects them), and one None without a result.
-fn shown<'a>(node: &'a Node, port: &str) -> Vec<Option<&'a AssetRef>> {
-    if node.kind == "source.image" {
-        return vec![crate::split::image_of(node)];
-    }
-    let result = node.outputs.iter().position(|p| p.name == port).and_then(|index| Some((node.history.iter().find(|g| Some(g.id) == node.active)?, index)));
-    let Some(value) = result.and_then(|(result, index)| result.outputs.get(index).map(|v| (v, !result.items.is_empty()))) else {
-        return vec![None];
-    };
-    match value {
-        (Value::List(items), fanned) => items
-            .iter()
-            .flat_map(|item| match item {
-                Value::List(inner) if fanned => inner.iter().collect::<Vec<_>>(),
-                single => vec![single],
-            })
-            .take(MAX_INPUTS.saturating_add(1))
-            .map(crate::split::image)
-            .collect(),
-        (single, _) => vec![crate::split::image(single)],
-    }
 }
 
 /// Every layer the node shows, stored and automatic, bottom first.
