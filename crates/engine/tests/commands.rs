@@ -541,6 +541,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "share.start",
         "share.resume",
         "share.join",
+        "share.set_name",
         "share.stop",
         "share.status",
         "element.create",

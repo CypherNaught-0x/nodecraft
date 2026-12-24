@@ -279,11 +279,14 @@ imported from a file the person picked, and none of them can be granted or run.
 `share.link_create` and `share.link_update` decide who may come into a shared project, so only
 a person runs them; agents can list links with `share.links` and take one back with
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
-reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
+reaches everyone in the room, and undo can't take it back; for the same reason `edit.undo` and
+`edit.redo` refuse a step that would show a private canvas in a live session. The app's own window asks
+the person instead (#1237). `share.set_name`, the name others see, is the person's too. So is `project.remove_unused_media`,
 which shortens undo for good; agents can read how full a project is with `project.storage`.
 Agents keep, list, compare, rename and restore named versions (`version.save`, `version.list`,
 `version.compare`, `version.rename`, `version.restore`): each change is an undoable edit, and a
-restore first keeps the project as it is as a version of its own. `version.delete` and
+restore first keeps the project as it is as a version of its own. While the project is shared live, a
+canvas that a restore brings back is private, and `private` in the answer names it. `version.delete` and
 `version.open` are human only: a version is the person's way back from what an agent did, and
 opening one closes the project they have open. `file.versions` lists what the project's file held
 before each of its last saves; `file.restore_version` and `file.forget_versions` are human only for the same reasons.

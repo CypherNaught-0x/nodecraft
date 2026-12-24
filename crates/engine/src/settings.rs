@@ -387,6 +387,8 @@ pub struct ShareSettings {
     /// The relay `share.start` shares through when it isn't given one, such as
     /// `wss://relay.example`; `nodecraft-cli relay` runs one.
     pub relay: Option<String>,
+    /// What this person is called to the others in a room they own ([`crate::live_cmds`]).
+    pub name: Option<String>,
 }
 
 impl craft_settings::Settings for NodeCraftSettings {

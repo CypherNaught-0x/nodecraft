@@ -791,7 +791,7 @@ palette, picked by their place in the room), above the cards and clipped to the 
 `presence_pointer` tall, outlined `presence_outline` in `presence_ink`, with a pill holding their name in `presence_ink`, and a `presence_ring`
 outline round each card they have selected, its title row with it. Their initials sit beside the Share chip, each a
 `presence_avatar` circle; hovering one says who and what they may do, and clicking it opens their
-canvas centred on their pointer. Nobody is drawn while the connection is being made again, and
+canvas centred on their pointer. The Share panel's **People** lists the same circles with each person's role. Nobody is drawn while the connection is being made again, and
 nothing is said about where you are while a private canvas is open.
 
 ### Fields
@@ -1075,7 +1075,13 @@ asks, and quitting keeps it for the next start. See the decisions on [named vers
 
 **Tag filter** opens the tag panel below the bars, and closes it again. While a filter is active its chip
 stands beside the project bar, named "Tag filter (3 matches)"; its cross clears the filter. Sharing status is
-available on Share's tooltip and collaborator avatars are in its panel. For a project that was
+available on Share's tooltip. While a project is shared, its panel has, in this order: **People**, **Links**, **What
+others see** and **Your other devices** (the join link), with Stop sharing in the footer; a window that joined has
+only what its role may do, and **Leave**. The first link's form is open from the start, since inviting someone is what the
+panel is for; it offers to edit, for 7 days. Rows are `controls::Entry`, six of each until **Show all**. A question
+that Enter doesn't answer comes before revoking a link, removing someone, stopping while links exist, showing others a private canvas (also
+by undo or redo), and keeping one private in a window that joined. The editors that fill the window can't ask over themselves, so such an
+undo isn't taken there, and a notice says to take it on the canvas. See the [decision](decisions/2026-12-24-share-links-in-the-panel.md). For a project that was
 shared before, the panel offers Resume sharing beside New room, or says why this isn't the file to
 go back with. The end of a joined session, and
 closing its window, ask in a centred question whether to keep a copy. See the
@@ -1496,7 +1502,7 @@ and no crossing controls inside their `Dialog` node.
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
 | Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
 | Keyboard shortcuts | project menu, palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
-| Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
+| Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900), `sharing::tests::panel` (every control; long lists and the questions down to 320 × 240 and at 200 %) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |

@@ -1060,6 +1060,7 @@ impl NodeCraftApp {
         }
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(settings.share.relay.clone());
+            sharing.set_called(settings.share.name.clone());
         }
         theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
@@ -2750,7 +2751,6 @@ impl NodeCraftApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            #[cfg(not(target_arch = "wasm32"))]
             self.draw_people(ui, viewport, t);
         } else {
             self.selection.clear();

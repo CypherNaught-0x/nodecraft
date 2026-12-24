@@ -117,6 +117,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("share.status", "How live sharing is going"),
     ("share.links", "Links others join this project with"),
     ("canvas.rename", "Gives this canvas another name"),
+    ("canvas.set_private", "Keeps this canvas to you when the project is shared"),
     ("sheet.create", "Adds a Batch Generate sheet to this project"),
     ("sheet.list", "This project's Batch Generate sheets"),
     ("sheet.rows", "The rows of this Batch Generate sheet"),

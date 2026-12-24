@@ -55,6 +55,8 @@ const FRAGMENT: usize = 16 << 10;
 /// How much of a frame that isn't whole yet makes it a large one, whose coming the app is told of:
 /// more than what the relay sends by itself (who is where), so that isn't taken for media.
 const LARGE: usize = 64 << 10;
+/// How long a connection the app has let go of waits for the relay to close its end.
+const LAST_WORD: Duration = Duration::from_secs(1);
 /// How often the app is told that more of a large frame has come.
 const ARRIVING_EVERY: Duration = Duration::from_secs(1);
 
@@ -190,8 +192,7 @@ fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keep
                         why
                     }
                     End::LetGo => {
-                        let _ = socket.close(None);
-                        let _ = socket.flush();
+                        hang_up(&mut socket);
                         return;
                     }
                 }
@@ -228,9 +229,11 @@ fn carry(socket: &mut Line, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake:
     let mut sending: Option<(Vec<u8>, usize)> = None;
     // Whether there is more to send, so that reading mustn't wait.
     let mut more = false;
+    // The app has let go: what it said before that still goes out.
+    let mut gone = false;
     loop {
-        if inbox.full() {
-            // The app is behind, not the relay: wait for it without reading.
+        if gone || inbox.full() {
+            // The app has gone or is behind, not the relay: go on without reading.
             heard = Instant::now();
             if !more {
                 std::thread::sleep(POLL);
@@ -246,7 +249,8 @@ fn carry(socket: &mut Line, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake:
                             return End::Refused(why);
                         }
                         if inbox.send(Event::Frame(bytes.to_vec())).is_none() {
-                            return End::LetGo;
+                            gone = true;
+                            break;
                         }
                         wake();
                     }
@@ -262,10 +266,10 @@ fn carry(socket: &mut Line, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake:
         let unfinished = socket.get_ref().unfinished;
         if unfinished >= LARGE && unfinished > told.0 && told.1.elapsed() >= ARRIVING_EVERY {
             told = (unfinished, Instant::now());
-            if inbox.send(Event::Arriving).is_none() {
-                return End::LetGo;
+            match inbox.send(Event::Arriving) {
+                Some(()) => wake(),
+                None => gone = true,
             }
-            wake();
         }
         if heard.elapsed() >= keepalive.silent {
             return End::Lost("the relay stopped answering".into());
@@ -307,6 +311,22 @@ fn carry(socket: &mut Line, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake:
                 sending = Some((frame, end));
             }
         };
+    }
+}
+
+/// Closes the connection, and waits a moment for the relay to close its end too: hanging up while it
+/// is still sending can lose what was just said to it.
+fn hang_up(socket: &mut Line) {
+    let _ = socket.close(None);
+    let _ = socket.flush();
+    let until = Instant::now() + LAST_WORD;
+    while Instant::now() < until {
+        socket.get_mut().read_for(true);
+        match socket.read() {
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), IoKind::WouldBlock | IoKind::TimedOut) => {}
+            Err(_) => return,
+        }
     }
 }
 
