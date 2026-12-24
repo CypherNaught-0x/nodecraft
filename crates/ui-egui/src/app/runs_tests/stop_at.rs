@@ -93,7 +93,7 @@ fn start_button(h: &Harness<'static, NodeCraftApp>, label: &str) -> bool {
     !h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled()
 }
 
-fn pictured(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+pub(super) fn pictured(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     for (kind, theme) in [(crate::theme::ThemeKind::Light, "light"), (crate::theme::ThemeKind::Dark, "dark")] {
         h.state_mut().theme = kind;
         crate::theme::apply(&h.ctx, kind);

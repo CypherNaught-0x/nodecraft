@@ -493,6 +493,18 @@ mod tests {
         assert!(!String::from_utf8_lossy(&bytes).contains("\"free\""), "one paid for is saved as before, for older NodeCraft");
         let free = HeldRecord { free: true, ..record };
         assert_eq!(HeldRecord::from_bytes(&free.to_bytes().unwrap()).unwrap(), free);
+        assert!(!String::from_utf8_lossy(&bytes).contains("\"items\""));
+        let recipe = ResumeRecipe {
+            node: NodeId::from_bytes([3; 16]),
+            generation: nodecraft_types::GenerationId::from_bytes([4; 16]),
+            input_hash: None,
+            settings: None,
+            ports: vec![nodecraft_exec::run::RecipePort { name: "text".into(), many: false, from: Some("out".into()) }],
+            later: Vec::new(),
+            item: Some(nodecraft_exec::run::RecipeItem { index: 2, items: nodecraft_types::Blake3::from_bytes([5; 32]) }),
+        };
+        let batch = HeldRecord { items: vec![HeldItem { recipe, outputs: 5, billable_units: None, execution_ms: Some(9) }], ..free };
+        assert_eq!(HeldRecord::from_bytes(&batch.to_bytes().unwrap()).unwrap(), batch);
     }
 
     #[test]

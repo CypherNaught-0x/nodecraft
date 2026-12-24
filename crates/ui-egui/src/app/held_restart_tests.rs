@@ -86,6 +86,50 @@ fn a_held_result_from_the_last_session_is_listed_and_can_be_discarded() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Each held result can go on the canvas at once, none over another.
+#[test]
+fn place_all_puts_every_held_result_on_the_canvas() {
+    let record = |text: &str| HeldRecord {
+        project: P,
+        canvas: C,
+        node: NodeId::from_bytes([65; 16]),
+        provider: "mock".into(),
+        model: "mock-text".into(),
+        reason: "its card was deleted".into(),
+        completed: Completed::new(vec![Output::Text(text.into())]),
+        routes: Vec::new(),
+        recipe: None,
+        items: Vec::new(),
+        part: None,
+        sent: Vec::new(),
+        free: false,
+    };
+    let path = saved(&[record("a fox"), record("an owl"), record("a hen")]);
+    let mut h = scene(&path);
+    h.get_by_label("3 results aren't on their cards");
+    crate::app::panel_check::check_open_panels(&h, "Queue with several held results");
+    let pos = h.get_by_role_and_label(Role::Button, "Place all").rect().center();
+    h.hover_at(pos);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().runs.as_ref().unwrap().held().is_empty() {
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        h.run();
+        assert!(std::time::Instant::now() < deadline, "never placed; notice: {:?}", h.state().notice);
+    }
+    let nodes = h.state().session.document().canvases()[&C].nodes();
+    let mut rows: Vec<i64> = nodes.values().map(|node| node.pos.y as i64).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    assert_eq!((nodes.len(), rows.len()), (3, 3));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// Two items of a batch had finished when NodeCraft stopped: one entry, to put on the canvas.
 #[test]
 fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {

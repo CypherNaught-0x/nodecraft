@@ -799,7 +799,7 @@ fn template(id: &str) -> (Session, Value) {
         "run.start" => {
             let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]});
             let quote = session.dispatch("run.quote", &request).unwrap();
-            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true});
+            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"stop_at":{"USD":250_000}});
             request
         }
         "run.record" => {

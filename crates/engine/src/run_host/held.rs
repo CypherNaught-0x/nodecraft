@@ -1313,4 +1313,72 @@ mod tests {
             .collect();
         assert_eq!(marks, [(vec!["nodecraft:1".to_owned()], Some(true)), (vec!["nodecraft:2".to_owned()], Some(false))]);
     }
+
+    fn batch_item(job: u32, text: String, cut_short: Option<&str>) -> HeldResult {
+        let recipe = ResumeRecipe {
+            node: NodeId::from_bytes([3; 16]),
+            generation: nodecraft_types::GenerationId::from_bytes([4; 16]),
+            input_hash: Some(nodecraft_types::Blake3::from_bytes([5; 32])),
+            settings: None,
+            ports: Vec::new(),
+            later: Vec::new(),
+            item: Some(nodecraft_exec::run::RecipeItem { index: job, items: nodecraft_types::Blake3::from_bytes([6; 32]) }),
+        };
+        let mut result = HeldResult { recipe: Some(recipe), ..part(u64::from(job), cut_short, None) };
+        result.completed.outputs = vec![nodecraft_providers::Output::Text(text)];
+        result
+    }
+
+    /// The spares of `items` as the next launch finds them.
+    fn next_launch(items: Vec<HeldResult>) -> (Arc<Mutex<Held>>, crate::held_store::MemoryHeld) {
+        let store = crate::held_store::MemoryHeld::default();
+        let stopped = new(Arc::new(Inline));
+        lock(&stopped).open(Box::new(store.clone())).unwrap();
+        for (job, item) in (1..).zip(items) {
+            spare(&stopped, (1, JobId(job)), item, Room::All);
+        }
+        let next = new(Arc::new(Inline));
+        lock(&next).open(Box::new(store.clone())).unwrap();
+        (next, store)
+    }
+
+    /// Batch items go to their card by themselves, but not one that lacks something (#1239).
+    #[test]
+    fn whole_batch_items_go_back_by_themselves_and_others_wait() {
+        let (held, _) = next_launch(vec![batch_item(1, "a".into(), None), batch_item(2, "b".into(), Some("it stops early")), batch_item(3, "c".into(), None)]);
+        let mut held = lock(&held);
+        let project = held.entries[0].result.project;
+        held.put_back(ProjectId::from_bytes([99; 16]));
+        assert!(held.pending().is_empty(), "another project is open");
+        held.put_back(project);
+        let pending = held.pending();
+        let [whole] = &pending[..] else { panic!("{}", pending.len()) };
+        assert_eq!(whole.result.items.iter().map(|item| item.recipe.item.as_ref().map(|item| item.index)).collect::<Vec<_>>(), [Some(1), Some(3)]);
+        assert!(whole.quiet);
+        // It can't go there: said where it is listed, and not tried again.
+        assert!(held.settle(whole, Err("its card is gone")));
+        held.put_back(project);
+        assert!(held.pending().is_empty());
+        assert_eq!(held.views().iter().map(|view| (view.outputs, view.retry)).collect::<Vec<_>>(), [(2, true), (1, true)]);
+        assert!(held.views()[0].reason.ends_with("finished, and its card is gone"), "{}", held.views()[0].reason);
+    }
+
+    /// A batch too large for one go is taken in over several, each part's record going as it lands.
+    #[test]
+    fn a_large_batch_is_put_back_in_parts() {
+        let long = "x".repeat(150 * 1024);
+        let (held, store) = next_launch((1..=3).map(|job| batch_item(job, format!("{job}{long}"), None)).collect());
+        let mut held = lock(&held);
+        let project = held.entries[0].result.project;
+        held.put_back(project);
+        for left in [2, 1, 0] {
+            let pending = held.pending();
+            let [part] = &pending[..] else { panic!("{}", pending.len()) };
+            let [item] = &part.result.batch_items()[..] else { panic!("one at a time") };
+            assert_eq!((part.result.completed.outputs.len(), item.recipe.item.as_ref().map(|item| item.index)), (1, Some(3 - left)));
+            assert_eq!(held.settle(part, Ok(())), left == 0);
+            assert_eq!(store.list().unwrap().records.len(), usize::try_from(left).unwrap());
+        }
+        assert!(held.entries.is_empty());
+    }
 }
