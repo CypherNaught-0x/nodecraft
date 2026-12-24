@@ -14,7 +14,27 @@ fn missing_image() -> Harness<'static, NodeCraftApp> {
 fn the_run_confirmation_explains_a_missing_builtin_asset() {
     let h = missing_image();
     assert!(h.query_by_label_contains("Image needs a value").is_some(), "the built-in validation explanation is visible");
-    assert!(h.query_by_label_contains("check node parameters, connections and installed kind").is_none());
+    assert!(h.query_by_label_contains("check the card's parameters, connections and installed kind").is_none());
+}
+
+/// Every reason is said of its card by name and in words, not by an id and a code (#1258).
+#[test]
+fn what_blocks_a_run_is_named_in_the_window() {
+    let h = missing_image();
+    let id = IMAGE.to_string();
+    assert!(h.query_by_label("“Image”: Image needs a value.").is_some());
+    assert!(h.query_by_label_contains(&id).is_none() && h.query_by_label_contains("node").is_none());
+    let line = |reason: &str| h.state().block_lines(&[reason.to_owned()]).remove(0);
+    assert_eq!(line(&format!("node {id} [unsupported_inputs]: these inputs do not go together")), "“Image”: These inputs do not go together.");
+    assert_eq!(line(&format!("node {id} [mask_reshaped]: fit them onto the new image first (mask.refit)")), "“Image”: Fit them onto the new image first.");
+    let gone = NodeId::from_bytes([0x77; 16]);
+    assert_eq!(line(&format!("node {gone} [input_unavailable]: an input has no result yet (node {id})")), "A card: An input has no result yet.");
+    // What is about the run as a whole, and what was cut short or never had this shape.
+    assert_eq!(line("[admission_limit]: run exceeds the limits"), "Run exceeds the limits.");
+    assert_eq!(line("this run would cost 2.00 USD"), "This run would cost 2.00 USD.");
+    for odd in ["node", "node ]: x", "node é [x]: y (node ", "]: ", ""] {
+        line(odd);
+    }
 }
 
 #[test]

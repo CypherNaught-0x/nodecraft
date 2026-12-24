@@ -522,11 +522,6 @@ impl Quote {
         self.cards.iter().filter(|_| self.listed).try_fold(0u64, |sum, card| sum.checked_add(card.jobs?)).filter(|jobs| *jobs > 0)
     }
 
-    /// What is in the way, without the card it is about. That a card has nothing to read is in `reads`.
-    fn refusal(&self) -> Option<&str> {
-        self.reasons.first().map(|reason| reason.split_once("]: ").map_or(reason.as_str(), |(_, why)| why))
-    }
-
     /// Whether the quote can be accepted as shown, given the consent collected so far.
     fn acceptable(&self, partial: bool) -> bool {
         self.allowed && self.listed && (self.complete || partial)
@@ -874,6 +869,7 @@ impl NodeCraftApp {
         let costs = if stale { Vec::new() } else { self.cost_rows(&confirm.quote, &confirm.nodes) };
         // A run of the whole canvas names the cards it runs (#965); a card's own run is that card.
         let reads = if stale { Vec::new() } else { self.read_lines(&confirm.quote.reads) };
+        let blocks = if stale { Vec::new() } else { self.block_lines(&confirm.quote.reasons) };
         let runs = (confirm.kind.finds_cards() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
         // A card still running from an earlier run would be generated, and charged, twice: a
         // whole-canvas run waits until it finishes (#965). Only listed steps are checked; a quote
@@ -906,7 +902,7 @@ impl NodeCraftApp {
                 for line in &reads {
                     ui.label(line);
                 }
-                for reason in &quote.reasons {
+                for reason in &blocks {
                     ui.label(reason);
                 }
                 if confirm.estimating.is_some() {
@@ -985,7 +981,7 @@ impl NodeCraftApp {
                 if !quote.listed {
                     ui.label("This run has more steps than can be reviewed here. Run it from the CLI or select fewer cards.");
                 }
-                for reason in &quote.reasons {
+                for reason in &blocks {
                     ui.label(reason);
                 }
             }

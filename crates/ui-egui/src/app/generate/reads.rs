@@ -1,5 +1,5 @@
 //! What a run reads of cards it doesn't run (#1258): a result that is missing stops it, and one that is
-//! out of date is used as it is. Both are said by the cards' names.
+//! out of date is used as it is. Both are said by the cards' names, as is what else is in the way of it.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,20 +39,47 @@ impl Read {
     }
 }
 
+/// What a quote says is in the way: `node <id> [code]: why`, or without a card of its own.
+struct Block<'a> {
+    card: Option<NodeId>,
+    why: &'a str,
+}
+
+impl<'a> Block<'a> {
+    fn read(reason: &'a str) -> Self {
+        let Some((head, why)) = reason.split_once("]: ") else { return Self { card: None, why: reason } };
+        let id = head.strip_prefix("node ").and_then(|head| head.split(' ').next()).and_then(|id| id.parse().ok());
+        // Which card is meant by an input is for whoever goes by ids, as is the command that helps.
+        let why = why.split_once(" (node ").map_or(why, |(why, _)| why);
+        Self { card: id, why: why.strip_suffix(" (mask.refit)").unwrap_or(why) }
+    }
+}
+
 impl NodeCraftApp {
+    /// What is in the way of a run, each with the name of its card.
+    pub(in crate::app) fn block_lines(&self, reasons: &[String]) -> Vec<String> {
+        let line = |reason: &String| {
+            let Block { card, why } = Block::read(reason);
+            let why = card_states::sentence(why);
+            card.map_or_else(|| why.clone(), |card| format!("{}: {why}", self.named(card)))
+        };
+        reasons.iter().map(line).collect()
+    }
+
+    fn named(&self, id: NodeId) -> String {
+        let node = self.session.document().canvases().get(&self.canvas).and_then(|canvas| canvas.nodes().get(&id));
+        node.map_or_else(|| "A card".to_owned(), |node| format!("“{}”", bypass::named(node, self.session.kinds())))
+    }
+
     /// Why the run of `quote` can't start, without the card it is about unless another one is in its way.
     pub(in crate::app) fn refusal(&self, quote: &Quote) -> Option<String> {
         let blocks: Vec<Read> = quote.reads.iter().filter(|read| read.state != State::Outdated).cloned().collect();
-        quote.refusal().map(str::to_owned).or_else(|| self.read_lines(&blocks).into_iter().next())
+        quote.reasons.first().map(|reason| Block::read(reason).why.to_owned()).or_else(|| self.read_lines(&blocks).into_iter().next())
     }
 
     pub(super) fn read_lines(&self, reads: &[Read]) -> Vec<String> {
         let canvas = self.session.document().canvases().get(&self.canvas);
-        let named = |id: NodeId| {
-            canvas
-                .and_then(|canvas| canvas.nodes().get(&id))
-                .map_or_else(|| "A card".to_owned(), |node| format!("“{}”", bypass::named(node, self.session.kinds())))
-        };
+        let named = |id: NodeId| self.named(id);
         // A Batch has no run of its own: a card in it is what has no result.
         let batch = |id: NodeId| canvas.and_then(|canvas| canvas.nodes().get(&id)).is_some_and(|node| node.kind == nodecraft_nodes::batch::ID);
         let mut lines: Vec<String> = Vec::new();

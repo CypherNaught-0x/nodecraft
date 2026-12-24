@@ -338,15 +338,15 @@ fn blocked_reasons(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String>
     let mut out = Vec::new();
     for blocker in blockers.iter().take(if blockers.len() > 100 { 99 } else { 100 }) {
         let (code, text) = match &blocker.reason {
-            Reason::NoResult => ("input_unavailable", "input result is unavailable; run its upstream node first"),
+            Reason::NoResult => ("input_unavailable", "an input has no result yet; run the card before it first"),
             Reason::Bypassed => {
                 ("bypassed", "a card before it is bypassed and has nothing to pass on to an input; switch its bypass off, or wire a value of that type into it")
             }
-            Reason::UnknownKind => ("unknown_kind", "node kind is not installed; install its definition"),
-            Reason::UnsupportedInputs => ("unsupported_inputs", "input types are unsupported; check the node connections"),
+            Reason::UnknownKind => ("unknown_kind", "this kind of card is not installed; install its definition"),
+            Reason::UnsupportedInputs => ("unsupported_inputs", "these inputs do not go together; check what is wired into the card"),
             Reason::Invalid(_) | Reason::PublicInvalid(_) => ("node_validation", blocker.reason.validation_message()),
             Reason::NotAnOption => ("not_an_option", "a value is not on the list the host fetched; refresh the list or pick another"),
-            Reason::ProviderTarget(TargetReason::MissingSelection) => ("endpoint_missing", "no provider endpoint is selected for this node"),
+            Reason::ProviderTarget(TargetReason::MissingSelection) => ("endpoint_missing", "no provider endpoint is selected for this card"),
             Reason::ProviderTarget(TargetReason::Mismatch) => ("endpoint_mismatch", "work does not match the selected provider endpoint"),
         };
         // The card it waits for, by its id: which one to run, or to switch.

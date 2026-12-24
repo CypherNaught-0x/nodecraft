@@ -198,7 +198,7 @@ impl Reason {
     /// Bounded public validation text. Arbitrary native callbacks never supply public text.
     pub fn validation_message(&self) -> &str {
         let Self::PublicInvalid(message) = self else {
-            return "check node parameters, connections and installed kind";
+            return "check the card's parameters, connections and installed kind";
         };
         let mut end = message.len().min(1024);
         while !message.is_char_boundary(end) {
@@ -837,7 +837,7 @@ impl<'a> Graph<'a> {
             }
         }
         if order.len() != run.len() {
-            return Err(Error::new(ErrorKind::InvalidInput, "the nodes to run form a loop"));
+            return Err(Error::new(ErrorKind::InvalidInput, "the cards to run form a loop"));
         }
         Ok(order)
     }

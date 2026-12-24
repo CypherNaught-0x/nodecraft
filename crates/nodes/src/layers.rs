@@ -36,7 +36,7 @@ pub fn stored(node: &Node) -> Result<&str, Error> {
     match node.config.get(CONFIG) {
         None => Ok(EMPTY),
         Some(Value::Text(json)) => Ok(json),
-        Some(_) => Err(invalid("the node's layers can't be read")),
+        Some(_) => Err(invalid("the card's layers can't be read")),
     }
 }
 
