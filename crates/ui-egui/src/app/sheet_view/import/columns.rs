@@ -46,6 +46,10 @@ pub(super) enum Target {
     Variable(String),
 }
 
+/// Where a person put columns, by their place in the table; `Out` for one they left out, or whose place
+/// they gave to another.
+pub(super) type ByHand = BTreeMap<usize, Target>;
+
 /// What a table can fill on this sheet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Places {
@@ -102,6 +106,11 @@ impl Places {
         self.setting(heading).map_or(Target::Out, |setting| Target::Setting(setting.to_owned()))
     }
 
+    /// Whether a column brings whole prompts by its heading, which no template should then replace.
+    pub(super) fn has_prompts(&self, headings: Option<&[String]>) -> bool {
+        headings.into_iter().flatten().any(|heading| PROMPT.contains(&normal(heading).as_str()) && !matches!(self.place(heading), Target::Variable(_)))
+    }
+
     fn holds(&self, target: &Target) -> bool {
         match target {
             Target::Out | Target::Model => true,
@@ -150,22 +159,32 @@ impl Places {
         targets
     }
 
-    /// `targets` after what the table can fill has changed: a place that is gone is left out, and a new
-    /// variable or setting takes the column with its name, if that has nowhere to go.
-    pub(super) fn keep(&self, targets: &mut [Target], headings: Option<&[String]>) {
+    /// `targets` after what the table can fill has changed: a column whose place is gone is left out, one
+    /// that a person placed (`by_hand`) has its place back once that is there again, and a new variable or
+    /// setting takes the first column with its name. What a person left out stays out.
+    pub(super) fn keep(&self, targets: &mut [Target], headings: Option<&[String]>, by_hand: &ByHand) {
         for target in targets.iter_mut() {
             if !self.holds(target) {
                 *target = Target::Out;
             }
         }
-        for (at, heading) in headings.into_iter().flatten().enumerate() {
-            let place = self.place(heading);
+        let mut give = |at: usize, place: &Target| {
             if targets.get(at) == Some(&Target::Out)
-                && matches!(place, Target::Variable(_) | Target::Setting(_))
-                && !targets.contains(&place)
+                && !targets.contains(place)
                 && let Some(target) = targets.get_mut(at)
             {
-                *target = place;
+                *target = place.clone();
+            }
+        };
+        by_hand.iter().filter(|(_, place)| self.holds(place)).for_each(|(at, place)| give(*at, place));
+        let mut seen: Vec<Target> = Vec::new();
+        for (at, heading) in headings.into_iter().flatten().enumerate() {
+            let place = self.place(heading);
+            if matches!(place, Target::Variable(_) | Target::Setting(_)) && !seen.contains(&place) {
+                if by_hand.get(&at) != Some(&Target::Out) {
+                    give(at, &place);
+                }
+                seen.push(place);
             }
         }
     }
@@ -264,10 +283,30 @@ mod tests {
         assert_eq!(targets, [Target::Out, Target::Variable("colour".into()), setting("steps")]);
         places.variables = Some(vec!["prompt".into()]);
         places.settings.clear();
-        places.keep(&mut targets, Some(&headings));
+        assert!(!places.has_prompts(Some(&headings)), "the template asks for that column");
+        places.keep(&mut targets, Some(&headings), &ByHand::new());
         assert_eq!(targets, [Target::Variable("prompt".into()), Target::Out, Target::Out]);
+        places.variables = Some(vec!["colour".into()]);
+        assert!(places.has_prompts(Some(&headings)) && !places.has_prompts(Some(&head(&["Colour"]))) && !places.has_prompts(None));
         assert_eq!(variable(" Main colour "), Some("Main_colour".into()));
         assert_eq!(variable("Größe"), None);
+    }
+
+    #[test]
+    fn what_a_person_placed_or_left_out_stays_so() {
+        let headings = head(&["Steps", "steps", "Idea", "cfg"]);
+        let mut places = places();
+        let by_hand = ByHand::from([(0, Target::Out), (2, Target::Prompt)]);
+        let mut targets = vec![Target::Out, Target::Out, Target::Prompt, Target::Out];
+        places.keep(&mut targets, Some(&headings), &by_hand);
+        assert_eq!(targets, [Target::Out, Target::Out, Target::Prompt, setting("cfg")], "nor does its double take the place");
+        // While a template writes the prompts there is no such place; afterwards it is that column's again.
+        places.variables = Some(Vec::new());
+        places.keep(&mut targets, Some(&headings), &by_hand);
+        assert_eq!(targets, [Target::Out, Target::Out, Target::Out, setting("cfg")]);
+        places.variables = None;
+        places.keep(&mut targets, Some(&headings), &by_hand);
+        assert_eq!(targets, [Target::Out, Target::Out, Target::Prompt, setting("cfg")]);
     }
 
     #[test]

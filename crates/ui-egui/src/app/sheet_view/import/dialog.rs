@@ -115,40 +115,28 @@ impl NodeCraftApp {
             // What the template had is the prompt again; the other columns stay where they were put.
             let guess = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
             if !on
+                && !draft.targets.contains(&Target::Prompt)
                 && let Some(prompt) = guess.iter().position(|target| *target == Target::Prompt)
-                && let Some(own) = draft.targets.get_mut(prompt).filter(|own| **own == Target::Out)
+                && draft.targets.get(prompt) == Some(&Target::Out)
+                && !draft.by_hand.contains_key(&prompt)
             {
-                *own = Target::Prompt;
+                draft.put(prompt, Target::Prompt);
                 self.settle_columns(draft);
             }
         } else if pressed.typed {
             self.settle_columns(draft);
         } else if let Some((at, target)) = pressed.target {
-            // A place takes one column: the one that had it is left out.
-            for other in &mut draft.targets {
-                if *other == target {
-                    *other = Target::Out;
-                }
+            if let Some(had) = draft.put(at, target.clone()) {
+                draft.by_hand.insert(had, Target::Out);
             }
-            if let Some(own) = draft.targets.get_mut(at) {
-                *own = target;
-            }
-            self.settle_chosen(draft);
+            draft.by_hand.insert(at, target);
+            self.settle_columns(draft);
         } else {
             changed = false;
         }
         if changed {
             ctx.request_repaint();
         }
-    }
-
-    /// [`Self::settle_columns`] after a person placed a column: none is moved to another place for them.
-    fn settle_chosen(&self, draft: &mut Draft) {
-        let chosen = draft.targets.clone();
-        self.settle_columns(draft);
-        let kept: Vec<Target> = chosen.into_iter().zip(&draft.targets).map(|(own, now)| if *now == Target::Out { Target::Out } else { own }).collect();
-        draft.targets = kept;
-        draft.files = columns::leaves_files(&draft.targets, draft.heads(), draft.rows());
     }
 
     /// While the table is read: nothing at first, then the wait, which can be ended.
@@ -185,10 +173,11 @@ fn can_add(draft: &Draft) -> Result<u64, &'static str> {
 
 /// A template to start from: a variable for each column that has a name one can have and no other place.
 fn starting_template(draft: &Draft) -> String {
-    let heads = draft.heads().unwrap_or_default().iter();
-    let free = heads.zip(&draft.targets).filter(|(_, target)| matches!(target, Target::Out | Target::Prompt));
+    let heads = draft.heads().unwrap_or_default().iter().enumerate();
+    let free =
+        heads.zip(&draft.targets).filter(|((at, _), target)| matches!(target, Target::Out | Target::Prompt) && draft.by_hand.get(at) != Some(&Target::Out));
     let mut seen = BTreeSet::new();
-    let names = free.filter_map(|(heading, _)| columns::variable(heading)).filter(|name| seen.insert(name.to_lowercase()));
+    let names = free.filter_map(|((_, heading), _)| columns::variable(heading)).filter(|name| seen.insert(name.to_lowercase()));
     names.take(8).map(|name| format!("{{{{{name}}}}}")).collect::<Vec<_>>().join(" ")
 }
 

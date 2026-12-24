@@ -317,6 +317,56 @@ fn a_template_writes_the_prompts_from_the_columns() {
 }
 
 #[test]
+fn a_column_that_was_left_out_stays_out() {
+    let mut h = table(&["first"]);
+    paste(&mut h, "Colour\tPlace\tSteps\nred\tsnow\t20\n");
+    choose(&mut h, Role::CheckBox, "Write the prompts from a template");
+    choose(&mut h, Role::ComboBox, "Steps goes to");
+    choose(&mut h, Role::RadioButton, "Leave out");
+    assert_eq!(goes(&h, "Steps"), "Leave out");
+    h.get_by_role_and_label(Role::TextInput, "Template").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.event(egui::Event::Text(" fox".into()));
+    h.run_steps(6);
+    assert!(says(&h, "red snow fox"));
+    assert_eq!((goes(&h, "Colour"), goes(&h, "Steps")), ("{{Colour}}".into(), "Leave out".into()));
+    for _ in 0..2 {
+        choose(&mut h, Role::CheckBox, "Write the prompts from a template");
+        assert_eq!(goes(&h, "Steps"), "Leave out");
+    }
+    choose(&mut h, Role::Button, "Add 1 row");
+    assert_eq!((prompts(h.state(), S)[1].as_str(), param(&h, 1, "steps")), ("red snow fox", param(&h, 0, "steps")));
+}
+
+#[test]
+fn a_column_of_prompts_wins_over_the_template_of_the_last_row() {
+    let mut h = table(&["first"]);
+    paste(&mut h, "Colour\tSteps\nred\t20\n");
+    choose(&mut h, Role::CheckBox, "Write the prompts from a template");
+    choose(&mut h, Role::Button, "Add 1 row");
+    assert_eq!(prompts(h.state(), S), ["first", "red"]);
+    let template = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::CheckBox, "Write the prompts from a template").accesskit_node().toggled();
+    paste(&mut h, "Colour\tSteps\nblue\t20\n");
+    assert_eq!(template(&h), Some(egui::accesskit::Toggled::True), "the last row came from one");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    paste(&mut h, "Prompt\tColour\nan owl\tblue\n");
+    assert_eq!((template(&h), goes(&h, "Prompt")), (Some(egui::accesskit::Toggled::False), "Prompt".into()));
+    choose(&mut h, Role::Button, "Add 1 row");
+    assert_eq!(prompts(h.state(), S)[2], "an owl");
+}
+
+#[test]
+fn pasted_lines_with_commas_and_quotes_are_prompts_as_they_are() {
+    let mut h = table(&["first"]);
+    let lines = ["a red fox in snow, photo, 35mm", "a cat on a sofa, painting, soft light", "an owl, sketch", "\"STOP\""];
+    paste(&mut h, &lines.join("\n"));
+    choose(&mut h, Role::Button, "Add 4 rows");
+    assert_eq!(prompts(h.state(), S)[1..], lines);
+}
+
+#[test]
 fn an_empty_sheet_offers_it_and_a_column_names_the_model() {
     let mut h = table(&[]);
     let (_folder, path) = file("start.csv", b"Prompt,Model,Steps\na fox,Mock sketch,9\nan owl,mock-plain,\na cat,Somebody else,\n");

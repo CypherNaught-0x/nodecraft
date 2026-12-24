@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 mod columns;
 mod dialog;
-use columns::{Places, Target, normal};
+use columns::{ByHand, Places, Target, normal};
 
 /// What a file that is chosen is read into: natively by a worker, in the browser before it gets here.
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,6 +145,7 @@ struct Draft {
     template: String,
     places: Places,
     targets: Vec<Target>,
+    by_hand: ByHand,
     names: Vec<String>,
     /// A column that is left out names files.
     files: bool,
@@ -198,6 +199,19 @@ impl Draft {
     fn models(&self) -> BTreeSet<String> {
         let Some(at) = self.targets.iter().position(|target| *target == Target::Model) else { return BTreeSet::new() };
         self.rows().iter().filter_map(|row| row.cells.get(at)).map(|cell| cell.trim().to_lowercase()).filter(|cell| !cell.is_empty()).collect()
+    }
+
+    /// Puts the column `at` somewhere. A place takes one column: the one that had it is left out, and is
+    /// returned.
+    fn put(&mut self, at: usize, target: Target) -> Option<usize> {
+        let had = self.targets.iter().position(|other| *other == target).filter(|had| target != Target::Out && *had != at);
+        if let Some(had) = had.and_then(|had| self.targets.get_mut(had)) {
+            *had = Target::Out;
+        }
+        if let Some(own) = self.targets.get_mut(at) {
+            *own = target;
+        }
+        had
     }
 
     /// The columns that go somewhere, by their place in the table.
@@ -463,6 +477,7 @@ impl NodeCraftApp {
                 template: template.unwrap_or_default(),
                 places: Places::default(),
                 targets: Vec::new(),
+                by_hand: ByHand::new(),
                 names: Vec::new(),
                 files: false,
                 seed,
@@ -473,22 +488,29 @@ impl NodeCraftApp {
         }
         let Some(mut draft) = self.sheet.import.draft.take() else { return };
         self.guess_columns(&mut draft, true);
-        // A template that no column has a part in isn't what this table is for.
-        if draft.from_template && !draft.targets.iter().any(|target| matches!(target, Target::Variable(_))) {
+        // A template that no column has a part in isn't what this table is for, nor is any if the table
+        // has prompts of its own.
+        let part = draft.targets.iter().any(|target| matches!(target, Target::Variable(_)));
+        if draft.from_template && (!part || draft.places.has_prompts(draft.heads())) {
             draft.from_template = false;
             self.guess_columns(&mut draft, false);
         }
         self.sheet.import.draft = Some(draft);
     }
 
-    /// Guesses where the columns go, and with `fresh` whether the first row is headings.
+    /// Guesses where the columns go that nobody placed. With `fresh` the columns are others than before,
+    /// and whether the first row is headings is guessed too.
     fn guess_columns(&self, draft: &mut Draft, fresh: bool) {
         draft.places = self.places(draft);
         if fresh {
+            draft.by_hand.clear();
             let known = draft.places.known();
             draft.headings = table::guess_headings(draft.records(), draft.split, draft.source, &|heading| known.contains(&normal(heading)));
         }
         draft.targets = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
+        for (at, target) in draft.by_hand.clone() {
+            draft.put(at, target);
+        }
         self.settle_columns(draft);
     }
 
@@ -496,7 +518,7 @@ impl NodeCraftApp {
     fn settle_columns(&self, draft: &mut Draft) {
         draft.places = self.places(draft);
         let mut targets = std::mem::take(&mut draft.targets);
-        draft.places.keep(&mut targets, draft.heads());
+        draft.places.keep(&mut targets, draft.heads(), &draft.by_hand);
         draft.targets = targets;
         draft.names = columns::names(draft.heads(), draft.columns());
         draft.files = columns::leaves_files(&draft.targets, draft.heads(), draft.rows());

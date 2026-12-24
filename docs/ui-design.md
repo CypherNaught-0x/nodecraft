@@ -1149,7 +1149,8 @@ for that, under each other.
 open). In a field, pasted text goes into the field. The dialog shows, from the top: what is read and how large it is; what separates the
 columns; whether the first row is headings; on an empty sheet, what the rows make; the template, if the prompts come from one; every
 column with its first values and the place it goes to; what can't be used, each with its row, column and reason; and the first rows as
-they will be. The columns are guessed from their headings, and a place takes one column. **Add 12 rows** says how many are added, in one
+they will be. The columns are guessed from their headings, and a place takes one column; one that a person placed or left out stays so while
+the table is split the same way. The template of the last row is offered unless a column brings prompts of its own. **Add 12 rows** says how many are added, in one
 undo step; the rows that can't be used are left out, and a notice says so afterwards. The title and the answers stay in sight while the rest
 scrolls; the smallest windows scroll all of it. A press beside the dialog doesn't close it. A large table is read by a worker, and
 **Cancel** ends the wait. Files named in cells are never opened; a note says how to bring them. Nothing runs.
