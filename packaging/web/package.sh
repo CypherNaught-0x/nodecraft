@@ -39,10 +39,10 @@ MAX_FILE_BYTES="${MAX_FILE_BYTES:-26214400}"
 #   App mode results            +18,353    small rough edges            +1,205
 #   spreadsheet rows           +110,394    steps that wait for storage,
 #   spending limits             +82,072    and cards between           +26,657
-# Of the room this gave, these have used some (24,114,159 bytes now):
+# Of the room this gave, these have used some (24,116,477 bytes now):
 #   the way to a provider, and starting without asking   +32,797
 #   why a project is read-only                            +3,941
-#   bypassed cards, Run from here                        +53,323
+#   bypassed cards, Run from here                        +55,641
 WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-25000000}"
 
 SKIP_BUILD=0

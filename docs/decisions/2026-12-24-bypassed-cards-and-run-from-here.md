@@ -163,10 +163,11 @@ drawing. Far out the card is a dashed outline, on the minimap a plain one.
 
 ### Size in the browser
 
-The first version added 100 kB to the browser module, more than its budget had left; this one adds 53 kB. Of these,
+The first version added 100 kB to the browser module, more than its budget had left; this one adds 56 kB. Of these,
 13 kB are for masks, clips, layers and the results shown before, about 4 kB for chosen results and converted videos
 that go past a bypassed card, and 6 kB for one rule of what follows a card, every paid part being found again and
-naming in the window what stops a run. Most of the difference is `collect()` into a `BTreeMap`: each one brings its own
+naming in the window what stops a run. The last 2 kB came with the merge: one question for a missing key and what
+else is in the way, and which outdated results come past a bypassed card. Most of the difference is `collect()` into a `BTreeMap`: each one brings its own
 copy of the sorting code, 3 to 4 kB, even for a map type that exists already. `extend` on an empty map inserts one by
 one and shares that code. The maps here hold one entry per card at most, so it costs no time that matters; code that
 runs for a canvas uses it.
