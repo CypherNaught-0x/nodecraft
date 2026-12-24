@@ -106,7 +106,7 @@ pub(super) fn show(ui: &mut egui::Ui, row: Row<'_>, block: f32, editor: &mut Edi
 
 /// The row a form has for `spec`, as a card shows it. Returns what [`show`] does.
 pub(crate) fn setting(ui: &mut egui::Ui, spec: &ParamSpec, value: Option<&Value>, editor: &mut EditorState, t: &Tokens) -> Option<Option<Value>> {
-    show(ui, Row { spec, value, editable: true, choices: None, empty: "" }, block_least(t), editor, t)
+    show(ui, Row { spec, value, editable: true, choices: None, empty: "Not set" }, block_least(t), editor, t)
 }
 
 /// The row that sets `spec` for several cards at once, as each of them shows it: `value` is what they all

@@ -314,7 +314,7 @@ impl View<'_> {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !example {
-                    if again.show(ui, t).on_hover_text("Run with the technique's own value again").clicked() {
+                    if crate::floating::flush(ui, t, again).on_hover_text("Run with the technique's own value again").clicked() {
                         asks.push(Ask::Fill(input.port.clone(), Vec::new(), None));
                     }
                 } else if beside {
@@ -353,6 +353,8 @@ impl View<'_> {
                     asks.push(Ask::Export(generation.id, item, name));
                 }
             }
+            // As far from the picture as the next result is.
+            ui.add_space(t.space_xs);
             let send = controls::button("Send to canvas").size(Size::Card).at_least(t.app_thumbnail).show(ui, t);
             if send.on_hover_text("Add this result to the canvas as its own node").clicked() {
                 asks.push(Ask::History(generation.id, true));

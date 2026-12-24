@@ -97,7 +97,7 @@ pub fn row(
     let width = button.rect.width().max(t.card_width / 2.0);
     let row = t.control_height;
     // Beside the query, the Default row, the status and the menu's own edges.
-    let rest = row * 3.0 + t.space_s * 4.0;
+    let rest = row * 3.0 + t.space_s * 4.0 + t.space_xs;
     let window = ui.ctx().content_rect().height() - t.navigation_margin * 2.0;
     let rows = (row * ROWS).min(window - rest).max(row * 2.0);
     let popup = rows + rest;
@@ -151,7 +151,8 @@ pub fn row(
             } else {
                 format!("{count} matches")
             };
-            ui.menu_note(status);
+            ui.menu_note(egui::RichText::new(status).color(t.text_muted));
+            ui.add_space(t.space_xs);
             if !complete {
                 ui.ctx().request_repaint();
             }
@@ -164,7 +165,9 @@ pub fn row(
             if opening || replaced || query.changed() {
                 // Installed indices are bounded by MAX_OPTIONS, so this offset stays finite.
                 let offset = if state.filter.is_empty() {
-                    selected.map_or(0.0, |index| (index as f32 * (row + ui.spacing().item_spacing.y) - rows * 0.5).max(0.0))
+                    // Whole rows, so that the first one in sight isn't cut.
+                    let one = row + ui.spacing().item_spacing.y;
+                    selected.map_or(0.0, |index| ((index as f32 * one - rows * 0.5) / one).floor().max(0.0) * one)
                 } else {
                     0.0
                 };
