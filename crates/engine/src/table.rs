@@ -16,6 +16,8 @@ pub const MAX_COLUMNS: usize = 256;
 pub const MAX_CELL: usize = 1024 * 1024;
 /// How many rows the guesses below look at.
 const SAMPLE: usize = 32;
+/// The most letters of a cell that may name its column.
+const NAME_CHARS: usize = 40;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
@@ -163,11 +165,12 @@ impl Split {
         }
     }
 
-    /// How a table with this between its cells treats quotes.
-    fn quotes(self) -> Quotes {
-        match self {
-            Self::Comma | Self::Semicolon => Quotes::File,
-            Self::Tab | Self::Line => Quotes::Clipboard,
+    /// How a table from `source` with this between its cells treats quotes.
+    fn quotes(self, source: Source) -> Quotes {
+        match (self, source) {
+            (Self::Comma | Self::Semicolon, _) => Quotes::File,
+            (Self::Tab | Self::Line, Source::File { .. }) => Quotes::Loose,
+            (Self::Tab | Self::Line, Source::Pasted) => Quotes::Copied,
         }
     }
 }
@@ -179,9 +182,11 @@ enum Quotes {
     Strict,
     /// As spreadsheet programs read a file: a quote inside a cell that doesn't start with one is a quote.
     File,
-    /// As they copy cells: only a cell with a line break or a tab in it is quoted, so a cell that starts
-    /// with a quote without being closed as one is just text.
-    Clipboard,
+    /// As they save text split at tabs: some quote every cell with a comma or a quote in it, others none,
+    /// so a cell that starts with a quote without being closed as one is just text.
+    Loose,
+    /// As they copy cells: only one with a line break or a tab in it is quoted. Every other quote is text.
+    Copied,
 }
 
 /// One row as it was read.
@@ -278,6 +283,7 @@ impl<'a> Records<'a> {
 
     /// The rest of a cell whose opening quote was just read; `None` if it isn't one.
     fn quoted(&mut self) -> Result<Option<(String, bool)>, Error> {
+        let loose = matches!(self.quotes, Quotes::Loose | Quotes::Copied);
         let mut cell = String::new();
         loop {
             match self.step() {
@@ -287,7 +293,7 @@ impl<'a> Records<'a> {
                 }
                 Some('"') => break,
                 Some(c) => cell.push(c),
-                None if self.quotes == Quotes::Clipboard => {
+                None if loose => {
                     // Nothing further down closes one either.
                     self.patience = 0;
                     return Ok(None);
@@ -299,8 +305,11 @@ impl<'a> Records<'a> {
         match self.peek() {
             None | Some('\n' | '\r') => {}
             c if c.is_some() && c == self.split => {}
-            _ if self.quotes == Quotes::Clipboard => return Ok(None),
+            _ if loose => return Ok(None),
             _ => return Err(self.wrong("there is text after the quote that ends a cell; a quote inside a cell is written twice".into())),
+        }
+        if self.quotes == Quotes::Copied && !cell.contains(['\n', '\r', '\t']) {
+            return Ok(None);
         }
         Ok(Some((cell, self.ended())))
     }
@@ -366,13 +375,13 @@ fn hint(text: &str) -> Option<(char, &str)> {
     Some((split, rest))
 }
 
-/// Reads `text` with `split` between its cells, the way a spreadsheet program would.
-pub fn read(text: &str, split: Split) -> Result<Table, Error> {
+/// Reads `text` from `source` with `split` between its cells, the way a spreadsheet program would.
+pub fn read(text: &str, split: Split, source: Source) -> Result<Table, Error> {
     if text.len() > MAX_BYTES {
         return Err(too_big());
     }
     let text = hint(text).map_or(text, |(_, rest)| rest);
-    let mut records = Records::new(text, split.char(), split.quotes());
+    let mut records = Records::new(text, split.char(), split.quotes(source));
     let mut table = Table::default();
     while let Some(record) = records.row()? {
         if record.is_blank() {
@@ -397,6 +406,19 @@ pub enum Source {
     File { tabs: bool },
 }
 
+/// Whether the first line of pasted text without tabs names columns: it says "Prompt", or two things
+/// `known` here, and nothing long, and most lines are as wide. One known word isn't enough, because
+/// prompts are often phrases with commas between them, and `style` or `text` may be one of those.
+fn heads(rows: &[Record], known: &dyn Fn(&str) -> bool) -> bool {
+    let [first, rest @ ..] = rows else { return false };
+    let brief = |cell: &String| cell.chars().count() <= NAME_CHARS && !cell.contains('\n');
+    let prompt = |cell: &String| ["prompt", "prompts"].iter().any(|word| cell.trim().eq_ignore_ascii_case(word));
+    let as_wide = rest.iter().filter(|row| row.cells.len() == first.cells.len()).count();
+    as_wide.saturating_mul(2) > rest.len()
+        && first.cells.iter().all(brief)
+        && (first.cells.iter().any(prompt) || first.cells.iter().filter(|cell| known(cell)).count() >= 2)
+}
+
 /// What most likely stands between the cells of `text`. `known`: whether a heading is one of the names
 /// something in the app has, which is what tells a table with commas from sentences with commas.
 pub fn guess_split(text: &str, source: Source, known: &dyn Fn(&str) -> bool) -> Split {
@@ -409,7 +431,7 @@ pub fn guess_split(text: &str, source: Source, known: &dyn Fn(&str) -> bool) -> 
         return Split::Tab;
     }
     let sample = |split: Split| -> Vec<Record> {
-        let mut records = Records::new(text, split.char(), split.quotes());
+        let mut records = Records::new(text, split.char(), split.quotes(source));
         std::iter::from_fn(|| records.row().ok().flatten()).filter(|record| !record.is_blank()).take(SAMPLE).collect()
     };
     // How many rows are as wide as the first, in hundredths, and how wide that is.
@@ -417,12 +439,15 @@ pub fn guess_split(text: &str, source: Source, known: &dyn Fn(&str) -> bool) -> 
         let rows = sample(split);
         let first = rows.first()?;
         let width = first.cells.len();
-        let named = first.cells.iter().any(|cell| known(cell));
-        if width < 2 || (source == Source::Pasted && !named) {
+        if width < 2 {
             return None;
         }
         let same = rows.iter().filter(|row| row.cells.len() == width).count().saturating_mul(100) / rows.len().max(1);
-        (same >= 50 || named).then_some((same, width, split))
+        let cells = match source {
+            Source::Pasted => heads(&rows, known),
+            Source::File { .. } => same >= 50 || first.cells.iter().any(|cell| known(cell)),
+        };
+        cells.then_some((same, width, split))
     };
     let best = [Split::Comma, Split::Semicolon, Split::Tab].into_iter().filter_map(score).max_by_key(|(same, width, _)| (*same, *width));
     match best {
@@ -433,17 +458,21 @@ pub fn guess_split(text: &str, source: Source, known: &dyn Fn(&str) -> bool) -> 
     }
 }
 
-/// Whether the first row most likely names the columns. `known` as in [`guess_split`].
-pub fn guess_headings(records: &[Record], source: Source, known: &dyn Fn(&str) -> bool) -> bool {
+/// Whether the first row most likely names the columns of a table that was split at `split`. `known` as in
+/// [`guess_split`].
+pub fn guess_headings(records: &[Record], split: Split, source: Source, known: &dyn Fn(&str) -> bool) -> bool {
     let [first, rest @ ..] = records else { return false };
     if rest.is_empty() {
         return false;
     }
-    if first.cells.iter().any(|cell| known(cell)) {
+    // Commas in pasted text may be those of a sentence; anything else is a cell of its own.
+    let written = source == Source::Pasted && matches!(split, Split::Comma | Split::Semicolon);
+    let named = if written { heads(records, known) } else { first.cells.iter().any(|cell| known(cell)) };
+    if named {
         return true;
     }
     let number = |cell: &str| !cell.trim().is_empty() && cell.trim().replace(',', ".").parse::<f64>().is_ok();
-    let short = |cell: &String| !cell.trim().is_empty() && cell.chars().count() <= 40 && !cell.contains('\n') && !number(cell);
+    let short = |cell: &String| !cell.trim().is_empty() && cell.chars().count() <= NAME_CHARS && !cell.contains('\n') && !number(cell);
     let mut names: Vec<&str> = first.cells.iter().map(|cell| cell.trim()).collect();
     names.sort_unstable();
     names.dedup();

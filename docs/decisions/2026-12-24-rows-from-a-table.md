@@ -5,8 +5,18 @@
   strict rules (`table::strict`: commas, UTF-8, a stray quote is an error). `table::read` reads what
   spreadsheet programs write: commas, semicolons or tabs, or one prompt per line; quotes around
   line breaks; `sep=;`; UTF-8 and UTF-16 with or without a byte order mark, and otherwise
-  Windows-1252, which the dialog says because it is a guess. In tab-separated text a quote that
-  isn't closed as one is only text, because that is how cells are copied.
+  Windows-1252, which the dialog says because it is a guess. In a file split at tabs a quote that
+  isn't closed as one is only text. In pasted text every quote is, unless there is a line break or a
+  tab between the two: only such cells are quoted when they are copied.
+- **Pasted lines are prompts until they look like a table.** Prompts are often phrases with commas
+  between them, and `style` or `text` may be one of those. So pasted text without tabs is split at
+  commas or semicolons only if its first line says "Prompt" or names two things the sheet knows, has
+  nothing long in it, and is as wide as most lines below. A wrong split would cut prompts and drop the
+  first; a missed one leaves whole lines in sight, and the separator is one choice away.
+- **What a person placed or left out stays so.** Editing the template, switching it, or a model that
+  brings settings only fills columns nobody touched. Settings can change what a run costs, so one that
+  was left out never comes back by itself. Reading the table with another separator starts afresh,
+  because its columns are others.
 - **Limits.** 8 MiB of text (16 MiB of file), 1000 rows below the headings, 256 columns, 1 MiB per
   cell. One command holds 1 MiB of text and about 15,000 cells, like every command.
 - **A sibling command.** `sheet.rows_import` is new and `sheet.rows_add` stays as it is: a list of

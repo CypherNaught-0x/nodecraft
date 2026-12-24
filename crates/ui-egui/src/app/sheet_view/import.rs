@@ -67,7 +67,7 @@ impl Loaded {
     }
 
     fn split(name: String, text: Arc<str>, source: Source, encoding: Option<Encoding>, split: Split) -> Self {
-        let table = table::read(&text, split).map_err(|error| error.message);
+        let table = table::read(&text, split, source).map_err(|error| error.message);
         Self { name, text, source, encoding, split, table }
     }
 
@@ -486,7 +486,7 @@ impl NodeCraftApp {
         draft.places = self.places(draft);
         if fresh {
             let known = draft.places.known();
-            draft.headings = table::guess_headings(draft.records(), draft.source, &|heading| known.contains(&normal(heading)));
+            draft.headings = table::guess_headings(draft.records(), draft.split, draft.source, &|heading| known.contains(&normal(heading)));
         }
         draft.targets = draft.places.guess(draft.heads(), draft.rows(), draft.columns());
         self.settle_columns(draft);

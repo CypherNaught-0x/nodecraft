@@ -68,9 +68,10 @@ fn short(text: &str) -> String {
 }
 
 impl Places {
-    /// Whether the shell has a place for a column with this heading, which tells headings from rows.
+    /// Every heading there is a place for, which tells headings from rows. Not those that mean files: a
+    /// cell or a phrase that says `photo` is as often a style.
     pub(super) fn known(&self) -> BTreeSet<String> {
-        let words = PROMPT.into_iter().chain(MODEL).chain(FILES).map(str::to_owned);
+        let words = PROMPT.into_iter().chain(MODEL).map(str::to_owned);
         let settings = self.settings.iter().flat_map(|(name, label)| [normal(name), normal(label), short(label)]);
         let variables = self.variables.iter().flatten().map(|name| normal(name));
         words.chain(settings).chain(variables).filter(|name| !name.is_empty()).collect()
