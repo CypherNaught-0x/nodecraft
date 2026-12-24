@@ -7,7 +7,7 @@ use crate::app::provider_guide::Missing;
 use nodecraft_types::{AssetRef, GenerationId};
 
 /// A card with a picture, so the canvas looks as it does at work.
-pub(super) const FOX: NodeId = NodeId::from_bytes([96; 16]);
+pub(super) const SEA: NodeId = NodeId::from_bytes([96; 16]);
 pub(super) const RUNWAY: &str = "runway.gen4-5";
 pub(super) const FLUX: &str = "bfl.flux-2-pro";
 pub(super) const LOCAL: &str = "comfyui.sdxl";
@@ -55,6 +55,24 @@ pub(super) fn maker(keys: Keys, polls: u32) -> Make {
     })
 }
 
+/// A low sun over the sea, drawn here: a picture that looks like one.
+fn sea(w: u32, h: u32) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        let sun = ((u - 0.62) * w as f32 / h as f32).hypot(v - 0.45);
+        let glow = (-((u - 0.62) * 9.0).powi(2)).exp() * (0.6 + 0.4 * (v * 160.0).sin());
+        let color = match (v < 0.6, sun < 0.13) {
+            (true, true) => [255.0, 214.0, 140.0],
+            (true, false) => [60.0 + 300.0 * v, 70.0 + 150.0 * v, 130.0 - 50.0 * v],
+            (false, _) => [25.0 + 190.0 * glow, 50.0 + 110.0 * glow, 90.0 + 30.0 * glow],
+        };
+        pixels.extend(color.map(|part: f32| part.clamp(0.0, 255.0) as u8));
+        pixels.push(255);
+    }
+    nodecraft_media::encode_png(w, h, &pixels, &Default::default()).unwrap()
+}
+
 /// A finished picture card and one on `model`, wired to it when it takes a picture; `accounts` have a
 /// key. As a window of `size` shows it, drawn with the real renderer for pictures.
 pub(super) fn at(model: &str, accounts: &[&str], polls: u32, size: Vec2) -> (Harness<'static, NodeCraftApp>, Keys) {
@@ -68,18 +86,20 @@ pub(super) fn at(model: &str, accounts: &[&str], polls: u32, size: Vec2) -> (Har
     let runs = Runs::with_maker(&mut services, maker(store.clone(), polls)).unwrap();
     let (worker, results) = KeyWorker::spawn(store.clone()).unwrap();
     register_key_worker(&mut services, worker).unwrap();
-    let png = crate::app::recipe::tests::png();
+    let png = sea(720, 480);
     let hash = Session::new(Project::new(ProjectId::from_bytes([97; 16]), "Scratch").unwrap()).unwrap().import_asset(&png).unwrap();
-    let mut project = Project::new(ProjectId::from_bytes([93; 16]), "Fox film").unwrap();
+    let mut project = Project::new(ProjectId::from_bytes([93; 16]), "Sea film").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
-    for (id, title, model, x) in [(FOX, "Fox", FLUX, 130.0), (N, "Fox in the snow", model, 560.0)] {
-        let values = [("model".into(), Value::Text(model.into())), ("prompt".into(), Value::Text("A red fox in the snow".into()))].into();
+    for (id, title, prompt, model, x) in
+        [(SEA, "Evening sea", "A low sun over a calm sea", FLUX, 130.0), (N, "By moonlight", "The same sea by moonlight", model, 560.0)]
+    {
+        let values = [("model".into(), Value::Text(model.into())), ("prompt".into(), Value::Text(prompt.into()))].into();
         let modality = nodecraft_catalog::Catalog::builtin().unwrap().get(model).unwrap().modes[0].output;
         let kind = if modality == nodecraft_types::Modality::Video { "generation.video" } else { nodecraft_nodes::generation::KIND };
         let mut node = kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
         node.title = title.into();
         node.pos = nodecraft_graph::Position { x, y: 110.0 };
-        if id == FOX {
+        if id == SEA {
             let picture = AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() };
             let result = GenerationId::from_bytes([98; 16]);
             node.history.push(nodecraft_graph::Generation::new(result, vec![Value::Media(picture)]));
@@ -162,6 +182,11 @@ fn pictures_of_the_way_to_a_provider() {
         until(&mut h, |app| app.run_confirm.is_some());
         shot(&mut h, &format!("asked-again{small}"));
 
+        let (mut h, _) = at(RUNWAY, &[], 0, size);
+        ask(&mut h, vec![N, SEA]);
+        until(&mut h, |app| app.run_confirm.is_some());
+        shot(&mut h, &format!("run-without-two-keys{small}"));
+
         let (mut h, _) = at(FLUX, &["bfl", "runway"], 0, size);
         let revision = h.state().session.revision();
         h.state_mut().open_model_picker(C, vec![N], revision).unwrap();
@@ -190,6 +215,16 @@ fn pictures_of_the_way_to_a_provider() {
             checked(&mut h);
             shot(&mut h, &format!("comfyui-{what}{small}"));
         }
+
+        let (mut h, _) = at(LOCAL, &["bfl"], 0, size);
+        let dir = tempfile::tempdir().unwrap();
+        serve(&mut h, dir.path(), || Ok(()));
+        h.state_mut().add_comfy_server("This computer", nodecraft_engine::provider_guide::LOCAL_COMFY, "").unwrap();
+        checked(&mut h);
+        shot(&mut h, &format!("free{small}"));
+        ask(&mut h, vec![N]);
+        until(&mut h, |app| app.run_confirm.is_some());
+        shot(&mut h, &format!("free-question{small}"));
 
         let (mut h, _) = at(FLUX, &["bfl"], u32::MAX, size);
         h.state_mut().request_run(N, crate::app::generate::RunKind::Generate).unwrap();
@@ -268,7 +303,7 @@ fn a_run_without_its_key_leads_to_the_key_and_back_to_the_run_with_a_new_price()
     assert_eq!(h.state().keys.typed_account(), "runway");
     assert!(says(&h, "Get a key at dev.runway.com"));
     assert!(says(&h, "The key opens 2 models."), "as many as the catalog has");
-    assert!(says(&h, "“Fox in the snow” waits for this key. Once it is saved you are asked again, with the price. Nothing runs before that."));
+    assert!(says(&h, "“By moonlight” waits for this key. Once it is saved you are asked again, with the price. Nothing runs before that."));
     type_key(&mut h);
     until(&mut h, |app| app.run_confirm.is_some());
     assert!(store.get(&Account::new("runway").unwrap()).unwrap().is_some());
@@ -297,7 +332,7 @@ fn the_question_calls_a_model_what_its_card_calls_it() {
     until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(named(&h, "Runway Gen-4.5"), before[0] + 1);
     h.state_mut().run_confirm = None;
-    ask(&mut h, vec![N, FOX]);
+    ask(&mut h, vec![N, SEA]);
     until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!([named(&h, "Runway Gen-4.5"), named(&h, "FLUX.2 pro (BFL)")], before.map(|count| count + 1), "in a list of several as well");
     assert!(!says(&h, RUNWAY) && !says(&h, FLUX));
@@ -308,7 +343,7 @@ fn the_question_calls_a_model_what_its_card_calls_it() {
 #[test]
 fn a_key_for_another_provider_doesnt_ask_and_a_second_key_that_is_missing_comes_next() {
     let (mut h, _) = at(RUNWAY, &[], 0, WINDOW);
-    ask(&mut h, vec![N, FOX]);
+    ask(&mut h, vec![N, SEA]);
     until(&mut h, |app| app.run_confirm.is_some());
     assert!(says(&h, "Black Forest Labs needs an API key before this can run") && says(&h, "Runway needs one too."));
     set_up(&mut h, "Add a key for Black Forest Labs");
@@ -343,7 +378,7 @@ fn either_way_to_bedrock_leads_back_to_the_run() {
     set_up(&mut h, "Add a key for Amazon Bedrock");
     h.state_mut().keys.open_for(AWS_ID);
     h.run_steps(4);
-    assert!(says(&h, "“Fox in the snow” waits for this key."));
+    assert!(says(&h, "“By moonlight” waits for this key."));
     type_key(&mut h);
     until(&mut h, |app| app.keys.open && app.keys.typed_account() == AWS_SECRET);
     assert!(h.state().run_confirm.is_none());
@@ -410,7 +445,7 @@ fn the_question_names_what_is_missing_and_only_where_a_provider_is_asked() {
     h.get_by_role_and_label(Role::Button, "Add a key for Runway").click();
     h.run_steps(4);
     assert!(h.state().run_confirm.is_none());
-    assert!(h.state().keys.open && h.state().keys.typed_account() == "runway" && says(&h, "“Fox in the snow” waits for this key."));
+    assert!(h.state().keys.open && h.state().keys.typed_account() == "runway" && says(&h, "“By moonlight” waits for this key."));
     // A step that is computed here lacks nothing.
     let note = NodeId::from_bytes([100; 16]);
     let step = json!({"canvas": C, "id": note, "kind": "text.concat", "pos": {"x": 0.0, "y": 600.0}});
@@ -449,7 +484,7 @@ fn a_server_that_answers_leads_back_to_the_run_and_one_that_doesnt_waits_on() {
     until(&mut h, |app| app.run_confirm.is_some());
     assert!(says(&h, "ComfyUI needs a server before this can run") && h.state().notice.is_none());
     set_up(&mut h, "Set up ComfyUI");
-    assert!(says(&h, "“Fox in the snow” waits for a ComfyUI server. Once it answers you are asked again"));
+    assert!(says(&h, "“By moonlight” waits for a ComfyUI server. Once it answers you are asked again"));
     h.get_by_role_and_label(Role::Button, crate::app::comfy_server::USE_LOCAL).click();
     h.run_steps(1);
     checked(&mut h);
@@ -515,7 +550,7 @@ fn every_run_started_in_the_window_asks_for_the_key_the_same_way() {
         ("Refresh", |app| app.request_run(N, RunKind::Refresh).unwrap()),
         ("Again", |app| app.request_run(N, RunKind::Again).unwrap()),
         ("Continue", |app| app.request_runs(vec![N], RunKind::Continue).unwrap()),
-        ("rows", |app| app.press_run(vec![N, FOX], RunKind::Generate).unwrap()),
+        ("rows", |app| app.press_run(vec![N, SEA], RunKind::Generate).unwrap()),
     ];
     for (name, start) in ways {
         let (mut h, _) = at(RUNWAY, &["bfl"], 0, WINDOW);

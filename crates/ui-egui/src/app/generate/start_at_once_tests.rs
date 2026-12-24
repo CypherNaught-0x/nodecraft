@@ -1,6 +1,6 @@
 //! Start without asking (#1261), from the press to the run: which runs begin at once, and that every
 //! other one asks as before. Providers are mocks whose jobs stay under way unless a test ends them.
-use super::guide::{FLUX, FOX, LOCAL, at, until};
+use super::guide::{FLUX, LOCAL, SEA, at, until};
 use super::*;
 use crate::app::generate::RunKind;
 use nodecraft_engine::settings::{BudgetSettings, RunSettings};
@@ -61,7 +61,7 @@ fn a_small_known_price_starts_at_the_press_and_the_notice_stops_it() {
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     until(&mut h, settled);
     assert!(h.state().run_confirm.is_none() && started(h.state()) == 1);
-    assert!(says(&h, "Started “Fox in the snow” for 0.03 USD."), "{:?}", h.state().notice);
+    assert!(says(&h, "Started “By moonlight” for 0.03 USD."), "{:?}", h.state().notice);
     let stop = h.query_all_by_role_and_label(Role::Button, "Stop").count();
     assert!(stop >= 1);
     let action = crate::app::notices::Target::Stop(C, vec![N]);
@@ -98,10 +98,10 @@ fn a_price_over_the_amount_asks_and_says_why() {
     assert!(asks(&h) && says(&h, "You are asked because only free runs start without asking."));
     let mut h = ready(Some(5), LONG);
     // 0.06 USD together.
-    let nodes = vec![N, FOX];
+    let nodes = vec![N, SEA];
     run(&mut h, nodes, RunKind::Generate);
     assert!(asks(&h) && says(&h, "You are asked because only runs up to 0.05 USD start without asking."));
-    assert!(says(&h, "Runs 2 cards: Fox in the snow, Fox.") || says(&h, "Runs 2 cards: Fox, Fox in the snow."), "a run of chosen cards lists them");
+    assert!(says(&h, "Runs 2 cards: By moonlight, Evening sea.") || says(&h, "Runs 2 cards: Evening sea, By moonlight."), "a run of chosen cards lists them");
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn whatever_the_question_warns_about_asks() {
     let app = h.state_mut();
     app.run_confirm = None;
     app.start_at_once.settings = RunSettings { start_without_asking: true, at_most_usd_cents: 5 };
-    app.editors.entry(N).or_default().draft_title("Fox at night");
+    app.editors.entry(N).or_default().draft_title("At night");
     app.press_run(vec![N], RunKind::Generate).unwrap();
     assert!(asks(&h), "drafts");
 
@@ -155,7 +155,7 @@ fn only_a_press_in_this_window_starts() {
     let mut h = ready(Some(5), LONG);
     h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
     assert!(h.state().runs.as_ref().unwrap().is_waiting());
-    h.state_mut().session.dispatch("node.move", &json!({"canvas": C, "id": FOX, "pos": {"x": 1.0, "y": 1.0}})).unwrap();
+    h.state_mut().session.dispatch("node.move", &json!({"canvas": C, "id": SEA, "pos": {"x": 1.0, "y": 1.0}})).unwrap();
     until(&mut h, settled);
     assert!(asks(&h) && says(&h, "You are asked because something changed since you pressed"));
 }
@@ -237,7 +237,7 @@ fn a_paid_card_that_was_stopped_asks_and_says_why() {
         super::super::runs::LATER_MS.set(20_000);
         h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
         until(&mut h, |app| app.run_confirm.is_some());
-        assert!(says(&h, "You are asked because the last run of “Fox in the snow” failed or was stopped."), "cleared: {clear}");
+        assert!(says(&h, "You are asked because the last run of “By moonlight” failed or was stopped."), "cleared: {clear}");
     }
     super::super::runs::LATER_MS.set(0);
 }
@@ -246,7 +246,7 @@ fn a_paid_card_that_was_stopped_asks_and_says_why() {
 /// that may stand is, whatever the card has by now.
 #[test]
 fn a_failure_that_live_recompute_settled_is_no_reason_to_ask_unless_it_may_be_billed() {
-    let last_run = "You are asked because the last run of “Fox in the snow” failed or was stopped.";
+    let last_run = "You are asked because the last run of “By moonlight” failed or was stopped.";
     for (reason, asked) in [("it needed a picture", false), ("the connection broke; the job may have been charged", true)] {
         for settled in [false, true] {
             let mut h = ready(Some(5), LONG);
@@ -270,7 +270,7 @@ fn a_form_and_a_canvas_being_published_ask_although_the_same_run_would_start() {
     const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
     let place = |h: &mut Harness<'static, NodeCraftApp>| {
         let publish = json!({"canvas": C, "published": VERSION, "seed": NodeId::from_bytes([40; 16]),
-            "technique": nodecraft_types::TechniqueId::from_bytes([0x7e; 16]), "name": "Fox maker", "inputs": [],
+            "technique": nodecraft_types::TechniqueId::from_bytes([0x7e; 16]), "name": "Sea maker", "inputs": [],
             "outputs": [{"node": N, "name": "Picture"}], "params": []});
         let session = &mut h.state_mut().session;
         session.dispatch("technique.publish", &publish).unwrap();
@@ -323,7 +323,7 @@ fn free_work_starts_unless_it_would_take_an_outdated_input() {
     until(&mut h, |app| app.run_confirm.is_some() || over(app));
     assert!(h.state().run_confirm.is_none());
 
-    let prompt = json!({"canvas": C, "id": N, "name": "prompt", "value": Value::Text("A red fox at night".into())});
+    let prompt = json!({"canvas": C, "id": N, "name": "prompt", "value": Value::Text("The sea at night".into())});
     h.state_mut().session.dispatch("node.param_set", &prompt).unwrap();
     super::super::runs::LATER_MS.set(5_000);
     h.state_mut().press_run(vec![layers], RunKind::Generate).unwrap();
@@ -333,7 +333,7 @@ fn free_work_starts_unless_it_would_take_an_outdated_input() {
     h.state_mut().run_confirm = None;
     h.state_mut().press_run(vec![layers], RunKind::Refresh).unwrap();
     until(&mut h, |app| app.run_confirm.is_some());
-    assert!(says(&h, "You are asked because only free runs start without asking.") && says(&h, "Runs 2 cards: Fox in the snow, "));
+    assert!(says(&h, "You are asked because only free runs start without asking.") && says(&h, "Runs 2 cards: By moonlight, "));
     h.state_mut().run_confirm = None;
     h.state_mut().start_at_once.settings.at_most_usd_cents = 5;
     h.state_mut().press_run(vec![layers], RunKind::Refresh).unwrap();
@@ -380,7 +380,7 @@ fn pictures_of_starting_without_asking() {
         shot(&mut h, &format!("started-at-once{small}"));
 
         let mut h = window(5);
-        run(&mut h, vec![N, FOX], RunKind::Generate);
+        run(&mut h, vec![N, SEA], RunKind::Generate);
         assert!(asks(&h));
         shot(&mut h, &format!("asked-because{small}"));
 
