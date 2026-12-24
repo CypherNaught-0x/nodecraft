@@ -552,9 +552,10 @@ fn opening_another_project_keeps_the_panel_and_what_it_says() {
 fn pictures_of_the_settings() {
     let Some(root) = std::env::var_os("NODECRAFT_SHELL_SHOTS").map(PathBuf::from) else { return };
     let works = |name: &str| tool(name, Source::Computer, Some("7.1"));
-    let looks: [(&str, Vec2, Found, bool); 4] = [
+    let looks: [(&str, Vec2, Found, bool); 5] = [
         ("panel", Vec2::new(1200.0, 850.0), Found::default(), false),
         ("panel-small", Vec2::new(640.0, 400.0), Found::default(), false),
+        ("notices", Vec2::new(1200.0, 850.0), Found::default(), false),
         ("tools-found", Vec2::new(1200.0, 850.0), Found { ffmpeg: works("/tools/ffmpeg"), ffprobe: works("/tools/ffprobe") }, true),
         ("tools-not-found", Vec2::new(1200.0, 850.0), Found::default(), true),
     ];
@@ -574,6 +575,9 @@ fn pictures_of_the_settings() {
                 click(&mut h, Role::Button, "Check media tools");
                 checked(&mut h);
                 h.get_by_role_and_label(Role::Button, "Check media tools").scroll_to_me();
+            }
+            if *name == "notices" {
+                h.get_by_role_and_label(Role::CheckBox, "Call for attention").scroll_to_me();
             }
             h.hover_at(Pos2::new(size.x / 2.0, size.y - 2.0));
             h.run_steps(40);
