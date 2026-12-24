@@ -168,7 +168,7 @@ fn a_quote_is_checked_against_the_saved_caps_and_writes_nothing() {
     let config = paid_config(dir.path());
     let (target, rows) = prompted(dir.path(), &config, &[vec!["fox"]]);
     let mock = paints();
-    let mut quoted = |caps: &str| {
+    let quoted = |caps: &str| {
         save_caps(settings.path(), caps);
         let mut session = session(&target, &rows[0], Services::default()).unwrap();
         let wanted = targets(&session, &target).unwrap();

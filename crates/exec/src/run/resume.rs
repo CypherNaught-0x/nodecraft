@@ -1,11 +1,14 @@
 //! What a host keeps to record a model job's result after a restart (#508), when the run that
 //! sent it is gone: the generation the step would have recorded, minus its outputs.
 //!
-//! Only a step with exactly one job and no fan-out has one, or a variation of one job (#81). Its result is that job's alone, so
-//! it can be assembled without the run; a fanned or multi-job step needs its siblings, and a
-//! resumed job of one is followed to its end (so its charge settles) but not recorded.
-use super::{JobId, JobState, Run, StepState, recordable};
-use nodecraft_graph::{Generation, JobInput, JobSettings};
+//! A job whose result is the step's alone has one: the only job of a step or of a variation (#81).
+//! So has the only job of a batch item (#1239), whose result completes, or begins, a partial result
+//! of its card ([`super::land`]). A job inlined from a technique has one when all its technique node
+//! gives is what this job makes: the result is then the technique node's. Where a result needs those
+//! of other jobs, the job is followed to its end (so its charge settles) but not recorded.
+use super::{JobId, JobState, Run, recordable};
+use crate::planner::InputSource;
+use nodecraft_graph::{Generation, ItemTag, JobInput, JobSettings};
 use nodecraft_nodes::{JobSpec, Registry};
 use nodecraft_types::{BillableUnits, Blake3, GenerationId, NodeId, Value};
 use serde::{Deserialize, Serialize};
@@ -27,7 +30,36 @@ pub struct ResumeRecipe {
     /// last variation stays the active one as in a run that doesn't restart (#808).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub later: Vec<GenerationId>,
+    /// For the only job of a batch item (#1239): which item it made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<RecipeItem>,
 }
+
+/// Which item of a fanned step a job made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeItem {
+    pub index: u32,
+    /// The [`items_digest`] of the step's items: the item is only ever put among the same ones.
+    pub items: Blake3,
+}
+
+/// Names a list of batch items, so that each of its jobs needn't carry it.
+pub fn items_digest(items: &[ItemTag]) -> Blake3 {
+    let mut hasher = blake3::Hasher::new_derive_key("nodecraft batch items 2026-12-22");
+    for tag in items {
+        hasher.update(&u64::try_from(tag.len()).unwrap_or(u64::MAX).to_le_bytes());
+        for key in tag {
+            hasher.update(key.batch.as_bytes());
+            hasher.update(key.item.as_bytes());
+        }
+    }
+    Blake3::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// Bytes of a job's inputs past which its recipe leaves them out: a batch may have many out at once,
+/// and the run journal holds them all. The result's settings then lack them.
+const MAX_ITEM_INPUT_BYTES: usize = 16 * 1024;
 
 /// One output port of a [`ResumeRecipe`]'s node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,20 +67,20 @@ pub struct ResumeRecipe {
 pub struct RecipePort {
     pub name: String,
     pub many: bool,
+    /// For a technique node: the output of the job that this port gives, where it has another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 impl Run {
-    /// The recipe for `job`'s step, if it is a model call and the step's only job. Call when the
-    /// job is queued: its inputs are known then, so the input hash is the one the run would stamp.
+    /// The recipe for `job`'s result, if it is a model call and nothing else is needed to record
+    /// it. Call when the job is queued: its inputs are known then, so the input hash is the one the
+    /// run would stamp.
     pub fn resume_recipe(&mut self, kinds: &Registry, job: JobId) -> Option<ResumeRecipe> {
         let JobState { step: node, work, catalog, .. } = self.jobs.get(&job)?;
         let node = *node;
-        // An inlined step isn't on the canvas: its result is only ever its technique node's.
-        if self.inner.contains_key(&node) {
-            return None;
-        }
         let JobSpec::Generate { provider, instance, model, params, inputs, .. } = work else { return None };
-        let settings = JobSettings {
+        let mut settings = JobSettings {
             provider: provider.clone(),
             instance: *instance,
             model: model.clone(),
@@ -60,23 +92,99 @@ impl Run {
             execution_ms: None,
             cut_short: false,
         };
-        // A variation (#81) made by one job alone is a result of its own, like a single-job step.
-        let (variant, count) = match self.steps.get(&node) {
-            Some(StepState { jobs, step, .. }) if jobs.as_slice() == [job] && step.fanout.is_none() => (0, 1),
-            Some(StepState { jobs, job_variants, step, .. }) if step.fanout.is_none() && !job_variants.is_empty() => {
-                let variant = *jobs.iter().position(|j| *j == job).and_then(|n| job_variants.get(n))?;
-                if job_variants.iter().filter(|v| **v == variant).count() != 1 {
-                    return None;
-                }
-                (variant, job_variants.last().map_or(1, |last| last.saturating_add(1)))
+        let state = self.steps.get(&node)?;
+        let position = state.jobs.iter().position(|j| *j == job)?;
+        let (mut variant, mut count, mut item) = (0, 1, None);
+        if let Some(fanout) = &state.step.fanout {
+            let index = *state.job_items.get(position)?;
+            let alone = state.job_items.iter().filter(|other| **other == index).count() == 1;
+            if !alone || !state.job_variants.is_empty() {
+                return None;
             }
+            item = Some((u32::try_from(index).ok()?, state.digest.unwrap_or_else(|| items_digest(&fanout.items))));
+        } else if !state.job_variants.is_empty() {
+            // A variation (#81) made by one job alone is a result of its own, like a single-job step.
+            variant = *state.job_variants.get(position)?;
+            if state.job_variants.iter().filter(|v| **v == variant).count() != 1 {
+                return None;
+            }
+            count = state.job_variants.last().map_or(1, |last| last.saturating_add(1));
+        } else if state.jobs.len() != 1 {
+            return None;
+        }
+        // An inlined step isn't on the canvas: its result is only ever its technique node's.
+        let owner = self.owner(node);
+        let ports = if owner == node {
+            let target = self.canvas.nodes().get(&node)?;
+            target.outputs.iter().map(|port| RecipePort { name: port.name.clone(), many: port.port_type.many, from: None }).collect()
+        } else {
+            // A technique node has one result, so a variation can't be it.
+            if count != 1 {
+                return None;
+            }
+            self.technique_ports(owner, node, item)?
+        };
+        if let Some((index, digest)) = item {
+            settings.item = Some(index);
+            if let Some(state) = self.steps.get_mut(&node) {
+                state.digest = Some(digest);
+            }
+        }
+        if (item.is_some() || owner != node) && super::json_bytes(&settings.inputs) > MAX_ITEM_INPUT_BYTES {
+            settings.inputs.clear();
+        }
+        let input_hash = match self.steps.get(&owner).and_then(|state| state.hashed) {
+            Some(hash) => Some(hash),
+            None => {
+                let hash = self.hasher.hash(&self.canvas, kinds, owner, &self.produced).ok().flatten();
+                // Every item is made from the same inputs: hash them once.
+                if let Some(state) = self.steps.get_mut(&owner).filter(|_| item.is_some() && owner == node) {
+                    state.hashed = hash;
+                }
+                hash
+            }
+        };
+        // Without it nothing says which partial result the item belongs to.
+        if item.is_some() && input_hash.is_none() {
+            return None;
+        }
+        let later = (variant.saturating_add(1)..count).map(|later| self.generation_id(owner, later)).collect();
+        Some(ResumeRecipe {
+            node: owner,
+            generation: self.generation_id(owner, variant),
+            input_hash,
+            settings: Some(settings),
+            ports,
+            later,
+            item: item.map(|(index, items)| RecipeItem { index, items }),
+        })
+    }
+
+    /// The outputs of technique node `owner`, when each is one that the inlined step `node` makes:
+    /// for `item`, by the same item of a technique node fanned out over the same items.
+    fn technique_ports(&self, owner: NodeId, node: NodeId, item: Option<(u32, Blake3)>) -> Option<Vec<RecipePort>> {
+        let step = &self.steps.get(&owner)?.step;
+        let inputs = match (&step.fanout, item) {
+            (Some(fanout), Some((index, digest))) if items_digest(&fanout.items) == digest => fanout.cells.get(usize::try_from(index).ok()?)?,
+            (None, None) => &step.inputs,
             _ => return None,
         };
-        let later = (variant.saturating_add(1)..count).map(|later| self.generation_id(node, later)).collect();
-        let target = self.canvas.nodes().get(&node)?;
-        let ports = target.outputs.iter().map(|port| RecipePort { name: port.name.clone(), many: port.port_type.many }).collect();
-        let input_hash = self.hasher.hash(&self.canvas, kinds, node, &self.produced).ok().flatten();
-        Some(ResumeRecipe { node, generation: self.generation_id(node, variant), input_hash, settings: Some(settings), ports, later })
+        let target = self.canvas.nodes().get(&owner)?;
+        let of = |name: &str| {
+            let input = inputs.iter().find(|input| input.port.strip_prefix(nodecraft_nodes::technique::OUTPUT_PREFIX) == Some(name))?;
+            match (input.from.as_slice(), item) {
+                ([InputSource::Step { node: from, port, .. }], None) if *from == node => Some(port.clone()),
+                ([InputSource::Item { node: from, port, index, .. }], Some((item, _))) if *from == node && u32::try_from(*index) == Ok(item) => {
+                    Some(port.clone())
+                }
+                _ => None,
+            }
+        };
+        target
+            .outputs
+            .iter()
+            .map(|port| Some(RecipePort { name: port.name.clone(), many: port.port_type.many, from: Some(of(&port.name)?).filter(|from| *from != port.name) }))
+            .collect()
     }
 }
 
@@ -89,16 +197,26 @@ impl ResumeRecipe {
     }
 
     /// The generation to record from the job's `outputs` (`(output port, value)`), like the run
-    /// assembles a single-job step, with provider-reported units and execution time (#339).
+    /// assembles a single-job step (for a batch item, what that item alone made), with provider-reported units and execution time (#339).
     pub fn assemble(&self, outputs: Vec<(String, Value)>, billable_units: Option<BillableUnits>, execution_ms: Option<u64>) -> Result<Generation, String> {
         let mut per_port: Vec<Vec<Value>> = vec![Vec::new(); self.ports.len()];
+        let technique = self.ports.iter().any(|port| port.from.is_some());
         for (port, value) in outputs {
-            let index = self.ports.iter().position(|p| p.name == port).ok_or_else(|| format!("a job produced an unknown output {port}"))?;
-            let slot = per_port.get_mut(index).ok_or("output index out of range")?;
-            if slot.len() >= crate::planner::MAX_LIST_ITEMS {
-                return Err(format!("its {port} output has more than {} items", crate::planner::MAX_LIST_ITEMS));
+            // A technique node may give one output under several names, or not at all.
+            let mut known = technique;
+            for (given, slot) in self.ports.iter().zip(&mut per_port) {
+                if given.from.as_ref().unwrap_or(&given.name) != &port {
+                    continue;
+                }
+                known = true;
+                if slot.len() >= crate::planner::MAX_LIST_ITEMS {
+                    return Err(format!("its {port} output has more than {} items", crate::planner::MAX_LIST_ITEMS));
+                }
+                slot.push(value.clone());
             }
-            slot.push(value);
+            if !known {
+                return Err(format!("a job produced an unknown output {port}"));
+            }
         }
         let mut assembled = Vec::with_capacity(self.ports.len());
         for (port, values) in self.ports.iter().zip(per_port) {
@@ -122,6 +240,7 @@ impl ResumeRecipe {
             source_versions: Vec::new(),
             incomplete: None,
         };
-        recordable(generation)
+        // An item is only ever recorded among the others ([`super::land`]).
+        if self.item.is_some() { Ok(generation) } else { recordable(generation) }
     }
 }

@@ -146,6 +146,8 @@ struct StepState {
     lost: BTreeMap<usize, (Missing, String)>,
     /// The input hash taken when the step began (#518), recorded with its result as compared.
     hashed: Option<nodecraft_types::Blake3>,
+    /// The [`resume::items_digest`] of a fanned step's items, once a job of it was sent (#1239).
+    digest: Option<nodecraft_types::Blake3>,
     /// Steps that come after this one.
     dependents: Vec<NodeId>,
 }
@@ -425,6 +427,7 @@ impl Run {
                     gaps: BTreeMap::new(),
                     inherited: BTreeSet::new(),
                     hashed: None,
+                    digest: None,
                     dependents: Vec::new(),
                 },
             );
@@ -1861,10 +1864,12 @@ impl crate::driver::JobRunner for SourceRunner {
 }
 
 mod again;
+mod land;
 mod resume;
 mod seed;
 pub use again::JobRequest;
-pub use resume::{RecipePort, ResumeRecipe};
+pub use land::{Layout, Part, fill_changes, land, layout};
+pub use resume::{RecipeItem, RecipePort, ResumeRecipe, items_digest};
 pub use seed::SeedCounts;
 #[cfg(test)]
 mod tests;
@@ -1874,6 +1879,9 @@ mod timeline_source_tests;
 
 #[cfg(test)]
 mod partial_tests;
+
+#[cfg(test)]
+mod land_tests;
 
 #[cfg(test)]
 mod variation_tests;

@@ -33,7 +33,7 @@ use crate::commands::{CommandSpec, Context, Effect, params};
 use nodecraft_catalog::Catalog;
 use nodecraft_exec::cost::{Budgets, Spent, StepQuote, Unpriced, UsageLog, check, format_money};
 use nodecraft_exec::planner::{Planned, RunMode, plan_waiting};
-use nodecraft_exec::run::{keep_changes, record_before_changes, record_changes};
+use nodecraft_exec::run::{fill_changes, keep_changes, record_before_changes, record_changes};
 use nodecraft_exec::variations::MAX_VARIATIONS;
 use nodecraft_graph::{Changeset, Generation};
 use nodecraft_types::{CanvasId, Error, ErrorKind, FieldId, GenerationId, Money, NodeId};
@@ -896,6 +896,10 @@ struct RecordResult {
     /// recorded after a restart), it goes before them and doesn't become the active result.
     #[serde(default)]
     later: Vec<GenerationId>,
+    /// Batch items that finished after a restart (#1239): the result takes the place of the partial
+    /// one with its id, which stays active if it was. Without that one it is recorded as usual.
+    #[serde(default)]
+    fill: bool,
 }
 
 #[derive(Deserialize)]
@@ -919,6 +923,9 @@ fn run_record(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
             return Err(invalid("a node is recorded twice"));
         }
         let node = canvas.nodes().get(&result.node).ok_or_else(|| Error::new(ErrorKind::NotFound, "a recorded node is not on the canvas"))?;
+        if result.fill && (result.keep || result.card.is_some() || !result.later.is_empty()) {
+            return Err(invalid("a result that completes a partial one isn't kept by hand or a variation"));
+        }
         if result.later.len() >= MAX_VARIATIONS {
             return Err(invalid(format!("a variation has fewer than {MAX_VARIATIONS} after it")));
         }
@@ -929,6 +936,7 @@ fn run_record(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
                 }
                 crate::variation_cmds::card_changes(p.canvas, canvas, node, card, result.generation, &mut placed)?
             }
+            None if result.fill => fill_changes(p.canvas, node, result.generation)?,
             None if result.keep => keep_changes(p.canvas, node, result.generation)?,
             None if !result.later.is_empty() => record_before_changes(p.canvas, node, result.generation, &result.later)?,
             None => record_changes(p.canvas, node, result.generation)?,
@@ -1053,7 +1061,7 @@ fn record_schema() -> Value {
             "results": {"type": "array", "minItems": 1, "maxItems": MAX_RESULTS, "items": {"type": "object", "additionalProperties": false,
                 "required": ["node", "generation"], "properties": {"node": {"type": "string", "format": "uuid"}, "generation": {"type": "object",
                     "required": ["id"], "properties": {"id": {"type": "string", "format": "uuid"}, "outputs": {"type": "array"}, "input_hash": {"type": "string"}}},
-                    "keep": {"type": "boolean"}, "card": {"type": "string", "format": "uuid"},
+                    "keep": {"type": "boolean"}, "fill": {"type": "boolean"}, "card": {"type": "string", "format": "uuid"},
                     "later": {"type": "array", "maxItems": MAX_VARIATIONS - 1, "items": {"type": "string", "format": "uuid"}}}}}}})
 }
 
@@ -1094,7 +1102,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: record_schema,
-            params_doc: "{canvas, results: [{node: NodeId, generation: graph::Generation, keep?: bool}]}; records each result as the node's new active generation, all in one undo step. A `keep` result (a partial answer kept by hand) joins the history without replacing the active generation, and becomes it only when there is none. A `card` result (an extra variation on a canvas set to canvas.set_variation_cards) goes on a new card with that id instead: a copy of the node, beside it, wired to the same inputs, holding just that result. `later` lists the variations after this one: when one of them is recorded already (this one finished after a restart), this result goes before it in the history and doesn't become the active one. For the host that ran the jobs.",
+            params_doc: "{canvas, results: [{node: NodeId, generation: graph::Generation, keep?: bool, fill?: bool}]}; records each result as the node's new active generation, all in one undo step. A `keep` result (a partial answer kept by hand) joins the history without replacing the active generation, and becomes it only when there is none. A `card` result (an extra variation on a canvas set to canvas.set_variation_cards) goes on a new card with that id instead: a copy of the node, beside it, wired to the same inputs, holding just that result. `later` lists the variations after this one: when one of them is recorded already (this one finished after a restart), this result goes before it in the history and doesn't become the active one. A `fill` result (batch items that finished after a restart) takes the place of the partial result with its id; it must have the same items and keep every value that one has. For the host that ran the jobs.",
             enabled: enabled_record,
             run: run_record,
         },

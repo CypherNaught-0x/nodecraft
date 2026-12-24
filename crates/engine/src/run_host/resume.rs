@@ -3,11 +3,12 @@
 //! request its adapter staged (#664) has that request sent again exactly, under its key, and is
 //! polled from the handle that brings. When it ends its charge
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
-//! be (see [`super::RunHost::resume`]).
+//! be (see [`super::RunHost::resume`]): a batch's item in a partial result (#1239).
 use super::held::{self, Held, HeldResult};
 use super::unfinished::GIVEN_UP;
 use super::{RunNotice, assets, held_note, lock};
 use crate::Session;
+use crate::held_store::HeldItem;
 use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, QueuedJob, Sent};
 use crate::provider_routing::RegisteredProvider;
 use crate::run_jobs::{JobKey, JobState, JobView, Reports, RunJobs};
@@ -228,12 +229,24 @@ impl Resumes {
         }
         handled
     }
-    pub(super) fn absorb(&mut self, session: &mut Session, budget: &JobBudget, held: &Mutex<Held>, notices: &mut Vec<RunNotice>) -> (Vec<Ended>, bool) {
+    pub(super) fn absorb(
+        &mut self,
+        session: &mut Session,
+        budget: &JobBudget,
+        held: &Mutex<Held>,
+        notices: &mut Vec<RunNotice>,
+        busy: &dyn Fn(CanvasId, NodeId) -> bool,
+    ) -> (Vec<Ended>, bool) {
         // One critical section: a driver pushes its handle and then its outcome, so an outcome
         // taken here always comes with every handle pushed before it.
-        let (outcomes, mut reports, submitted) = {
+        let (outcomes, mut reports, submitted): (Vec<(JobId, Outcome)>, _, _) = {
             let mut mailbox = lock(&self.mailbox);
-            (std::mem::take(&mut mailbox.outcomes), std::mem::take(&mut mailbox.reports), std::mem::take(&mut mailbox.submitted))
+            // A batch's item waits while a run of its card goes on: that run records a result without
+            // it, which it then completes. Until then its handle stays saved.
+            let waits = |id: &JobId| self.live.get(id).is_some_and(|(entry, _)| of_batch(entry) && busy(entry.canvas, entry.node));
+            let (wait, now) = std::mem::take(&mut mailbox.outcomes).into_iter().partition(|(id, _)| waits(id));
+            mailbox.outcomes = wait;
+            (now, std::mem::take(&mut mailbox.reports), std::mem::take(&mut mailbox.submitted))
         };
         let handled = self.follow_handles(submitted);
         self.jobs.absorb_reports(&mut reports);
@@ -310,6 +323,7 @@ impl Resumes {
                             completed: delivery.completion.completed,
                             routes: entry.routes,
                             recipe: entry.recipe,
+                            items: Vec::new(),
                             part: None,
                             sent: vec![sent],
                             free,
@@ -398,6 +412,11 @@ fn failed(notice: &RunNotice) -> JobState {
     }
 }
 
+/// Whether `entry` made one item of a batch.
+fn of_batch(entry: &Submitted) -> bool {
+    entry.recipe.as_ref().is_some_and(|recipe| recipe.item.is_some())
+}
+
 /// Records a restored job's result on its card, when its step can be assembled from it alone and
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
@@ -408,7 +427,8 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
-        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
+        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared)
+            .map_err(|reason| if of_batch(entry) { format!("it finished after a restart, but {reason}") } else { reason }),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
     // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
@@ -434,6 +454,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 completed: delivery.completed,
                 routes: entry.routes.clone(),
                 recipe: entry.recipe.clone(),
+                items: Vec::new(),
                 part: None,
                 sent: vec![sent],
                 free: !entry.is_paid(),
@@ -459,12 +480,25 @@ pub(super) fn record_prepared(
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
 ) -> Result<(), String> {
+    if recipe.item.is_some() {
+        let usage = &completed.usage;
+        let outputs = u32::try_from(completed.outputs.len()).map_err(|_| "it has too many outputs")?;
+        let item = HeldItem { recipe: recipe.clone(), outputs, billable_units: usage.billable_units, execution_ms: usage.execution_ms };
+        return super::land::record_items(session, canvas, node, routes, &[item], completed, prepared);
+    }
+    let card = crate::variation_cmds::card_id(recipe.generation);
+    let on = session.document().canvases().get(&canvas);
+    let has = |id: NodeId| on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == recipe.generation));
+    // Recorded before NodeCraft stopped, and saved until after it.
+    if has(node) || has(card) {
+        return Ok(());
+    }
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
     let generation = recipe.assemble(outputs, completed.usage.billable_units, completed.usage.execution_ms)?;
     // A variation that isn't the last goes on its own card on a canvas that lays them out so (#808).
     let as_cards = session.document().canvases().get(&canvas).is_some_and(nodecraft_graph::Canvas::variation_cards);
     let entry = match as_cards && !recipe.later.is_empty() {
-        true => json!({"node": node, "generation": generation, "card": crate::variation_cmds::card_id(recipe.generation)}),
+        true => json!({"node": node, "generation": generation, "card": card}),
         false => json!({"node": node, "generation": generation, "later": recipe.later}),
     };
     let params = json!({"canvas": canvas, "results": [entry]});
@@ -504,11 +538,11 @@ mod tests {
             resumes.live.insert(JobId(1), (entry(), CancelToken::default()));
             let mut notices = Vec::new();
             if !before {
-                let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices);
+                let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices, &|_, _| false);
                 assert!(ended.is_empty() && !handled, "nothing came yet");
             }
             push(&resumes);
-            let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices);
+            let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices, &|_, _| false);
             assert!(handled, "the handle was taken in");
             let [Ended::Kept(kept)] = ended.as_slice() else { panic!("the job is kept for the next launch") };
             assert_eq!(kept.handle.remote_id, "sent-once", "followed by its handle, never sent again");

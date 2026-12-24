@@ -550,6 +550,9 @@ impl NodeCraftApp {
         if let Some(settings) = settings {
             runs.resume_waiting(&self.session, &settings);
         }
+        if !deciding {
+            runs.put_back(&self.session);
+        }
         let tick = runs.tick(&mut self.session, self.canvas);
         if runs.is_busy() || runs.is_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

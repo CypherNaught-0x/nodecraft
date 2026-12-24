@@ -65,6 +65,7 @@ mod assets;
 mod charges;
 mod estimates;
 mod held;
+mod land;
 #[cfg(test)]
 mod local_output_tests;
 mod news;
@@ -784,6 +785,14 @@ impl RunHost {
         self.publish_following();
     }
 
+    /// Has the results of the open project that a stop left waiting for the rest of their step put on
+    /// their cards at the next pump (#1239): a batch's items in a partial result, so that running the
+    /// card again makes only what is missing. One that can't be, because its card changed or is gone,
+    /// stays held. Call once it is settled which document is open.
+    pub fn put_back(&self, session: &Session) {
+        lock(&self.results).put_back(session.document().id());
+    }
+
     /// Whether restored jobs are waiting for [`Self::resume`].
     pub fn has_waiting(&self) -> bool {
         !self.parked.is_empty()
@@ -882,15 +891,16 @@ impl RunHost {
     }
 
     /// The runners' write-ahead: saves the usage log, with the jobs as last saved, before a paid
-    /// job is sent; refuses to send any job once the host is shutting down, or while
-    /// [`MAX_HELD`] results are held (#369), so a held result is never dropped for room.
+    /// job is sent; refuses to send any job once the host is shutting down, or a paid one while
+    /// [`MAX_HELD`] results are held (#369), so a held result is never dropped for room. A free job
+    /// is refused only while that many free results are (#1239).
     fn write_ahead(&self) -> Arc<WriteAhead> {
         let shared = Arc::clone(&self.journal);
         let log = Arc::clone(&self.budget.log);
         let results = Arc::clone(&self.results);
         let headless = self.headless;
         Arc::new(move |priced| {
-            if lock(&results).is_full() {
+            if lock(&results).is_full(priced) {
                 if headless {
                     return Err(format!("it wasn't sent: {MAX_HELD} results of this run already couldn't go on their cards"));
                 }
@@ -1040,7 +1050,7 @@ impl RunHost {
 
     /// Lets go of held result `id`: its caller has it.
     pub fn let_go_held(&mut self, id: u64) {
-        lock(&self.results).settle(id, true);
+        lock(&self.results).forget(id);
     }
 
     /// Stops following every run, for a caller that waited long enough after
@@ -1479,8 +1489,12 @@ impl RunHost {
         }
         let (told, held) = (notices.len(), lock(&self.results).last());
         let (following, stopped) = self.resumes.stopped_cards();
-        let (resumed, handled) =
-            if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
+        let (resumed, handled) = if deferred {
+            (Vec::new(), self.resumes.note_submitted())
+        } else {
+            let busy = |canvas, node| is_going(&self.runs, canvas, node);
+            self.resumes.absorb(session, &self.budget, &self.results, &mut notices, &busy)
+        };
         if following || self.followed.lost() {
             let holds = lock(&self.results).last() != held;
             let told = notices.get(told..).unwrap_or_default();
@@ -1503,7 +1517,8 @@ impl RunHost {
         keep_recent(&mut self.recent, &mut self.charged, self.resumes.jobs.ended.drain(..));
         self.note_charges(any_ended);
         if !deferred {
-            act_on_held(session, &self.results, &mut notices, &self.runtime, &mut self.held_preparation);
+            let busy = |canvas, node| is_going(&self.runs, canvas, node);
+            act_on_held(session, &self.results, &mut notices, &self.runtime, &mut self.held_preparation, &busy);
         }
         held::save_rest(&self.results, false);
         self.estimates.pump(session, &self.runtime, &mut notices);
@@ -2418,6 +2433,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             completed,
             routes: template.routes.clone(),
             recipe: template.recipe.clone(),
+            items: Vec::new(),
             part: None,
             sent: vec![sent.clone()],
             free: !template.is_paid(),
@@ -2469,6 +2485,7 @@ fn completed_result(entry: Submitted, sent: String, reason: String, completed: C
         completed,
         routes: entry.routes,
         recipe: entry.recipe,
+        items: Vec::new(),
         part: None,
         sent: vec![sent],
     }
@@ -2586,6 +2603,12 @@ fn convert(
     prepared.adopt(session)
 }
 
+/// Whether one of `runs` still works on `node`. Such a card gets nothing else meanwhile: the run
+/// records its own result.
+fn is_going(runs: &[Active], canvas: CanvasId, node: NodeId) -> bool {
+    runs.iter().any(|active| active.canvas == canvas && active.order.contains_key(&node) && !active.run.has_ended(node))
+}
+
 /// Retries or places the held results asked for since the last pump. A result is let go only
 /// once that worked; otherwise it stays held and the failure is reported.
 fn act_on_held(
@@ -2594,10 +2617,16 @@ fn act_on_held(
     notices: &mut Vec<RunNotice>,
     runtime: &Arc<dyn Runtime>,
     preparation: &mut assets::Actions,
+    busy: &dyn Fn(CanvasId, NodeId) -> bool,
 ) {
     let pending = lock(results).pending();
-    for (id, action, result) in pending {
+    for held in pending {
+        let (id, action, result) = (held.id, held.action, Arc::clone(&held.result));
         let (canvas, node) = (result.canvas, result.node);
+        let items = result.batch_items();
+        if action == HeldAction::Retry && !items.is_empty() && session.document().id() == result.project && busy(canvas, node) {
+            continue;
+        }
         let routes = match action {
             HeldAction::Place => held::every_modality(),
             HeldAction::Retry => result.routes.clone(),
@@ -2613,11 +2642,20 @@ fn act_on_held(
         };
         let outcome = match (action, &result.recipe) {
             _ if session.document().id() != result.project => Err("its project isn't open".to_owned()),
+            (HeldAction::Retry, _) if !items.is_empty() => land::record_items(session, canvas, node, &result.routes, &items, &result.completed, prepared),
             (HeldAction::Retry, Some(recipe)) => resume::record_prepared(session, canvas, node, &result.routes, recipe, &result.completed, prepared),
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
             (HeldAction::Place, _) => held::place_prepared(session, &result, prepared),
         };
-        lock(results).settle(id, outcome.is_ok());
+        let tried = match &outcome {
+            Ok(()) => Ok(()),
+            Err(reason) => Err(reason.as_str()),
+        };
+        let done = lock(results).settle(&held, tried);
+        // The rest of a large batch comes next; what couldn't go on its card by itself is listed.
+        if !done || (held.quiet && outcome.is_err()) {
+            continue;
+        }
         notices.push(match (outcome, action) {
             (Ok(()), HeldAction::Retry) => RunNotice::Recorded { canvas, node },
             (Ok(()), HeldAction::Place) => RunNotice::Placed { canvas, node },

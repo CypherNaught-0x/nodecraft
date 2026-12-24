@@ -316,7 +316,8 @@ fn a_refused_technique_record_holds_every_inner_paid_result() {
     assert!(failed.as_deref().is_some_and(|reason| reason.contains("could not be saved") && reason.contains("held")), "{notices:?}");
     let held = f.host.held_results();
     assert_eq!(held.len(), 2, "the writer's and the editor's: {held:?}");
-    assert!(held.iter().all(|h| h.canvas == C && h.node == PLACED && h.outputs == 1 && !h.retry), "placed or discarded, never retried alone: {held:?}");
+    assert!(held.iter().all(|h| h.canvas == C && h.node == PLACED && h.outputs == 1), "{held:?}");
+    assert_eq!(held.iter().filter(|h| h.retry).count(), 1, "the editor's is all the technique gives, so it alone can go on the card (#1239): {held:?}");
     assert_eq!(f.canned.requests(), 2);
 
     for view in &held {
@@ -415,4 +416,103 @@ fn quitting_with_a_technique_half_done_keeps_its_finished_step() {
     assert_eq!(placed(&f), vec!["draft: Describe the moon".to_owned()]);
     assert_eq!(f.canned.requests(), 0);
     assert!(store.list().unwrap().records.is_empty());
+}
+
+/// The next launch on `store` and `journal`, following what the last one left there.
+fn relaunch(make: impl Fn() -> Fixture, store: &nodecraft_engine::held_store::MemoryHeld, journal: &nodecraft_engine::run_journal::MemoryJournal) -> Fixture {
+    let mut f = make();
+    f.host.open_held(Box::new(store.clone())).unwrap();
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(f.canned.clone())).unwrap();
+    f.host.resume(&f.session, &binding);
+    f.host.put_back(&f.session);
+    pump_until(&mut f, "what was left never settled", |f| !f.host.is_busy() && f.host.held_results().iter().all(|view| view.pending.is_none()));
+    f
+}
+
+/// A technique that gives what its last step makes has its result once that step's job finishes
+/// after a restart (#1239).
+#[test]
+fn a_techniques_last_step_that_finishes_after_a_restart_is_its_result() {
+    let (store, journal) = Default::default();
+    let mut f = fixture();
+    f.host.open_held(Box::new(nodecraft_engine::held_store::MemoryHeld::clone(&store))).unwrap();
+    f.host.open_journal(Box::new(nodecraft_engine::run_journal::MemoryJournal::clone(&journal))).unwrap();
+    *f.canned.stuck.lock().unwrap() = Some("draft".into());
+    start(&mut f);
+    let sent = |_: &Fixture| journal.saved().is_some_and(|saved| saved.submitted.iter().any(|job| job.handle.remote_id.contains("draft")));
+    pump_until(&mut f, "the editor's handle was never saved", sent);
+    f.host.shut_down();
+    drop(f);
+
+    let f = relaunch(fixture, &store, &journal);
+    let card = &f.session.document().canvases()[&C].nodes()[&PLACED];
+    let [made] = &card.history[..] else { panic!("{:?} {:?}", card.history, f.host.held_results()) };
+    assert_eq!(made.outputs, [Value::Text("edited: draft: Describe the moon".into())]);
+    assert_eq!(f.canned.requests(), 0);
+    let stale = nodecraft_exec::staleness::stale(&f.session.document().canvases()[&C], f.session.kinds()).unwrap();
+    assert!(!stale.contains(&PLACED), "it was made from what the card has now");
+}
+
+/// The writer alone published as a technique, and run on a batch of two.
+fn batched() -> Fixture {
+    const ALONE: CanvasId = CanvasId::from_bytes([64; 16]);
+    let mut f = fixture();
+    let mut batch = f.session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(BATCH, Default::default(), &Default::default()).unwrap();
+    batch.params.insert("text".into(), Value::Text("a fox\nan owl".into()));
+    f.session.dispatch("node.add", &json!({"canvas": C, "node": batch})).unwrap();
+    let publish = json!({"canvas": C, "published": ALONE, "seed": NodeId::from_bytes([17; 16]), "technique": TechniqueId::from_bytes([18; 16]), "name": "Draft",
+        "inputs": [{"node": SOURCE, "name": "Subject"}], "outputs": [{"node": WRITER, "name": "Text"}]});
+    f.session.dispatch("technique.publish", &publish).unwrap();
+    f.session.dispatch("technique.place", &json!({"canvas": C, "version": ALONE, "id": DRAFTS, "pos": {"x": 800.0, "y": 0.0}})).unwrap();
+    let edge = json!({"id": EdgeId::from_bytes([19; 16]), "from": {"node": BATCH, "port": "item"}, "to": {"node": DRAFTS, "port": "subject"}, "order": 0});
+    f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    let canvas = f.session.document().canvases().get(&C).unwrap();
+    let inner: Vec<NodeId> =
+        nodecraft_exec::technique::expand(f.session.document().canvases(), canvas, f.session.kinds()).unwrap().inner.keys().copied().collect();
+    let routing = routing(&f.canned, &inner);
+    f.session.set_provider_routing(routing).unwrap();
+    f
+}
+
+const BATCH: NodeId = NodeId::from_bytes([21; 16]);
+const DRAFTS: NodeId = NodeId::from_bytes([22; 16]);
+
+/// A technique run on a batch gets each item it finishes, whether that was saved before the stop or
+/// is fetched after it, and running it again would make only what is missing.
+#[test]
+fn a_batch_through_a_technique_is_completed_after_a_restart() {
+    for lost in [false, true] {
+        let (store, journal) = Default::default();
+        let mut f = batched();
+        f.host.open_held(Box::new(nodecraft_engine::held_store::MemoryHeld::clone(&store))).unwrap();
+        f.host.open_journal(Box::new(nodecraft_engine::run_journal::MemoryJournal::clone(&journal))).unwrap();
+        *f.canned.stuck.lock().unwrap() = Some("an owl".into());
+        let request = json!({"canvas": C, "mode": "selected", "nodes": [DRAFTS]});
+        let quote = f.session.dispatch("run.quote", &request).unwrap();
+        let mut start = request.clone();
+        start["accept"] = json!({"token": quote["token"], "partial": quote["complete"] != true, "unpriced_jobs": 0, "amounts": {"USD": 20_000}});
+        f.session.dispatch("run.start", &start).unwrap();
+        pump_until(&mut f, "the fox was never saved, or the owl's handle", |_| {
+            let owl = journal.saved().is_some_and(|saved| saved.submitted.iter().map(|job| job.handle.remote_id.as_str()).eq(["canned-text|an owl"]));
+            owl && !nodecraft_engine::held_store::HeldStore::list(&store).unwrap().records.is_empty()
+        });
+        f.host.shut_down();
+        drop(f);
+
+        let journal = if lost { Default::default() } else { journal };
+        let mut f = relaunch(batched, &store, &journal);
+        let card = &f.session.document().canvases()[&C].nodes()[&DRAFTS];
+        let [made] = &card.history[..] else { panic!("{:?} {:?}", card.history, f.host.held_results()) };
+        let (fox, owl) = (Value::Text("draft: a fox".into()), Value::Text("draft: an owl".into()));
+        assert_eq!(made.outputs, [Value::List(vec![fox, if lost { Value::List(Vec::new()) } else { owl }])]);
+        assert_eq!(made.incomplete.is_some(), lost);
+        assert!(f.host.held_results().is_empty());
+        assert_eq!(f.canned.requests(), 0);
+        if lost {
+            let quote = f.session.dispatch("run.quote", &request).unwrap();
+            assert_eq!(quote["totals"]["USD"]["micros"], 10_000, "the owl alone: {quote}");
+        }
+    }
 }

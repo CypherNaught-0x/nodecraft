@@ -39,6 +39,9 @@ pub struct HeldRecord {
     pub completed: Completed,
     pub routes: Vec<GenerateOutput>,
     pub recipe: Option<ResumeRecipe>,
+    /// For the results of several items of one batch (#1239), in the order of `completed`'s outputs:
+    /// what recording each needs. Empty for any other result.
+    pub items: Vec<HeldItem>,
     /// Set on one job's result saved while the rest of its step was still running: which step it
     /// is part of, so the step's results come back together.
     pub part: Option<HeldPart>,
@@ -48,6 +51,19 @@ pub struct HeldRecord {
     /// Its jobs cost nothing. Not known for records saved before NodeCraft noted it, which count
     /// as paid for.
     pub free: bool,
+}
+
+/// One batch item of a held result: its recipe, and which of the outputs are its.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldItem {
+    pub recipe: ResumeRecipe,
+    /// How many outputs its job returned.
+    pub outputs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable_units: Option<BillableUnits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_ms: Option<u64>,
 }
 
 /// The step a saved result is one job's part of.
@@ -79,6 +95,8 @@ struct Header {
     routes: Vec<GenerateOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe: Option<ResumeRecipe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    items: Vec<HeldItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part: Option<HeldPart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -152,6 +170,7 @@ impl HeldRecord {
             reason: self.reason.clone(),
             routes: self.routes.clone(),
             recipe: self.recipe.clone(),
+            items: self.items.clone(),
             part: self.part.clone(),
             sent: self.sent.clone(),
             free: self.free,
@@ -236,6 +255,7 @@ impl HeldRecord {
             completed: Completed { outputs, usage, notice: None, cut_short: None },
             routes: header.routes,
             recipe: header.recipe,
+            items: header.items,
             part: header.part,
             sent: header.sent,
             free: header.free,
@@ -458,6 +478,7 @@ mod tests {
             },
             routes: Vec::new(),
             recipe: None,
+            items: Vec::new(),
             part: Some(HeldPart { run: "ab".repeat(16), step: NodeId::from_bytes([3; 16]), job: 4 }),
             sent: vec!["nodecraft:run:4".into()],
             free: false,

@@ -962,6 +962,11 @@ impl Runs {
         if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
     }
 
+    /// Has batch items that a stop left waiting put on their cards (#1239).
+    pub(super) fn put_back(&self, session: &Session) {
+        self.host.put_back(session);
+    }
+
     /// Reads the held results again, after a decision about one.
     pub(super) fn refresh_held(&mut self) {
         self.read_held();

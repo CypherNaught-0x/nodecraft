@@ -35,6 +35,8 @@ enum Action {
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
     Held(&'static str, u64),
+    /// Every held result of the open project goes on the canvas.
+    PlaceAll,
     /// Settle what may have been billed.
     #[cfg(not(target_arch = "wasm32"))]
     Charges,
@@ -176,6 +178,7 @@ impl NodeCraftApp {
                 }
                 done
             }
+            Some(Action::PlaceAll) => self.place_all_held(),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Action::Charges) => {
                 self.open_ownership_review();
@@ -193,7 +196,7 @@ impl NodeCraftApp {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
             let paid = held.iter().all(|view| self.runs.as_ref().is_some_and(|runs| runs.held_paid(view)));
-            format!("{} {}results need a decision before anything else runs", held.len(), if paid { "paid " } else { "" })
+            format!("{} {}results need a decision before anything else that costs something runs", held.len(), if paid { "paid " } else { "" })
         } else if held.len() == 1 {
             "1 result isn't on its card".to_owned()
         } else {
@@ -219,6 +222,15 @@ impl NodeCraftApp {
         };
         controls::note(ui, t, kept);
         ui.add_space(t.space_xs);
+        if held.len() > 1 {
+            let waiting = held.iter().any(|view| view.pending.is_none());
+            let why_not = (!waiting).then_some("Wait for their pending requests to finish");
+            let place = controls::button("Place all").size(Size::Card).enabled(why_not).show(ui, t);
+            if place.on_hover_text("Add the outputs of every result here as source nodes beside their cards").clicked() {
+                *action = Some(Action::PlaceAll);
+            }
+            ui.add_space(t.space_xs);
+        }
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
         for view in held {
             let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
@@ -259,6 +271,20 @@ impl NodeCraftApp {
                 });
             });
         }
+    }
+
+    fn place_all_held(&mut self) -> Result<(), nodecraft_types::Error> {
+        let asked = self.session.dispatch("run.held_place_all", &serde_json::json!({}))?;
+        if let Some(runs) = &mut self.runs {
+            runs.refresh_held();
+        }
+        let count = |key: &str| asked.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if count("in_other_projects") > 0 {
+            let (are, them) = if count("in_other_projects") == 1 { ("1 result is", "it") } else { ("Some results are", "them") };
+            let said = format!("{are} of another project. Open that project to put {them} on its canvas.");
+            self.notice = self.notices.notify(super::notices::NoticeKind::Warning, said);
+        }
+        Ok(())
     }
 
     fn title_of(&self, node: Option<&nodecraft_graph::Node>) -> String {
