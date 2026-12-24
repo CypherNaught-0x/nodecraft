@@ -302,6 +302,8 @@ struct State {
     billed: HashMap<JobId, Billed>,
     /// Jobs whose provider was asked last time and left nothing to ask for again.
     over: std::collections::HashSet<JobId>,
+    /// Jobs whose provider was called for them, until they are forgotten ([`ProviderRunner::was_called`]).
+    called: std::collections::HashSet<JobId>,
 }
 
 /// What is left of a job that failed here although its provider may have billed it (#517).
@@ -930,6 +932,12 @@ impl ProviderRunner {
         self.lock().over.contains(&id)
     }
 
+    /// Whether `id`'s provider was called for it. `false` proves that nothing was sent: it was stopped, or
+    /// refused here, before its first request. Ask before [`Self::forget`].
+    pub fn was_called(&self, id: JobId) -> bool {
+        self.lock().called.contains(&id)
+    }
+
     /// Keeps `id` from sending another request: an attempt that would send one ends as cancelled
     /// instead. One that is out goes on, and a job its provider has is followed by its handle as
     /// before. Asked by the attempt itself, so it holds however late the host learns that an earlier
@@ -956,6 +964,7 @@ impl ProviderRunner {
         let mut s = self.lock();
         s.billed.remove(&id);
         s.over.remove(&id);
+        s.called.remove(&id);
         if s.running.contains_key(&id) {
             // Dropped when the run ends (with its reservation settled).
             s.forget_after.insert(id);
@@ -1340,6 +1349,7 @@ impl JobRunner for ProviderRunner {
                 // costs something: a local server that went away is reported soon.
                 let charged = queued.charged_price().is_some();
                 let limits = RunLimits { charged, outlast_outages: limits.outlast_outages && charged, ..limits };
+                let first_call = lock().called.insert(job_id);
                 let result = match (handle, &staged) {
                     (Some(handle), _) => nodecraft_providers::resume(provider.as_ref(), &handle, &signal, &clock, limits, record).await,
                     (None, Some(staged)) => nodecraft_providers::replay(provider.as_ref(), &queued.job, staged, &signal, &clock, limits, record).await,
@@ -1427,6 +1437,10 @@ impl JobRunner for ProviderRunner {
                         let left = failure.unfinished().cloned();
                         {
                             let mut s = lock();
+                            // Stopped before its first request went out.
+                            if first_call && failure.error.kind == ErrorKind::Cancelled && failure.handle.is_none() && !failure.uncertain {
+                                s.called.remove(&job_id);
+                            }
                             let refused = failure.handle.is_none() && !failure.uncertain;
                             // A refused attempt takes nothing back from an earlier one of this job
                             // whose reply was lost.

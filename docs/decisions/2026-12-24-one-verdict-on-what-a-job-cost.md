@@ -33,3 +33,9 @@ charged" of a charge a person had released while the card still said "It may sti
   may have). The card, the queue and the price question ask it, not the jobs of the same card that happen to
   be listed. A ComfyUI workflow with partner nodes, and a model without a price, count as paid. The queue
   says that nothing more runs at all only when that many free results wait.
+- **A call that never went out isn't one.** The runner knows whether a job's provider was called at all
+  (`ProviderRunner::was_called`). A job stopped between its turn and its first request is no longer said to
+  have been sent, isn't counted among the model calls behind a result, and leaves no doubt about a charge.
+  Anything that may have left this computer still counts.
+- **What several results lack is said with how often** ("1 file was left in … (3 times)"): a server names
+  the files of every job alike, so the same words can stand for as many files as there are jobs.

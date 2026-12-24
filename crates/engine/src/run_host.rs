@@ -2478,6 +2478,9 @@ fn finish(active: &mut Active, job: JobId) -> bool {
     lock(&active.runner.local).remove(&job);
     let provider = active.provider_jobs.contains(&job);
     if provider {
+        if !active.runner.provider.was_called(job) {
+            active.jobs.never_sent(job);
+        }
         active.runner.provider.forget(job);
     }
     provider

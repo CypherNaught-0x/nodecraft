@@ -729,6 +729,14 @@ impl RunJobs {
         }
     }
 
+    /// Notes that job `job` ended before anything was sent for it, though it had started. An earlier run
+    /// may have sent it all the same.
+    pub(crate) fn never_sent(&mut self, job: JobId) {
+        if let Some(view) = self.live.get_mut(&job).filter(|view| !view.reported_sent) {
+            view.sent = false;
+        }
+    }
+
     pub(crate) fn retrying(&mut self, job: JobId, next_attempt: u32, reason: &str) {
         if let Some(view) = self.live.get_mut(&job) {
             // The attempt that failed may have been run: a later refusal doesn't undo that.

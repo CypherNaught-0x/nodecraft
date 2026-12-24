@@ -474,3 +474,6 @@ fn a_result_cut_short_is_never_given_to_the_next_run() {
     f.host.open_held(Box::new(store)).unwrap();
     assert!(f.host.held_results().iter().all(|view| !view.reuse));
 }
+
+#[path = "calls_sent.rs"]
+mod calls_sent;
