@@ -110,21 +110,26 @@ static TRANSPARENT: Mutex<Vec<(Blake3, bool)>> = Mutex::new(Vec::new());
 const REMEMBERED: usize = 32;
 
 /// Whether `asset` has any transparent pixel. An image proven opaque on import isn't read; one
-/// that can't be read counts as opaque, so nothing is marked on a guess.
-pub(super) fn transparent(c: &Context<'_>, asset: &AssetRef) -> bool {
+/// that can't be read counts as opaque, so nothing is marked on a guess. `Err` while the project's
+/// storage is in use, which says nothing about the image.
+pub(super) fn transparent(c: &Context<'_>, asset: &AssetRef) -> Result<bool, Error> {
     if asset.meta.has_alpha == Some(false) {
-        return false;
+        return Ok(false);
     }
     if let Some((_, seen)) = TRANSPARENT.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(hash, _)| *hash == asset.hash) {
-        return *seen;
+        return Ok(*seen);
     }
     let native = match c.assets.get(&asset.hash) {
         Some(_) => None,
-        None => c.assets.preview_read(asset).ok().and_then(|input| input.read_verified(&Default::default(), &Default::default()).ok()),
+        None => match c.assets.preview_read(asset).and_then(|input| input.read_verified(&Default::default(), &Default::default())) {
+            Ok(bytes) => Some(bytes),
+            Err(nodecraft_format::PreviewReadError::Busy) => return Err(crate::export::storage_busy()),
+            Err(_) => None,
+        },
     };
     // Bytes not here yet may arrive later, so that isn't remembered; an image that won't decode
     // is remembered as opaque, so a stroke doesn't retry it.
-    let Some(bytes) = c.assets.get(&asset.hash).or(native.as_deref()) else { return false };
+    let Some(bytes) = c.assets.get(&asset.hash).or(native.as_deref()) else { return Ok(false) };
     let seen = nodecraft_media::decode_image(bytes, &crate::action_exec::decode_limits(nodecraft_actions::image::ImageLimits::default()))
         .map(|(_, image)| image.color().has_alpha() && image.into_rgba8().pixels().any(|p| p.0[3] < 255))
         .unwrap_or(false);
@@ -133,7 +138,7 @@ pub(super) fn transparent(c: &Context<'_>, asset: &AssetRef) -> bool {
         remembered.remove(0);
     }
     remembered.push((asset.hash, seen));
-    seen
+    Ok(seen)
 }
 
 #[derive(Deserialize)]
