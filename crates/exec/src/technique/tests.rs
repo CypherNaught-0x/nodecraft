@@ -895,3 +895,56 @@ fn a_technique_after_a_batch_the_run_feeds_waits_with_its_inlined_nodes() {
         assert_eq!(waiting.contains(&MIDDLE), through_middle);
     }
 }
+
+fn bypass(node: &mut Node) {
+    node.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), Value::Bool(true));
+}
+
+/// A bypassed technique (#1258) isn't inlined: nothing in it is planned, and what is wired into it
+/// goes on past the card.
+#[test]
+fn a_bypassed_technique_passes_its_input_on() {
+    let (mut project, kinds) = project(Some("dog"), "!");
+    let after = NodeId::from_bytes([50; 16]);
+    let mut placed = project.canvases()[&C].nodes()[&T].clone();
+    bypass(&mut placed);
+    Changeset::new(vec![
+        Change::SetNode { canvas: C, node: placed },
+        Change::AddNode { canvas: C, node: node(&kinds, after, "test.shout", "") },
+        Change::Connect { canvas: C, edge: edge(41, (T, "shouted"), (after, "in"), 0) },
+    ])
+    .apply(&mut project)
+    .unwrap();
+    let expanded = expand(project.canvases(), &project.canvases()[&C], &kinds).unwrap();
+    assert!(expanded.inner.is_empty() && expanded.collects.is_empty());
+    let plan = ready(planned(&project, &kinds, &[after]).unwrap());
+    let [step] = plan.steps.as_slice() else { panic!("{plan:?}") };
+    assert_eq!((step.node, step.inputs[0].origins.clone()), (after, vec![SOURCE]));
+    assert!(planned(&project, &kinds, &[T]).unwrap_err().message.contains("switch bypass off"));
+}
+
+/// A card bypassed inside a version stays bypassed wherever the version runs. A version whose output
+/// it makes can't be run, however it came to be.
+#[test]
+fn a_card_bypassed_inside_a_version_is_part_of_it() {
+    let (base, kinds) = project(Some("dog"), "");
+    let placed = |inner: &dyn Fn(&mut Vec<Node>, &mut Vec<Edge>)| {
+        let from = base.canvases()[&V].clone();
+        let (mut nodes, mut edges): (Vec<Node>, Vec<Edge>) = (from.nodes().values().cloned().collect(), from.edges().values().cloned().collect());
+        inner(&mut nodes, &mut edges);
+        let version = Canvas::technique(V, "Shouter v1", from.technique_info().unwrap().clone(), nodes, edges).unwrap();
+        let mut project = Project::new(ProjectId::from_bytes([4; 16]), "Techniques").unwrap();
+        Changeset::new(vec![Change::AddCanvas { canvas: version }, Change::AddCanvas { canvas: base.canvases()[&C].clone() }]).apply(&mut project).unwrap();
+        planned(&project, &kinds, &[T]).unwrap()
+    };
+    let between = NodeId::from_bytes([22; 16]);
+    let plan = ready(placed(&|nodes, edges| {
+        let mut off = node(&kinds, between, "test.shout", "");
+        bypass(&mut off);
+        nodes.push(off);
+        *edges = vec![edge(30, (BRIEF, "out"), (between, "in"), 0), edge(31, (between, "out"), (SHOUT, "in"), 0)];
+    }));
+    assert_eq!(plan.steps.len(), 2, "the one card inside that runs, and the technique's own step");
+    let Planned::Blocked(blockers) = placed(&|nodes, _| nodes.iter_mut().filter(|node| node.id == SHOUT).for_each(bypass)) else { panic!() };
+    assert!(blockers[0].message(&base.canvases()[&C]).contains("makes an output is bypassed"), "{blockers:?}");
+}

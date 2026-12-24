@@ -5,6 +5,8 @@ use nodecraft_nodes::{NodeDescriptor, NodeKind};
 use nodecraft_types::{CanvasId, EdgeId, GenerationId, Modality, ParamSchema, ProjectId};
 use proptest::prelude::*;
 
+mod bypass;
+
 const C: CanvasId = CanvasId::from_bytes([1; 16]);
 const TEXT: PortType = PortType { modality: Modality::Text, many: false };
 const LIST: PortType = PortType { modality: Modality::Text, many: true };

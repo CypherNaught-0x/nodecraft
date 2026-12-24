@@ -41,6 +41,16 @@ pub enum RunMode {
     /// The whole workflow (#965): every generation and technique node on the canvas, fresh or
     /// not, plus everything [`RunMode::Pending`] runs. Fresh actions keep their results.
     Workflow,
+    /// The requested nodes and everything after them that this puts, or already is, out of date
+    /// (#1258). Nothing before them runs: what they need from there is read as it is.
+    FromHere,
+}
+
+impl RunMode {
+    /// Whether the run is about the nodes it is asked for, not about the canvas.
+    pub fn takes_nodes(&self) -> bool {
+        matches!(self, Self::Selected | Self::WithUpstream | Self::FromHere)
+    }
 }
 
 /// Where one value for an input comes from.
@@ -176,6 +186,8 @@ pub enum Reason {
     NotAnOption,
     /// Checked endpoint selection failed.
     ProviderTarget(TargetReason),
+    /// `upstream` is bypassed and nothing the input could take is wired into it to pass on (#1258).
+    Bypassed,
 }
 
 impl Reason {
@@ -217,6 +229,13 @@ impl Blocker {
         let node = name(self.node);
         match (&self.reason, &self.port, self.upstream) {
             (Reason::NoResult, Some(port), Some(up)) => format!("Can't run {node} yet: its {port} input needs a result from {}.", name(up)),
+            (Reason::Bypassed, port, up) => {
+                let through = up.map_or_else(|| "a card before it".to_owned(), &name);
+                let input = port.as_ref().map_or_else(|| "one input".to_owned(), |port| format!("its {port} input"));
+                format!(
+                    "Can't run {node}: {through} is bypassed and has nothing to pass on to {input}. Switch bypass off, or wire something of that type into {through}."
+                )
+            }
             (Reason::NoResult, ..) => format!("Can't run {node} yet: an input has no result."),
             (Reason::UnknownKind, _, Some(up)) if up != self.node => format!("Can't run {node}: the node kind of {} isn't available.", name(up)),
             // `plugin.` is nodecraft_plugin's PLUGIN_PREFIX; exec doesn't depend on that crate.
@@ -261,7 +280,7 @@ pub const MAX_BLOCKERS: usize = 256;
 /// Staleness hashes deeper chains, so this is what bounds them.
 pub const MAX_BATCH_CHAIN: usize = 16;
 
-/// Plan a run. `requested` is used by [`RunMode::Selected`] and [`RunMode::WithUpstream`] and
+/// Plan a run. `requested` is used by the modes that take nodes ([`RunMode::takes_nodes`]) and
 /// ignored otherwise. `stale` holds the nodes whose results no longer match their inputs (#75);
 /// it must already include everything downstream of a change, because a fresh ancestor stops
 /// the upstream walk.
@@ -344,8 +363,8 @@ pub fn plan_settled(
     plan_waiting(expanded, kinds, mode, requested, settled, stale, targets, options).map(|(planned, _)| planned)
 }
 
-/// [`plan_settled`], with the nodes a [`RunMode::Pending`] or [`RunMode::Workflow`] run leaves
-/// for a later run (#965): everything after a batch that collects a result this run makes. A
+/// [`plan_settled`], with the nodes a [`RunMode::Pending`], [`RunMode::Workflow`] or
+/// [`RunMode::FromHere`] run leaves for a later run (#965): everything after a batch that collects a result this run makes. A
 /// batch collects existing results only (#92), so what follows it runs once those exist; it is
 /// then stale or missing, and the next Run changed picks it up. Other modes leave nothing.
 #[allow(clippy::too_many_arguments)]
@@ -362,40 +381,44 @@ pub fn plan_waiting(
     let canvas: &Canvas = &expanded.canvas;
     let graph = Graph::new(canvas, kinds, targets, &expanded.collects, &expanded.inner, options)?;
     let mut waiting = BTreeSet::new();
+    // Routers, batches and bypassed cards never run: they are resolved into their consumers' inputs.
+    // Export cards (#746) never run either: writing files is the explicit `export.node_run` host
+    // command, so no run, recompute or replay can write one.
+    let resolved_away = |id: &NodeId| graph.resolved_away(*id);
     let run: BTreeSet<NodeId> = match mode {
-        RunMode::Selected | RunMode::WithUpstream => {
+        RunMode::Selected | RunMode::WithUpstream | RunMode::FromHere => {
             if let Some(missing) = requested.iter().find(|id| !canvas.nodes().contains_key(id) || expanded.inner.contains_key(id)) {
                 return Err(Error::new(ErrorKind::NotFound, format!("node {missing} is not on this canvas")));
             }
             if requested.is_empty() {
                 return Err(Error::new(ErrorKind::InvalidInput, "there is nothing to run"));
             }
-            if *mode == RunMode::Selected { requested.clone() } else { graph.with_upstream(requested, stale) }
+            let run = match mode {
+                RunMode::Selected => requested.clone(),
+                RunMode::FromHere => {
+                    let (run, after) = graph.from_here(requested, settled, stale)?;
+                    waiting = after;
+                    run
+                }
+                _ => graph.with_upstream(&graph.kept(requested), stale),
+            };
+            // Decided before settled nodes are left out: a request whose other nodes all reuse a
+            // result is a run with nothing left to do, not a request for these alone.
+            if *mode != RunMode::FromHere && run.iter().all(resolved_away) {
+                return Err(Error::new(ErrorKind::InvalidInput, graph.nothing_to_run(requested)));
+            }
+            run
         }
         RunMode::Field(field) => canvas.nodes().values().filter(|n| n.field == Some(*field)).map(|n| n.id).collect(),
-        RunMode::AllStale => graph.with_upstream(&stale.iter().copied().filter(|id| canvas.nodes().contains_key(id)).collect(), stale),
+        RunMode::AllStale => graph.with_upstream(&graph.kept(&stale.iter().copied().filter(|id| canvas.nodes().contains_key(id)).collect()), stale),
         RunMode::Pending | RunMode::Workflow => {
             let (run, after) = graph.whole(*mode == RunMode::Workflow, stale);
             waiting = after;
             run
         }
     };
-    // Routers and batches never run: they are resolved into their consumers' inputs. Export cards
-    // (#746) never run either: writing files is the explicit `export.node_run` host command, so no
-    // run, recompute or replay can write one.
-    let resolved_away = |id: &NodeId| crate::routing::is_router(canvas, *id) || is_batch(canvas, *id) || is_export(canvas, *id);
-    // Decided before settled nodes are left out: a request whose other nodes all reuse a result
-    // is a run with nothing left to do, not a request for routers alone.
-    let requested_only_routers = matches!(mode, RunMode::Selected | RunMode::WithUpstream) && !run.is_empty() && run.iter().all(resolved_away);
-    let requested_only_exports = requested_only_routers && run.iter().any(|id| is_export(canvas, *id));
     let run = graph.with_inlined(run.into_iter().filter(|id| !settled.contains(id)).collect(), stale, &expanded.inner);
     let run: BTreeSet<NodeId> = run.into_iter().filter(|id| !resolved_away(id)).collect();
-    if requested_only_exports {
-        return Err(Error::new(ErrorKind::InvalidInput, "an Export to folder card has nothing to run; choose a folder on it and press Export"));
-    }
-    if requested_only_routers {
-        return Err(Error::new(ErrorKind::InvalidInput, "routers and batches pass inputs through and have nothing to run"));
-    }
     let order = graph.order(&run)?;
     let mut steps = Vec::with_capacity(order.len());
     let mut edges = BTreeSet::new();
@@ -437,6 +460,33 @@ pub fn plan_waiting(
     Ok((Planned::Ready(RunPlan { steps, edges: edges.into_iter().collect(), inner }), waiting))
 }
 
+/// The out-of-date results a run of `run` reads as they are, as (node of the run, the card whose
+/// result it is), directly or through a batch: what a [`RunMode::FromHere`] run says by name,
+/// since it runs nothing before the cards it starts from. `canvas` is the real one, without
+/// techniques inlined.
+pub fn outdated_inputs(canvas: &Canvas, kinds: &Registry, run: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> Result<Vec<(NodeId, NodeId)>, Error> {
+    let incoming = crate::routing::incoming(canvas, kinds)?;
+    let source = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| kinds.get(&node.kind).is_ok_and(|k| k.descriptor().category == Category::Source));
+    let mut found = Vec::new();
+    for id in run {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![*id];
+        while let Some(at) = stack.pop() {
+            for (_, _, up, _) in incoming.feeds.get(&at).into_iter().flatten() {
+                if run.contains(up) || source(up) || !seen.insert(*up) {
+                    continue;
+                }
+                if is_batch(canvas, *up) {
+                    stack.push(*up);
+                } else if stale.contains(up) {
+                    found.push((*id, *up));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// The `requested` nodes that would each plan [`Planned::Ready`] on their own with
 /// [`RunMode::WithUpstream`] (as [`plan`] plans), every step of that plan passing `accept`.
 ///
@@ -452,7 +502,7 @@ pub fn plan_waiting(
 /// - a requested node that doesn't need a run joins the others' runs, where alone they would read
 ///   its result, so they pass only if it does.
 ///
-/// Routers and batches never pass: they have nothing to run.
+/// Routers, batches and bypassed cards never pass: they have nothing to run.
 pub fn ready_alone(
     canvas: &Canvas,
     kinds: &Registry,
@@ -476,9 +526,8 @@ pub fn ready_alone_expanded(
     let canvas: &Canvas = &expanded.canvas;
     let graph = Graph::new(canvas, kinds, &nodecraft_types::EMPTY_TARGET_SELECTION, &expanded.collects, &expanded.inner, &nodecraft_types::NoOptions)?;
     let requested: BTreeSet<NodeId> = requested.iter().copied().filter(|id| canvas.nodes().contains_key(id) && !expanded.inner.contains_key(id)).collect();
-    let run = graph.with_inlined(graph.with_upstream(&requested, stale), stale, &expanded.inner);
-    let run: BTreeSet<NodeId> =
-        run.into_iter().filter(|id| !crate::routing::is_router(canvas, *id) && !is_batch(canvas, *id) && !is_export(canvas, *id)).collect();
+    let run = graph.with_inlined(graph.with_upstream(&graph.kept(&requested), stale), stale, &expanded.inner);
+    let run: BTreeSet<NodeId> = run.into_iter().filter(|id| !graph.resolved_away(*id)).collect();
     let not_inlined: BTreeSet<NodeId> = expanded.blockers.iter().map(|b| b.node).collect();
     let mut state = State::default();
     let mut passed = BTreeSet::new();
@@ -653,6 +702,31 @@ impl<'a> Graph<'a> {
         self.into.get(&id).into_iter().flatten().map(|(_, from, _, _)| *from).chain(collects)
     }
 
+    fn bypassed(&self, id: NodeId) -> bool {
+        self.routing.bypassed.contains(&id)
+    }
+
+    /// Whether `id` never runs, whatever asks for it.
+    fn resolved_away(&self, id: NodeId) -> bool {
+        self.bypassed(id) || crate::routing::is_router(self.canvas, id) || is_batch(self.canvas, id) || is_export(self.canvas, id)
+    }
+
+    /// Why a request for these nodes, none of which ever runs, is refused.
+    fn nothing_to_run(&self, requested: &BTreeSet<NodeId>) -> &'static str {
+        if requested.iter().any(|id| self.bypassed(*id)) {
+            "a bypassed card isn't run; switch bypass off to run it"
+        } else if requested.iter().any(|id| is_export(self.canvas, *id)) {
+            "an Export to folder card has nothing to run; choose a folder on it and press Export"
+        } else {
+            "routers and batches pass inputs through and have nothing to run"
+        }
+    }
+
+    /// `nodes` without the bypassed ones, so what feeds those isn't run for them.
+    fn kept(&self, nodes: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        nodes.iter().copied().filter(|id| !self.bypassed(*id)).collect()
+    }
+
     /// Whether `node`, upstream of the run, runs too rather than giving its result as is.
     fn needs_run(&self, node: &Node, stale: &BTreeSet<NodeId>) -> bool {
         // A batch collects existing results only (#92), so the walk stops there.
@@ -664,9 +738,12 @@ impl<'a> Graph<'a> {
     }
 
     /// Whether `node` has work of its own (#965): a generation, action or technique node, or one
-    /// of a kind not installed (which blocks a run it is in). Notes, decks, routers, batches and
-    /// sources have none.
+    /// of a kind not installed (which blocks a run it is in). Notes, decks, routers, batches,
+    /// sources and bypassed cards have none.
     fn has_work(&self, node: &Node) -> bool {
+        if self.bypassed(node.id) {
+            return false;
+        }
         node.kind == technique::ID
             || matches!(self.kinds.get(&node.kind).map(|kind| kind.descriptor().category), Ok(Category::Generation | Category::Action) | Err(_))
     }
@@ -756,6 +833,32 @@ impl<'a> Graph<'a> {
             }
             wanted.extend(between);
         }
+    }
+
+    /// A [`RunMode::FromHere`] run (#1258) and the nodes it leaves for a later run: the requested
+    /// nodes with work, what follows them and is out of date or has no result, and everything with
+    /// work after any of those, whose inputs the run changes. A requested node that already holds
+    /// its result (`settled`) doesn't run, so it puts nothing after it out of date either. What
+    /// comes before never joins, and what follows a batch the run feeds waits, as in [`Self::whole`].
+    fn from_here(
+        &self,
+        requested: &BTreeSet<NodeId>,
+        settled: &BTreeSet<NodeId>,
+        stale: &BTreeSet<NodeId>,
+    ) -> Result<(BTreeSet<NodeId>, BTreeSet<NodeId>), Error> {
+        let works = |id: &NodeId| self.canvas.nodes().get(id).is_some_and(|node| !settled.contains(id) && self.has_work(node));
+        // What a router or a bypassed card gives is read from its own sources, so what it feeds is
+        // found along the wires.
+        let past = crate::routing::consumers_past(self.canvas, &self.routing, requested);
+        let mut after = self.reach(&requested.union(&past).copied().collect(), true);
+        after.extend(past);
+        let outdated = after.into_iter().filter(|id| works(id) && self.canvas.nodes().get(id).is_some_and(|node| self.needs_run(node, stale)));
+        let starts: BTreeSet<NodeId> = requested.iter().copied().filter(works).chain(outdated).collect();
+        let mut run: BTreeSet<NodeId> = self.reach(&starts, true).into_iter().filter(works).collect();
+        run.extend(starts);
+        let waiting: BTreeSet<NodeId> = self.after_batches(&run).into_iter().filter(works).collect();
+        run.retain(|id| !waiting.contains(id));
+        Ok((run, waiting))
     }
 
     /// Everything after a batch that `run` feeds (#965), on the real canvas: a batch collects
@@ -896,9 +999,8 @@ impl<'a> Graph<'a> {
             .any(|(p, ..)| *p == mention::PORT)
             .then(|| Port { name: mention::PORT.into(), port_type: PortType { modality: Modality::Text, many: true } });
         for port in node.inputs.iter().chain(&mentions) {
-            if let Some(router) = self.routing.invalid.get(&(id, port.name.as_str())) {
-                let reason = self.routing.invalid_routers.get(router).copied().unwrap_or("invalid upstream router");
-                blockers.push(blocker(Some(&port.name), Some(*router), Reason::PublicInvalid(reason.into())));
+            if let Some(failed) = self.routing.invalid.get(&(id, port.name.as_str())) {
+                blockers.push(blocker(Some(&port.name), Some(*failed), self.passes_nothing(*failed)));
                 if blockers.len() >= MAX_BLOCKERS {
                     return Err(blockers);
                 }
@@ -916,7 +1018,11 @@ impl<'a> Graph<'a> {
             // A list can't reach a single input directly (the graph refuses it); through a
             // router it could.
             let list_into_single = |list: bool| list && !port.port_type.many;
-            let list_through_router = || Reason::PublicInvalid(format!("its {} input takes one value but a list reaches it through a router", port.name));
+            // What brought several values to an input the graph lets take one: a bypassed card on the
+            // way, or else a router.
+            let way = self.routing.through.get(&(id, port.name.as_str()));
+            let way = way.map_or_else(|| "a router".to_owned(), |card| format!("{}, which is bypassed", self.name(*card)));
+            let list_through_router = || Reason::PublicInvalid(format!("its {} input takes one value but a list reaches it through {way}", port.name));
             // A list input that collects every item of a batch into one run.
             let collects = port.port_type.many && !fans_out.contains(&port.name);
             let mut from = Vec::with_capacity(feeds.len().min(MAX_LIST_ITEMS));
@@ -926,7 +1032,7 @@ impl<'a> Graph<'a> {
                 fanned.push(Fanned { input: inputs.len(), slot: from.len(), tags, from: source });
                 from.push(InputSource::Value(Value::List(Vec::new())));
             };
-            for (_, up, up_port, _) in feeds {
+            for (_, up, up_port, position) in feeds {
                 let upstream = self.canvas.nodes().get(up);
                 let before = from.len();
                 if upstream.is_some_and(|u| gives_items(u, up_port)) {
@@ -1025,19 +1131,21 @@ impl<'a> Graph<'a> {
                         // A fanned feed's stand-in is an empty list.
                         || matches!(from.last(), Some(InputSource::Step { list: true, .. } | InputSource::Item { .. } | InputSource::Value(Value::List(_))))
                 };
+                // A bypassed card's mention gives another card's text; the prompt still names the first.
+                let mentioned = (port.name == mention::PORT).then(|| self.routing.mentioned_as.get(&(id, *position))).flatten().unwrap_or(up);
                 if port.name == mention::PORT && several() {
-                    let title = crate::node_mentions::title_of(node, *up);
+                    let title = crate::node_mentions::title_of(node, *mentioned);
                     let reason = crate::node_mentions::reason(title, crate::node_mentions::Problem::Several);
                     blockers.push(blocker(Some(nodecraft_nodes::generation::PROMPT), Some(*up), Reason::PublicInvalid(reason)));
                     break;
                 }
-                origins.resize(from.len(), *up);
+                origins.resize(from.len(), *mentioned);
                 // A single input takes one value; through a router it could receive several.
                 if !port.port_type.many && from.len() > 1 {
                     blockers.push(blocker(
                         Some(&port.name),
                         None,
-                        Reason::PublicInvalid(format!("its {} input takes one value but receives several through a router", port.name)),
+                        Reason::PublicInvalid(format!("its {} input takes one value but receives several through {way}", port.name)),
                     ));
                     break;
                 }
@@ -1056,6 +1164,8 @@ impl<'a> Graph<'a> {
         let connected: Vec<PortType> = inputs.iter().filter(|input| input.port != mention::PORT).map(|input| input.port_type).collect();
         let mode = match kind.instance_mode(node, &connected) {
             Ok(Some(mode)) => Some(mode),
+            // Without what a bypassed card withholds the rest may not fit; the cause is said already.
+            Ok(None) if blockers.iter().any(|b| b.reason == Reason::Bypassed) => None,
             Ok(None) => {
                 blockers.push(blocker(None, None, Reason::UnsupportedInputs));
                 None
@@ -1242,6 +1352,25 @@ impl<'a> Graph<'a> {
         })
     }
 
+    /// Why nothing comes through `failed`: an invalid router, or a bypassed card with nothing to
+    /// pass on.
+    fn passes_nothing(&self, failed: NodeId) -> Reason {
+        if self.bypassed(failed) {
+            return Reason::Bypassed;
+        }
+        Reason::PublicInvalid(self.routing.invalid_routers.get(&failed).copied().unwrap_or("invalid upstream router").into())
+    }
+
+    /// A card's title in a message, or what it is, short.
+    fn name(&self, id: NodeId) -> String {
+        let Some(node) = self.canvas.nodes().get(&id) else { return "a missing node".to_owned() };
+        let title = node.title.trim();
+        if !title.is_empty() {
+            return title.chars().take(64).collect();
+        }
+        self.kinds.get(&node.kind).map_or_else(|_| "a card".to_owned(), |kind| kind.descriptor().label.clone())
+    }
+
     /// Adds `size` known input bytes to the step's and the plan's totals; `false` when either
     /// is over its budget.
     fn charge(&self, bytes: &mut usize, plan_bytes: &mut usize, size: usize) -> bool {
@@ -1275,9 +1404,13 @@ impl<'a> Graph<'a> {
             let size = values.iter().map(value_bytes).fold(0usize, usize::saturating_add);
             return Ok((values, tags, size));
         }
-        if let Some(router) = self.routing.invalid.keys().find(|(target, _)| *target == id).and_then(|key| self.routing.invalid.get(key)) {
-            let reason = self.routing.invalid_routers.get(router).copied().unwrap_or("invalid upstream router");
-            return Err(Reason::PublicInvalid(reason.into()));
+        if let Some(failed) = self.routing.invalid.keys().find(|(target, _)| *target == id).and_then(|key| self.routing.invalid.get(key)) {
+            return Err(match self.passes_nothing(*failed) {
+                Reason::Bypassed => {
+                    Reason::PublicInvalid(format!("{} is bypassed and has nothing to pass on to it; switch bypass off or remove the wire", self.name(*failed)))
+                }
+                reason => reason,
+            });
         }
         let mut wired = Vec::new();
         // The longest chain of batches ending here, this one included.

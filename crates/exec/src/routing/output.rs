@@ -28,6 +28,7 @@ pub fn output_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint)
 
 /// Ephemeral metadata resolver: prepare the bounded Router index at most once for a chooser.
 /// It borrows the live canvas and is never retained by the UI across document revisions.
+/// A bypassed card counts as if it weren't: the switch is for now, a wire or a model stays.
 pub struct OutputResolver<'a, 'k> {
     canvas: &'a Canvas,
     kinds: &'k Registry,
@@ -46,26 +47,26 @@ impl<'a, 'k> OutputResolver<'a, 'k> {
             return Ok(vec![output]);
         }
         if self.routes.is_none() {
-            self.routes = Some(routes(canvas, kinds)?);
+            self.routes = Some(routes(canvas, kinds, false)?);
         }
         let routes = self.routes.as_ref().ok_or_else(|| invalid("Router output metadata is unavailable"))?;
         // Inspect every reachable Router, including empty branches hidden beside valid feeds.
         // Each Router and incident edge is visited once; the shared resolver caps retained feeds.
-        let mut pending = vec![from.node];
+        let mut pending = vec![(from.node, output.port.name.as_str())];
         let mut seen = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
+        while let Some(gate) = pending.pop() {
+            if !seen.insert(gate) {
                 continue;
             }
-            if routes.failures.contains_key(&id) {
+            if routes.failures.contains_key(&gate) {
                 return Err(invalid("the connected Router has an invalid configuration or source branch"));
             }
-            if routes.memo.get(&id).is_none_or(Vec::is_empty) {
+            if routes.memo.get(&gate).is_none_or(Vec::is_empty) {
                 return Err(invalid("the connected Router has no resolved source; connect its input and remove any Router cycle first"));
             }
-            pending.extend(routes.raw.get(&id).into_iter().flatten().filter(|feed| routes.routers.contains(&feed.2)).map(|feed| feed.2));
+            pending.extend(routes.raw.get(&gate.0).into_iter().flatten().filter(|feed| routes.routers.contains(&feed.2)).map(|feed| (feed.2, feed.3)));
         }
-        let sources = routes.memo.get(&from.node).ok_or_else(|| invalid("the connected Router could not be resolved"))?;
+        let sources = routes.memo.get(&(from.node, output.port.name.as_str())).ok_or_else(|| invalid("the connected Router could not be resolved"))?;
         if sources.len() >= MAX_FEEDS_PER_PORT {
             return Err(invalid("the connected Router exceeds the supported source count"));
         }
