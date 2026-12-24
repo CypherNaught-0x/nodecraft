@@ -1136,7 +1136,12 @@ is learned in one holds in the others:
 - **A narrow window** cuts nothing off. In the row at the top the tools at the right lose their words first, then the others from the last
   one on; then the last ones go to **More tools**. Where the lists, the picture and the settings have no room beside each other, one
   column with tabs is left beside the picture, and in the smallest windows the picture is a tab too. A column with a field that is still being
-  typed in stays until the field has let go.
+  typed in stays until the field has let go. A tool that takes away or keeps something says so in one row with short words there
+  (**Keep**, **Fit**), under its full name to a screen reader.
+- **A line over a picture** (a guide, the outline and handles of what is picked, a clip's place in the frame) is `accent` with
+  `accent_ink` around it (`editor_frame::traced`), so that it shows on any picture in both themes. The picked slide has the ring
+  every picked picture has: `selection_ring` in `accent`, `focus_ring_gap` away from its edge.
+- A font from a file is the last row of a text's **Font** menu; the fonts a card holds are listed under **Fonts**.
 - Escape in an open menu closes the menu, and nothing else.
 
 Each lane of the timeline starts with its name, or with its sign alone where there is little room. A clip has the colour of its wire at `tile_tint`, its

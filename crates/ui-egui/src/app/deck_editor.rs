@@ -551,16 +551,19 @@ fn sorter(ui: &mut egui::Ui, editor: &mut DeckEditor, deck: &Deck, thumbs: &[(Dr
     }
     ui.add_space(t.space_xs);
     let frame = deck.frame;
-    let width = ui.available_width().max(1.0);
+    let across = ui.available_width().max(1.0);
+    // The line round the picked one stands off it, so that it shows round a white slide and a black one.
+    let round = t.focus_ring_gap + t.selection_ring;
+    let width = (across - round * 2.0).max(1.0);
     let scale = f64::from(width) / f64::from(frame.width.max(1));
     let thumb = Vec2::new(width, (f64::from(frame.height) * scale) as f32);
-    let label = Role::Hint.line_height() + t.space_xs;
+    let label = round * 2.0 + t.space_xs + Role::Hint.line_height();
     let mut rows = Vec::with_capacity(count);
     let mut dropped = None;
     editor_frame::scrolled(ui, t, "deck_sorter", |ui| {
         for (n, (entry, (drawn, art))) in deck.slides.iter().zip(thumbs).enumerate() {
             // Keyed by slide, so a drag stays with its slide when the slides change under it.
-            let (rect, _) = ui.allocate_exact_size(thumb + Vec2::new(0.0, label), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(across, thumb.y + label), Sense::hover());
             let response = ui.interact(rect, egui::Id::new(("deck_thumb", &entry.slide.id)), Sense::click_and_drag());
             let title =
                 if entry.slide.name.is_empty() { format!("Slide {}", n.saturating_add(1)) } else { format!("{} · {}", n.saturating_add(1), entry.slide.name) };
@@ -568,7 +571,7 @@ fn sorter(ui: &mut egui::Ui, editor: &mut DeckEditor, deck: &Deck, thumbs: &[(Dr
                 egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, current.as_deref() == Some(entry.slide.id.as_str()), title.clone())
             });
             rows.push(rect);
-            let picture = Rect::from_min_size(rect.min, thumb);
+            let picture = Rect::from_min_size(rect.min + Vec2::splat(round), thumb);
             let painter = ui.painter_at(picture);
             let [r, g, b, a] = frame.background;
             painter.rect_filled(picture, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
@@ -577,15 +580,15 @@ fn sorter(ui: &mut egui::Ui, editor: &mut DeckEditor, deck: &Deck, thumbs: &[(Dr
                 draw_layer(&painter, stage, layer, art.get(&layer.id), t);
             }
             let picked = current.as_deref() == Some(entry.slide.id.as_str());
-            let outline = if picked {
-                egui::Stroke::new(t.stroke_strong, t.accent)
-            } else {
-                egui::Stroke::new(t.stroke_hairline, if response.hovered() { t.text_muted } else { t.control_stroke })
-            };
-            ui.painter().rect_stroke(picture, 0.0, outline, egui::StrokeKind::Inside);
-            controls::ring(ui, &response, picture, 0.0, t);
+            let edge = if response.hovered() { t.text_muted } else { t.control_stroke };
+            ui.painter().rect_stroke(picture, 0.0, egui::Stroke::new(t.stroke_hairline, edge), egui::StrokeKind::Inside);
+            if picked {
+                let ring = egui::Stroke::new(t.selection_ring, t.accent);
+                ui.painter().rect_stroke(picture.expand(t.focus_ring_gap), 0.0, ring, egui::StrokeKind::Outside);
+            }
+            controls::ring_inside(ui, &response, rect, 0.0, t);
             let words = controls::cut(ui, &title, Role::Hint.weight(if picked { 500.0 } else { 400.0 }), width);
-            let at = Align2::LEFT_BOTTOM.align_size_within_rect(words.size(), rect);
+            let at = Align2::LEFT_BOTTOM.align_size_within_rect(words.size(), rect.with_min_x(picture.left()));
             ui.painter().galley(at.min, words, if picked { t.text } else { t.text_muted });
             if response.clicked() {
                 editor.slide = Some(entry.slide.id.clone());

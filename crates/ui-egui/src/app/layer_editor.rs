@@ -1555,19 +1555,19 @@ pub(super) fn stage(
 
     // Guides, the selection, and the handles of a single unlocked layer.
     if let Some(drag) = &editor.drag {
-        let guide = egui::Stroke::new(t.stroke_hairline, t.accent);
         for g in &drag.guides {
-            match *g {
-                Guide::X(x) => painter.vline(stage.screen((x, 0.0)).x, area.y_range(), guide),
-                Guide::Y(y) => painter.hline(area.x_range(), stage.screen((0.0, y)).y, guide),
+            let ends = match *g {
+                Guide::X(x) => [area.top(), area.bottom()].map(|y| Pos2::new(stage.screen((x, 0.0)).x, y)),
+                Guide::Y(y) => [area.left(), area.right()].map(|x| Pos2::new(x, stage.screen((0.0, y)).y)),
             };
+            editor_frame::traced(&painter, ends.to_vec(), false, t.stroke_hairline, t);
         }
     }
     let outline = egui::Stroke::new(t.handle_stroke, t.accent);
     let chosen: Vec<Layer> = selected(editor, listing).map(current).collect();
     for layer in &chosen {
         let corners = quad(stage, layer, (0.0, 0.0), (layer.width, layer.height)).to_vec();
-        painter.add(egui::Shape::closed_line(corners, outline));
+        editor_frame::traced(&painter, corners, true, outline.width, t);
     }
     if let [layer] = chosen.as_slice()
         && !layer.locked
@@ -1575,11 +1575,16 @@ pub(super) fn stage(
         let radius = t.port_radius;
         let top = stage.screen(corner(layer, (0.0, -1.0)));
         let knob = stage.screen(rotate_handle(layer, f64::from(t.layer_rotate_offset) / scale));
-        painter.line_segment([top, knob], outline);
+        // Round each handle, too, what stands out where its own edge doesn't.
+        let around = outline.width / 2.0 + t.stroke_hairline;
+        editor_frame::traced(&painter, vec![top, knob], false, outline.width, t);
+        painter.circle_filled(knob, radius + around, t.accent_ink);
         painter.circle(knob, radius, t.handle_fill, outline);
         for side in CORNERS {
             let at = stage.screen(corner(layer, side));
-            painter.rect(Rect::from_center_size(at, Vec2::splat(radius * 2.0)), 1.0, t.handle_fill, outline, egui::StrokeKind::Middle);
+            let handle = Rect::from_center_size(at, Vec2::splat(radius * 2.0));
+            painter.rect_filled(handle.expand(around), 1.0, t.accent_ink);
+            painter.rect(handle, 1.0, t.handle_fill, outline, egui::StrokeKind::Middle);
         }
     }
 
