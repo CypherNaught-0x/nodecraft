@@ -133,7 +133,7 @@ fn the_largest_grids_split_and_far_out_or_overfull_splits_store_nothing() {
     let canvas = C;
     s.dispatch("node.move", &json!({"canvas": canvas, "id": SOURCE, "pos": {"x": 9_999_800.0, "y": 0.0}})).unwrap();
     let error = split(&mut s, 2, 2, &ids(4)).unwrap_err();
-    assert_eq!(error.message, "the tiles would land outside the canvas; move the node and try again");
+    assert_eq!(error.message, "the tiles would land outside the canvas; move the card and try again");
     assert_eq!(s.assets().len(), stored);
     // A store with no room left for the tiles.
     let mut s = session(64, 64);

@@ -55,17 +55,17 @@ pub(super) fn check(p: &RunParams) -> Result<(), Error> {
         return Ok(());
     }
     if !matches!(p.mode, ModeParam::Selected | ModeParam::WithUpstream) {
-        return Err(invalid("`if_outdated` is only for a run of named nodes"));
+        return Err(invalid("`if_outdated` is only for a run of named cards"));
     }
     if p.if_outdated.len() > MAX_REQUESTED {
-        return Err(invalid(format!("`if_outdated` names at most {MAX_REQUESTED} nodes")));
+        return Err(invalid(format!("`if_outdated` names at most {MAX_REQUESTED} cards")));
     }
     let named: BTreeSet<_> = p.nodes.iter().collect();
     if p.if_outdated.iter().any(|node| !named.contains(node)) {
-        return Err(invalid("`if_outdated` names a node that isn't in `nodes`"));
+        return Err(invalid("`if_outdated` names a card that isn't in `nodes`"));
     }
     if p.if_outdated.iter().any(|node| p.variations.contains_key(node)) {
-        return Err(invalid("a node can't be in both `if_outdated` and `variations`"));
+        return Err(invalid("a card can't be in both `if_outdated` and `variations`"));
     }
     Ok(())
 }

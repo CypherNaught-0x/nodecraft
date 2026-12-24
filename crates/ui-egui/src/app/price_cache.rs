@@ -5,7 +5,8 @@
 //!
 //! A quote reads the whole document, so at most one is made per frame, none until the document has
 //! been left alone for [`QUIET`], for the selected cards first, then for the bar and then for the
-//! other cards in sight. Once they are known nothing is asked and nothing repaints until something
+//! other cards in sight. Only a canvas just opened has the bar's at once: until then the button would
+//! offer to run what may be nothing. Once they are known nothing is asked and nothing repaints until something
 //! changes.
 use super::generate::{Quote, RunKind};
 use super::shell::changed_price::Changed;
@@ -146,7 +147,8 @@ impl NodeCraftApp {
             self.prices.whole.known = false;
         }
         let due = |id: &&NodeId| self.prices.entries.get(*id).is_none_or(|entry| entry.old);
-        let selected = cards.iter().filter(due).find(|id| self.selection.contains(**id));
+        let first = self.prices.whole.said == Changed::Pending;
+        let selected = cards.iter().filter(due).find(|id| self.selection.contains(**id)).filter(|_| !first);
         let id = selected.or_else(|| cards.iter().find(due).filter(|_| self.prices.whole.known)).copied();
         if id.is_none() && self.prices.whole.known {
             return;
@@ -156,7 +158,7 @@ impl NodeCraftApp {
             return;
         }
         let wait = QUIET - (ctx.input(|i| i.time) - self.prices.since);
-        if wait > 0.0 {
+        if wait > 0.0 && !first {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.min(QUIET)).max(NEXT));
             return;
         }

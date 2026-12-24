@@ -927,8 +927,8 @@ impl Session {
     /// [`Self::recover_in_background`] for the host's window.
     pub fn recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<(), Error> {
         match self.begin_recover(snapshot, location.map(|location| (location, None)), false)? {
-            crate::persistence::Started::Done(()) => Ok(()),
-            crate::persistence::Started::Started => Err(Error::new(ErrorKind::Internal, "an inline recovery was left running")),
+            std::task::Poll::Ready(()) => Ok(()),
+            std::task::Poll::Pending => Err(Error::new(ErrorKind::Internal, "an inline recovery was left running")),
         }
     }
     /// [`Self::recover`] on the save runner (#367): the recovered media are copied into this
@@ -954,8 +954,8 @@ impl Session {
             self.status_revision = self.status_revision.saturating_add(1);
         }
         Ok(match started? {
-            crate::persistence::Started::Done(()) => serde_json::json!({"recovered":true,"read_only":false}),
-            crate::persistence::Started::Started => serde_json::json!({"recovered":false,"recovering":true}),
+            std::task::Poll::Ready(()) => serde_json::json!({"recovered":true,"read_only":false}),
+            std::task::Poll::Pending => serde_json::json!({"recovered":false,"recovering":true}),
         })
     }
     fn begin_recover(
@@ -963,7 +963,7 @@ impl Session {
         snapshot: Snapshot,
         origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>,
         background: bool,
-    ) -> Result<crate::persistence::Started<()>, Error> {
+    ) -> Result<std::task::Poll<()>, Error> {
         self.settle_for_edit()?;
         if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "recovering would discard this session's changes"));
@@ -982,16 +982,16 @@ impl Session {
         let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
         let started = storage.recover(snapshot, origin, context, runner.as_deref())?;
         Ok(match started {
-            crate::persistence::Started::Done(document) => {
+            std::task::Poll::Ready(document) => {
                 self.restored(document, pending);
                 if self.file_status() != before {
                     self.status_revision = self.status_revision.saturating_add(1);
                 }
-                crate::persistence::Started::Done(())
+                std::task::Poll::Ready(())
             }
-            crate::persistence::Started::Started => {
+            std::task::Poll::Pending => {
                 self.pending = Some(PendingFile::Recover(pending));
-                crate::persistence::Started::Started
+                std::task::Poll::Pending
             }
         })
     }
@@ -1682,11 +1682,11 @@ impl Session {
                 let pending = PendingSave { roots, next };
                 let read_only = self.file_status().read_only;
                 return Ok(match saving {
-                    crate::persistence::Started::Done(ready) => {
+                    std::task::Poll::Ready(ready) => {
                         self.saved(pending);
                         serde_json::json!({"saved":true,"recovery_ready":ready,"read_only":read_only})
                     }
-                    crate::persistence::Started::Started => {
+                    std::task::Poll::Pending => {
                         self.pending = Some(PendingFile::Save(pending));
                         serde_json::json!({"saved":false,"saving":true,"recovery_ready":false,"read_only":read_only})
                     }
@@ -1704,8 +1704,8 @@ impl Session {
                 let runner = if background { self.save_runner.clone() } else { None };
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
                 return Ok(match storage.open(location, revision, runner.as_deref())? {
-                    crate::persistence::Started::Done(snapshot) => self.install(snapshot, pending),
-                    crate::persistence::Started::Started => {
+                    std::task::Poll::Ready(snapshot) => self.install(snapshot, pending),
+                    std::task::Poll::Pending => {
                         self.pending = Some(PendingFile::Open(pending));
                         serde_json::json!({"opened":false,"opening":true})
                     }

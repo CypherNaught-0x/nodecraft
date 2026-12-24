@@ -103,7 +103,7 @@ fn params(modality: Modality) -> ParamSchema {
     params.push(ParamSpec {
         name: "pairing".into(),
         label: "Pairing".into(),
-        description: Some("How this batch pairs with another batch reaching the same node".into()),
+        description: Some("How this batch pairs with another batch reaching the same card".into()),
         control: ParamControl::Choice { options: vec![choice("cross", "Cross: every combination"), choice("zip", "Zip: item by item")] },
         required: true,
         default: Some(Value::Text("cross".into())),

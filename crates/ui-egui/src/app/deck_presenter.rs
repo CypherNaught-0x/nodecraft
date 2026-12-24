@@ -147,7 +147,7 @@ impl NodeCraftApp {
             })
             .collect();
         let Some(id) = ids::node_id(document, ("deck", self.session.revision())) else {
-            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let params = json!({"canvas": self.canvas, "id": id, "pos": {"x": right + GAP, "y": top}, "title": "Deck", "nodes": nodes, "fields": fields});

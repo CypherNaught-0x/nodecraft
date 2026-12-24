@@ -97,7 +97,9 @@ fn a_failing_action_is_reported_once_and_not_retried_until_an_edit() {
         .unwrap();
     let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     settle(&mut h, |app| app.live.failed.contains_key(&split));
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("separator")));
+    let said = h.state().notice.clone().unwrap();
+    assert!(said.contains("separator"));
+    assert!(said.starts_with(char::is_uppercase), "it is a sentence: {said}");
     let revision = h.state().session.revision();
     for _ in 0..20 {
         h.step();
@@ -891,20 +893,36 @@ fn a_card_that_met_busy_storage_is_tried_again() {
     assert_eq!(h.state().live.failure(canvas, REPLACE), None);
 }
 
-/// A run whose picture step gave up on busy storage leaves the card saying so. The result live
-/// recompute makes a moment later is what the card shows, so it doesn't say "failed" beside it.
+/// A run whose picture step gave up on busy storage leaves the card and a notice saying so. The result
+/// live recompute makes a moment later is what the card shows, so neither says "failed" beside it. What
+/// may have been charged isn't settled by that, so its notice stays.
 #[test]
 fn a_card_whose_run_gave_up_says_so_until_it_is_worked_out_live() {
-    let mut app = app();
-    let canvas = app.canvas;
-    let make: super::super::runs::Make = Box::new(|_, _| Err(nodecraft_engine::provider_setup::Readiness::NotSetUp("not in this test".into())));
-    let runs = app.runs.insert(super::super::runs::Runs::with_inline_maker(&mut nodecraft_engine::commands::Services::default(), make).unwrap());
-    let other = NodeId::from_bytes([89; 16]);
-    runs.test_failed(canvas, REPLACE, nodecraft_engine::action_exec::STORAGE_BUSY);
-    runs.test_failed(canvas, other, "this one still has none");
-    let failure = |app: &NodeCraftApp, node| app.runs.as_ref().unwrap().failure(canvas, node).is_some();
-    let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
-    settle(&mut h, |app| output(app).is_some());
-    assert!(!failure(h.state(), REPLACE), "it has a result");
-    assert!(failure(h.state(), other));
+    let charged = "the connection was lost; the job may have been charged";
+    for (reason, stays) in [(nodecraft_engine::action_exec::STORAGE_BUSY, false), (charged, true)] {
+        let mut app = app();
+        let canvas = app.canvas;
+        let make: super::super::runs::Make = Box::new(|_, _| Err(nodecraft_engine::provider_setup::Readiness::NotSetUp("not in this test".into())));
+        let runs = app.runs.insert(super::super::runs::Runs::with_inline_maker(&mut nodecraft_engine::commands::Services::default(), make).unwrap());
+        let other = NodeId::from_bytes([89; 16]);
+        runs.test_failed(canvas, REPLACE, reason);
+        runs.test_failed(canvas, other, "this one still has none");
+        let mut say = |text: &str, cards: &[NodeId], work| {
+            let failed: Vec<_> = cards.iter().map(|card| ((canvas, *card), work)).collect();
+            app.notice = app.notices.failure(super::super::notices::NoticeKind::Error, text, failed, None);
+        };
+        use super::super::notices::Work;
+        say("Replace failed", &[REPLACE], Work::Run);
+        say("Replace failed after an edit", &[REPLACE], Work::Live);
+        say("Two cards failed", &[REPLACE, other], Work::Run);
+        let failure = |app: &NodeCraftApp, node| app.runs.as_ref().unwrap().failure(canvas, node).is_some();
+        let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        settle(&mut h, |app| output(app).is_some());
+        assert!(!failure(h.state(), REPLACE), "it has a result");
+        assert!(failure(h.state(), other));
+        let told = |text| h.state().notices.kind_of(text).is_some();
+        assert_eq!(told("Replace failed"), stays, "{reason}");
+        assert!(!told("Replace failed after an edit"));
+        assert!(told("Two cards failed"), "the other one still has none");
+    }
 }

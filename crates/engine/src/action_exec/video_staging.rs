@@ -74,7 +74,7 @@ impl Videos {
 
     fn full(&self) -> String {
         format!(
-            "this run's rendered media reached its staging limit ({} MiB or {} results); render fewer nodes at a time, split into fewer parts or use a lower render quality",
+            "this run's rendered media reached its staging limit ({} MiB or {} results); render fewer cards at a time, split into fewer parts or use a lower render quality",
             self.byte_limit / (1024 * 1024),
             self.count_limit,
         )

@@ -256,7 +256,8 @@ together decode and work at once, and one live round beside them
 ([decision](decisions/2026-12-24-steps-wait-for-storage.md)). A Timeline's pictures are read
 within the same bounds, as they are scaled to the frame first. The other tools keep to 16 megapixels.
 A card that refuses a larger photo says so and offers **Reduce to 16 MP** (`image.reduce`), which
-puts a Resize card between the photo and itself. A photo of more than 50 megapixels is too large for
+puts a Resize card between the photo and itself, in view with the room its picture will take. Behind a Batch, one Resize card takes all of its photos, with the scale of
+the largest. A photo of more than 50 megapixels is too large for
 that card as well, so there is no offer: the message asks for a smaller copy made in another app.
 Sizes are read from the header, before any memory is set aside for the pixels.
 

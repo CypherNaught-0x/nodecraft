@@ -80,10 +80,11 @@ fn paste(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
     h.run_steps(6);
 }
 
-/// Frames until a dialog or a notice says what became of a file.
+/// Frames until a dialog or a notice says what became of a file. The window that says a file is still
+/// being read, which a slow computer shows, has a Cancel too.
 fn read(h: &mut Harness<'static, NodeCraftApp>) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while h.query_by_label("Cancel").is_none() && h.state().notice.is_none() {
+    while h.state().sheet.import.is_reading() || (h.query_by_label("Cancel").is_none() && h.state().notice.is_none()) {
         assert!(Instant::now() < deadline, "the table is never read");
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(2);
@@ -116,6 +117,13 @@ fn choose(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
         h.run_steps(1);
     }
     h.run_steps(8);
+}
+
+/// Asks for a file with a table. A fixed number of frames follows: the window doesn't come to rest while a
+/// slow computer shows that it reads.
+fn from_table(h: &mut Harness<'static, NodeCraftApp>) {
+    reach(h, "From a table\u{2026}");
+    choose(h, Role::Button, "From a table\u{2026}");
 }
 
 fn param(h: &Harness<'static, NodeCraftApp>, row: usize, name: &str) -> Option<Value> {
@@ -159,6 +167,30 @@ fn drop_on(h: &mut Harness<'static, NodeCraftApp>, paths: &[&std::path::Path]) {
     read(h);
 }
 
+/// Like any dropped file, a table is looked at outside of egui's input lock, which a release build would
+/// otherwise wait for without end.
+#[test]
+fn a_dropped_table_is_looked_at_with_egui_unlocked() {
+    #[derive(Debug)]
+    struct Asking(egui::Context, std::path::PathBuf);
+    impl egui::DroppedFile for Asking {
+        fn path(&self) -> &std::path::Path {
+            self.0.input(|i| i.time);
+            &self.1
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            panic!("a dropped file must not be read whole")
+        }
+    }
+    let mut h = table(&["first"]);
+    let (_folder, path) = file("a.csv", b"Prompt\na fox\n");
+    let ctx = h.ctx.clone();
+    h.input_mut().dropped_files.push(Arc::new(Asking(ctx, path)));
+    h.run_steps(1);
+    read(&mut h);
+    assert!(open(&h) && says(&h, "a fox"));
+}
+
 #[test]
 fn copied_cells_become_rows_in_one_undo_step_with_the_keyboard_alone() {
     let mut h = table(&["first"]);
@@ -175,6 +207,7 @@ fn copied_cells_become_rows_in_one_undo_step_with_the_keyboard_alone() {
     assert_eq!((param(&h, 1, "steps"), param(&h, 1, "aspect")), (unsigned(20), text("16:9")));
     assert_eq!((param(&h, 2, "steps"), param(&h, 2, "aspect")), (unsigned(40), text("1:1")));
     assert_eq!(h.state().notice.as_deref(), Some("Added 2 rows."));
+    assert_eq!(h.state().notices.kind_of("Added 2 rows."), Some(super::notices::NoticeKind::Success));
     // Nothing runs, and nothing asks to.
     assert!(h.state().run_confirm.is_none() && h.state().runs.as_ref().unwrap().jobs().is_empty());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -218,7 +251,7 @@ fn a_chosen_file_is_read_as_spreadsheet_programs_write_it() {
     let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Prompt\tSteps\r\nein Füchslein\t12\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
     let (_folder, path) = file("wide.txt", &wide);
     h.state_mut().sheet.import.answer = Some(path);
-    press(&mut h, Role::Button, "From a table\u{2026}");
+    from_table(&mut h);
     read(&mut h);
     choose(&mut h, Role::Button, "Add 1 row");
     let (_folder, path) = file("shots.csv", b"Beschreibung;Guidance;Steps\r\n\"M\xE4rchen; \"\"alt\"\"\";7,5;15\r\n");
@@ -242,6 +275,8 @@ fn what_a_setting_does_not_take_is_named_with_its_row_and_column() {
     choose(&mut h, Role::Button, "Add 1 row");
     assert_eq!(prompts(h.state(), S), ["first", "a cat"]);
     assert!(h.state().notice.as_deref().unwrap().starts_with("Added 1 row."), "{:?}", h.state().notice);
+    let said = h.state().notice.clone().unwrap();
+    assert_eq!(h.state().notices.kind_of(&said), Some(super::notices::NoticeKind::Warning), "some were left out: {said}");
     // With none left there is nothing to add, and Enter doesn't.
     h.state_mut().notice = None;
     paste(&mut h, "Prompt\tSteps\na fox\t500\n");
@@ -441,7 +476,7 @@ fn an_empty_sheet_offers_it_and_a_column_names_the_model() {
     let mut h = table(&[]);
     let (_folder, path) = file("start.csv", b"Prompt,Model,Steps\na fox,Mock sketch,9\nan owl,mock-plain,\na cat,Somebody else,\n");
     h.state_mut().sheet.import.answer = Some(path);
-    press(&mut h, Role::Button, "From a table\u{2026}");
+    from_table(&mut h);
     read(&mut h);
     assert_eq!((goes(&h, "Model"), goes(&h, "Steps")), ("Model".into(), "Steps".into()), "the settings of the models it names");
     assert!(says(&h, "Row 4, Model: \u{201c}Somebody else\u{201d}"));

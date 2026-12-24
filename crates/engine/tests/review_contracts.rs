@@ -175,6 +175,16 @@ fn aggregate_history_byte_budget_evicts_oldest_complete_steps() {
     assert!(text.starts_with('c'));
 }
 
+/// The window calls them cards; only the nodes of a ComfyUI server are nodes.
+#[test]
+fn no_command_is_labelled_with_a_node_of_the_canvas() {
+    let session = Session::new(project()).unwrap();
+    let says_node = |label: &str| label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| matches!(word, "node" | "nodes"));
+    let specs = session.registry().specs();
+    let found: Vec<_> = specs.filter(|spec| says_node(spec.label) && !spec.label.contains("ComfyUI")).map(|spec| (spec.id, spec.label)).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 #[test]
 fn all_builtin_schemas_declare_required_properties_and_shortcuts() {
     let session = Session::new(project()).unwrap();

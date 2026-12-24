@@ -60,6 +60,7 @@ fn a_technique_that_stopped_at_its_limit_goes_on_from_its_form() {
     assert!(says(&h, KEPT_PAID) && says(&h, PARTLY) && !says(&h, EARLIER) && !says(&h, WITHOUT) && !says(&h, ANOTHER));
     assert!(!says(&h, "only what is missing"), "a technique's steps run together");
     assert!(offers(&h, CONTINUE_HIGHER) && !offers(&h, "Try again"));
+    assert!(h.state().notices.is_empty(), "the form says it, and no notice says it again: {:?}", h.state().notice);
     pictured(&mut h, "app-mode-stopped-at-its-limit");
 
     // Its price is asked over the form, and Escape answers that first.
@@ -97,6 +98,7 @@ fn a_technique_that_goes_on_and_makes_nothing_says_so() {
     assert_eq!(results(h.state()).len(), 1);
     assert!(says(&h, KEPT_PAID) && says(&h, EARLIER) && !says(&h, PARTLY));
     assert!(offers(&h, CONTINUE_HIGHER));
+    assert!(h.state().notices.is_empty(), "{:?}", h.state().notice);
 }
 
 #[test]

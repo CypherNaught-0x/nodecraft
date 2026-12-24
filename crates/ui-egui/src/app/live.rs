@@ -315,12 +315,7 @@ impl NodeCraftApp {
                         }
                         let (canvas, made) = (outcome.canvas, outcome.made());
                         match live_actions::apply(&mut self.session, outcome) {
-                            // A run's step that gave up has its result after all.
-                            Ok(true) => {
-                                if let Some(runs) = self.runs.as_mut() {
-                                    made.into_iter().for_each(|node| runs.made_live(canvas, node));
-                                }
-                            }
+                            Ok(true) => self.settled_live(canvas, made),
                             Ok(false) => {}
                             Err(error) => log::warn!("live result not recorded: {}", error.message),
                         }
@@ -366,6 +361,20 @@ impl NodeCraftApp {
             Ok(None) => {}
             Err(error) => log::debug!("no drag preview: {}", error.message),
         }
+    }
+
+    /// Cards of `canvas` whose run failed have their result after all: neither they nor a notice say
+    /// that it failed. One that may have been charged keeps the notice that says so.
+    fn settled_live(&mut self, canvas: CanvasId, made: Vec<NodeId>) {
+        let mut right = Vec::new();
+        for node in made {
+            if self.runs.as_mut().is_none_or(|runs| runs.made_live(canvas, node)) {
+                right.push((canvas, node));
+            } else {
+                self.notices.told(((canvas, node), super::notices::Work::Live), &mut self.notice);
+            }
+        }
+        self.notices.settled(&right, &mut self.notice);
     }
 
     /// The slider dragged on the shown canvas, as a draft, if one is. A draft left behind by a
@@ -500,7 +509,8 @@ impl NodeCraftApp {
             if !again {
                 // A warning, timed: the card keeps showing the failure itself, and recomputes run
                 // after every edit, so sticky errors would pile up while the person types.
-                self.notice = self.notices.warning(reason.to_owned());
+                let failed = [((self.canvas, *node), super::notices::Work::Live)];
+                self.notice = self.notices.failure(super::notices::NoticeKind::Warning, crate::palette::sentence(reason), failed, None);
             }
         }
     }

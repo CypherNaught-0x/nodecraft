@@ -179,7 +179,7 @@ fn actual_palette_report_preserves_state_and_shared_cause_count_without_rehashin
     assert!(visible(&h));
     h.get_by_label_contains("0 stale results; 2 checked results");
     h.get_by_label_contains(&format!("First invalid checked result: {}", id(20)));
-    h.get_by_label_contains(&format!("Failing input node: {}", id(1)));
+    h.get_by_label_contains(&format!("Failing input card: {}", id(1)));
     h.get_by_label_contains("unsupported:");
     h.get_by_label("Existing notice");
     assert_eq!(h.state().session.document(), &document);

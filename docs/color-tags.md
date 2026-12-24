@@ -1,6 +1,6 @@
 # Colour tags and the tag filter
 
-A node has one optional tag. Select one or more nodes, open a selected card’s context menu, and choose **Tag selected nodes**. Standard colors create a named tag when first used; existing tags and Clear tag are also available. The menu marks a tag applied to the whole selection with a check, or a partially applied tag as mixed. One command creates the definition and tags the entire selection in one undo step. Clearing a tag does not delete its definition.
+A node has one optional tag. Select one or more nodes, open a selected card’s context menu, and choose **Tag selected cards**. Standard colors create a named tag when first used; existing tags and Clear tag are also available. The menu marks a tag applied to the whole selection with a check, or a partially applied tag as mixed. One command creates the definition and tags the entire selection in one undo step. Clearing a tag does not delete its definition.
 
 Each tagged card carries a color marker and a bounded title tooltip. Colors come from theme tokens, with distinct dark/light palettes. The marker and filter outline do not replace selection, error or running indicators. Stored titles are preserved even when their displayed labels are abbreviated.
 

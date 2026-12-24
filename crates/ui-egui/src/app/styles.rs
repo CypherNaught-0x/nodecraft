@@ -91,7 +91,7 @@ impl NodeCraftApp {
         let Some(source) = document.canvases().get(&self.canvas).and_then(|canvas| canvas.nodes().get(&style)) else { return };
         let revision = self.session.revision();
         let (Some(id), Some(edge)) = (ids::node_id(document, ("style-card", revision)), ids::edge_id(document, ("style-card-wire", revision))) else {
-            self.notice = self.notices.error("Couldn't allocate node ids; try again.");
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return;
         };
         let params = json!({"canvas": self.canvas, "style": style, "id": id, "edge": edge, "pos": {"x": source.pos.x + GAP, "y": source.pos.y}});

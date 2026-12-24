@@ -299,7 +299,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Click a noodle / Shift-click | select it / add or remove it; box select also takes noodles it crosses. Every noodle is also an AccessKit node named **Image from A to B · reference** (its media, cards and the input it lands on) and marked when selected, so screen readers can list connections (#1109) |
 | Delete or Backspace outside text fields | delete the selected nodes, noodles and field in one undo step (`canvas.delete`; a deleted field's cards stay) |
 | `T` / `I` / `V` / `A` / `R` (no modifier, outside text fields) | quick-add a Text / Image / Video / Audio / Router node centred under the pointer and select it (`node.create`, one undo step; a quick-added router carries text, since `node.create` sets no config). Keys come from each kind's `quick_add`, so new kinds bring their own |
-| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under section heads. Typing ranks every entry together, best first, naming its section on the right. Each entry is a `ChoiceRow`: a tile with its sign in its modality's `wire_*` colour, its label, its shortcut at the right, and below the label a one-line summary from the kind's or command's `summary()`. It is `palette_width` wide. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it centred, a fifth down the canvas, instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
+| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under section heads. Typing ranks every entry together, best first, naming its section on the right. Each entry is a `ChoiceRow`: a tile with its sign in its modality's `wire_*` colour, its label, its shortcut at the right, and below the label a one-line summary from the kind's or command's `summary()`. It is `palette_width` wide. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add card** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it centred, a fifth down the canvas, instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
 | ⌘/Ctrl+C, X, V outside text fields | copy / cut / paste the selected nodes and the noodles between them through the OS clipboard (versioned JSON, so another project or window can paste them); paste lands centred on the pointer with fresh ids and selects the result, one undo step (`canvas.paste`). Generation results are not copied. Plain text pastes as a Text node; recognized ComfyUI workflow JSON pastes as a workflow card after the server's nodes have been read, with the same validation as a file drop; a copied image pastes as an Image node at the pointer, with one undo step. Desktop pixels are read off the UI thread and encoded as PNG; browser PNG reads require clipboard permission. Copied native file references use the bounded file importer. Text editors keep ordinary paste; on the canvas typed native file references take precedence over their plain-text names (#319, #633) |
 | ⌘/Ctrl+D outside text fields | duplicate the selection, offset 40 points |
 | `F` (no modifier, outside text fields) | make a field: around the selected cards, which become its members, or an empty 320×240 zone at the pointer (`field.create`, one undo step). The zone takes in every selected card, including one added this frame. The new field is selected |
@@ -524,8 +524,8 @@ Further out it is a poster. See the decisions on
   title row.
 - **Several results** are a chip on the result, "2 of 3" with an arrow either side (`card/results.rs`). Press
   the number for all of them, in one row under the picture and as wide as it, with **Details**
-  ([Result details](#result-details)) and **Clear**; ← and → step
-  through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
+  ([Result details](#result-details)), **Choose** ([going on with several](#going-on-with-several-results)) and
+  **Clear**; ← and → step through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
   opens what can be done with it. The chip never makes a card taller: it stands on the picture, beside the time
   of a sound, or, where a card has neither, on its first row of ports without an output (`layout::Chips`).
 - **A sound** says how long it is beside its waveform, and how far it has played while it plays.
@@ -654,7 +654,7 @@ Fit reserves the space of the bars at the top, the rail at the left, a dock besi
 gives back the bars' space first. A canvas opens at 100% with its cards in the middle, moved down
 when the topmost one would sit under the bars and there is room below. Placing from the Techniques,
 Elements and library panels, and pasting without a pointer, use the same uncovered middle. Cards
-added without pointing at a place (**+ Add node**, ⌘/Ctrl+K, Import folder, the panels) go to the
+added without pointing at a place (**+ Add card**, ⌘/Ctrl+K, Import folder, the panels) go to the
 free spot nearest it, `layout_gap` from every card, to the right and below first, and the view moves
 only if that is outside it (`app::free_spot`, [decision](decisions/2026-12-22-free-spot-placement.md)). Fit
 clamps zoom to 10%–400%. When widely spread nodes cannot
@@ -681,11 +681,11 @@ headless Session has no live capability and returns Unsupported. Existing servic
 preserved. The older 100% reset button and shortcut retain their existing view-only path.
 
 The quick-add palette also offers enabled navigation commands that need no parameters, including
-Fit all nodes, Fit selected nodes, Toggle minimap and Toggle prompt overlays. Its search field lends focus only to these palette
+Fit all cards, Fit selected cards, Toggle minimap and Toggle prompt overlays. Its search field lends focus only to these palette
 choices; other editors, popups and active gestures still prevent navigation. Choosing a row
 releases the palette query and uses the same live command bridge, without editing the project or
 its undo history. **Search canvas**, **Open tag filter** and **Show discussions** are offered and run the same way. Commands requiring coordinates, such as Pan to world point, remain absent. One
-that can't run now, such as Fit selected nodes with nothing selected, is listed greyed with its
+that can't run now, such as Fit selected cards with nothing selected, is listed greyed with its
 reason (#1121).
 
 ## Canvas search
@@ -694,7 +694,7 @@ Search opens from the rail's Search button or ⌘/Ctrl+F. It matches complete st
 Text values throughout parameter/configuration lists, and the linked tag title. Automatic prompt
 labels match through their full stored prompt/text, including tails beyond the card preview.
 When the card uses a kind-label fallback, search uses the same checked instance label. Unavailable
-kinds still match their stored title/text; their automatic fallback is “Unknown node.” Model
+kinds still match their stored title/text; their automatic fallback is “Unknown card.” Model
 matching currently means persisted textual identifiers/configuration. Catalog display labels and
 unstored schema defaults are not indexed; catalog integration can add verified labels later.
 
@@ -764,6 +764,7 @@ A canvas says how much of that its cards may take (`Canvas::card_layout`):
 - **Roomy**, for every new canvas. All of it; more than 12 settings scroll.
 - **Compact**, for a canvas saved before there was a choice. No card reaches lower than it did when the
   canvas was arranged, and one with nothing to show has no place for it. The slot gives way first, down to 120, then the prompt, then the settings scroll.
+  A starter template saved that way is arranged for roomy cards as it is added.
 
 `canvas.set_card_layout` changes it, and **Tidy up all cards** changes it and moves the cards apart. Commands
 that stack cards without knowing how tall they are use the distances in `engine::card_layout_cmds`.
@@ -841,7 +842,7 @@ Copy projects only retained node fields and inner edges; generation history and 
 never enter the clipboard projection. The borrowed projection is checked before constructing
 owned nodes: the clipboard envelope is at most 16 MiB encoded JSON, and the eventual command is
 at most 1 MiB of logical key/string bytes and 16,384 JSON values under the shared depth rules.
-Selections beyond those limits are refused with an instruction to copy fewer nodes.
+Selections beyond those limits are refused with an instruction to copy fewer cards.
 
 Cut first checks the actual registered paste against a privately staged post-delete document.
 The delete commits through ordinary graph/history/recovery admission only after that roundtrip
@@ -885,7 +886,7 @@ cards are icons. In a short window (`floating::roomy`) the tools scroll away wit
 a menu in their row, so that the page is in sight as soon as the reader opens; in a narrow one the thumbnails
 go. A thumbnail has the room its page's shape needs. Pages have a 1-point edge so a white
 page shows on a light window; the current thumbnail has an outline in the accent colour that stands off it, and its number under it. Dragging over the page selects a rectangle drawn with `marquee_fill` and
-`marquee_stroke`, the canvas's box-select tokens; "New Text node from selection" reads the text inside it.
+`marquee_stroke`, the canvas's box-select tokens; "New Text card from selection" reads the text inside it.
 
 ## Agent sidebar
 
@@ -898,7 +899,8 @@ what auto mode has accepted of its budget; notices are inline errors. What the p
 a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
 bottom; in a sidebar lower than `agent_roomy_height` (560) only the message does, one line high, and the
 rest scrolls: down to the question, or to the start of the settings while they are open. While steps wait for a yes
-the settings fold away and keep what was typed, and the list goes to the first of them, which **Approve next** runs. Steps waiting
+the settings fold away and keep what was typed, and the list goes to the first of them, which **Approve next** runs. In a low sidebar
+its answers stand right under that step, before the other ones, **Approve all** under the last one, and what is mentioned is left out of the message until they are given. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, after a red
 sign; all parameters are under Details. Several steps are approved together or one at a time
@@ -1044,7 +1046,8 @@ says that they are among what Discard would lose. Without a question, a notice s
 afterwards. Unapplied field edits, an unapplied shader, a Technique being filled in and a file operation under way hold it
 back, as they do Open, Open recent, a kept version opened as a copy, **Open the project** after restoring a backup, and Reload; for the shader and
 the Technique the notice has a button that goes there. A Technique whose canvas was removed can't be shown: that notice has
-**Discard it**, and nothing is let go without it. In the browser this is looked at again when the chosen file arrives. Workflow results
+**Discard it**, and nothing is let go without it. A project opened from a file or as a copy that was held back is offered again
+once nothing holds it any more: that notice has **Open the project** (or **Open the copy**) and stays until it is taken or dismissed. In the browser this is looked at again when the chosen file arrives. Workflow results
 or a card's export being saved to a folder or a ZIP go on to the end; any other export stops and says so, as when a project is opened.
 
 ### Canvases panel
@@ -1284,8 +1287,8 @@ by hand: a row someone added is there again in the draft they added it to, a cha
 doesn't have waits until it is back in one that does, and only a row a person took out stays out. A name or
 a description nobody typed, each for itself, is that of the draft the row is in, also
 when it is put back or its card is back. The menu names five Techniques at most, the panel all of them. A row whose card is deleted goes with
-it and is back when that is undone. While the panel holds changes, asking to publish again brings it
-to the front instead of filling in another. **Add to library** is off, with the reason below it, for a version the
+it and is back when that is undone. While the panel holds changes, those of the draft
+that isn't shown included, asking to publish again brings it to the front instead of filling in another, and says so. **Add to library** is off, with the reason below it, for a version the
 library can't keep.
 
 Going back to a named version of the project, or undoing, can take away what the panel is about. **Published**
@@ -1347,7 +1350,9 @@ per tab can be ticked across pages (the ticks are forgotten when the project or 
 and an entry the document no longer holds is unticked). The panel's
 footer then says in one row how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
-titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: **Export…** (the
+titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: in History
+**Continue with 4** ([going on with several](#going-on-with-several-results); a button in the row where the
+panel is wide enough), **Export…** (the
 workflow-result save with the ticked results as targets, to a folder or as a ZIP; disabled for an
 asset that is a card's own file rather than a result on this canvas) and **Save to My library**, or
 in My library **Remove from My library**. What is disabled says why.
@@ -1652,7 +1657,7 @@ the same header, body and footer, its place and size from the shell, and is take
 The toolbar of a selected card draws in the panel order. It follows the card, so it is not cascaded, and it
 stays on the free canvas: below the bars (#1115), between the rail and the dock or the window's edge, and
 clear of the zoom pill and the map. Where there is no room for it over the card it goes under the card, or
-beside it, or past what is in the way; on a card with no room round it, under the title and the ports, so that
+beside it, or past what is in the way, and off the other cards if there is such a place; on a card with no room round it, under the title and the ports, so that
 it never covers those. **Run settings** and a card's results keep to the same free canvas (`card/popover.rs`)
 and scroll where it is too low for them. A panel that fills the canvas of a small window leaves it out. A comment pin that would lie on the
 toolbar, and take its clicks, stands beside it until the card is let go.
@@ -1755,7 +1760,12 @@ the time shown.
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
 cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
 `notice_width` wide; several stand in one frame with a line between them. Over an editor that fills the
-window they stand in the same frame, clear of its tools.
+window they stand in the same frame, clear of its tools. One about a card stands beside that card, if there
+is room, so that what the card says and offers stays in sight. The notice that a card failed goes when a
+press puts that right: **Reduce to 16 MP**, **Convert for editing** (also through a Batch, once none of its videos needs
+converting any more), or a run that goes on after one that stopped at its limit. It isn't shown over the App mode form of that
+card while the form's message tells that same failure (`Status::tells`). What was said to come next for results that were
+sent on goes when that step is undone or the cards named run (`Notices::sent_on`).
 
 | Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
@@ -1914,11 +1924,49 @@ History tab) stays.
 
 The rules are in the [decision](decisions/2026-12-22-show-and-reuse-settings.md).
 
+A source card made by [going on with several results](#going-on-with-several-results) has no result of its own.
+Selected, it shows the one it holds a copy of, and says so, as long as it still holds that.
+
+## Going on with several results
+
+Results are ticked wherever they are looked at, and **Continue with 4** goes on with all of them
+(`history.continue`, `app/chosen.rs`): each on a source card, a **Batch** that collects them, and the Batch in
+the place of the results' card in what comes next. One undo step, and nothing runs.
+
+| Where | Ticks |
+| --- | --- |
+| a card's results | **Choose** gives each number a box, five rows at once and the rest scrolling; **Cancel** lets go of every tick (`history/choose.rs`) |
+| the image viewer | **Choose this one** below the picture, `T`; in Compare **Choose A** and **Choose B**, `Shift`+`T` and `T` |
+| Batch items | **Choose this item** |
+| the Library's History tab | its own ticks, with **Continue with 4** among what can be done with them |
+
+- **The ticks are shared** by the first three and kept for each canvas until they went on or were let go. They are
+  view state. A ticked result that is deleted loses its tick. A result of several items counts each of them.
+- **At most 32** go on at once; the other boxes are off then and say why. Why the ticked ones can't go on as
+  they are (of two kinds, a file that is missing) stands above the button, which is off.
+- **One result** needs no ticks: **Continue with this result** in its menu, without a Batch.
+- **The new cards** go in a free place right of the results' card. The Batch is selected, and the viewer closes.
+- **A notice says what comes next**: "4 pictures go on into “Clip”: 4 jobs, 1.00 USD. Nothing has run yet.", with
+  **Review and run**, which opens the question every run asks. A card that takes several files gets them
+  all in one job, and the notice says that. What keeps the result in use is named with the reason. Where nothing was
+  connected yet it says to connect the Batch, and where only a Batch or router with nothing behind it was, it names that.
+- **A Timeline or Layer Editor** keeps its cuts and layers: a chosen result takes the place of the one in use, and
+  the others come last. The notice says so, and also when fewer were chosen than the edit used. Behind a Batch with a
+  card that has no result yet, nobody can say which clip shows what: the edit stays as it is, and the notice says to check it and stays until it is taken or dismissed.
+- **The run question** says how many jobs a card runs beside its model, when it is more than one.
+- **The new source cards are like those of files that were added**: the same colors, their embedded color profile in the
+  menu, **Reduce to 16 MP** and **Convert for editing**, also where a Batch is in between.
+- Who may not edit sees **Choose** switched off with the reason, and no boxes in the viewer. Neither has the viewer over
+  [App mode](#app-mode)'s form: going on makes cards on the canvas, which is out of sight there. Ticks made on the canvas stay.
+
+The rules are in the [decision](decisions/2026-12-24-continue-with-chosen-results.md).
+
 ## Image viewer
 
 The **Image viewer** (`app/viewer.rs`, `view.viewer`) shows a card's picture large and compares two. All of
-it is view state; only **Use this result** changes the project, by `history.select`, in one undo step. Who
-may not edit isn't offered that button.
+it is view state; only **Use this result** (`history.select`) and
+**Continue with 4** ([above](#going-on-with-several-results)) change the project, each in one undo step. Who
+may not edit isn't offered them.
 
 | Do | With |
 | --- | --- |
@@ -1928,6 +1976,7 @@ may not edit isn't offered that button.
 | **Fit** and **1:1** | their buttons, `0` and `1`; a double click goes from one to the other |
 | Go through the card's results, and the pictures of a batch one by one | the arrows at the top, Left and Right |
 | **Compare** on and off | its tick, `C` |
+| Tick what is shown, to go on with several | its box, `T`; for A in a comparison `Shift`+`T` |
 | Move the wipe | its handle; with the keyboard on it, Left and Right, with Shift further, Home and End |
 
 - **Zoom** goes from the whole picture to 16 screen pixels for one of its own. **1:1** is one for one, on a

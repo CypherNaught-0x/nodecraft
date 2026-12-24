@@ -82,7 +82,8 @@ impl NodeCraftApp {
         let pos = self.free_spot(wanted, size) - size * 0.5;
         let params = json!({"canvas": self.canvas, "id": node, "resize": resize, "edge": edge, "pos": {"x": pos.x, "y": pos.y}});
         let done = self.session.dispatch("image.reduce", &params)?;
-        self.bring_into_view(&[resize]);
+        self.notices.settled(&[(self.canvas, node)], &mut self.notice);
+        self.bring_into_view_before_its_result(resize);
         Ok(done)
     }
 }

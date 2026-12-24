@@ -10,7 +10,7 @@
 //! provider answers with the request it may already have accepted. One that was stopped is not
 //! sent again.
 use crate::jobs::sent_key;
-use crate::run_times::{MAX_BYTES as MAX_TIMES_BYTES, RunTimes};
+use crate::run_times::RunTimes;
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_exec::cost::UsageEntry;
 use nodecraft_exec::cost::UsageLog;
@@ -338,7 +338,7 @@ impl JournalStore for FileJournal {
     fn load_times(&self) -> RunTimes {
         use std::io::Read;
         let mut bytes = Vec::new();
-        let cap = u64::try_from(MAX_TIMES_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        let cap = u64::try_from(crate::run_times::MAX_BYTES).unwrap_or(u64::MAX).saturating_add(1);
         match std::fs::File::open(self.times()).and_then(|file| file.take(cap).read_to_end(&mut bytes)) {
             Ok(_) => RunTimes::from_bytes(&bytes),
             Err(_) => RunTimes::default(),

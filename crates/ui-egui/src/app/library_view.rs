@@ -302,7 +302,7 @@ impl NodeCraftApp {
                             action = Some(Action::Add(*canvas));
                         }
                     }
-                    if place_button(ui, t, Ok("A node running this version, in the middle of the view")) {
+                    if place_button(ui, t, Ok("A card running this version, in the middle of the view")) {
                         action = Some(Action::Place(*canvas));
                     }
                     if let Some(source) = sources.iter().find(|(published, _)| published == canvas).map(|(_, source)| *source)
@@ -353,9 +353,9 @@ impl NodeCraftApp {
                         action = Some(Action::Ask(Confirm::Technique(k.technique, k.version)));
                     }
                     let hint = match here {
-                        Some(true) => Ok("This project has this version; a node running it, in the middle of the view"),
+                        Some(true) => Ok("This project has this version; a card running it, in the middle of the view"),
                         Some(false) => Err("This project has another version of this number, and can't hold both"),
-                        None => Ok("Copy this version into the project, and a node running it in the middle of the view"),
+                        None => Ok("Copy this version into the project, and a card running it in the middle of the view"),
                     };
                     if place_button(ui, t, hint) {
                         action = Some(Action::PlaceKept(k.technique, k.version));
@@ -465,7 +465,7 @@ impl NodeCraftApp {
                 let added = self.session.document().canvases().contains_key(&entry.canvas);
                 let identity = nodecraft_engine::templates::catalog::Identity::from(entry);
                 let available = listing.available(entry);
-                const ADDED: &str = "Open this canvas from Canvases; duplicate its nodes for another copy";
+                const ADDED: &str = "Open this canvas from Canvases; duplicate its cards for another copy";
                 let (label, hover) = if added {
                     ("In project", ADDED)
                 } else if available {
@@ -625,7 +625,7 @@ impl NodeCraftApp {
             return Err(Error::new(ErrorKind::Conflict, "There is no canvas space to place it in."));
         }
         let id = ids::node_id(self.session.document(), ("library-place", self.session.revision()))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let pos = json!({"x": centre.x, "y": centre.y});
         let fields = params.as_object_mut().ok_or_else(|| Error::new(ErrorKind::Internal, "placing needs its parameters"))?;
         fields.insert("canvas".into(), json!(self.canvas));

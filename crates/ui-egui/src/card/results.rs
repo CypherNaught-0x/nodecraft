@@ -40,11 +40,11 @@ pub(super) fn width(ui: &egui::Ui, node: &Node) -> f32 {
 /// ← and → step through the results while the card or a part of the chip has the keyboard's focus.
 pub(super) fn chip(
     ui: &mut egui::Ui,
-    corner: Pos2,
-    (under, card): (Rect, Rect),
+    (corner, under, card): (Pos2, Rect, Rect),
     over: bool,
     node: &Node,
     card_focused: bool,
+    choosing: &history::Choosing,
     t: &Tokens,
 ) -> Option<HistoryIntent> {
     let count = node.history.len();
@@ -119,7 +119,8 @@ pub(super) fn chip(
     focused |= all.has_focus();
     // In the window: the card is on a layer that is moved and scaled.
     let on_screen = |rect: Rect| ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(rect, |to_global| to_global * rect);
-    let menu = (count == 1).then(|| crate::stock::menu_popup(egui::Popup::menu(&all)).gap(t.space_xs).show(|ui| history::only(ui, node, t))).flatten();
+    let menu =
+        (count == 1).then(|| crate::stock::menu_popup(egui::Popup::menu(&all)).gap(t.space_xs).show(|ui| history::only(ui, node, choosing.edits, t))).flatten();
     // Opening lays the strip out in a second pass of the same frame, which sees the same click.
     if count > 1 && all.clicked() && ui.ctx().current_pass_index() == 0 {
         open = !open;
@@ -158,7 +159,7 @@ pub(super) fn chip(
             .show(|ui| {
                 ui.set_width(inner);
                 ui.style_mut().spacing.item_spacing = Vec2::splat(t.control_gap);
-                history::strip(ui, node, focused, t)
+                history::strip(ui, node, focused, choosing, t)
             });
         if let Some(strip) = popup {
             let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
@@ -170,7 +171,7 @@ pub(super) fn chip(
             }
             intent = intent.or(strip.inner);
         }
-        open &= intent != Some(HistoryIntent::Clear);
+        open &= !matches!(intent, Some(HistoryIntent::Clear | HistoryIntent::Continue(_)));
     } else if let Some(menu) = menu {
         intent = menu.inner;
     } else if focused && intent.is_none() {

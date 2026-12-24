@@ -58,6 +58,29 @@ fn a_new_size_keeps_the_middle_of_the_canvas() {
     }
 }
 
+/// The size kept from last time counts from the second frame on: the cards are in the middle of the
+/// window as it is then.
+#[test]
+fn a_project_opens_with_its_cards_in_the_middle_at_every_size() {
+    for percent in [80_u16, 100, 125, 200] {
+        let mut app = app();
+        app.apply_interface_size(InterfaceSize::from_percent(f64::from(percent)).unwrap());
+        let mut h = harness_with(app);
+        // The harness sends the size it was built with once more, in points of 100 %; a window doesn't.
+        h.set_size(WINDOW * 100.0 / f32::from(percent));
+        h.run();
+        let (viewport, home) = (h.state().viewport, h.state_mut().home());
+        let mut wanted = CanvasView::default();
+        wanted.reset(viewport, home);
+        assert_eq!(h.state().view, wanted, "{percent} %");
+        // Only at the start: where a person moved to stays.
+        h.state_mut().view.pan += Vec2::new(-130.0, 45.0);
+        let moved = h.state().view;
+        h.run();
+        assert_eq!(h.state().view, moved, "{percent} %");
+    }
+}
+
 #[test]
 fn at_150_and_200_percent_the_palette_file_menu_and_a_question_fit_the_window() {
     for percent in [150, 200] {

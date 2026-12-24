@@ -68,7 +68,7 @@ fn an_aggregate_refusal_happens_before_reading_and_keeps_prior_outputs() {
         &|| false,
     )
     .unwrap_err();
-    assert!(error.contains("staging limit") && error.contains("render fewer nodes"), "{error}");
+    assert!(error.contains("staging limit") && error.contains("render fewer cards"), "{error}");
     assert_eq!(reads.load(Ordering::SeqCst), 0, "admit before allocation or requests");
     assert_eq!(videos.lock().unwrap().get(&first).unwrap().as_ref(), b"12345678");
     stage(&videos, b"90").unwrap();

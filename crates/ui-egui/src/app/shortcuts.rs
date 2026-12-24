@@ -52,7 +52,7 @@ impl NodeCraftApp {
         }
         [
             Section { title: "Commands", rows: commands },
-            Section { title: "Add a node under the pointer", rows: kinds },
+            Section { title: "Add a card under the pointer", rows: kinds },
             Section { title: "Canvas", rows: canvas },
         ]
     }

@@ -114,7 +114,7 @@ fn pictures_of_the_panels() {
 fn pictures_of_the_canvas() {
     for_both("canvas", Vec2::new(1400.0, 900.0), plain, (Role::Button, "Fit all"), |_| {});
     for_both("shared-parameters", Vec2::new(1200.0, 800.0), bulk71_app, (Role::Window, "Shared parameters"), |_| {});
-    for_both("card-menu", WINDOW, plain, (Role::Button, "Comment on this node"), |h| {
+    for_both("card-menu", WINDOW, plain, (Role::Button, "Comment on this card"), |h| {
         let app = h.state();
         let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap().id;
         let at = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&node]).min + Vec2::splat(8.0);
@@ -267,10 +267,10 @@ fn pictures_of_the_card_menu_and_the_tags() {
             h.run_steps(20);
         }
     };
-    for_both("card-menu-model", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Comment on this node"), card_menu);
-    for_both("card-menu-tags", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Hero shots"), open("Tag selected nodes"));
+    for_both("card-menu-model", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Comment on this card"), card_menu);
+    for_both("card-menu-tags", Vec2::new(1200.0, 900.0), tagged, (Role::Button, "Hero shots"), open("Tag selected cards"));
     for_both("card-menu-tools", Vec2::new(1200.0, 900.0), ui_scale_tests::app, (Role::Button, "Inpaint…"), open("Image tools"));
-    for_both("card-menu-small", SMALL, || with_tags(plain()), (Role::Button, "Hero shots"), open("Tag selected nodes"));
+    for_both("card-menu-small", SMALL, || with_tags(plain()), (Role::Button, "Hero shots"), open("Tag selected cards"));
     let filter = |h: &mut Shell| {
         let ctx = h.ctx.clone();
         h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_open", &serde_json::json!({})).unwrap();

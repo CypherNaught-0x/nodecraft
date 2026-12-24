@@ -8,11 +8,13 @@
 use super::*;
 use crate::controls::{self, Entry, Look, Size, Tile};
 use crate::feedback::sign;
+use crate::history::choose::{self, Choosing};
 use crate::icons::Icon;
 use crate::loupe::{Loupe, frame_of, placed};
 use crate::preview::Preview;
 use crate::type_roles::Role;
 use egui::{FontId, Id, Key, TextureId};
+use nodecraft_engine::continue_cmds::Chosen;
 use nodecraft_engine::generation_catalog::GenerationCatalogStamp;
 use nodecraft_engine::result_settings::{Difference, Recorded};
 use nodecraft_types::{AssetRef, GenerationId};
@@ -54,8 +56,19 @@ const WAYS: [(Way, &str); 3] = [(Way::Wipe, "Wipe"), (Way::Beside, "Side by side
 /// What the person asked for. `second` is about the one the first is compared with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
-    Step { second: bool, by: i32 },
-    Use { second: bool },
+    Step {
+        second: bool,
+        by: i32,
+    },
+    Use {
+        second: bool,
+    },
+    /// Ticks it to go on with, or takes the tick away.
+    Tick {
+        second: bool,
+    },
+    /// Goes on with everything that is ticked.
+    Continue,
     Compare,
     Details,
     Pan(Vec2),
@@ -172,6 +185,8 @@ struct Side {
     in_use: bool,
     /// Whether there is one before and after it.
     beside: [bool; 2],
+    /// What ticking it chooses.
+    value: Option<Chosen>,
 }
 
 impl Side {
@@ -420,6 +435,9 @@ impl NodeCraftApp {
         }
         let first = v.first;
         self.viewing = v;
+        if acts.contains(&Act::Continue) {
+            self.continue_chosen(None, &t);
+        }
         if acts.contains(&Act::Details) {
             let at = self.shelf_of(id).and_then(|shelf| {
                 let entry = first.and_then(|spot| shelf.entries.iter().find(|entry| entry.spot == spot)).or(shelf.in_use())?;
@@ -471,7 +489,18 @@ impl NodeCraftApp {
                     Err(error) => self.notice = self.notices.error(crate::palette::sentence(&error.message)),
                 }
             }
-            Act::Details | Act::Pan(_) | Act::Zoom(_) | Act::Fit | Act::Own | Act::Wipe(_) => {}
+            // App mode's form looks at results of its own card, and Continue makes cards on the canvas under it.
+            Act::Tick { .. } if self.over_form(app_mode::Over::Viewer) => {}
+            Act::Tick { second } => {
+                let (node, spot) = match v.second {
+                    Some(spot) if second => (spot.node, Some(spot)),
+                    _ => (id, v.first),
+                };
+                if let Some(value) = self.looked_at(&mut v.shelves, node, spot).and_then(|(_, entry)| entry.value.clone()) {
+                    self.tick_values(&[value]);
+                }
+            }
+            Act::Continue | Act::Details | Act::Pan(_) | Act::Zoom(_) | Act::Fit | Act::Own | Act::Wipe(_) => {}
         }
     }
 
@@ -499,7 +528,7 @@ impl NodeCraftApp {
             let (shelf, entry) = self.looked_at(&mut v.shelves, node, spot)?;
             let name = if several { format!("{} · {}", shelf.title, entry.name) } else { entry.name.clone() };
             let beside = [-1, 1].map(|by| shelf.beside(entry.spot, by, any).is_some());
-            let (spot, picture, call, in_use) = (entry.spot, entry.picture.clone(), entry.call, entry.in_use);
+            let (spot, picture, call, in_use, value) = (entry.spot, entry.picture.clone(), entry.call, entry.in_use, entry.value.clone());
             let assets = self.session.assets();
             let small = match &picture {
                 Ok(asset) => self.previews.request_asset(ctx, asset, t.viewer_width * ctx.pixels_per_point(), || assets.preview_read(asset)),
@@ -517,7 +546,7 @@ impl NodeCraftApp {
                 Err(_) => Ok(None),
             };
             let (size, unknown) = (size.ok().flatten(), size.err());
-            sides.push(Side { spot, name, picture, size, unknown, small, call, in_use, beside });
+            sides.push(Side { spot, name, picture, size, unknown, small, call, in_use, beside, value });
         }
         Some((id, sides))
     }
@@ -555,9 +584,14 @@ impl NodeCraftApp {
         let roomy = crate::floating::roomy(ctx, t) && (sides.len() < 2 || crate::floating::body_room(ctx, id, t) >= t.card_width * 1.4);
         // A picture nothing made has nothing to say about it.
         let made = matches!(sides.as_slice(), [side] if side.spot.result.is_some());
-        let uses = edits && sides.first().is_some_and(|side| !side.in_use);
+        let uses = made && edits && sides.first().is_some_and(|side| !side.in_use);
+        let choosing = self.chosen.shown();
+        let chooses = edits && !self.over_form(app_mode::Over::Viewer);
+        let ticked = chooses && !choosing.picks.is_empty();
         let footer = made.then_some(|ui: &mut egui::Ui| {
-            if uses && controls::button("Use this result").look(Look::Primary).show(ui, t).clicked() {
+            // One main button on the panel: going on with the ticked ones, once there are any.
+            let look = if ticked { Look::Secondary } else { Look::Primary };
+            if uses && controls::button("Use this result").look(look).show(ui, t).clicked() {
                 foot.push(Act::Use { second: false });
             }
             if controls::button("Details").show(ui, t).on_hover_text(crate::history::DETAILS_ABOUT).clicked() {
@@ -567,8 +601,8 @@ impl NodeCraftApp {
         // What the panel can be tall: it shows a tall picture smaller rather than reach out of the window (#959).
         let footed = if made { crate::floating::footer_room(ctx, id, t) } else { 0.0 };
         let room = (crate::floating::body_room(ctx, id, t) - footed).max(0.0);
-        let session = &self.session;
-        let mut window = Window { t, session, prefs: &self.canvas_prefs, v, sides, edits, partner, roomy, room, acts: Vec::new() };
+        let (session, choosing) = (&self.session, &*choosing);
+        let mut window = Window { t, session, prefs: &self.canvas_prefs, v, sides, edits, chooses, choosing, partner, roomy, room, acts: Vec::new() };
         let hint = if window.sides.len() == 1 { title.unwrap_or_default() } else { String::new() };
         let panel = crate::floating::panel(ctx, "Image", id, crate::floating::Home::CenterTop, t).hint(hint).open(&mut open);
         panel.default_width(t.viewer_width).vscroll(!roomy).show_with(ctx, |ui| window.show(ui), footer);
@@ -601,6 +635,8 @@ fn act_of(key: Key, modifiers: egui::Modifiers, wipe: Option<bool>) -> (Option<A
         Key::Num0 => Some(Act::Fit),
         Key::Num1 if !modifiers.command => Some(Act::Own),
         Key::C if !modifiers.command => Some(Act::Compare),
+        // As the arrow keys, of two it is about the second.
+        Key::T if !modifiers.command => Some(Act::Tick { second: !shift }),
         _ => None,
     };
     if act.is_some() || modifiers.command || modifiers.ctrl {
@@ -634,6 +670,10 @@ struct Window<'a> {
     sides: Vec<Side>,
     /// The person may change the project.
     edits: bool,
+    /// Results can be ticked here, to go on with on the canvas.
+    chooses: bool,
+    /// What is ticked to go on with.
+    choosing: &'a Choosing,
     /// Why there is nothing to compare with.
     partner: Result<(), &'static str>,
     /// Everything fits itself to the window; without the height for that it all scrolls.
@@ -679,12 +719,16 @@ impl Window<'_> {
         let most = self.pictures(ui, area, frame);
         if two {
             self.captions(ui);
+            self.ticks(ui);
             self.remarks(ui, most);
             self.settings(ui);
         } else if let Some(Side { picture: Ok(asset), .. }) = self.sides.first()
             && asset.mime.essence() == "image/gif"
         {
             controls::note(ui, t, "Of an animated picture, the first frame is shown.");
+        }
+        if !two {
+            self.ticks(ui);
         }
         ui.add_space(t.space_m - t.space_s);
         let below = ui.min_rect().bottom() - end;
@@ -814,7 +858,7 @@ impl Window<'_> {
                 }
                 Act::Wipe(by) => self.v.wipe = (self.v.wipe + by).clamp(0.0, 1.0),
                 Act::Zoom(_) | Act::Fit | Act::Own => self.acts.push(act),
-                Act::Step { .. } | Act::Use { .. } | Act::Compare | Act::Details => {}
+                Act::Step { .. } | Act::Use { .. } | Act::Tick { .. } | Act::Continue | Act::Compare | Act::Details => {}
             }
         }
         // Those of the row above as well: what they ask for shows in this frame.
@@ -1081,6 +1125,45 @@ impl Window<'_> {
             });
         }
         ui.spacing_mut().item_spacing.y = t.space_s;
+    }
+
+    /// Boxes to choose what is shown, to go on with several results at once.
+    fn ticks(&mut self, ui: &mut egui::Ui) {
+        const ABOUT: &str = "Tick the results you like, then go on with all of them at once";
+        let t = self.t;
+        let two = self.sides.len() == 2;
+        // One picture is nothing to choose from.
+        let several = two || self.sides.iter().any(|side| side.beside.contains(&true));
+        if !self.chooses || !(several || !self.choosing.picks.is_empty()) || self.sides.iter().all(|side| side.value.is_none()) {
+            return;
+        }
+        let (sides, choosing, acts) = (&self.sides, self.choosing, &mut self.acts);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(t.space_m, t.space_s);
+            ui.spacing_mut().interact_size.y = t.card_row_height;
+            for (n, side) in sides.iter().enumerate() {
+                let Some(value) = &side.value else { continue };
+                let second = n == 1;
+                let (words, key) = match (two, second) {
+                    (false, _) => ("Choose this one", "T"),
+                    (true, false) => ("Choose A", "Shift+T"),
+                    (true, true) => ("Choose B", "T"),
+                };
+                let mut on = choosing.picks.contains(value);
+                let why_not = if on { None } else { choosing.full() };
+                let tick = controls::pick(ui, t, words, &mut on, why_not);
+                tick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, why_not.is_none(), on, format!("{words}: {}", side.name)));
+                if tick.on_hover_text(format!("{ABOUT} ({key})")).changed() {
+                    acts.push(Act::Tick { second });
+                }
+            }
+            if !choosing.picks.is_empty() && choosing.onward().size(Size::Card).show(ui, t).on_hover_text(choose::ABOUT).clicked() {
+                acts.push(Act::Continue);
+            }
+        });
+        if let Some(why) = choosing.why_not.as_deref().filter(|_| !choosing.picks.is_empty()) {
+            crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, why);
+        }
     }
 
     /// What to know about the comparison itself.

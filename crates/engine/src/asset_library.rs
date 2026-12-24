@@ -213,6 +213,7 @@ pub trait AssetLibraryStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Most damaged indexes kept aside.
 const MAX_ASIDE: usize = 20;
 

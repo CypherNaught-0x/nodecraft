@@ -15,7 +15,7 @@ fn title_size(zoom: f32, t: &Tokens) -> f32 {
 pub fn title(node: &Node, descriptor: Option<&NodeDescriptor>) -> String {
     // A plugin card whose plugin is missing still knows what it was.
     let lock = descriptor.is_none().then(|| nodecraft_engine::plugin_runtime::PluginLock::of(node)).flatten();
-    let fallback = || descriptor.map_or_else(|| lock.as_ref().map_or("Unknown node", |l| l.label.as_str()), |d| d.label.as_str());
+    let fallback = || descriptor.map_or_else(|| lock.as_ref().map_or("Unknown card", |l| l.label.as_str()), |d| d.label.as_str());
     let text = if node.title.trim().is_empty() {
         ["prompt", "text"]
             .into_iter()

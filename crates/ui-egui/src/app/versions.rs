@@ -301,12 +301,13 @@ impl NodeCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_kept_here(&mut self, ctx: &egui::Context, kept: Kept) {
+    pub(super) fn open_kept_here(&mut self, ctx: &egui::Context, kept: Kept) {
         self.open_kept(kept, ctx);
     }
     #[cfg(target_arch = "wasm32")]
-    fn open_kept_here(&mut self, ctx: &egui::Context, kept: Kept) {
+    pub(super) fn open_kept_here(&mut self, ctx: &egui::Context, kept: Kept) {
         if !self.ready_to_leave(ctx, "opening a copy") {
+            self.hold_open(super::held_open::Wanted::Copy(kept));
             return;
         }
         if self.web_unsaved() {

@@ -22,7 +22,7 @@ fn the_add_node_button_stays_with_nodes_on_the_canvas_and_opens_the_palette() {
     h.run();
     assert!(!h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().is_empty());
     assert!(h.state().palette.is_none());
-    h.get_by_label("+ Add node").click();
+    h.get_by_label("+ Add card").click();
     h.run();
     assert!(h.state().palette.is_some(), "the button opens the quick-add palette");
 }
@@ -31,13 +31,13 @@ fn the_add_node_button_stays_with_nodes_on_the_canvas_and_opens_the_palette() {
 fn without_guidance_the_tools_can_still_add_a_node() {
     let mut h = super::tests::harness();
     h.run();
-    h.get_by_label("+ Add node");
+    h.get_by_label("+ Add card");
     assert!(h.query_by_label("Drag from + to connect to a model").is_none(), "programmatic and headless windows get no first-run guidance");
 }
 
-/// Opens the palette with "+ Add node", types `query` and takes the first row.
+/// Opens the palette with "+ Add card", types `query` and takes the first row.
 fn add_from_the_button(h: &mut egui_kittest::Harness<'static, NodeCraftApp>, query: &str) {
-    h.get_by_label("+ Add node").click();
+    h.get_by_label("+ Add card").click();
     h.run();
     h.event(egui::Event::Text(query.into()));
     h.run();

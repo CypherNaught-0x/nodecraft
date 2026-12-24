@@ -123,7 +123,7 @@ pub(super) fn show(
     let mut lines = Vec::new();
     // Narrower than a few letters, text would be all ellipsis.
     if inner.width() >= size * 4.0 {
-        let kind = descriptor.map_or("Unknown node", |d| d.label.as_str());
+        let kind = descriptor.map_or("Unknown card", |d| d.label.as_str());
         // Its name says it already where nobody has given it another.
         if super::title::title(node, descriptor) != kind {
             lines.push(one_line(&painter, kind, size, inner.width(), t.text_muted));

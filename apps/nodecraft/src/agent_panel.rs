@@ -126,8 +126,8 @@ pub struct AgentPanel {
     /// The settings form, while it is open. While steps wait for a yes it is folded away and keeps what was
     /// typed.
     pub draft: Option<Draft>,
-    /// The first of the steps that wait for a yes, once the list was scrolled to it.
-    shown: Option<u64>,
+    /// The first of the steps that wait for a yes, once the list was scrolled to it, and in a low window how high the list was.
+    shown: Option<(u64, i32)>,
 }
 
 /// The sidebar's opening width and the range it can be dragged in, for a window `width` wide:
@@ -389,7 +389,7 @@ impl AgentPanel {
                 ui.spacing_mut().item_spacing.y = t.space_s;
                 ui.add_space(t.space_s);
                 if status == Status::Waiting && !short {
-                    nodecraft_ui_egui::floating::facts(ui, t, |ui| self.approval(ui, app, &mut intents, t));
+                    nodecraft_ui_egui::floating::facts(ui, t, |ui| self.approval(ui, app, false, &mut intents, t));
                 }
                 self.message(ui, app, status, if short { 1 } else { 3 }, &mut intents);
             });
@@ -398,12 +398,16 @@ impl AgentPanel {
             // always told, settings or not: nobody can agree to what isn't in sight.
             let settings = short && self.draft.is_some() && status != Status::Waiting;
             let any = self.agent.timeline().next().is_some();
-            // More steps than the list can hold: the first that waits is the one “Approve next” runs. A low
-            // window goes to its end, where the answers are.
-            let first = self.agent.timeline().find(|step| matches!(&step.kind, StepKind::Tool(tool) if tool.status == ToolStatus::Planned)).map(|step| step.id);
-            let turn = !short && std::mem::replace(&mut self.shown, first) != first;
+            // More steps than the list can hold: the first that waits is the one “Approve next” runs. In a low
+            // window its answers stand right under it, the others follow, and what agrees to all is below them.
+            let planned = |step: &&Step| matches!(&step.kind, StepKind::Tool(tool) if tool.status == ToolStatus::Planned);
+            let first = self.agent.timeline().find(planned).map(|step| step.id);
+            let last = self.agent.timeline().filter(planned).last().map(|step| step.id).filter(|last| short && Some(*last) != first);
+            // Again when the message below leaves the list another height, which it does as cards are mentioned.
+            let shown = first.map(|step| (step, if short { ui.available_height().round() as i32 } else { 0 }));
+            let turn = std::mem::replace(&mut self.shown, shown) != shown;
             let list = egui::ScrollArea::vertical().id_salt(("nodecraft-agent-list", settings, any)).auto_shrink([false, false]);
-            list.stick_to_bottom(any && !settings && !turn).show(ui, |ui| {
+            list.stick_to_bottom(any && !settings && !turn && first.is_none()).show(ui, |ui| {
                 if short {
                     ui.add_space(t.space_s);
                     self.head(ui, status, &mut intents, t);
@@ -412,9 +416,25 @@ impl AgentPanel {
                     for step in self.agent.timeline() {
                         let top = ui.cursor().min;
                         step_row(ui, step, t);
-                        if turn && Some(step.id) == first {
-                            let row = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
-                            ui.scroll_to_rect_animation(row, Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
+                        if Some(step.id) != first {
+                            step_details(ui, step, t);
+                            if Some(step.id) == last {
+                                ui.add_space(t.space_xs);
+                                nodecraft_ui_egui::floating::answers(ui, t, |ui| self.approve_all(ui, app, &mut intents, t));
+                            }
+                            continue;
+                        }
+                        if short {
+                            // As close as can be: it all has to be in sight at once.
+                            ui.add_space(t.space_xs);
+                            self.approval(ui, app, true, &mut intents, t);
+                        }
+                        let row = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
+                        step_details(ui, step, t);
+                        if turn {
+                            // A step longer than the list is read up from its answers.
+                            let end = if short && row.height() > ui.clip_rect().height() { egui::Align::BOTTOM } else { egui::Align::TOP };
+                            ui.scroll_to_rect_animation(row, Some(end), egui::style::ScrollAnimation::none());
                         }
                     }
                 }
@@ -424,17 +444,13 @@ impl AgentPanel {
                         t,
                         Icon::Agent,
                         "Nothing asked yet",
-                        "Ask the agent to build, change or run your workflow. It sees what you have selected; mention other nodes with @.",
+                        "Ask the agent to build, change or run your workflow. It sees what you have selected; mention other cards with @.",
                         None,
                     );
                 }
                 if status == Status::Thinking {
                     ui.add_space(t.space_s);
                     controls::busy(ui, t, "Thinking…");
-                }
-                if status == Status::Waiting && short {
-                    ui.add_space(t.space_s);
-                    nodecraft_ui_egui::floating::facts(ui, t, |ui| self.approval(ui, app, &mut intents, t));
                 }
                 if turn && first.is_none() {
                     // Answered: what comes next is read from its end again.
@@ -499,14 +515,15 @@ impl AgentPanel {
     fn message(&mut self, ui: &mut egui::Ui, app: &NodeCraftApp, status: Status, rows: usize, intents: &mut Vec<Intent>) {
         let t = app.theme.tokens();
         let canvas = app.session.document().canvases().get(&app.canvas);
-        if !self.mentions.is_empty() {
+        // While steps wait in a low window, they need the room more: nothing can be asked until they are answered.
+        if !(self.mentions.is_empty() || rows == 1 && status == Status::Waiting) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_xs);
                 for id in &self.mentions {
-                    let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed node".to_owned(), |n| node_name(&n.title, &n.kind));
+                    let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed card".to_owned(), |n| node_name(&n.title, &n.kind));
                     let (words, say) = (format!("@{name}"), format!("@{name} ×"));
                     let mention = controls::button(words).name(&say).icon_after(Icon::Close).size(Size::Card).show(ui, t);
-                    if mention.on_hover_text("Don't mention this node").clicked() {
+                    if mention.on_hover_text("Don't mention this card").clicked() {
                         intents.push(Intent::Unmention(*id));
                     }
                 }
@@ -530,7 +547,7 @@ impl AgentPanel {
                 egui::ScrollArea::vertical().max_height(t.comments_height).show(ui, |ui| {
                     let nodes = canvas.map(|c| c.nodes().values().take(MAX_MENTIONS).collect::<Vec<_>>()).unwrap_or_default();
                     if nodes.is_empty() {
-                        ui.menu_note("No nodes on this canvas");
+                        ui.menu_note("No cards on this canvas");
                     }
                     for node in nodes {
                         let icon = node.outputs.first().map_or(Icon::File, |port| Icon::of(port.port_type.modality));
@@ -541,7 +558,7 @@ impl AgentPanel {
                     }
                 });
             })
-            .on_hover_text("Mention a node");
+            .on_hover_text("Mention a card");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The one strong button is what is asked for now.
                 let look = if status == Status::Waiting || self.draft.is_some() { Look::Secondary } else { Look::Primary };
@@ -558,35 +575,46 @@ impl AgentPanel {
         ui.add_space(t.space_xs);
     }
 
-    /// The steps that wait for a yes: what they come to, and the answers.
-    fn approval(&self, ui: &mut egui::Ui, app: &NodeCraftApp, intents: &mut Vec<Intent>, t: &Tokens) {
-        let planned: Vec<&ToolStep> = self
-            .agent
-            .timeline()
-            .filter_map(|step| match &step.kind {
-                StepKind::Tool(tool) if tool.status == ToolStatus::Planned => Some(tool),
-                _ => None,
-            })
-            .collect();
-        ui.add(egui::Label::new(Role::Body.text(waiting_text(&planned), t.text)).wrap());
-        let (all, next) = (format!("Approve all {}", planned.len()), "Approve next");
-        let wide = |ui: &egui::Ui, name: &str| controls::button(name).size(Size::Card).width(ui, t) + t.space_s;
+    /// The steps that wait for a yes.
+    fn planned(&self) -> Vec<&ToolStep> {
+        let planned = self.agent.timeline().filter_map(|step| match &step.kind {
+            StepKind::Tool(tool) if tool.status == ToolStatus::Planned => Some(tool),
+            _ => None,
+        });
+        planned.collect()
+    }
+
+    /// Agrees to every step that waits: it stands below all of them, since nobody can agree to what isn't in sight.
+    fn approve_all(&self, ui: &mut egui::Ui, app: &NodeCraftApp, intents: &mut Vec<Intent>, t: &Tokens) {
+        if approve(ui, app, &all_of(self.planned().len()), Look::Secondary, "Run every step as it is described above", t) {
+            intents.push(Intent::Approve);
+        }
+    }
+
+    /// The steps that wait for a yes: what they come to, and the answers. `low`: they stand under the first of
+    /// several, and [`Self::approve_all`] under the last.
+    fn approval(&self, ui: &mut egui::Ui, app: &NodeCraftApp, low: bool, intents: &mut Vec<Intent>, t: &Tokens) {
+        let planned = self.planned();
         let several = planned.len() > 1;
+        let mut words = waiting_text(&planned);
+        if low && several {
+            words.push_str(" The others follow below.");
+        }
+        ui.add(egui::Label::new(Role::Body.text(words, t.text)).wrap());
+        let (all, next) = (all_of(planned.len()), "Approve next");
+        let wide = |ui: &egui::Ui, name: &str| controls::button(name).size(Size::Card).width(ui, t) + t.space_s;
         // In a sidebar too narrow for the three of them, No goes on a line of its own, at the left as ever.
-        let below = several && wide(ui, next) + wide(ui, &all) + wide(ui, "Decline") - t.space_s > ui.available_width();
+        let below = several && !low && wide(ui, next) + wide(ui, &all) + wide(ui, "Decline") - t.space_s > ui.available_width();
         nodecraft_ui_egui::floating::answers(ui, t, |ui| {
-            let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
-            let why_not = busy.then_some("Available once the project has finished saving or opening");
-            let mut approve = |ui: &mut egui::Ui, label: String, look: Look, hint: &str, intent: Intent| {
-                if controls::button(label).look(look).size(Size::Card).enabled(why_not).show(ui, t).on_hover_text(hint).clicked() {
-                    intents.push(intent);
-                }
-            };
             if several {
-                approve(ui, next.into(), Look::Primary, "Run the first step that waits; the others ask again", Intent::ApproveNext);
-                approve(ui, all, Look::Secondary, "Run every step as it is described above", Intent::Approve);
-            } else {
-                approve(ui, "Approve".into(), Look::Primary, "Run the step as it is described above", Intent::Approve);
+                if approve(ui, app, next, Look::Primary, "Run the first step that waits; the others ask again", t) {
+                    intents.push(Intent::ApproveNext);
+                }
+                if !low {
+                    self.approve_all(ui, app, intents, t);
+                }
+            } else if approve(ui, app, "Approve", Look::Primary, "Run the step as it is described above", t) {
+                intents.push(Intent::Approve);
             }
             if !below && controls::button("Decline").size(Size::Card).show(ui, t).clicked() {
                 intents.push(Intent::Decline);
@@ -596,6 +624,17 @@ impl AgentPanel {
             intents.push(Intent::Decline);
         }
     }
+}
+
+fn all_of(steps: usize) -> String {
+    format!("Approve all {steps}")
+}
+
+/// A yes, which waits for the project's file.
+fn approve(ui: &mut egui::Ui, app: &NodeCraftApp, label: &str, look: Look, hint: &str, t: &Tokens) -> bool {
+    let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
+    let why_not = busy.then_some("Available once the project has finished saving or opening");
+    controls::button(label).look(look).size(Size::Card).enabled(why_not).show(ui, t).on_hover_text(hint).clicked()
 }
 
 fn step_row(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
@@ -608,7 +647,7 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
         StepKind::Said(text) => {
             ui.add(egui::Label::new(Role::Body.text(text, t.text)).wrap());
         }
-        StepKind::Tool(tool) => tool_row(ui, egui::Id::new(("nodecraft-agent-step", step.id)), tool, t),
+        StepKind::Tool(tool) => tool_row(ui, tool, t),
         StepKind::Error(why) => {
             feedback::inline_error(ui, t, why);
         }
@@ -618,8 +657,8 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
     }
 }
 
-/// A step the agent took or asks for: what it is, how it stands, and more on request.
-fn tool_row(ui: &mut egui::Ui, id: egui::Id, tool: &ToolStep, t: &Tokens) {
+/// A step the agent took or asks for: what it is and how it stands.
+fn tool_row(ui: &mut egui::Ui, tool: &ToolStep, t: &Tokens) {
     ui.spacing_mut().item_spacing.y = t.space_xs;
     let what = tool.impact.as_ref().map(impact_text).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
@@ -648,6 +687,12 @@ fn tool_row(ui: &mut egui::Ui, id: egui::Id, tool: &ToolStep, t: &Tokens) {
         ToolStatus::Cancelled => (Icon::Stop, t.text_muted, "cancelled".to_owned()),
     };
     controls::standing(ui, t, icon, color, &status);
+}
+
+/// What exactly it asks for, on request.
+fn step_details(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
+    let StepKind::Tool(tool) = &step.kind else { return };
+    let id = egui::Id::new(("nodecraft-agent-step", step.id));
     controls::fold(ui, t, id, "Details", |ui| {
         if let Some(impact) = tool.impact.as_ref().filter(|_| tool.status != ToolStatus::Planned) {
             effect_lines(ui, impact, t);

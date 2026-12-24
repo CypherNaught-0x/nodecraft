@@ -6,9 +6,9 @@
 use super::{Entry, Held, HeldAction, HeldResult, Saved, SpareKey};
 use crate::held_store::HeldJob;
 use crate::run_journal::PluginGrant;
-use nodecraft_exec::run::ResumeRecipe;
+use nodecraft_exec::run::{Asks, ResumeRecipe};
 use nodecraft_providers::{Completed, Output};
-use nodecraft_types::{Blake3, CanvasId, NodeId, ParamValues, ProjectId, ProviderTarget};
+use nodecraft_types::{CanvasId, NodeId, ParamValues, ProjectId, ProviderTarget};
 
 /// What a job of a run asks for, and for which card.
 pub(in crate::run_host) struct Wanted {
@@ -17,7 +17,7 @@ pub(in crate::run_host) struct Wanted {
     pub(in crate::run_host) node: NodeId,
     pub(in crate::run_host) target: ProviderTarget,
     pub(in crate::run_host) plugin: Option<PluginGrant>,
-    pub(in crate::run_host) digest: Blake3,
+    pub(in crate::run_host) asks: Asks,
     /// The batch item it is for: one held for that item goes first.
     pub(in crate::run_host) item: Option<u32>,
 }
@@ -89,7 +89,7 @@ impl Held {
     pub(in crate::run_host) fn lend(&mut self, by: SpareKey, wanted: &Wanted, mut take: impl FnMut(&str, &ParamValues) -> bool) -> Option<Completed> {
         let asks = |job: &HeldJob| {
             let same =
-                |asked: &crate::held_store::HeldAsked| asked.target == wanted.target && asked.plugin == wanted.plugin && asked.request.digest == wanted.digest;
+                |asked: &crate::held_store::HeldAsked| asked.target == wanted.target && asked.plugin == wanted.plugin && wanted.asks.matches(&asked.request);
             job.asked.as_ref().is_some_and(same)
         };
         // One waiting to go on its card by itself, or to be placed, isn't anybody's.
@@ -232,10 +232,27 @@ mod tests {
     use crate::run_host::lock;
     use nodecraft_exec::run::{JobRequest, RecipeItem};
     use nodecraft_exec::scheduler::JobId;
+    use nodecraft_types::Blake3;
     use std::sync::{Arc, Mutex};
 
+    /// What job `job` asks for: a model of its own.
+    fn asks(job: u64) -> Asks {
+        Asks::of(&job_spec(job)).unwrap()
+    }
+    fn job_spec(job: u64) -> nodecraft_nodes::JobSpec {
+        let of = part(job, None, None);
+        nodecraft_nodes::JobSpec::Generate {
+            node: of.node,
+            provider: "p".into(),
+            instance: None,
+            model: job.to_string(),
+            params: ParamValues::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        }
+    }
     fn digest(job: u64) -> Blake3 {
-        Blake3::from_bytes([u8::try_from(job).unwrap(); 32])
+        asks(job).digests().next().unwrap()
     }
 
     /// Job `job`'s text of a technique's card, made for batch item `job`, its request with it.
@@ -251,7 +268,7 @@ mod tests {
     fn wanted(job: u64) -> Wanted {
         let of = part(job, None, None);
         let target = ProviderTarget::default_instance("p").unwrap();
-        Wanted { project: of.project, canvas: of.canvas, node: of.node, target, plugin: None, digest: digest(job), item: Some(u32::try_from(job).unwrap()) }
+        Wanted { project: of.project, canvas: of.canvas, node: of.node, target, plugin: None, asks: asks(job), item: Some(u32::try_from(job).unwrap()) }
     }
 
     /// Three jobs held as one, saved as one record.
@@ -311,7 +328,7 @@ mod tests {
         let (held, _) = three();
         let mut held = lock(&held);
         let others = [
-            Wanted { digest: digest(9), ..wanted(1) },
+            Wanted { asks: asks(9), ..wanted(1) },
             Wanted { node: NodeId::from_bytes([9; 16]), ..wanted(1) },
             Wanted { canvas: CanvasId::from_bytes([9; 16]), ..wanted(1) },
             Wanted { project: ProjectId::from_bytes([9; 16]), ..wanted(1) },
@@ -334,6 +351,42 @@ mod tests {
         assert!(held.lend((7, JobId(1)), &wanted(1), |_, _| true).is_none());
         let view = &held.views()[0];
         assert!(!view.reuse && view.outputs == 3 && view.reason.ends_with("the disk is full"), "{view:?}");
+    }
+
+    /// A picture whose size is known by now is still the one a result was asked for with, whether an
+    /// earlier version held it or this one did.
+    #[test]
+    fn a_result_goes_to_the_same_request_however_much_is_known_about_its_picture() {
+        let of_picture = |meta: serde_json::Value| {
+            let file = nodecraft_types::AssetRef {
+                hash: Blake3::from_bytes([3; 32]),
+                mime: "image/png".parse().unwrap(),
+                meta: serde_json::from_value(meta).unwrap(),
+            };
+            let picture = nodecraft_nodes::GenerateInput { role: "image".into(), value: nodecraft_types::Value::Media(file) };
+            let mut work = job_spec(1);
+            if let nodecraft_nodes::JobSpec::Generate { inputs, .. } = &mut work {
+                inputs.push(picture);
+            }
+            Asks::of(&work).unwrap()
+        };
+        let (bare, known) = (serde_json::json!({}), serde_json::json!({"width": 4, "height": 4, "has_alpha": false}));
+        let wanted = Wanted { asks: of_picture(known.clone()), ..wanted(1) };
+        let kept: Vec<Blake3> = of_picture(bare).digests().chain(wanted.asks.digests()).collect();
+        assert_eq!(kept.len(), 3, "today's of both is one, and an earlier version saved a third: {kept:?}");
+        for digest in kept {
+            let held = new(Arc::new(Inline));
+            let mut result = inner(1);
+            result.jobs[0].asked.as_mut().unwrap().request.digest = digest;
+            hold(&held, result);
+            assert!(lock(&held).lend((7, JobId(1)), &wanted, |_, _| true).is_some(), "{digest}");
+        }
+        let other = Wanted { asks: of_picture(serde_json::json!({"width": 4, "color_profile": "display_p3"})), ..self::wanted(1) };
+        let held = new(Arc::new(Inline));
+        let mut result = inner(1);
+        result.jobs[0].asked.as_mut().unwrap().request.digest = wanted.asks.digests().next().unwrap();
+        hold(&held, result);
+        assert!(lock(&held).lend((7, JobId(1)), &other, |_, _| true).is_none(), "its colours are read differently");
     }
 
     #[test]

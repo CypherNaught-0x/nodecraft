@@ -70,7 +70,7 @@ fn a_page_and_its_text_become_new_nodes_each_one_undo_step() {
     h.key_press(egui::Key::ArrowRight);
     h.run();
     let before = nodes(&h).len();
-    h.get_by_label("New Text node from page").click();
+    h.get_by_label("New Text card from page").click();
     h.run();
     let all = nodes(&h);
     assert_eq!(all.len(), before + 1, "{:?}", h.state().notice);
@@ -189,7 +189,7 @@ fn text_dragged_over_on_the_page_becomes_a_text_node() {
     drag_over(&mut h, Vec2::new(0.02, 0.05), Vec2::new(0.6, 0.45));
     assert!(h.state().reader.as_ref().unwrap().region.is_some());
     let before = nodes(&h).len();
-    h.get_by_label("New Text node from selection").click();
+    h.get_by_label("New Text card from selection").click();
     h.run();
     let all = nodes(&h);
     assert_eq!(all.len(), before + 1, "{:?}", h.state().notice);
@@ -197,7 +197,7 @@ fn text_dragged_over_on_the_page_becomes_a_text_node() {
     assert_eq!(all.iter().find(|node| node.id == made).unwrap().params.get("text"), Some(&Value::Text("Middle page".into())));
     // A drag over the empty bottom right takes nothing.
     drag_over(&mut h, Vec2::new(0.6, 0.6), Vec2::new(0.98, 0.98));
-    h.get_by_label("New Text node from selection").click();
+    h.get_by_label("New Text card from selection").click();
     h.run();
     let after = nodes(&h);
     let texts = |nodes: &[Node]| nodes.iter().filter(|node| node.kind == "source.text").count();
@@ -316,7 +316,7 @@ fn the_page_can_be_read_in_a_small_window_and_every_tool_keeps_its_name() {
         h.set_size(size.into());
         h.state_mut().open_reader(PDF);
         h.run_steps(6);
-        let tools = ["Previous", "Next", "Zoom", "New Text node from page", "Extract page"].map(|name| h.get_by_label(name).rect());
+        let tools = ["Previous", "Next", "Zoom", "New Text card from page", "Extract page"].map(|name| h.get_by_label(name).rect());
         assert!(tools.iter().all(|rect| (rect.center().y - tools[0].center().y).abs() < 1.0), "{size:?}: {tools:?}");
         assert!(tools.windows(2).all(|pair| pair[0].right() <= pair[1].left() + 0.5) && tools[4].right() <= size.0, "{size:?}: {tools:?}");
         h.get_by_label("Next").click();

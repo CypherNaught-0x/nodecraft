@@ -16,6 +16,10 @@ FFmpeg decodes them all, so NodeCraft now offers to convert them.
   lost for it can't be won back.
 - **One conversion a video.** Asking again uses the card there is, whoever asks: a second one would only
   cost the same minutes again.
+- **Behind a Batch, one press starts two runs.** A Batch collects what is there and starts nothing itself, so a
+  run of the card behind it would be refused until the video is converted. The app runs the Convert for editing cards
+  first and the waiting card after them, rather than teach the planner an exception for one kind. The second run
+  starts without a question only when its quote says it is free, as the first does.
 - **The sound ends with the picture.** Recorders leave the microphone on for a moment longer, and a
   WebM is as long as its longest stream, so the converted video would be longer than the original.
 - **The offer and `video.convert` are desktop-only.** A browser can't run the conversion, so its module

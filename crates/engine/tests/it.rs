@@ -94,6 +94,8 @@ mod held_results369;
 #[path = "ideogram34.rs"]
 mod ideogram34;
 
+#[path = "continue1248.rs"]
+mod continue1248;
 #[path = "image_modes500.rs"]
 mod image_modes500;
 #[path = "impact114.rs"]

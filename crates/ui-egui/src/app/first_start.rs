@@ -190,7 +190,7 @@ impl NodeCraftApp {
         let world = self.view.to_world(self.viewport.min, free.center());
         let zero = nodecraft_graph::Position { x: 0.0, y: 0.0 };
         let made = ids::node_id(self.session.document(), ("first_start", kind, self.session.revision(), world.x.to_bits(), world.y.to_bits()))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))
             .and_then(|id| {
                 let size = self.creation_size(kind, id, zero, None, t)?;
                 let mut node = nodecraft_engine::create_cmds::instance(self.session.kinds(), kind, id)?;

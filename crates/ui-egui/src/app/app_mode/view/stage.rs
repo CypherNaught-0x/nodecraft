@@ -144,7 +144,11 @@ impl View<'_> {
                 Some(Mark::Held) => (Icon::Wallet, t.stale),
                 _ => (Icon::Error, t.danger),
             };
-            feedback::sign(ui, t, icon, color, end_with_stop(&message.title));
+            let title = feedback::sign(ui, t, icon, color, end_with_stop(&message.title));
+            if icon == Icon::Error {
+                // No notice tells it, so this is what a screen reader announces.
+                ui.ctx().accesskit_node_builder(title.id, |node| node.set_live(egui::accesskit::Live::Assertive));
+            }
             controls::note(ui, t, &message.about);
             ui.add_space(t.space_s);
             ui.horizontal_wrapped(|ui| {
@@ -408,7 +412,7 @@ impl View<'_> {
 
     /// What can be done with a result, and with the piece of it that is shown.
     fn actions(&mut self, ui: &mut egui::Ui, result: &Generation, all: &[Piece<'_>], piece: Option<(usize, Piece<'_>, Kind)>, gone: bool, asks: &mut Vec<Ask>) {
-        const OTHER: &str = "This result was made for different outputs than the node has now";
+        const OTHER: &str = "This result was made for different outputs than the card has now";
         let t = self.t;
         let node = self.results.node;
         let locked = self.results.locked;
@@ -462,7 +466,7 @@ impl View<'_> {
                     asks.push(Ask::Result(HistoryIntent::Copy { generation, port: port.clone(), item }));
                 }
                 let why_not = locked.or(lost).or(other);
-                if button(ui, Icon::Plus, "Send to canvas", Look::Secondary, why_not, "Add this result to the canvas as its own node") {
+                if button(ui, Icon::Plus, "Send to canvas", Look::Secondary, why_not, "Add this result to the canvas as its own card") {
                     asks.push(Ask::Result(HistoryIntent::Extract { generation, port: port.clone(), item }));
                 }
                 if button(ui, Icon::Info, "Details", Look::Quiet, None, history::DETAILS_ABOUT) {

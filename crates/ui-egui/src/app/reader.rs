@@ -141,7 +141,7 @@ impl NodeCraftApp {
                     let first = page_param(found, "first", 1).saturating_sub(1);
                     self.reader = Some(Reader::new(source, Some(node), u32::try_from(first).unwrap_or(0)));
                 }
-                None => self.notice = self.notices.warning("Connect a PDF to this node to choose its pages."),
+                None => self.notice = self.notices.warning("Connect a PDF to this card to choose its pages."),
             }
         }
     }
@@ -236,10 +236,10 @@ impl NodeCraftApp {
                             reader.zoom = (zoom as f32).clamp(MIN_ZOOM, MAX_ZOOM);
                         }
                     });
-                    let text = if reader.region.is_some() { "New Text node from selection" } else { "New Text node from page" };
+                    let text = if reader.region.is_some() { "New Text card from selection" } else { "New Text card from page" };
                     let makes = [
                         (Icon::Text, text, "Drag over the page to select a part of it", Ask::Text),
-                        (Icon::Document, "Extract page", "Copy this page into a new PDF node", Ask::Page),
+                        (Icon::Document, "Extract page", "Copy this page into a new PDF card", Ask::Page),
                     ];
                     for (icon, name, about, what) in makes.into_iter().filter(|_| makes_cards) {
                         let pressed = if brief {
@@ -404,7 +404,7 @@ impl NodeCraftApp {
             },
             ask => {
                 let Some(id) = ids::node_id(document, ("pdf_reader", node, revision, page)) else {
-                    self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+                    self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
                     return;
                 };
                 match ask {

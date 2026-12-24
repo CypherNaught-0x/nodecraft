@@ -116,6 +116,7 @@ pub enum MeshPreview {
 }
 
 enum Entry {
+    #[cfg(not(target_arch = "wasm32"))]
     Pending,
     Ready {
         model: Arc<Model>,
@@ -168,6 +169,7 @@ pub enum Capture {
     Turntable,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type Done = (Blake3, Result<Model, Failure>);
 
 /// The decoded-model cache. One per app.
@@ -297,6 +299,7 @@ impl Meshes {
                 return MeshPreview::Ready { hash, model: Arc::clone(model) };
             }
             Some(Entry::Failed(why)) => return MeshPreview::Unavailable(why),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(Entry::Pending) => return MeshPreview::Pending,
             Some(Entry::Retry { why, at }) if self.clock < *at => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));

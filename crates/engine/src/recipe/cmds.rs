@@ -3,7 +3,7 @@
 use super::{Built, Found, Held, MAX_BYTES, build, find, held, parse, rebuild};
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
 use crate::generation_catalog::GenerationCatalog;
-use crate::library_attach_cmds::{MAX_COORDINATE, within};
+use crate::library_attach_cmds::within;
 use nodecraft_format::export::ExportRecipe;
 use nodecraft_graph::{Changeset, Generation, Position};
 use nodecraft_types::{AssetRef, Blake3, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
@@ -214,11 +214,10 @@ fn read_schema() -> Json {
 }
 
 fn rebuild_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "id", "at"],
         "properties": {"canvas": uuid(), "id": uuid(), "asset": hash(), "recipe": {"type": "string", "minLength": 1, "maxLength": MAX_BYTES},
-            "at": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}}}})
+            "at": crate::command_schemas::position()}})
 }
 
 pub fn specs() -> Vec<CommandSpec> {

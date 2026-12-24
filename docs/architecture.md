@@ -21,15 +21,15 @@ every CI run, and fails on an unregistered crate.
 | L0 | `types` | ids, `Modality`, `PortType`, `Value`, hashes, money, the error base (pure data, serde) | — |
 | L0 standalone | `media` | sniffing, decode/encode, thumbnails, metadata; image first, video/audio probes behind features | none allowed |
 | L0 standalone | `plugin` | the plugin package and wire contract: IDs, canonical JSON, manifest, inventory digest, signatures, frames and messages, locks, preservation ([spec](plugin-wire.md)) | none allowed |
-| L1 | `comfy` | ComfyUI client: servers, `/object_info`, workflow import, uploads, prompt queue, WebSocket progress | types |
+| L1 | `comfy` | ComfyUI client: servers, `/object_info`, workflow import, uploads, prompt queue, WebSocket progress | none |
 | L1 | `plugin-store` | verifying `.ncraft-plugin` data packages and the local package store: install disabled, enable all-or-nothing, update, rollback, uninstall ([decision](decisions/2026-10-19-plugin-data-package-store.md)) | plugin, types |
 | L1 | `graph` | the document: Project, Canvas, Node, Edge, Field, Comment, Tag, Element, Generation, TechniqueDef; `Changeset` apply/invert/validate | types, media |
 | L2 | `nodes` | `NodeKind` trait, registry, built-in descriptors and parameter schemas | graph, comfy |
-| L2 | `catalog` | provider and model descriptors, capability matching, pricing, auto-select rules | graph, types |
-| L2 | `actions` | deterministic image and text actions (CPU reference, rayon), text expressions, layer compositing, masks, decks; video actions run in `engine` over the FFmpeg sidecar | graph, media |
+| L2 | `catalog` | provider and model descriptors, capability matching, pricing, auto-select rules | types |
+| L2 | `actions` | deterministic image and text actions (CPU reference, rayon), text expressions, layer compositing, masks, decks; video actions run in `engine` over the FFmpeg sidecar | media |
 | L2 | `sync` | live sharing: the yrs mirror of a project, sync frames, relay rooms ([decision](decisions/2026-10-22-crdt-sync.md)) | graph, types |
-| L3 | `exec` | planner (routers, batches, techniques → job DAG), run executor, scheduler, queue, cancellation, staleness, quotes, budgets | nodes, catalog, actions |
-| L3 | `providers` | `Provider` trait and adapters, one Cargo feature each | catalog, comfy |
+| L3 | `exec` | planner (routers, batches, techniques → job DAG), run executor, scheduler, queue, cancellation, staleness, quotes, budgets | nodes, catalog |
+| L3 | `providers` | `Provider` trait and adapters, one Cargo feature each | comfy, media, types; catalog in tests only |
 | L3 | `gpu` | wgpu image actions (the desktop app uses them, with the CPU as fallback), custom WGSL shader actions, 3D preview renderer and capture | actions |
 | L3 | `format` | `.ncraft` files, content-addressed asset store, atomic saves, migrations | graph |
 | L4 | `engine` | `Session`, command registry, undo stack, event bus, settings, library, skills; `build_info` | exec, providers, gpu, format |

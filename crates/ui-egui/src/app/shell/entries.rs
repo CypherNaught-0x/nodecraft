@@ -105,7 +105,7 @@ impl Entry {
         match self {
             Self::File => "File",
             Self::Tags => "Tag filter",
-            Self::Add => "+ Add node",
+            Self::Add => "+ Add card",
             Self::Search => "Search",
             Self::Techniques => "Techniques",
             Self::Elements => "Elements",
@@ -261,7 +261,7 @@ impl NodeCraftApp {
                 false,
                 None,
                 if sheet {
-                    "Open a canvas to add nodes".to_owned()
+                    "Open a canvas to add cards".to_owned()
                 } else if adds {
                     crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K")
                 } else {
@@ -433,7 +433,7 @@ impl NodeCraftApp {
     pub(in crate::app) fn open_view(&mut self, view: View, ctx: &egui::Context) {
         let entry = match view {
             View::Palette if self.on_sheet() => {
-                self.notice = self.notices.warning("Open a canvas to add nodes or run its commands.");
+                self.notice = self.notices.warning("Open a canvas to add cards or run its commands.");
                 return;
             }
             View::Palette => Entry::Add,

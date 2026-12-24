@@ -57,11 +57,11 @@ impl Snapshot {
             return Err(invalid(if min <= 1 {
                 "Select between 1 and 256 rows to edit their settings."
             } else {
-                "Select between 2 and 256 nodes to edit shared parameters."
+                "Select between 2 and 256 cards to edit shared parameters."
             }));
         }
         let graph = session.document().canvases().get(&canvas).ok_or_else(|| invalid("The selected canvas is unavailable."))?;
-        let selected = ids.iter().map(|id| graph.nodes().get(id).ok_or_else(|| invalid("A selected node is unavailable."))).collect::<Result<Vec<_>, _>>()?;
+        let selected = ids.iter().map(|id| graph.nodes().get(id).ok_or_else(|| invalid("A selected card is unavailable."))).collect::<Result<Vec<_>, _>>()?;
         nodecraft_engine::bulk_cmds::check_selection_payload(selected.iter().copied())?;
         let catalog =
             if selected.iter().any(|node| nodecraft_nodes::generation::is_generation(&node.kind)) { Some(session.generation_catalog_stamp()?) } else { None };
@@ -96,10 +96,10 @@ impl Snapshot {
             };
             model_repair_only |= unavailable;
             if !unavailable && (node.inputs != instance.inputs || node.outputs != instance.outputs) {
-                return Err(invalid("A selected node has incompatible ports."));
+                return Err(invalid("A selected card has incompatible ports."));
             }
             if nodes.first().is_some_and(|first: &&nodecraft_graph::Node| first.kind != node.kind) {
-                return Err(invalid("Select nodes of the same kind."));
+                return Err(invalid("Select cards of the same kind."));
             }
             let descriptor_bytes = crate::app::descriptor_bytes(&instance).ok_or_else(|| invalid("The shared parameter schema exceeds the view budget."))?;
             schema_bytes = schema_bytes.checked_add(descriptor_bytes).ok_or_else(|| invalid("The selection schema exceeds the view budget."))?;
@@ -226,7 +226,7 @@ pub(crate) struct Place {
     pub top: Option<f32>,
 }
 impl Place {
-    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, top: None };
+    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "card", min: 2, top: None };
     /// Below a sheet's tools, which end at `top`: beside its table, or over the right of it.
     pub fn sheet(top: f32) -> Self {
         Self { title: "Row settings", noun: "row", min: 1, top: Some(top) }

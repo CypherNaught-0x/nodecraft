@@ -19,7 +19,7 @@ pub(super) fn is_command(id: &str) -> bool {
     matches!(id, "canvas.tag_filter_open" | "canvas.tag_filter_close" | "canvas.tag_filter_set" | "canvas.tag_filter_next" | "canvas.tag_filter_previous")
 }
 pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection, t: &theme::Tokens, order: &[TagId]) -> Option<TagAction> {
-    ui.submenu(Icon::Tag, "Tag selected nodes", t.file_menu_width, |ui| {
+    ui.submenu(Icon::Tag, "Tag selected cards", t.file_menu_width, |ui| {
         let mut action = None;
         let why_not = selection.is_empty().then_some("Select a card first");
         if ui.menu_row(Icon::Close, "Clear tag", why_not).clicked() {
@@ -88,7 +88,7 @@ impl NodeCraftApp {
     }
     pub(super) fn apply_tag_action(&mut self, action: TagAction) -> Result<(), Error> {
         if self.selection.is_empty() {
-            return Err(Error::new(ErrorKind::Conflict, "select nodes before tagging"));
+            return Err(Error::new(ErrorKind::Conflict, "select cards before tagging"));
         }
         let mut create = None;
         let tag = match action {
@@ -226,7 +226,7 @@ impl NodeCraftApp {
             return;
         }
         if let Some(id) = self.tag_filter.frame_request.take() {
-            self.frame_canvas_node(ctx, id, "Tagged node");
+            self.frame_canvas_node(ctx, id, "Tagged card");
         }
     }
     pub(super) fn tag_overlay(&mut self, ui: &mut egui::Ui) -> bool {
@@ -360,7 +360,7 @@ impl NodeCraftApp {
                         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
                         let order = &self.tag_filter.presentation;
                         if order.is_empty() && !self.tag_filter.indexing {
-                            controls::empty(ui, t, Icon::Tag, "No tags here yet", "Right-click a card and choose Tag selected nodes.", None);
+                            controls::empty(ui, t, Icon::Tag, "No tags here yet", "Right-click a card and choose Tag selected cards.", None);
                             return;
                         }
                         let hint = Type::Hint.line_height() + t.space_xs;
@@ -640,7 +640,7 @@ mod tests {
         let point = crate::app::tests::card_grip(h.state(), NodeId::from_bytes([3; 16]));
         press_at(&mut h, point, egui::PointerButton::Secondary);
         assert_eq!(h.state().selection.nodes(), &ids);
-        h.get_by_label("Tag selected nodes").click();
+        h.get_by_label("Tag selected cards").click();
         h.run();
         h.get_by_label("Blue").click();
         h.run();

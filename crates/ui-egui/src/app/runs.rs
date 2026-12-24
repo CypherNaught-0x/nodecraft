@@ -262,8 +262,10 @@ pub(super) struct Tick {
     /// Something to tell the person, with its kind: a run that couldn't start or a provider
     /// that can't run.
     pub notice: Option<(NoticeKind, String)>,
-    /// The card `notice` is about, when it says that card failed.
-    pub failed: Option<(CanvasId, NodeId)>,
+    /// The card `notice` names, when it says that card failed.
+    pub show: Option<(CanvasId, NodeId)>,
+    /// The cards whose failures are all that `notice` tells of.
+    pub failed: Vec<((CanvasId, NodeId), notices::Work)>,
     /// Providers answered `run.estimate` requests (#663), or they couldn't ask them.
     pub estimated: Vec<Estimated>,
     /// A Soul ID training was recorded, so the account's Soul IDs are worth fetching again (#680).
@@ -371,6 +373,9 @@ pub(super) struct Runs {
     waiting_cards: BTreeSet<(CanvasId, NodeId)>,
     holding: BTreeSet<(CanvasId, NodeId)>,
     running: BTreeSet<(CanvasId, NodeId)>,
+    /// The Convert for editing cards that a card runs after, once they have converted its videos.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) converting: Vec<(CanvasId, Vec<NodeId>, NodeId)>,
     /// Every job the host is running or recently ran, for the queue panel.
     jobs: Vec<JobView>,
     /// Paid results the host couldn't keep, waiting for a decision (#369).
@@ -446,6 +451,7 @@ impl Runs {
         Ok(runs)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Publishes the session's plugin providers to the provider thread (#174). When they
     /// changed, every adapter is forgotten, so no run goes to a broker built under a grant that
     /// is gone (it would refuse anyway) and a new provider is built afresh. `loaded` says the
@@ -466,6 +472,7 @@ impl Runs {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// How plugin brokers built from now on recheck their grant before each request (#174): the
     /// desktop reads the shared plugin store, so a revoke in another window stops them at once.
     pub(super) fn set_plugin_grants(&mut self, grants: GrantCheck) {
@@ -536,6 +543,8 @@ impl Runs {
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
             running: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            converting: Vec::new(),
             jobs: Vec::new(),
             held: Vec::new(),
             cards: BTreeMap::new(),
@@ -818,6 +827,7 @@ impl Runs {
         self.rebuild(session)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Forgets the adapter of the ComfyUI server called `name` alone, after it changed or was
     /// removed (#864): other servers and providers keep theirs. Builds in flight are asked again
     /// with `settings`, since they read the old ones.
@@ -891,7 +901,9 @@ impl Runs {
             }
         }
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
-        let mut failed: Option<(String, (CanvasId, NodeId))> = None;
+        // The cards that failed, and the first of them with what is said of it.
+        let mut failed = Vec::new();
+        let mut first: Option<(String, (CanvasId, NodeId))> = None;
         let mut any = false;
         for notice in self.host.pump(session) {
             any = true;
@@ -935,8 +947,9 @@ impl Runs {
                         }
                         None => format!("A run failed: {reason}"),
                     };
-                    if failed.is_none() {
-                        failed = card.is_some().then(|| (text.clone(), (canvas, node)));
+                    if card.is_some() {
+                        failed.push(((canvas, node), notices::Work::of_run(&reason)));
+                        first.get_or_insert_with(|| (text.clone(), (canvas, node)));
                     }
                     say(text);
                     self.stopped.remove(&(canvas, node));
@@ -960,7 +973,11 @@ impl Runs {
         #[cfg(not(target_arch = "wasm32"))]
         tick.news.extend_from_slice(self.host.news());
         tick.notice = lead(&told);
-        tick.failed = failed.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
+        tick.show = first.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
+        // Where it tells of anything else, putting these right leaves that as it is.
+        if failed.len() == told.len() {
+            tick.failed = failed;
+        }
         self.running = self.host.running();
         self.waiting_cards = self.host.waiting_cards();
         self.holding = self.host.holding_cards();
@@ -1127,6 +1144,7 @@ impl Runs {
     pub(super) fn is_busy(&self) -> bool {
         self.host.is_busy() || self.host.is_estimating() || !self.asked.is_empty()
     }
+    #[cfg(not(target_arch = "wasm32"))]
     /// The last pump at quit (#367): records what has finished, starts and sends nothing.
     pub(super) fn record_for_quit(&mut self, session: &mut Session) {
         let _ = self.host.pump_for_quit(session);
@@ -1136,6 +1154,7 @@ impl Runs {
     pub(super) fn now_ms(&self) -> u64 {
         self.runtime.now_ms()
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_preparing_results(&self) -> bool {
         self.host.is_preparing_results()
     }
@@ -1243,13 +1262,16 @@ impl Runs {
 
     /// A card has a new result that no run made, so how its last run ended says nothing any more, on the
     /// card or in the queue. What going on after that run has to make is another matter: see
-    /// [`LeftWaiting::with`].
-    pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) {
+    /// [`LeftWaiting::with`]. Whether a notice of that failure is over as well: not when it may have been
+    /// charged, which the new result doesn't settle.
+    pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) -> bool {
+        let charged = self.card(canvas, node).maybe_charged || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed);
         self.failed.remove(&(canvas, node));
         self.stopped.remove(&(canvas, node));
         self.put_right.retain(|key| self.jobs.iter().any(|view| view.key == *key));
         let failed = self.jobs.iter().filter(|view| view.canvas == canvas && view.node == node && matches!(view.state, JobState::Failed { .. }));
         self.put_right.extend(failed.filter(|view| !view.may_have_been_charged()).map(|view| view.key));
+        !charged
     }
 
     /// Whether live recompute made what this failed job didn't.

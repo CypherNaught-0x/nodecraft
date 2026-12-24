@@ -11,7 +11,7 @@
 //! project's resident limit, so it is staged on its own ([`LocalActions::staged_videos`]) and
 //! the host streams it in.
 //! Retained rendered media and in-flight read-back reservations share a 1 GiB, 4,096-result
-//! budget for this run. A refusal tells the person to render fewer nodes or lower the quality.
+//! budget for this run. A refusal tells the person to render fewer cards or lower the quality.
 use nodecraft_actions::image::{CpuExecutor, ImageLimits, ImageRequest, ImageResult, Raster};
 use nodecraft_actions::text::{self, ConcatOptions, MatchMode, ReplaceOptions, SplitMode, TextRequest, TextResult};
 use nodecraft_exec::run::{ActionExecutor, Watch};
