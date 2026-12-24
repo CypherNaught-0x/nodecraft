@@ -161,7 +161,7 @@ struct Pending {
 }
 pub(super) struct FileDialogs {
     pending: Option<Pending>,
-    picker: Picker,
+    pub(super) picker: Picker,
     pub(super) projects: ProjectSettings,
     observed: Option<String>,
     menu_open: bool,
@@ -629,34 +629,44 @@ impl NodeCraftApp {
     }
     fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<Next>, saved_path: Option<PathBuf>, result: Result<(), Error>) {
         let unchanged = stamp.matches(self);
-        if let Err(error) = &result
-            && nodecraft_format::is_changed_on_disk(error)
-            && let Some(nodecraft_format::StorageLocation::Path(file)) = self.session.file_status().location
-        {
-            // Asked even if the project was edited meanwhile: the save didn't happen either way.
-            // What was to open next is dropped then, as after any save the project outran.
-            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
-            self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
-            return;
-        }
-        if !unchanged {
-            let again = then_open.as_ref().map_or("Open the project again.", Next::again);
-            self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
-            return;
-        }
+        // Why it wasn't saved comes first, whatever else happened to the project.
         if let Err(error) = result {
+            if nodecraft_format::is_changed_on_disk(&error)
+                && let Some(nodecraft_format::StorageLocation::Path(file)) = self.session.file_status().location
+            {
+                // Asked even if the project was edited meanwhile: the save didn't happen either way.
+                // What was to open next is dropped then, as after any save the project outran.
+                let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
+                self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
+                return;
+            }
             self.notice = self.notices.error(error.message);
             return;
         }
+        // The file holds the project as it was when the save began. A change waits until a save has
+        // finished, so whatever came since is simply unsaved again.
         if let Some(path) = saved_path {
             self.remember_project(&path);
         }
-        if let Some(next) = then_open {
-            let opening = next.copy().and_then(|kept| self.recovery_copy(kept));
-            self.release_saved_work(opening.as_deref());
-            self.open_next(next, false);
-        } else {
+        let Some(next) = then_open else {
             self.say_unapplied_shader();
+            return;
+        };
+        if !unchanged {
+            self.notice = self.notices.warning(format!("The project was saved, then changed again. {}", next.again()));
+            return;
+        }
+        let opening = next.copy().and_then(|kept| self.recovery_copy(kept));
+        self.release_saved_work(opening.as_deref());
+        self.open_next(next, false);
+    }
+    /// Remembers the file the project is in, however it got there: a save or an open asked for by
+    /// command is in the recent list too. Presentation only, never deletion or save authority.
+    fn remember_location(&mut self) {
+        if let Some(nodecraft_format::StorageLocation::Path(path)) = self.session.file_status().location
+            && path.to_str().is_some_and(|text| ProjectSettings::valid_path(text) && self.files.observed.as_deref() != Some(text))
+        {
+            self.remember_project(&path);
         }
     }
     pub(super) fn file_save_completed(&mut self, ctx: &egui::Context, result: Result<serde_json::Value, Error>) {
@@ -707,8 +717,13 @@ impl NodeCraftApp {
         if !self.files.pending.as_ref().is_some_and(|pending| matches!(pending.phase, Phase::Saving { .. })) {
             match result {
                 // An open another surface started in the background: show its project too.
-                Ok(_) if opened => self.after_file_open(),
-                Ok(_) => {}
+                // Its file is remembered now: a run's waiting result may change the project next.
+                Ok(_) => {
+                    if opened {
+                        self.after_file_open();
+                    }
+                    self.remember_location();
+                }
                 // A save the control channel or an agent asked for: its caller got the engine's
                 // advice for programs; the person at the window gets theirs.
                 Err(error) if nodecraft_format::is_changed_on_disk(&error) => {
@@ -744,13 +759,9 @@ impl NodeCraftApp {
             self.files.own_frame(ctx);
         }
         // Successful startup/programmatic Open/SaveAs are visible through the adopted clean
-        // location too. This is recent-list presentation, never deletion/save authority.
-        let status = self.session.file_status();
-        if !status.dirty
-            && let Some(nodecraft_format::StorageLocation::Path(path)) = status.location
-            && path.to_str().is_some_and(|text| ProjectSettings::valid_path(text) && self.files.observed.as_deref() != Some(text))
-        {
-            self.remember_project(&path);
+        // location too.
+        if !self.session.file_status().dirty {
+            self.remember_location();
         }
         let Some(mut pending) = self.files.pending.take() else {
             if self.session.file_status().operation.is_some() {
@@ -808,10 +819,13 @@ impl NodeCraftApp {
                 }
             }
             Phase::Saving { then_open, saved_path } => {
-                if pending.stamp.matches(self) {
+                let same_session = Arc::ptr_eq(&pending.stamp.session, &self.session.view_identity());
+                if same_session && self.session.file_status().operation.is_some() {
+                    // Its outcome is still to come, and says all there is to say, once.
                     self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Saving { then_open, saved_path } });
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 } else {
+                    // The host replaced the session, or the save ended without an outcome.
                     let again = then_open.as_ref().map_or("Open the project again.", Next::again);
                     self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
                 }
