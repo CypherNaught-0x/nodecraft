@@ -5,7 +5,7 @@ use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status, Work};
 use nodecraft_engine::run_jobs::{
-    JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, refused_for_money, says_may_be_billed,
+    Billed, JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, refused_for_money, says_may_be_billed, without_doubt,
 };
 use nodecraft_engine::{run_host::VariationsLeft, run_jobs::LIMIT_AGAIN_HINT};
 use nodecraft_exec::run::Unfinished;
@@ -252,9 +252,15 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
         status.marks.push(mark(Kind::Failed, "Failed", details));
         if status.message.is_none() {
             let reason = runs.failure(canvas, node).unwrap_or_default();
-            let charged = runs.card(canvas, node).maybe_charged || says_may_be_billed(reason);
+            let card = runs.card(canvas, node);
+            // The words are what is left to go by where the usage log has no charge of a request.
+            let run = mine().find(|job| !job.skipped).map(|job| job.key.run);
+            let asked = || mine().filter(|job| Some(job.key.run) == run && job.priced && job.sent && job.state != JobState::Done);
+            let known = asked().next().is_some() && asked().all(|job| job.charge.is_some());
+            let charged = card.open_charge || says_may_be_billed(reason) && !known;
             let unsent = runs.failed_unsent(canvas, node) || is_skipped(reason);
-            status.message = Some(failure(reason, runs.left(canvas, node), runs.is_technique(canvas, node), bill(mine, charged, unsent), details));
+            let bill = known_of(card, unsent, bill(mine, charged, unsent));
+            status.message = Some(failure(reason, runs.left(canvas, node), runs.is_technique(canvas, node), bill, details));
             status.tells = Some(Work::of_run(reason));
         }
         return;
@@ -264,11 +270,13 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
         let unsent = runs.stopped(canvas, node) == Some(true);
         // Whether the run that was stopped had sent something, as far as it is still listed.
         let sent = mine().find(|job| !job.skipped).is_none_or(|last| mine().any(|job| job.sent && job.key.run == last.key.run));
-        let (title, about) = match bill(mine, runs.card(canvas, node).maybe_charged, false) {
+        let card = runs.card(canvas, node);
+        let (title, about) = match known_of(card, unsent, bill(mine, card.open_charge, false)) {
             Some(MAYBE) if unsent => ("It never started", "It was stopped, or a card it waits for was. An earlier request may still be billed."),
             _ if unsent => ("It never started", "It was stopped, or a card it waits for was. Nothing was sent or charged."),
             Some(MAYBE) if !sent => ("It didn't finish", "It was stopped before it was sent. An earlier request may still be billed."),
             Some(MAYBE) => ("It was already sent", "It was stopped after that, so it may still be billed."),
+            Some(LOST) => ("It was already sent", "It was stopped after that, and it was billed."),
             Some(BILLED) => ("It didn't finish", "It was stopped. A request that finished was billed."),
             _ => ("It didn't finish", "It was stopped. Your settings are kept."),
         };
@@ -297,12 +305,17 @@ pub(super) fn hint(cause: nodecraft_providers::ErrorKind, reason: &str, goes_on:
 /// Why a run gave nothing or not everything, what to do about it and what it cost. `left`: what going
 /// on has to make of the card's variations.
 pub(super) fn failure(reason: &str, left: VariationsLeft, technique: bool, bill: Option<&str>, details: Option<Act>) -> Message {
+    // Once it is known, neither the reason nor the advice leaves it open any more.
+    let known = bill.is_some_and(|bill| bill != MAYBE);
+    let settled = known.then(|| without_doubt(reason));
+    let reason = settled.as_deref().unwrap_or(reason);
     let goes_on = is_limit_stop(reason) && left.is_known();
     let unfinished = refused_for_money(reason).map_or_else(|| Unfinished::read(reason).0, |(unfinished, _)| unfinished);
     let (title, mut about) = match cause_of(reason) {
         Some(cause) => {
             let hint = hint(cause, reason, left.is_known() && !technique);
-            let about = unfinished.map_or_else(|| hint.to_owned(), |unfinished| format!("{unfinished} didn't finish. {hint}"));
+            let hint = if known { without_doubt(hint) } else { hint.to_owned() };
+            let about = unfinished.map_or_else(|| hint.clone(), |unfinished| format!("{unfinished} didn't finish. {hint}"));
             (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), about)
         }
         None if is_skipped(reason) => {
@@ -328,6 +341,8 @@ pub(super) fn failure(reason: &str, left: VariationsLeft, technique: bool, bill:
 
 const MAYBE: &str = "It may still be billed.";
 const BILLED: &str = "A request that finished was billed.";
+/// Of one that kept no result.
+const LOST: &str = "It was billed.";
 const NOT: &str = "Not charged.";
 
 /// What a run that gave nothing cost, as far as it is known, judged by all the jobs of its card, the
@@ -337,21 +352,31 @@ const NOT: &str = "Not charged.";
 pub(super) fn bill<'a, I: Iterator<Item = &'a JobView>>(jobs: impl Fn() -> I, charged: bool, unsent: bool) -> Option<&'static str> {
     let run = jobs().find(|job| !job.skipped).map(|job| job.key.run);
     let mine = || jobs().filter(|job| !job.skipped && Some(job.key.run) == run);
-    let doubtful = |job: &JobView| job.priced && job.may_have_been_charged();
     // What costs nothing may have been sent too: that alone is no charge to be unsure about.
-    let free = || jobs().any(|job| !job.priced && job.may_have_been_charged());
+    let free = || jobs().any(|job| !job.priced && job.sent && !job.skipped && job.state.is_final() && job.state != JobState::Done);
     let unanswered = |job: &JobView| job.priced && job.sent && job.state != JobState::Done;
     // Neither a free request since nor a run that starts afresh settles what a paid one may have cost.
-    if jobs().any(doubtful) || charged && (!free() || mine().any(unanswered)) {
+    if jobs().any(JobView::is_open_charge) || charged && (!free() || mine().any(unanswered)) {
         Some(MAYBE)
     } else if unsent {
         None
-    } else if mine().any(|job| job.priced && job.sent && job.state == JobState::Done) {
+    } else if mine().any(|job| job.may_have_been_charged()) {
+        Some(LOST)
+    } else if mine().any(|job| job.sent && job.state == JobState::Done && job.billed() == Billed::Yes) {
         // Its result is not on the card: it couldn't be used, or was let go.
         Some(BILLED)
     } else {
         // What runs here, and what is free, has no bill.
         mine().any(|job| job.provider.is_some() && (job.priced || !job.sent)).then_some(NOT)
+    }
+}
+
+/// [`bill`], or what is known of the card's charges where none of its jobs is listed any more to say it.
+fn known_of(card: super::runs::CardJobs, unsent: bool, bill: Option<&'static str>) -> Option<&'static str> {
+    match bill {
+        None | Some(NOT) if card.maybe_charged && !unsent => Some(LOST),
+        None if card.uncharged && !unsent => Some(NOT),
+        bill => bill,
     }
 }
 

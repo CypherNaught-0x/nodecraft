@@ -56,8 +56,12 @@ pub(super) struct CardJobs {
     pub(super) live: bool,
     /// Its latest job was cancelled.
     pub(super) cancelled: bool,
-    /// Its latest job may have been charged with no result kept (`JobView::may_have_been_charged`).
+    /// A job of it was or may have been charged with no result kept (`JobView::may_have_been_charged`).
     pub(super) maybe_charged: bool,
+    /// Nobody knows whether a job of it was charged: a person has to settle it.
+    pub(super) open_charge: bool,
+    /// Whether it was charged was open once, and it turned out that nothing was.
+    pub(super) uncharged: bool,
     /// A paid result of it is held for a decision (#369).
     pub(super) held: bool,
     /// A result made inside it is held, and its next run uses it instead of paying for it again.
@@ -1177,7 +1181,7 @@ impl Runs {
         self.running.contains(&(canvas, node))
     }
 
-    /// The cards whose latest job may have been charged with no result kept, until they run
+    /// The cards with a job that was or may have been charged with no result kept, until they run
     /// again (`RunHost::possibly_charged`).
     pub(super) fn possibly_charged(&self) -> &BTreeSet<(CanvasId, NodeId)> {
         &self.charged
@@ -1210,6 +1214,8 @@ impl Runs {
                 cancelled: view.state == JobState::Cancelled,
                 // Stopped before it was sent: what the job before it may have cost still stands.
                 maybe_charged: if view.skipped { card.maybe_charged } else { view.may_have_been_charged() },
+                open_charge: if view.skipped { card.open_charge } else { view.is_open_charge() },
+                uncharged: false,
                 held,
                 kept,
             };
@@ -1222,6 +1228,18 @@ impl Runs {
         self.charged.clone_from(self.host.possibly_charged());
         for card in &self.charged {
             cards.entry(*card).or_default().maybe_charged = true;
+        }
+        for card in self.host.open_charges() {
+            cards.entry(*card).or_default().open_charge = true;
+        }
+        // What a failure said about a charge is past once a person found that nothing was billed.
+        for card in self.host.found_uncharged() {
+            cards.entry(*card).or_default().uncharged = true;
+            if let Some(failure) = self.failed.get_mut(card)
+                && nodecraft_engine::run_jobs::says_may_be_billed(&failure.reason)
+            {
+                failure.reason = nodecraft_engine::run_jobs::without_doubt(&failure.reason);
+            }
         }
         self.cards = cards;
     }

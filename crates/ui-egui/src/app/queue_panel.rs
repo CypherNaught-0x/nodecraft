@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
-use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop};
+use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop, without_doubt};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
@@ -426,6 +426,8 @@ impl NodeCraftApp {
         made_by_label(ui);
         ui.add_space(t.space_xs);
         let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view)));
+        let hint = hint.map(|hint| if view.is_open_charge() { hint.to_owned() } else { without_doubt(hint) });
+        let hint = hint.as_deref();
         let id = details_id(view.key);
         let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
@@ -641,12 +643,16 @@ fn stoppable(jobs: &[JobView]) -> impl Iterator<Item = &JobView> {
 /// sent, then those asked to stop before. Jobs that ended aren't spoken of: their rows say what they
 /// cost.
 pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
-    let billable = |view: &&JobView| view.sent && view.provider.is_some();
+    let billable = |view: &&JobView| view.may_still_be_billed();
     let sent = stoppable(jobs).filter(billable).count();
     let stopping = jobs.iter().filter(|view| !view.state.is_final() && view.cancel_requested).filter(billable).count();
     let billed = match sent {
         // With nothing left to ask, "none" would read as if nothing could be billed.
         0 if stoppable(jobs).next().is_none() => String::new(),
+        0 if stoppable(jobs).any(|view| view.sent) => {
+            // What runs is free. What waits may not be, but isn't sent.
+            if stoppable(jobs).any(|view| view.priced) { "Nothing that costs money has been sent yet" } else { "None of these costs anything" }.to_owned()
+        }
         0 => "None of these has been sent yet".to_owned(),
         1 => "1 is already running and may still be billed".to_owned(),
         more => format!("{more} are already running and may still be billed"),
@@ -799,8 +805,10 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
     let unsent = runs.stopped(canvas, node)?;
     let why = if unsent {
         NEVER_SENT
-    } else if runs.card(canvas, node).maybe_charged {
+    } else if runs.card(canvas, node).open_charge {
         "It was stopped after it was sent, so it may still be billed"
+    } else if runs.card(canvas, node).maybe_charged {
+        "It was stopped after it was sent, and it was billed"
     } else {
         "It was stopped before it finished"
     };

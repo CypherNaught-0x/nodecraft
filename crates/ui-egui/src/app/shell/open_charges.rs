@@ -13,19 +13,11 @@ use nodecraft_exec::cost::UsageLog;
 /// job's row stands for its charge, until it is cleared.
 const SETTLES: bool = cfg!(not(target_arch = "wasm32"));
 
-/// Whether `job` ended, and may have been billed without anybody knowing. The run host notes on each job
-/// what the usage log says of it ([`JobView::charge`]): the log keeps a charge open that a provider
-/// refused without proving that it took nothing. Where it says nothing, how the job ended decides.
+/// Whether `job` ended, and may have been billed without anybody knowing. [`JobView::billed`] decides:
+/// by the usage log, which keeps a charge open that a provider refused without proving that it took
+/// nothing, and where that says nothing by how the job ended.
 pub(in crate::app) fn is_open(job: &JobView) -> bool {
-    if !job.state.is_final() {
-        return false;
-    }
-    match job.charge {
-        Some(charge) if charge.moved || charge.released => false,
-        Some(charge) if charge.unresolved.is_some() => true,
-        Some(charge) if charge.settled.is_some() => false,
-        _ => job.priced && job.may_have_been_charged(),
-    }
+    job.is_open_charge()
 }
 
 #[derive(Default)]

@@ -63,6 +63,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 mod assets;
 mod charges;
+mod doubtful;
 mod estimates;
 mod held;
 mod land;
@@ -431,10 +432,10 @@ pub struct RunHost {
     /// log held when they were last looked up.
     charges_open: bool,
     decisions: (usize, u64),
-    /// Cards whose latest job ended possibly charged with no result kept
+    /// Cards with a job that was or may have been charged with no result kept
     /// ([`JobView::may_have_been_charged`]), until the card runs again (#163). Kept apart from
     /// `recent`, which forgets old views, so "retry failed" never loses track of one.
-    charged: BTreeSet<(CanvasId, NodeId)>,
+    charged: doubtful::Doubtful,
     /// See [`Self::made`].
     made: made::Made,
     /// Where the journal is saved, shared with the runners' write-ahead.
@@ -586,7 +587,7 @@ impl RunHost {
             held: Vec::new(),
             next_run: 1,
             recent: VecDeque::new(),
-            charged: BTreeSet::new(),
+            charged: doubtful::Doubtful::default(),
             made: made::Made::default(),
             journal: Arc::default(),
             parked: Vec::new(),
@@ -1372,11 +1373,24 @@ impl RunHost {
         self.recent.clear();
     }
 
-    /// The cards whose latest job ended possibly charged with no result kept, until each runs
-    /// again (#163); unlike [`Self::jobs`], never forgotten by "clear finished" or by older views
-    /// giving way to newer ones.
+    /// The cards with a job that was or may have been charged and kept no result, until each runs
+    /// again (#163) or a person found that none of it was billed; unlike [`Self::jobs`], never forgotten
+    /// by "clear finished" or by older views giving way to newer ones.
     pub fn possibly_charged(&self) -> &BTreeSet<(CanvasId, NodeId)> {
-        &self.charged
+        self.charged.cards()
+    }
+
+    /// The cards with a job nobody knows about yet, until each runs again: a person has to settle what it
+    /// cost. Not only [`Self::possibly_charged`] ones: a provider may have refused a job without proving
+    /// that it took nothing.
+    pub fn open_charges(&self) -> &BTreeSet<(CanvasId, NodeId)> {
+        self.charged.open()
+    }
+
+    /// The cards that had such charges until it turned out that nothing of it was billed:
+    /// what the failure of their last run says about a charge is past. Until each runs again.
+    pub fn found_uncharged(&self) -> &BTreeSet<(CanvasId, NodeId)> {
+        self.charged.cleared()
     }
 
     /// The results the run that last told how `node` fared put on it, and that run's number. A run
@@ -1592,7 +1606,8 @@ impl RunHost {
         }
         *lock(&self.mapping_running) = self.running();
         self.publish_following();
-        let parked = self.parked.iter().filter(|entry| entry.project == project && !entry.stopped).map(|entry| (entry.canvas, entry.node)).collect();
+        let waiting = self.parked.iter().filter(|entry| entry.project == project && !entry.stopped);
+        let parked = waiting.map(|entry| ((entry.canvas, entry.node), entry.is_paid())).collect();
         let runs = self.runs.iter().map(|active| crate::run_job_cmds::Order {
             canvas: active.canvas,
             after: Arc::clone(&active.order),
@@ -1755,7 +1770,7 @@ impl RunHost {
         }
         // A card that runs again starts afresh: what its earlier job may have cost is past.
         for node in active.live.values() {
-            self.charged.remove(&(canvas, *node));
+            self.charged.starts((canvas, *node));
         }
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
         keep_made(&mut self.made, &mut active);
@@ -1829,14 +1844,10 @@ const MAX_KEPT_PARTIALS: usize = 4 * nodecraft_providers::MAX_STREAMED_TEXT;
 /// Adds jobs that ended to `recent`, dropping the oldest past [`MAX_RECENT`]. A card shows only
 /// its newest job's stopped answer, so older ones of that node are dropped, and the oldest go
 /// once they add up to more than [`MAX_KEPT_PARTIALS`].
-fn keep_recent(recent: &mut VecDeque<JobView>, charged: &mut BTreeSet<(CanvasId, NodeId)>, ended: impl Iterator<Item = JobView>) {
+fn keep_recent(recent: &mut VecDeque<JobView>, charged: &mut doubtful::Doubtful, ended: impl Iterator<Item = JobView>) {
     for view in ended {
         // Every ended view passes here before `recent` can drop it.
-        if view.may_have_been_charged() {
-            charged.insert((view.canvas, view.node));
-        } else if view.state == JobState::Done {
-            charged.remove(&(view.canvas, view.node));
-        }
+        charged.ended(&view);
         if recent.len() >= MAX_RECENT {
             // Cards that were never sent give way first: they say nothing about money.
             recent.remove(recent.iter().position(|old| old.skipped).unwrap_or(0));

@@ -1,0 +1,23 @@
+## 2026-12-24 · One verdict on what a job cost (#1264)
+
+The card, the queue, "needs you", the sheet's bulk retry, `run.jobs` and the cancel commands each
+worked out by themselves whether a job may have been charged, and disagreed: the queue said "Not
+charged" of a charge a person had released while the card still said "It may still be billed".
+
+- **`JobView::billed` decides, and everything else asks it** (`crates/engine/src/run_jobs/billed.rs`):
+  `No`, `Maybe` or `Yes`. The usage log comes first: a charge that a person released, that was let go
+  or that a newer job has is `No`, an open one is `Maybe`, a settled one is `Yes`. Only where the log says
+  nothing does the way the job ended decide, and there anything short of a refusal stays `Maybe`.
+- **Free work, and a result paid for before, is always `No`.** A ComfyUI workflow with paid partner
+  nodes has a price nobody knows, so it isn't free.
+- **What a person decided reaches everything at once.** The host remembers the cards whose jobs may have
+  been charged by the keys they were charged under, so a decision counts after "Clear finished" too. The
+  failure on a card, in the queue and in `run.jobs` then loses its "it may have been charged", and the
+  advice that came with it.
+- **A confirmed charge is said as one** ("It was billed."), and not as an open question.
+- **Bulk retry asks something narrower:** whether running a row again may pay a second time for a result
+  that was made (`JobView::may_have_been_charged`). A charge confirmed as billed still keeps its row out,
+  so nothing is bought twice in bulk. A request that was refused outright doesn't, although its charge
+  stays open in the log until the refusal is proven.
+- **Another job of the card that finished settles nothing.** Before, a batch's last finished item made
+  the host forget the item before it that may have been billed.

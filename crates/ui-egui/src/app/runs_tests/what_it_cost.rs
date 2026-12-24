@@ -1,0 +1,81 @@
+//! What a card and the queue say about a charge, before and after somebody knows what became of it.
+use super::*;
+use nodecraft_engine::run_jobs::{JobState, JobView, says_may_be_billed};
+
+fn written(h: &Harness<'static, NodeCraftApp>) -> Vec<String> {
+    super::super::overview_tests::texts(h).into_iter().map(|(text, _)| text).collect()
+}
+
+/// A run whose job the provider took and then failed: it may have been billed.
+fn doubtful() -> Harness<'static, NodeCraftApp> {
+    let mut taken = MockModel::new(MockOutput::Image);
+    (taken.polls, taken.fail) = (1, Some(MockFailure::Job(nodecraft_providers::ErrorKind::Expired)));
+    let mut h = scene(making(image(taken)));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+    h.run();
+    h
+}
+
+/// Records what became of the only open charge.
+fn decide(h: &mut Harness<'static, NodeCraftApp>, outcome: &str) {
+    let page = h.state_mut().session.dispatch("usage.unresolved", &json!({})).unwrap();
+    assert_eq!(page["total"], 1, "{page}");
+    let charge = &page["charges"][0];
+    let mut decision = json!({"provider": charge["provider"], "key": charge["key"], "token": charge["token"], "outcome": outcome});
+    if outcome == "settled" {
+        (decision["currency"], decision["micros"]) = (json!("USD"), json!(40_000));
+    }
+    h.state_mut().session.dispatch("usage.resolve_unresolved", &decision).unwrap();
+    // The host reads the log on its next frame.
+    frames_until(h, |app| app.runs.as_ref().is_some_and(|runs| !runs.card(C, N).open_charge));
+    h.run();
+}
+
+#[test]
+fn a_card_stops_announcing_a_charge_once_a_person_found_what_became_of_it() {
+    for (outcome, says) in [("released", "Not charged."), ("settled", "It was billed.")] {
+        for cleared in [false, true] {
+            let case = format!("{outcome}, cleared {cleared}");
+            let mut h = doubtful();
+            h.get_by_label_contains("It may still be billed.");
+            assert!(h.state().runs.as_ref().unwrap().card(C, N).open_charge);
+            if cleared {
+                h.state_mut().runs.as_mut().unwrap().clear_finished();
+                frames_until(&mut h, |_| true);
+                h.get_by_label_contains("It may still be billed.");
+            }
+            decide(&mut h, outcome);
+            let texts = written(&h);
+            assert!(!texts.iter().any(|text| says_may_be_billed(text)), "{case}: {texts:?}");
+            h.get_by_label_contains(says);
+            let card = h.state().runs.as_ref().unwrap().card(C, N);
+            assert_eq!((card.maybe_charged, card.open_charge), (outcome == "settled", false), "{case}");
+            open_queue(&mut h);
+            let texts = written(&h);
+            assert!(!texts.iter().any(|text| says_may_be_billed(text) || text.contains("cost unresolved")), "{case}: {texts:?}");
+        }
+    }
+}
+
+/// Free work is stopped without a word about a bill, and what costs something is still counted.
+#[test]
+fn stopping_everything_speaks_of_a_bill_only_for_what_costs_something() {
+    let running = || JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
+    let job = |state, priced: bool, sent: bool| {
+        let mut view = JobView::fixture(C, N, state);
+        (view.provider, view.priced, view.sent) = (Some("mock".into()), priced, sent);
+        view
+    };
+    let said = |jobs: &[JobView]| super::super::queue_panel::may_be_billed(jobs);
+    assert_eq!(said(&[job(running(), false, true), job(running(), false, true)]), ("None of these costs anything".into(), false));
+    // A server's workflow with paid partner nodes costs something.
+    assert_eq!(said(&[job(running(), false, true), job(running(), true, true)]), ("1 is already running and may still be billed".into(), true));
+    assert_eq!(said(&[job(running(), false, true), job(JobState::Queued, true, false)]), ("Nothing that costs money has been sent yet".into(), false));
+    assert_eq!(said(&[job(JobState::Queued, true, false)]), ("None of these has been sent yet".into(), false));
+    let mut stopping = job(running(), false, true);
+    stopping.cancel_requested = true;
+    assert_eq!(said(&[stopping]), (String::new(), false));
+}

@@ -21,6 +21,9 @@ use nodecraft_types::{Blake3, CanvasId, Money, NodeId};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod billed;
+pub use billed::{Billed, says_may_be_billed, without_doubt};
+
 /// Most recently ended jobs kept for the panel; older ones are dropped first.
 pub const MAX_RECENT: usize = 64;
 /// Longest progress message or failure reason kept, in characters.
@@ -344,7 +347,7 @@ impl JobView {
             JobState::Queued => "Queued".into(),
             JobState::Running { .. } if self.cancel_refused || self.stopping => {
                 let what = if self.cancel_refused { "Cancel refused" } else { "Asked to stop" };
-                format!("{what}; still running{}", if self.priced { " (may be billed)" } else { "" })
+                format!("{what}; still running{}", if self.may_still_be_billed() { " (may be billed)" } else { "" })
             }
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Running { reconnecting: true, .. } => "Couldn't check on it, retrying".into(),
@@ -367,27 +370,9 @@ impl JobView {
             JobState::Failed { cause: Some(cause), reason } => format!("Failed: {}", failure_label(*cause, reason)),
             JobState::Failed { .. } => "Failed".into(),
             JobState::Cancelled if self.skipped => "Stopped before it was sent".into(),
-            JobState::Cancelled if self.sent && self.priced => "Cancelled after it was sent (cost unresolved)".into(),
+            JobState::Cancelled if self.is_open_charge() => "Cancelled after it was sent (cost unresolved)".into(),
             JobState::Cancelled if self.sent => "Cancelled after it was sent".into(),
             JobState::Cancelled => "Cancelled before it was sent".into(),
-        }
-    }
-}
-
-impl JobView {
-    /// Whether this ended job may have been charged with no result kept for it: it reached the
-    /// provider and then ended for a reason that doesn't prove the provider refused it (a
-    /// timeout, a lost connection, a provider-side failure, an unreadable reply, a cancel after
-    /// it was sent). Running its row again sends new keys, so a bulk "retry failed" leaves such a
-    /// row for the person to decide (#163). A create refused outright (blocked content,
-    /// unsupported input, busy, rate limited, budget, API key) was not run, so it isn't. The same
-    /// causes prove nothing about a job the provider took: a safety filter may withhold a result
-    /// that was made and billed, and a refused status check says nothing about the job.
-    pub fn may_have_been_charged(&self) -> bool {
-        match &self.state {
-            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || self.reported_sent || !refusal(*cause)),
-            JobState::Cancelled => self.sent,
-            _ => false,
         }
     }
 }
@@ -510,13 +495,6 @@ pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
 /// never sent, and runs once that one does.
 pub fn is_skipped(reason: &str) -> bool {
     reason.starts_with(nodecraft_exec::run::SKIPPED)
-}
-
-/// Whether a failure reason itself says that the job may be billed: its provider may have taken it,
-/// or may still finish it. [`JobView::may_have_been_charged`] goes by the cause alone, and an answer
-/// that names a refusal doesn't always prove that nothing was accepted.
-pub fn says_may_be_billed(reason: &str) -> bool {
-    ["may have been charged", "may still finish it", "couldn't get its result from the provider"].iter().any(|words| reason.contains(words))
 }
 
 /// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal. For a
