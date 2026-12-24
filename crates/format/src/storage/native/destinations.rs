@@ -250,7 +250,7 @@ impl Destinations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project_locks::refusing::{DENIED, Refusing, Step};
+    use crate::project_locks::refusing::{DENIED, Refusing, Step, UNLISTED};
     use crate::read_only::LockRefusal;
     use std::sync::atomic::Ordering;
 
@@ -311,6 +311,23 @@ mod tests {
             let error = scene.save(&destinations, "example.ncraft").err().unwrap();
             assert_eq!(error.message, format!("this project is read-only. {}", reason.message()));
         }
+    }
+
+    /// A disk without locks, whose answer has no name: Save as would meet it too, so it isn't advised.
+    #[test]
+    fn a_disk_that_gives_no_lock_is_every_projects_trouble() {
+        let scene = Scene::new();
+        // Even where the lock files are there already.
+        scene.open(&mut Destinations::new(Some(scene.path("locks")))).unwrap();
+        let mut destinations = scene.on(&Refusing::with(Step::Lock, u32::MAX, UNLISTED));
+        let refusal = Refusal { cause: Cause::Other, os_error: Some(UNLISTED) };
+        let reason = ReadOnlyReason::Lock(LockRefusal { refusal, everywhere: true });
+        assert_eq!(scene.open(&mut destinations).unwrap(), ProjectAccess::ReadOnly(reason));
+        assert!(reason.message().ends_with("use Save a copy."), "{}", reason.message());
+        destinations.commit();
+        // Save as is refused, and doesn't send the person round in a circle.
+        let error = scene.save(&destinations, "elsewhere.ncraft").err().unwrap();
+        assert!(error.message.contains("(os error 77)") && error.message.ends_with("use Save a copy."), "{}", error.message);
     }
 
     #[test]

@@ -9,7 +9,9 @@ why, in the window, in the log or to a program.
   for a file that is being deleted while something still has it open. Both are `denied`, and the
   advice names both. Anything not known by its kind is `other`, with the system's number.
 - **The advice has to work.** Save as needs a lock file in the same folder, so where that folder or its
-  disk is the trouble the advice is Save a copy, which writes a file of its own without one.
+  disk is the trouble the advice is Save a copy, which writes a file of its own without one. A lock file
+  that opens but can't be locked, with an answer that names neither another holder nor a permission, is
+  the disk's trouble (a network folder without locks), so it counts as that of every project.
 - **One second for all lock files of an open or a save,** not for each. Only the time spent on refusals
   counts, not that spent waiting for another holder, so a wait for a busy folder doesn't use up what a
   scanner's moment needs. A save to a new file takes that file's lock once it is written, with a second

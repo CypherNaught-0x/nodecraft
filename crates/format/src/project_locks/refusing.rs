@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// "Access denied", as this system numbers it.
 pub(crate) const DENIED: i32 = if cfg!(windows) { 5 } else { 13 };
 
+/// A number no system gives a kind of its own. A Mac says it where the disk has no locks to give.
+pub(crate) const UNLISTED: i32 = 77;
+
 /// Which step is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -17,6 +20,8 @@ pub(crate) enum Step {
 #[derive(Debug)]
 pub(crate) struct Refusing {
     step: Step,
+    /// The system's number for it.
+    number: i32,
     /// How many more times it refuses.
     pub(crate) left: AtomicU32,
     start: Instant,
@@ -25,7 +30,10 @@ pub(crate) struct Refusing {
 }
 impl Refusing {
     pub(crate) fn new(step: Step, times: u32) -> Arc<Self> {
-        Arc::new(Self { step, left: AtomicU32::new(times), start: Instant::now(), waited: Mutex::default(), files: Mutex::default() })
+        Self::with(step, times, DENIED)
+    }
+    pub(crate) fn with(step: Step, times: u32, number: i32) -> Arc<Self> {
+        Arc::new(Self { step, number, left: AtomicU32::new(times), start: Instant::now(), waited: Mutex::default(), files: Mutex::default() })
     }
     pub(crate) fn waited(&self) -> Duration {
         *self.waited.lock().unwrap()
@@ -36,7 +44,7 @@ impl Refusing {
     }
     fn refuses(&self, step: Step) -> Option<io::Error> {
         let refuse = |left: u32| (step == self.step).then(|| left.checked_sub(1)).flatten();
-        self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, refuse).is_ok().then(|| io::Error::from_raw_os_error(DENIED))
+        self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, refuse).is_ok().then(|| io::Error::from_raw_os_error(self.number))
     }
 }
 impl System for Refusing {

@@ -154,6 +154,13 @@ impl Refused {
             || std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound || !cfg!(windows));
         Self { message, why: LockRefusal { refusal, everywhere } }
     }
+    /// `path` is a lock file that was opened, but whose lock the system won't give. Unless someone has the
+    /// file, or it isn't NodeCraft's to lock, that is the disk's doing, and every lock file there meets it.
+    fn lock(path: &Path, error: &io::Error) -> Self {
+        let mut refused = Self::file("project locking is unavailable", path, error);
+        refused.why.everywhere |= !matches!(refused.why.refusal.cause, Cause::InUse | Cause::Denied);
+        refused
+    }
     fn folder(message: &'static str, error: &io::Error) -> Self {
         Self { message, why: LockRefusal { refusal: Refusal::of(error), everywhere: true } }
     }
@@ -303,7 +310,7 @@ fn try_lock(system: &dyn System, file: &File, path: &Path) -> Result<bool, Refus
     match system.try_lock(file) {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) => Err(Refused::file("project locking is unavailable", path, &error)),
+        Err(TryLockError::Error(error)) => Err(Refused::lock(path, &error)),
     }
 }
 /// Where an open file is, seen from a path.
