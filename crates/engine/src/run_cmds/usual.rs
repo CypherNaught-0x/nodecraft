@@ -3,7 +3,7 @@
 use super::{MAX_LISTED, UsageSnapshot, money};
 use crate::run_ceiling::Usual;
 use nodecraft_exec::cost::{Charge, StepQuote, UsageEntry, UsageLog};
-use nodecraft_types::{Currency, Money, NodeId};
+use nodecraft_types::{Currency, NodeId};
 use serde_json::{Value, json};
 
 /// How many of a model's latest charges are looked at.
@@ -63,7 +63,8 @@ pub(super) fn json(steps: &[StepQuote], usual: &Usual, owner: impl Fn(NodeId) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodecraft_exec::cost::{Unpriced, UsageEntry};
+    use nodecraft_exec::cost::Unpriced;
+    use nodecraft_types::Money;
 
     fn step(model: &str) -> StepQuote {
         StepQuote {
