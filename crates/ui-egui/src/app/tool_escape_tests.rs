@@ -107,3 +107,25 @@ fn escape_closes_a_tool_that_is_in_sight_whatever_is_docked() {
     escape(&mut h);
     assert!(!h.state().shortcuts_open);
 }
+
+/// Previews are decoded on another thread, which asks for a frame when one is done: at any moment of
+/// a frame. A frame that read the context inside a read of it would wait for that thread, and that
+/// thread for the frame.
+#[test]
+fn a_frame_asked_for_from_another_thread_never_holds_up_an_open_tool_panel() {
+    let mut h = with(ToolEscape::Publishing, SMALL);
+    let running = std::sync::Arc::new(());
+    let (ctx, watched) = (h.ctx.clone(), std::sync::Arc::downgrade(&running));
+    // Ends with `running`, so also when a step panics.
+    let asking = std::thread::spawn(move || {
+        while watched.strong_count() > 0 {
+            ctx.request_repaint();
+        }
+    });
+    for _ in 0..200 {
+        h.step();
+    }
+    assert!(h.state().publishing.is_some());
+    drop(running);
+    asking.join().unwrap();
+}

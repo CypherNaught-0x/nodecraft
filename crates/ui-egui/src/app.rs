@@ -3095,10 +3095,10 @@ impl NodeCraftApp {
         ];
         // One that can't be seen isn't what the person means to close, and may hold what they typed.
         let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
-        let front = ctx.memory(|m| {
-            let order: Vec<egui::LayerId> = m.layer_ids().collect();
-            open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
-        });
+        // Read before the panels are looked at: `covered` reads the context itself, and a second read inside the first
+        // waits forever once another thread asks for a frame in between.
+        let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        let front = open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)));
         let (tool, _) = front?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
     }
