@@ -273,9 +273,10 @@ impl ProjectStorage for MemoryStorage {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native {
     use super::*;
+    use crate::project_locks::{Native, Passing, System, numbered, open_patiently};
     use crate::{FileChange, baseline::changed_on_disk};
     use std::{
-        fs::{File, OpenOptions},
+        fs::{File, OpenOptions, TryLockError},
         io::{Read, Write},
         path::Path,
         sync::{Arc, Mutex},
@@ -428,7 +429,7 @@ pub(crate) mod native {
             let mut name = recovery.as_os_str().to_os_string();
             name.push(".lock");
             let lock = PathBuf::from(name);
-            let file = lock_file(&lock, "recovery location is already in use")?;
+            let file = lock_file(&lock, "recovery location is already in use", &Native)?;
             // Held from here on, so nothing is writing this journal.
             crate::leftovers::remove_beside(&recovery);
             let parent = recovery.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
@@ -829,10 +830,18 @@ pub(crate) mod native {
             }
         }
     }
-    fn lock_file(path: &Path, message: &'static str) -> Result<File, Error> {
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|_| io_error("cannot access storage lock"))?;
-        file.try_lock().map_err(|_| Error::new(ErrorKind::Busy, message))?;
-        Ok(file)
+    /// Takes the recovery journal's own lock, going on for a moment where the system refuses its file
+    /// only in passing, as for a project's. `message` is for another holder, who isn't waited for.
+    fn lock_file(path: &Path, message: &'static str, system: &dyn System) -> Result<File, Error> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        let file =
+            open_patiently(system, &options, path, &mut Passing::default()).map_err(|error| numbered("cannot access storage lock", error.raw_os_error()))?;
+        match system.try_lock(&file) {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(Error::new(ErrorKind::Busy, message)),
+            Err(TryLockError::Error(error)) => Err(numbered("storage locking is unavailable", error.raw_os_error())),
+        }
     }
     fn resolved(path: &Path) -> Result<PathBuf, Error> {
         if let Ok(path) = path.canonicalize() {
@@ -863,6 +872,31 @@ pub(crate) mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::project_locks::refusing::{DENIED, Refusing, Step};
+        /// The journal's own lock file is tried for as long as a project's when it is refused in passing,
+        /// and another holder isn't waited for.
+        #[test]
+        fn the_recovery_lock_waits_out_a_refusal_that_passes_and_says_the_number_of_one_that_lasts() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("recovery.lock");
+            let refused = |step| {
+                let system = Refusing::new(step, u32::MAX);
+                let error = lock_file(&path, "in use", &*system).unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Conflict, "no other window holds it");
+                (error.message, system.waited())
+            };
+            let (message, waited) = refused(Step::Open);
+            assert_eq!(message, format!("cannot access storage lock (os error {DENIED})"));
+            assert!((Duration::from_millis(900)..Duration::from_millis(1100)).contains(&waited), "{waited:?}");
+            assert_eq!(refused(Step::Lock), (format!("storage locking is unavailable (os error {DENIED})"), Duration::ZERO));
+            let system = Refusing::new(Step::Open, 40);
+            let held = lock_file(&path, "in use", &*system).unwrap();
+            let waited = system.waited();
+            assert!(!waited.is_zero());
+            let error = lock_file(&path, "in use", &*system).unwrap_err();
+            assert_eq!((error.kind, error.message.as_str(), system.waited()), (ErrorKind::Busy, "in use", waited));
+            drop(held);
+        }
         #[test]
         fn failed_reopen_worker_restores_closed_owner_and_exact_charge() {
             let dir = tempfile::tempdir().unwrap();
