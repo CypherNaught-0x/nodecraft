@@ -395,12 +395,14 @@ impl NodeCraftApp {
         self.app_mode = Some(app);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Stores a chosen file as an asset and fills input `port` with it (`app.input_set`), into
     /// slot `slot` or added after the others.
     fn app_fill_file(&mut self, app: &mut AppMode, form: &Form, port: &str, slot: Option<usize>, name: &str, bytes: &[u8]) {
         self.app_fill_probed_file(app, form, port, slot, &nodecraft_engine::import::Incoming { name, bytes }, None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn app_fill_probed_file(
         &mut self,
         app: &mut AppMode,

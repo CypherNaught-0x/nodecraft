@@ -634,6 +634,7 @@ pub struct NodeCraftApp {
     /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
     recorded_origin: recovery::origin::Recording,
+    #[cfg(not(target_arch = "wasm32"))]
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Image previews on cards (#386).
@@ -1505,6 +1506,7 @@ impl NodeCraftApp {
             recovery_window: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             recorded_origin: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             title: String::new(),
             previews: crate::preview::Previews::default(),
             run_pictures: Default::default(),

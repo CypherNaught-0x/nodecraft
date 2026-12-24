@@ -511,7 +511,7 @@ pub(crate) fn run(assets: &AssetStore, plan: Plan, control: &crate::export_job::
     }
     Ok(report)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 pub(crate) fn run(_: &nodecraft_format::AssetStore, _: Plan, _: &crate::export_job::Control) -> Result<Report, Error> {
     Err(Error::new(ErrorKind::Unsupported, "Secure folder saving requires descriptor-relative export support; save the results as a ZIP on this platform"))
 }

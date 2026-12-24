@@ -9,11 +9,12 @@ use nodecraft_exec::run::Watch;
 use nodecraft_nodes::video_split::{EXTRACT_AUDIO, MAX_PARTS, SPLIT};
 use nodecraft_types::ParamValues;
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The fewest frames a part shows: a one-frame part can come out a microsecond short of the
 /// frame the renderer needs, so two is the shortest that always renders.
 const MIN_FRAMES: u64 = 2;
 /// Most bytes all the parts of one split may stage together.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SPLIT_BYTES: u64 = 4 * super::timeline::MAX_RENDER_BYTES;
 
 /// Where a split cuts.
@@ -73,6 +74,7 @@ fn job(action: &str, params: &ParamValues, inputs: usize) -> Result<Job, String>
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The frame nearest `time_us` at `fps`, counting from 0.
 fn nearest_frame(time_us: u64, fps: (u32, u32)) -> u64 {
     let unit = u128::from(fps.1).saturating_mul(1_000_000).max(1);
@@ -80,6 +82,7 @@ fn nearest_frame(time_us: u64, fps: (u32, u32)) -> u64 {
     u64::try_from(index).unwrap_or(u64::MAX)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// When frame `index` at `fps` starts, rounded up to the microsecond so the cut never takes a
 /// sliver of the frame before.
 fn frame_at(index: u64, fps: (u32, u32)) -> u64 {
@@ -88,6 +91,7 @@ fn frame_at(index: u64, fps: (u32, u32)) -> u64 {
     u64::try_from(time).unwrap_or(u64::MAX)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The parts a split of a video `length_us` long at `fps` makes, as `[start, end)` microseconds
 /// in time order: every cut on a frame start, every part at least [`MIN_FRAMES`] long, the last
 /// ending at the video's end. `changes` are the video's scene changes (for a scene split).

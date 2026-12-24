@@ -422,6 +422,7 @@ impl Runs {
         Ok(runs)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Publishes the session's plugin providers to the provider thread (#174). When they
     /// changed, every adapter is forgotten, so no run goes to a broker built under a grant that
     /// is gone (it would refuse anyway) and a new provider is built afresh. `loaded` says the
@@ -442,6 +443,7 @@ impl Runs {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// How plugin brokers built from now on recheck their grant before each request (#174): the
     /// desktop reads the shared plugin store, so a revoke in another window stops them at once.
     pub(super) fn set_plugin_grants(&mut self, grants: GrantCheck) {
@@ -765,6 +767,7 @@ impl Runs {
         self.rebuild(session)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Forgets the adapter of the ComfyUI server called `name` alone, after it changed or was
     /// removed (#864): other servers and providers keep theirs. Builds in flight are asked again
     /// with `settings`, since they read the old ones.
@@ -1057,6 +1060,7 @@ impl Runs {
     pub(super) fn is_busy(&self) -> bool {
         self.host.is_busy() || self.host.is_estimating() || !self.asked.is_empty()
     }
+    #[cfg(not(target_arch = "wasm32"))]
     /// The last pump at quit (#367): records what has finished, starts and sends nothing.
     pub(super) fn record_for_quit(&mut self, session: &mut Session) {
         let _ = self.host.pump_for_quit(session);
@@ -1066,6 +1070,7 @@ impl Runs {
     pub(super) fn now_ms(&self) -> u64 {
         self.runtime.now_ms()
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_preparing_results(&self) -> bool {
         self.host.is_preparing_results()
     }

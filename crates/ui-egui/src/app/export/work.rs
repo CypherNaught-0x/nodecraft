@@ -245,12 +245,16 @@ impl NodeCraftApp {
             work.files.clear();
         }
         let Some(mut item) = work.files.pop_front() else {
-            let (kind, mut notice) = (work.notice_kind(), work.notice());
+            let (kind, notice) = (work.notice_kind(), work.notice());
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(revision) = work.copy_of.filter(|_| kind == NoticeKind::Success) {
-                notice.push_str(&self.copy_lacks());
-                self.copy_kept(ctx, revision);
-            }
+            let notice = match work.copy_of.filter(|_| kind == NoticeKind::Success) {
+                Some(revision) => {
+                    let lacks = self.copy_lacks();
+                    self.copy_kept(ctx, revision);
+                    notice + &lacks
+                }
+                None => notice,
+            };
             self.notify(kind, notice);
             return;
         };

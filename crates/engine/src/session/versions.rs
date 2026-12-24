@@ -1,11 +1,12 @@
 //! Named versions (`version.*`): keeping one adds its state as an asset in the edit that lists
 //! it, restoring one is an ordinary edit, and opening one replaces the document as a recovery does.
 use super::*;
-use crate::persistence::{CopyFrom, Started};
+use crate::persistence::CopyFrom;
 use crate::version_cmds::{self, Keep, Request};
 use nodecraft_format::asset_source::{AssetRange, MemorySource, StreamMetrics, TransferCancel};
 use nodecraft_types::VersionId;
 use serde_json::json;
+use std::task::Poll;
 
 /// The edit a request makes, and the state it adds to the project's assets.
 pub(super) struct VersionEdit {
@@ -184,8 +185,8 @@ impl Session {
         let context = self.assets.context().clone();
         let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
         Ok(match storage.open_copy(from, context, runner.as_deref())? {
-            Started::Done(document) => self.copied(*document, pending, command),
-            Started::Started => {
+            Poll::Ready(document) => self.copied(*document, pending, command),
+            Poll::Pending => {
                 self.pending = Some(PendingFile::Copy(pending, command));
                 json!({"opened": false, "opening": true})
             }

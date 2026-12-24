@@ -400,14 +400,10 @@ impl Exports {
     }
 }
 impl Exports {
+    #[cfg(not(target_arch = "wasm32"))]
     /// Starts taking a backup apart on the export worker (`backup.restore`). It reads and writes
     /// files outside the project, so the session and the document are free at once.
     pub(crate) fn start_restore(&mut self, restore: crate::backup::Restore) -> Result<u64, Error> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = restore;
-            Err(Error::new(ErrorKind::Unsupported, "restoring a backup needs the desktop app"))
-        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.status().is_some_and(|status| status.result.is_none()) {

@@ -27,6 +27,7 @@ pub(super) enum State {
     Working(ExportWatch, Option<String>),
     Done(ExportResult, Option<String>),
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl State {
     pub(super) fn zipping(&self) -> bool {
         matches!(self, Self::Working(_, Some(_)))
@@ -159,6 +160,7 @@ impl NodeCraftApp {
         }
         started
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn results_watch(&self) -> Option<ExportWatch> {
         match self.exports.results.as_ref() {
             Some(State::Working(watch, _)) if watch.status().result.is_none() => Some(watch.clone()),
