@@ -95,6 +95,15 @@ pub(in crate::app) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::R
     menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")
 }
 
+/// The menus' entry for the window that saves many results at once, which says where they can go here (#1224).
+pub(in crate::app) fn results_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    menu_item(ui, Some(Icon::Download), RESULTS, None, None, t)
+        .on_hover_text(format!("Save all history for selected nodes, or all nodes when none are selected, {}", super::super::zip_places()))
+}
+
+/// What the menus call the window of workflow results; the palette leaves the ellipsis out.
+pub(in crate::app) const RESULTS: &str = "Save workflow results…";
+
 /// The project menu's own menus of what is needed rarely.
 pub(in crate::app) const COPIES: &str = "Copies and backups";
 pub(in crate::app) const HELP: &str = "Help";

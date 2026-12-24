@@ -7,7 +7,7 @@ const IMAGE: nodecraft_types::GenerationId = nodecraft_types::GenerationId::from
 pub(super) static EXPORT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// An image node whose only result is a small PNG, with the bytes.
-fn with_image() -> (Harness<'static, NodeCraftApp>, Vec<u8>) {
+pub(super) fn with_image() -> (Harness<'static, NodeCraftApp>, Vec<u8>) {
     let canvas = CanvasId::from_bytes([60; 16]);
     let png = nodecraft_media::encode_png(4, 4, &[120; 64], &Default::default()).unwrap();
     let mut project = Project::new(ProjectId::from_bytes([63; 16]), "Export").unwrap();
@@ -191,7 +191,7 @@ fn close_commands<'a>(h: &'a Harness<'static, NodeCraftApp>) -> &'a [egui::Viewp
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn request_close(h: &mut Harness<'static, NodeCraftApp>) -> bool {
+pub(super) fn request_close(h: &mut Harness<'static, NodeCraftApp>) -> bool {
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     h.step();
     let held = close_commands(h).contains(&egui::ViewportCommand::CancelClose);
@@ -369,7 +369,7 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         h.state_mut().start_results_save(None);
         h.run_steps(3);
         let revision = h.state().session.revision();
-        h.get_by_label("Save files").click();
+        h.get_by_label("Save to folder…").click();
         h.run_steps(3);
         assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Saving workflow results…").is_some());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -390,7 +390,7 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         assert_eq!(manifest["cancelled"], true);
         h.state_mut().start_results_save(None);
         h.run_steps(3);
-        h.get_by_label("Save files").click();
+        h.get_by_label("Save to folder…").click();
         h.run_steps(2);
         runner.0.lock().unwrap().take().unwrap().run();
         h.run_steps(3);
@@ -416,7 +416,7 @@ fn results966_replaced_session_cannot_abandon_the_old_export_on_quit() {
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
     h.state_mut().start_results_save(None);
     h.run_steps(3);
-    h.get_by_label("Save files").click();
+    h.get_by_label("Save to folder…").click();
     h.run_steps(2);
     let old = h.state().session.export_watch().unwrap();
     let project = h.state().session.document().clone();

@@ -473,14 +473,18 @@ pub fn sanitize(value: &str, max_bytes: usize) -> String {
 
 /// Names Windows refuses to create at all. Without this, a template that happens to render one
 /// would fail every export on that platform.
-fn is_reserved_windows_name(name: &str) -> bool {
+pub fn is_reserved_windows_name(name: &str) -> bool {
     let upper: String = name.chars().flat_map(char::to_uppercase).take(12).collect();
-    let stem = upper.split('.').next().unwrap_or_default();
+    // Windows looks past spaces before the dot, and reads a raised 1, 2 or 3 as the digit.
+    let stem = upper.split('.').next().unwrap_or_default().trim_end();
     if matches!(stem, "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
     let tail = stem.get(3..).unwrap_or_default();
-    (stem.starts_with("COM") || stem.starts_with("LPT")) && !tail.is_empty() && tail.len() <= 3 && tail.bytes().all(|b| b.is_ascii_digit())
+    (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && !tail.is_empty()
+        && tail.chars().count() <= 3
+        && tail.chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
 }
 
 /// The extension a stored MIME type is written with. Known types have a fixed spelling; anything

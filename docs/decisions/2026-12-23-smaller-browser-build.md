@@ -43,9 +43,10 @@ app, everything is still in the one file, and the desktop app is built as before
   | brotli 11 (packed ahead) | 7,636,303 | 7,779,728 |
   | the zip we ship | 10,499,361 | 10,250,856 |
 
-- **The module has a budget**: `WASM_BUDGET_BYTES` in `packaging/web/package.sh`, 23,000,000 bytes.
-  Over it packaging warns and the nightly workflow fails. The warning at 90 % of the cap stays, but it
-  had been passed without anybody looking. Raise the budget in a commit that says what the room went to.
+- **The module has a budget**: `WASM_BUDGET_BYTES` in `packaging/web/package.sh`, 23,000,000 bytes at
+  first and 24,000,000 since [the first features on top](#the-budget-is-24000000-bytes). Over it packaging
+  warns and the nightly workflow fails. The warning at 90 % of the cap stays, but it had been passed
+  without anybody looking. Raise the budget in a commit that says what the room went to.
 - **`rig-core`'s model list stays.** The first record says we never read it; rig does, when it is told
   nothing about a model. Compressed with the rest it costs a fraction of its 1.1 MB.
 - **Tried, and not worth it:**
@@ -62,3 +63,23 @@ app, everything is still in the one file, and the desktop app is built as before
   the first record explains. If the cap comes close again, the whole module can be stored compressed
   and started by a small one: about 10 MB as a file. That makes start-up depend on a second step, so it
   should wait until it is needed.
+
+### The budget is 24,000,000 bytes
+
+Seven changes used up the room of the first budget. Each was measured as it was added to the ones before:
+
+| With | Module, bytes | More |
+|---|---|---|
+| this record | 22,271,671 | |
+| solid cards (#1209) | 22,434,506 | 162,835 |
+| named versions and backups (#1213) | 22,641,983 | 207,477 |
+| the spending breakdown (#1218) | 22,687,770 | 45,787 |
+| the bars, the rail and the dock (#1211) | 22,751,447 | 63,677 |
+| Tripo's version 3 and publishing a Technique (#1221, #1220) | 22,930,472 | 179,025 |
+| many results as one ZIP (#1224) | 23,011,766 | 81,294 |
+
+None of it is a copy or a dependency that could go: `web-pack` folds 380 equal functions, 15 more than
+before, and no new crate came in. What was cheap to cut is cut (above). A change of this size costs 45 to
+210 kB, about 100 on average, so the new budget has room for about ten more and stays 2.2 MB below the cap.
+The warning at 90 % of the cap (23,592,960 bytes) comes about halfway there. It stops nothing; it is
+the time to look for the next saving.

@@ -60,12 +60,10 @@ pub(super) struct ExportChoice {
 }
 
 /// The selected rows with a result when there are any, else every row with one (`done`, top to
-/// bottom), refused past [`MAX_EXPORT_ROWS`]. `unavailable`: why this build saves to no folder.
-pub(super) fn export_choice(chosen: Vec<NodeId>, done: Vec<NodeId>, unavailable: Option<&str>) -> ExportChoice {
+/// bottom), refused past [`MAX_EXPORT_ROWS`].
+pub(super) fn export_choice(chosen: Vec<NodeId>, done: Vec<NodeId>) -> ExportChoice {
     let (label, rows) = if chosen.is_empty() { ("Export all".to_owned(), done) } else { (format!("Export {}", chosen.len()), chosen) };
-    let problem = if let Some(why) = unavailable {
-        Some(why.to_owned())
-    } else if rows.is_empty() {
+    let problem = if rows.is_empty() {
         Some("No row has a result to export yet".to_owned())
     } else if rows.len() > MAX_EXPORT_ROWS {
         Some(format!("One export saves at most {MAX_EXPORT_ROWS} rows; select fewer (the filter's Select shown helps)"))
@@ -622,13 +620,13 @@ impl NodeCraftApp {
                         actions.push(Action::Place(chosen.clone()));
                     }
                     self.target_picker(ui);
-                    let export = export_choice(chosen, done, super::folder_saving_unavailable());
+                    let export = export_choice(chosen, done);
                     let hint = match &export.problem {
                         Some(problem) => problem.clone(),
                         None if some && export.label == "Export all" => {
-                            "None of the selected rows has a result: save every row's result into a folder you choose".to_owned()
+                            format!("None of the selected rows has a result: save every row's result {}", super::zip_places())
                         }
-                        None => "Save these rows' results into a folder you choose".to_owned(),
+                        None => format!("Save these rows' results {}", super::zip_places()),
                     };
                     if ui
                         .add_enabled(export.problem.is_none(), egui::Button::new(export.label))

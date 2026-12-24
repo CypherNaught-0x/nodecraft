@@ -394,6 +394,7 @@ impl NodeCraftApp {
     /// then clears it (`project_menu::clear_menu_input`), so no key or click reaches the canvas.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn web_file_menu(&mut self, ui: &egui::Ui, t: &crate::theme::Tokens) -> bool {
+        use crate::stock::StockUi as _;
         if self.web_files.blocking() || self.model_choice.is_some() || self.model_frame_owned {
             self.web_files.menu_was_open = false;
             self.web_files.menu_open = false;
@@ -409,6 +410,7 @@ impl NodeCraftApp {
         let anchor = self.shell_frame().project;
         let controls = if self.web_files.menu_open { self.shell_entries(ui.ctx()) } else { Vec::new() };
         let mut chosen = None;
+        let mut results = false;
         let mut shared = super::shell::project_menu::Chosen::default();
         let mut open = self.web_files.menu_open;
         super::shell::project_menu::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
@@ -421,12 +423,18 @@ impl NodeCraftApp {
                 }
             }
             let versions = self.entry_rows(ui, &controls, super::shell::entries::Group::File, t);
+            ui.submenu(crate::icons::Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
+                results = super::shell::project_menu::results_item(ui, t).clicked();
+            });
             shared = self.shared_rows(ui, &controls, t, |_| ());
             shared.entry = shared.entry.or(versions);
         });
-        self.web_files.menu_open = open && chosen.is_none() && !shared.any();
-        let owns = was_open || self.web_files.menu_open || chosen.is_some() || shared.any();
+        self.web_files.menu_open = open && chosen.is_none() && !results && !shared.any();
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || results || shared.any();
         self.open_chosen(shared, ui.ctx());
+        if results {
+            self.start_results_save(None);
+        }
         if let Some(id) = chosen {
             self.web_file(id, ui.ctx());
         }

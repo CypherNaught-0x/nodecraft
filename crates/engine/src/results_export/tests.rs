@@ -385,15 +385,18 @@ fn results966_indexed_large_verifier_never_blocks_live_edits_or_quit_watch() {
     let plan = Plan {
         host,
         destination: chosen.clone(),
-        scope: History::All,
-        entries: vec![Entry {
-            name: Some(ExportName { stem: "Large mesh".into(), extension: Some("glb".into()) }),
-            asset: Some(AssetRef { hash, mime: "model/gltf-binary".parse().unwrap(), meta: Default::default() }),
-            source: Source { node: n.id, generation: n.active.unwrap(), port: "out".into(), item: None },
-            provenance: json!({"origin":"not_recorded"}),
-            error: None,
-            recipe: None,
-        }],
+        batch: Batch {
+            scope: History::All,
+            entries: vec![Entry {
+                name: Some(ExportName { stem: "Large mesh".into(), extension: Some("glb".into()) }),
+                asset: Some(AssetRef { hash, mime: "model/gltf-binary".parse().unwrap(), meta: Default::default() }),
+                source: Source { node: n.id, generation: n.active.unwrap(), port: "out".into(), item: None },
+                provenance: json!({"origin":"not_recorded"}),
+                error: None,
+                recipe: None,
+                bytes: 0,
+            }],
+        },
     };
     let mut exports = crate::export_job::Exports::default();
     exports.set_runner(runner.clone());

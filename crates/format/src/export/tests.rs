@@ -113,7 +113,7 @@ fn an_over_long_template_or_title_stays_bounded_and_whole() {
 
 #[test]
 fn a_windows_reserved_name_is_not_written_verbatim() {
-    for reserved in ["con", "NUL", "aux.txt", "com1", "com10", "LPT9"] {
+    for reserved in ["con", "NUL", "aux.txt", "com1", "com10", "LPT9", "con .txt", "COM²", "lpt³.png"] {
         assert!(stem(reserved, "{title}").starts_with('_'), "{reserved} would be written as-is");
     }
     // An ordinary name that merely starts with the same letters is left alone.

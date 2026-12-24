@@ -137,36 +137,44 @@ pub(crate) fn preview(node: &Node, hit: Hit) -> Targets {
     Ok(Vec::new())
 }
 
+/// The row for several files at once. It opens the same window either way; where folders can't be
+/// written that offers a ZIP (#1224).
+pub(crate) fn folder_row() -> &'static str {
+    if crate::app::folder_saving_unavailable().is_none() { "Save to folder…" } else { crate::app::zip_button_label() }
+}
+
 /// Draw on demand, never scan large histories/lists in every card frame.
 /// `include_recipe` is the person's remembered choice for exported images.
 pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t: &Tokens) -> Option<HistoryIntent> {
     let targets = checked.as_ref().map(Vec::as_slice).unwrap_or_default();
+    // The browser has no dialog that asks where to save a file: a ZIP is what it can download.
+    let file = !cfg!(target_arch = "wasm32");
     if targets.is_empty() {
-        ui.menu_row(Icon::Save, "Save as…", Some(""));
-        ui.menu_row(Icon::Open, "Save to folder…", Some(""));
+        if file {
+            ui.menu_row(Icon::Save, "Save as…", Some(""));
+        }
+        ui.menu_row(Icon::Open, folder_row(), Some(""));
         let why = checked.as_ref().err().map_or("No saved media result. Generate or select a media result first.", |error| error.message.as_str());
         ui.menu_note(egui::RichText::new(why).color(t.text_muted));
         return None;
     }
     let mut intent = None;
-    let no_folder = crate::app::folder_saving_unavailable();
     if let [target] = targets {
-        if ui.menu_row(Icon::Save, "Save as…", None).clicked() {
+        if file && ui.menu_row(Icon::Save, "Save as…", None).clicked() {
             intent = Some(target.file());
         }
-        if ui.menu_row(Icon::Open, "Save to folder…", no_folder).clicked() {
+        if ui.menu_row(Icon::Open, folder_row(), None).clicked() {
             intent = Some(target.folder());
         }
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
-        intent = each(ui, Icon::Save, "Save as", targets.iter(), Target::file, t);
-        if no_folder.is_some() {
-            ui.menu_row(Icon::Open, "Save to folder", no_folder);
-        } else {
-            intent = each(ui, Icon::Open, "Save to folder", targets.iter(), Target::folder, t).or(intent);
+        if file {
+            intent = each(ui, Icon::Save, "Save as", targets.iter(), Target::file, t);
         }
+        let place = folder_row().trim_end_matches('…');
+        intent = each(ui, Icon::Open, place, targets.iter(), Target::folder, t).or(intent);
     }
-    if intent.is_none() && !cfg!(target_arch = "wasm32") {
+    if intent.is_none() && file {
         intent = recipe_items(ui, targets, include_recipe, t);
     }
     if intent.is_some() {

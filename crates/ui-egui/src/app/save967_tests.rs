@@ -35,6 +35,7 @@ fn scene_with(kind: &str, media: &[(&str, Vec<u8>)], gpu: bool, setup: impl FnOn
     let builder = Harness::builder().with_size(Vec2::new(1120.0, 760.0));
     let builder = if gpu { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    super::tests::pictures(&mut h);
     h.run();
     h
 }
@@ -58,6 +59,7 @@ fn card_point(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
 }
 
 fn secondary(h: &mut Harness<'static, NodeCraftApp>, position: Pos2) {
+    super::tests::pictures(h);
     h.hover_at(position);
     h.step();
     for pressed in [true, false] {
@@ -103,7 +105,8 @@ fn save967_each_media_card_writes_only_the_chosen_bytes() {
         let before = h.state().session.document().clone();
         let point = card_point(&h);
         secondary(&mut h, point);
-        assert!(h.query_by_label("Save to folder…").is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
+        let row = crate::result_save::folder_row();
+        assert!(h.query_by_label(row).is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
         h.get_by_label("Save as…").click();
         finish_file(&mut h);
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "{kind}: {:?}", h.state().notice);
@@ -141,7 +144,7 @@ fn save967_no_result_is_disabled_with_an_explanation() {
     let point = card_point(&h);
     secondary(&mut h, point);
     assert!(h.get_by_label("Save as…").accesskit_node().is_disabled());
-    assert!(h.get_by_label("Save to folder…").accesskit_node().is_disabled());
+    assert!(h.get_by_label(crate::result_save::folder_row()).accesskit_node().is_disabled());
     assert!(h.query_by_label("No saved media result. Generate or select a media result first.").is_some());
     assert!(!h.state().export_pending());
 }
@@ -239,7 +242,7 @@ fn save967_nested_collection_card_menu_saves_one_exact_media_leaf() {
     h.state_mut().exports.answer = Some(dir.path().join("nested.png"));
     let point = card_point(&h);
     secondary(&mut h, point);
-    h.get_by_label_contains("Save as").click();
+    h.get_by_label("Save as").click();
     h.run();
     h.get_by_label(&format!("{port}: item 3 of 3")).click();
     finish_file(&mut h);
@@ -348,7 +351,7 @@ fn save967_exact_result_folder_action_uses_the_shared_batch_preview_and_worker()
     h.run_steps(3);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "preview is not permission to start copying");
-    h.get_by_label("Save files").click();
+    h.get_by_label("Save to folder…").click();
     wait(&mut h, "Workflow result save finished");
     h.get_by_label("Done").click();
     h.run_steps(2);
