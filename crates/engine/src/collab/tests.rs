@@ -48,7 +48,7 @@ impl Net {
     fn enter(&mut self, mut person: Person) {
         let id = person.id;
         match person.collab.hello() {
-            Frame::Hello { name, .. } => self.queue.extend(self.room.join_as(id, name)),
+            Frame::Hello { name, links, .. } => self.queue.extend(self.room.join_as(id, name, links)),
             Frame::HelloLink { link, .. } => self.queue.extend(self.room.join_link(id, link.hash(), NOW)),
             other => panic!("not a first frame: {other:?}"),
         }
@@ -1415,11 +1415,11 @@ fn each_person_hears_where_the_others_are_until_they_go() {
     net.queue.extend(out);
     net.settle();
     let seen: Vec<_> = net.collab(2).people().cloned().collect();
-    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 1, name: "Owner".into(), role: Role::Owner, presence: here(3.0) }]);
+    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 1, name: "Owner".into(), role: Role::Owner, presence: here(3.0), link: None }]);
     // Whoever came is there at once, though it hasn't said where it is.
     let nowhere = Presence::default();
     let seen: Vec<_> = net.collab(1).people().cloned().collect();
-    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 2, name: "Owner".into(), role: Role::Owner, presence: nowhere }]);
+    assert_eq!(seen, vec![nodecraft_sync::Person { peer: 2, name: "Owner".into(), role: Role::Owner, presence: nowhere, link: None }]);
     // On a new connection the place is said again, and who was there is forgotten until then.
     let collab = net.collab(1);
     collab.hello();
@@ -1448,13 +1448,13 @@ fn a_place_said_after_a_reconnect_isnt_undone_by_the_one_queued_for_it() {
 #[test]
 fn only_so_many_people_are_kept_and_one_who_goes_makes_room() {
     let mut collab = Collab::join(room_id());
-    let person = |peer| Frame::Person(Box::new(nodecraft_sync::Person { peer, name: format!("P{peer}"), role: Role::View, presence: here(1.0) }));
+    let person = |peer| Frame::Person(Box::new(nodecraft_sync::Person { peer, name: format!("P{peer}"), role: Role::View, presence: here(1.0), link: None }));
     for peer in 0..super::MAX_PEOPLE as u64 + 10 {
         collab.receive(person(peer)).unwrap();
     }
     assert_eq!(collab.people().count(), super::MAX_PEOPLE);
     // Those already kept still move.
-    collab.receive(Frame::Person(Box::new(nodecraft_sync::Person { peer: 0, name: "P0".into(), role: Role::View, presence: here(2.0) }))).unwrap();
+    collab.receive(Frame::Person(Box::new(nodecraft_sync::Person { peer: 0, name: "P0".into(), role: Role::View, presence: here(2.0), link: None }))).unwrap();
     assert_eq!(collab.people().next().map(|p| p.presence.clone()), Some(here(2.0)));
     collab.receive(Frame::Gone(0)).unwrap();
     collab.receive(person(1000)).unwrap();

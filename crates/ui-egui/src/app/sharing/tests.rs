@@ -91,7 +91,7 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
                     joined = true;
                     to.insert(peer, sender.clone());
                     match frame {
-                        Frame::Hello { name, .. } => room.join_as(peer, name),
+                        Frame::Hello { name, links, .. } => room.join_as(peer, name, links),
                         Frame::HelloLink { link, .. } => room.join_link(peer, link.hash(), now()),
                         _ => panic!("a connection starts with a hello"),
                     }
@@ -660,7 +660,7 @@ pub(in crate::app) fn shared() -> NodeCraftApp {
 /// Robin points at `at` and has `selection` selected.
 pub(in crate::app) fn robin(app: &mut NodeCraftApp, at: [f32; 2], selection: Vec<NodeId>) {
     let presence = nodecraft_sync::Presence { canvas: Some(app.canvas), cursor: Some(at), selection };
-    live(app).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence }];
+    live(app).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence, link: None }];
 }
 
 /// Live sharing with these people in the room, for a window that never ticks it.
@@ -673,6 +673,7 @@ pub(in crate::app) fn crowd(names: &[&str]) -> Sharing {
         name: (*name).to_owned(),
         role: Role::Edit,
         presence: Default::default(),
+        link: None,
     };
     live(&mut owner).status.people = names.iter().enumerate().map(person).collect();
     owner.sharing.take().unwrap()
@@ -688,7 +689,7 @@ fn seen_by_owner(opened: &Rc<RefCell<Vec<String>>>, note: NodeId, at: [f32; 2]) 
     text_note(&mut owner, note);
     let presence = nodecraft_sync::Presence { canvas: Some(owner.canvas), cursor: Some(at), selection: vec![note] };
     // The harness doesn't tick sharing, so nothing reported replaces this.
-    live(&mut owner).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence }];
+    live(&mut owner).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence, link: None }];
     owner
 }
 

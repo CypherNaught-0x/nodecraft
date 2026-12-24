@@ -278,15 +278,15 @@ fn name_field<'a>(ui: &mut egui::Ui, t: &Tokens, mut others: impl Iterator<Item 
     }
 }
 
-/// How many are here through the link with `grant`'s terms, which the relay calls them by; `None`
-/// where another link has the same name and role, so nobody can tell.
-pub(super) fn holders(live: &Live, links: &[(String, Grant)], grant: &Grant) -> Option<usize> {
-    let same = |name: &str, role: Role| name == grant.name && role == grant.role;
-    if links.iter().filter(|(_, other)| same(&other.name, other.role)).count() > 1 {
-        return None;
+/// How many are here through the link `id`; `None` where the relay, an older one, doesn't say which
+/// link each person came with.
+pub(super) fn holders(live: &Live, id: &str) -> Option<usize> {
+    if !matches!(live.state, State::Connected(_)) {
+        return Some(0);
     }
-    let here = matches!(live.state, State::Connected(_));
-    Some(live.status.people.iter().filter(|person| here && same(&person.name, person.role)).count())
+    let people = &live.status.people;
+    let told = people.iter().all(|person| person.role == Role::Owner || person.link.is_some());
+    told.then(|| people.iter().filter(|person| person.link.as_deref() == Some(id)).count())
 }
 
 impl Sharing {

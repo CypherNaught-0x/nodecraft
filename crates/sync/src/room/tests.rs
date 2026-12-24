@@ -450,17 +450,17 @@ fn where_each_peer_is_goes_to_the_others_under_the_name_the_relay_knows() {
     let (mut room, _) = shared();
     // Whoever comes in is there for the others at once, though it hasn't said where it is, and
     // is told who is there.
-    let nowhere = |peer, name: &str, role| Frame::Person(Box::new(Person { peer, name: name.into(), role, presence: Presence::default() }));
+    let nowhere = |peer, name: &str, role| Frame::Person(Box::new(Person { peer, name: name.into(), role, presence: Presence::default(), link: None }));
     let out = room.join_link(10, [1; 32], 0);
     assert_eq!(sent(&out, 1), [&nowhere(10, "Vi", Role::View)]);
     assert_eq!(sent(&out, 10)[1..], [&nowhere(1, OWNER_NAME, Role::Owner)]);
     // The owner moves: the viewer hears it as "Owner".
-    let owner = Person { peer: 1, name: OWNER_NAME.into(), role: Role::Owner, presence: here(1.0) };
+    let owner = Person { peer: 1, name: OWNER_NAME.into(), role: Role::Owner, presence: here(1.0), link: None };
     assert_eq!(room.handle(1, Frame::Presence(here(1.0))), vec![Out::Send(10, Frame::Person(Box::new(owner.clone())))]);
     // The same place again sends nothing.
     assert!(room.handle(1, Frame::Presence(here(1.0))).is_empty());
     // A viewer may say where it is too, under its link's name.
-    let viewer = Person { peer: 10, name: "Vi".into(), role: Role::View, presence: here(2.0) };
+    let viewer = Person { peer: 10, name: "Vi".into(), role: Role::View, presence: here(2.0), link: None };
     assert_eq!(room.handle(10, Frame::Presence(here(2.0))), vec![Out::Send(1, Frame::Person(Box::new(viewer.clone())))]);
     // A newcomer is told where everyone already is.
     let out = room.join_link(11, [2; 32], 0);
@@ -481,7 +481,7 @@ fn a_bad_presence_or_a_relay_frame_from_a_peer_is_refused() {
     let nowhere = Presence { cursor: Some([f32::NAN, 0.0]), ..here(0.0) };
     let out = room.handle(10, Frame::Presence(nowhere));
     assert_eq!(out, vec![Out::Close(10, Frame::Refused("the presence isn't readable".into())), Out::Send(1, Frame::Gone(10))]);
-    for frame in [Frame::Gone(1), Frame::Person(Box::new(Person { peer: 2, name: "Me".into(), role: Role::Owner, presence: here(0.0) }))] {
+    for frame in [Frame::Gone(1), Frame::Person(Box::new(Person { peer: 2, name: "Me".into(), role: Role::Owner, presence: here(0.0), link: None }))] {
         room.join_link(10, [1; 32], 0);
         assert!(matches!(but_people(room.handle(10, frame))[..], [Out::Close(10, Frame::Refused(_))]));
     }
@@ -717,7 +717,7 @@ fn a_room_is_blank_until_something_is_shared_in_it_and_takes_no_more_than_it_is_
 fn someone_with_the_room_id_is_called_what_they_say_and_shown_as_an_owner() {
     let (mut room, _) = shared();
     for (peer, name, called) in [(2, Some("Ana"), "Ana"), (3, None, OWNER_NAME), (4, Some("  "), OWNER_NAME), (5, Some("a\u{7}b"), OWNER_NAME)] {
-        room.join_as(peer, name.map(Into::into));
+        room.join_as(peer, name.map(Into::into), false);
         let out = flat(room.handle(peer, Frame::Presence(here(1.0))));
         let [Frame::Person(person)] = sent(&out, 1)[..] else { panic!("{out:?}") };
         assert_eq!((person.name.as_str(), person.role), (called, Role::Owner));
@@ -742,3 +742,28 @@ fn a_link_taken_back_does_not_come_back_from_another_window() {
     }
     assert_eq!(room.revoked.len(), MAX_REVOKED);
 }
+/// Which link someone came by is for the owners, and of those only for one that reads it.
+#[test]
+fn only_an_owner_who_reads_it_is_told_which_link_someone_came_by() {
+    let (mut room, _) = shared();
+    // Peer 1 owns the room with a NodeCraft from before this.
+    room.join_as(2, Some("Kim".into()), true);
+    room.join_link(3, [2; 32], 0);
+    let link_told = |out: &[Out], to: Peer| -> Vec<Option<String>> {
+        let person = |frame: &&Frame| if let Frame::Person(person) = frame { Some(person.link.clone()) } else { None };
+        sent(out, to).iter().filter_map(person).collect()
+    };
+    let vi = Some("01".repeat(32));
+    let entered = room.join_link(10, [1; 32], 0);
+    let moved = flat(room.handle(10, Frame::Presence(here(1.0))));
+    for (peer, told) in [(1, None), (2, vi.clone()), (3, None)] {
+        assert_eq!(link_told(&entered, peer), std::slice::from_ref(&told), "{peer}, on entry");
+        assert_eq!(link_told(&moved, peer), [told], "{peer}, on moving");
+    }
+    // Whoever comes later hears the same of who is there; an owner came by no link.
+    let mut told = link_told(&room.join_as(4, None, true), 4);
+    told.sort();
+    assert_eq!(told, [None, None, vi, Some("02".repeat(32))]);
+    assert!(link_told(&room.join_as(5, None, false), 5).iter().all(Option::is_none));
+}
+

@@ -150,6 +150,8 @@ struct Member {
     name: Option<String>,
     /// Where the peer last said it is; nowhere, before it has.
     presence: Presence,
+    /// It is told which link the others came by: an owner that reads it.
+    told_links: bool,
 }
 
 pub struct Room {
@@ -337,14 +339,15 @@ impl Room {
     /// Lets `peer` in as the owner, and asks what it has: its answer brings in what it changed
     /// while away.
     pub fn join(&mut self, peer: Peer) -> Vec<Out> {
-        self.join_as(peer, None)
+        self.join_as(peer, None, false)
     }
 
     /// [`Self::join`], as the name `peer` gives itself; the others see it with the owner's role,
-    /// which says that nobody checked it. One that won't do as a name is left out.
-    pub fn join_as(&mut self, peer: Peer, name: Option<String>) -> Vec<Out> {
+    /// which says that nobody checked it. One that won't do as a name is left out. With `links`, it
+    /// is told which link each of the others came by.
+    pub fn join_as(&mut self, peer: Peer, name: Option<String>, links: bool) -> Vec<Out> {
         let name = name.filter(|name| nodecraft_graph::validate_author(name).is_ok());
-        self.enter(peer, Member { role: Role::Owner, link: None, name, presence: Presence::default() })
+        self.enter(peer, Member { role: Role::Owner, link: None, name, presence: Presence::default(), told_links: links })
     }
 
     /// Lets `peer` in through the link with this hash, if the room has it and it is still good
@@ -355,7 +358,7 @@ impl Room {
         };
         let (role, name) = (grant.role, grant.name.clone());
         let mut out = vec![Out::Send(peer, Frame::Welcome { role, name: Some(name.clone()) })];
-        let entered = self.enter(peer, Member { role, link: Some(link), name: Some(name), presence: Presence::default() });
+        let entered = self.enter(peer, Member { role, link: Some(link), name: Some(name), presence: Presence::default(), told_links: false });
         if entered.iter().any(|o| matches!(o, Out::Close(..))) {
             return entered;
         }
@@ -371,11 +374,10 @@ impl Room {
             Some(sv) => {
                 let edits = member.role.edits();
                 // Where everyone already is, and to each of them who has come.
-                let here = person(peer, &member);
                 let mut people: Vec<Out> = Vec::new();
-                for (other, member) in &self.peers {
-                    people.push(Out::Send(peer, Frame::Person(Box::new(person(*other, member)))));
-                    people.push(Out::Send(*other, Frame::Person(Box::new(here.clone()))));
+                for (other, there) in &self.peers {
+                    people.push(shown(peer, &member, *other, there));
+                    people.push(shown(*other, there, peer, &member));
                 }
                 self.peers.insert(peer, member);
                 // Only an editor's document comes in; anyone else asks for the project itself.
@@ -679,8 +681,8 @@ impl Room {
                     return Vec::new();
                 }
                 member.presence = presence;
-                let Some(person) = self.peers.get(&from).map(|member| person(from, member)) else { return Vec::new() };
-                self.others(from).map(|peer| Out::Send(peer, Frame::Person(Box::new(person.clone())))).collect()
+                let Some(member) = self.peers.get(&from) else { return Vec::new() };
+                self.peers.iter().filter(|(peer, _)| **peer != from).map(|(peer, to)| shown(*peer, to, from, member)).collect()
             }
             Frame::Hello { .. }
             | Frame::HelloLink { .. }
@@ -839,10 +841,11 @@ impl Room {
     }
 }
 
-/// `member` as the others see it.
-fn person(peer: Peer, member: &Member) -> Person {
+/// `member`, who is `peer`, as `other` at `to` is shown them.
+fn shown(to: Peer, other: &Member, peer: Peer, member: &Member) -> Out {
     let name = member.name.clone().unwrap_or_else(|| OWNER_NAME.into());
-    Person { peer, name, role: member.role, presence: member.presence.clone() }
+    let link = member.link.filter(|_| other.told_links).map(|link| link.iter().map(|b| format!("{b:02x}")).collect());
+    Out::Send(to, Frame::Person(Box::new(Person { peer, name, role: member.role, presence: member.presence.clone(), link })))
 }
 
 const DAMAGED: &str = "the room is damaged: share the project again";

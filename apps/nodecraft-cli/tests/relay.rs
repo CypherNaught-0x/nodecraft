@@ -308,7 +308,9 @@ fn a_relay_started_with_an_access_token_file_asks_for_the_token() {
     let answer = |token: Option<&str>| {
         let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
         let token = Some(token.map_or(nodecraft_sync::AccessToken::none(), |token| token.parse().unwrap()));
-        socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token, name: None }.encode().unwrap())).unwrap();
+        socket
+            .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token, name: None, links: false }.encode().unwrap()))
+            .unwrap();
         loop {
             if let Message::Binary(bytes) = socket.read().unwrap() {
                 break Frame::decode(&bytes).unwrap();
@@ -336,7 +338,9 @@ fn in_room(url: &str) -> Socket {
     if let MaybeTlsStream::Plain(tcp) = socket.get_ref() {
         tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     }
-    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None }.encode().unwrap())).unwrap();
+    socket
+        .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap()))
+        .unwrap();
     assert!(matches!(frame(&mut socket), Frame::Step1(_)));
     socket
 }
@@ -603,7 +607,7 @@ fn a_hello_alone_leaves_nothing_in_the_store() {
     let relay = relay_with(&["--store", &path]);
     for n in 0..4u8 {
         let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
-        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]), token: None, name: None };
+        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]), token: None, name: None, links: false };
         socket.send(Message::binary(hello.encode().unwrap())).unwrap();
         let _ = socket.close(None);
     }
@@ -648,7 +652,9 @@ fn a_relay_with_a_certificate_serves_wss() {
     tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let tls = certificate.connect(tcp);
     let (mut socket, _) = tungstenite::client(format!("wss://localhost:{port}/"), tls).unwrap();
-    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None }.encode().unwrap())).unwrap();
+    socket
+        .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap()))
+        .unwrap();
     let answer = loop {
         match socket.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),
@@ -661,7 +667,9 @@ fn a_relay_with_a_certificate_serves_wss() {
     // desktop app, and its peers share the same rooms.
     assert!(tungstenite::connect(format!("ws://{addr}/")).is_err());
     let (mut desktop, _) = tungstenite::connect(format!("ws://{plain}/")).unwrap();
-    desktop.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None }.encode().unwrap())).unwrap();
+    desktop
+        .send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap()))
+        .unwrap();
     let answer = loop {
         match desktop.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),

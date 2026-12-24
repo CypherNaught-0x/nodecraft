@@ -368,27 +368,68 @@ fn who_came_by_the_join_link_is_marked_as_naming_themselves_and_is_not_offered_f
     assert!(!is_there(&h, "Remove Bo"));
     h.get_by_label_contains("Who came by the join link can't be removed");
     // Someone whose link this window doesn't know is listed, and it says why they can't be removed here.
-    live(h.state_mut()).status.people.push(nodecraft_sync::Person { peer: 40, name: "Cy".into(), role: Role::Edit, presence: Default::default() });
+    let person = |peer, name: &str, link| nodecraft_sync::Person { peer, name: name.into(), role: Role::Edit, presence: Default::default(), link };
+    live(h.state_mut()).status.people.extend([person(40, "Cy", None), person(41, "Di", Some("ab".repeat(32)))]);
     h.step();
-    let cy = h.get_by_role_and_label(Is::Button, "Remove Cy");
-    assert!(cy.accesskit_node().is_disabled());
+    for (name, why) in [("Remove Cy", "This relay is an older one"), ("Remove Di", "Another window made the link")] {
+        let at = seen(&mut h, Is::Button, name).center();
+        assert!(h.get_by_role_and_label(Is::Button, name).accesskit_node().is_disabled());
+        h.hover_at(at);
+        h.run_steps(60);
+        h.get_by_label_contains(why);
+    }
 }
 
-/// Two links that are called the same can't be told apart by who came with them.
+fn ids(h: &Window) -> Vec<String> {
+    sharing(h).links_now().into_iter().map(|(id, _)| id).collect()
+}
+
+/// Two links may be called the same: whoever is removed loses the one they came with.
 #[test]
 fn links_with_one_name_are_not_mixed_up() {
     let mut h = owner(&relay());
-    make(&mut h, "Guest", "view", None);
+    let (kept, _) = make(&mut h, "Guest", "view", None);
     let (_, link) = make(&mut h, "Guest", "view", None);
     let mut one = guest(&link);
     wait(&mut h, &mut [&mut one], "a guest", |owner, _| people(owner).len() == 1);
-    seen(&mut h, Is::Button, "Remove Guest");
-    assert!(h.get_by_role_and_label(Is::Button, "Remove Guest").accesskit_node().is_disabled());
+    press(&mut h, "Remove Guest");
+    h.get_by_label_contains("1 person is here with it and is put out");
+    answer(&mut h, Is::Button, "Revoke link");
+    wait(&mut h, &mut [&mut one], "the guest put out", |owner, others| chip(others[0]) == "Share" && people(owner).is_empty());
+    assert_eq!(ids(&h), [kept]);
     press(&mut h, "New link");
     let field = h.get_by_role_and_label(Is::TextInput, "Who it is for");
     assert_eq!(field.accesskit_node().value().as_deref(), Some("Guest 2"), "a new one has a name of its own");
     fill_in(&mut h, "Who it is for", "Guest");
     h.get_by_label_contains("Another link is called that");
+}
+
+/// Two windows with full control may each have made a link with one name and role. Only the one that
+/// made the link someone came with offers to remove them, and it takes back that link and no other.
+#[test]
+fn someone_is_removed_only_where_their_link_was_made() {
+    let (relay, peers) = relay_peers();
+    let mut h = owner(&relay);
+    let mut other = window(guest(&link(h.state())), Vec2::new(1000.0, 1100.0));
+    wait(&mut h, &mut [other.state_mut()], "both windows in the project", |owner, others| {
+        entered(others[0]) && chip(others[0]) == "Live" && role(others[0]) == Some(Role::Owner) && people(owner).len() == 1
+    });
+    let (mine, _) = make(&mut h, "Guest", "edit", None);
+    let (theirs, key) = make(&mut other, "Guest", "edit", None);
+    let mut visitor = guest(&key);
+    let is_in = |app: &NodeCraftApp| people(app).iter().any(|person| person.name == "Guest" && person.link.as_ref() == Some(&theirs));
+    wait(&mut h, &mut [other.state_mut(), &mut visitor], "the guest in both lists", |owner, others| is_in(owner) && is_in(others[0]));
+    assert!(people(&visitor).iter().all(|person| person.link.is_none()), "which link is only for the owners");
+
+    seen(&mut h, Is::Button, "Remove Guest");
+    assert!(h.get_by_role_and_label(Is::Button, "Remove Guest").accesskit_node().is_disabled());
+    other.state_mut().sharing.as_mut().unwrap().panel.open = true;
+    other.run_steps(6);
+    press(&mut other, "Remove Guest");
+    answer(&mut other, Is::Button, "Revoke link");
+    wait(&mut h, &mut [other.state_mut(), &mut visitor], "the guest put out", |owner, others| chip(others[1]) == "Share" && people(owner).len() == 1);
+    assert_eq!((ids(&h), ids(&other).len()), (vec![mine], 0));
+    assert_eq!(peers.lock().unwrap().0.links().count(), 1, "the other link still lets someone in");
 }
 
 /// A name may be anything a person types: it is turned down before the engine has to, or shown as text.
@@ -402,7 +443,7 @@ fn hostile_names_are_refused_with_a_reason_and_shown_harmlessly() {
     }
     assert_eq!(presence::plain("\u{202e}\u{200b}\n"), "No name");
     assert_eq!(presence::plain(" An\u{7}a\u{202e} "), "Ana");
-    let person = |peer, name: &str, role| nodecraft_sync::Person { peer, name: name.into(), role, presence: Default::default() };
+    let person = |peer, name: &str, role| nodecraft_sync::Person { peer, name: name.into(), role, presence: Default::default(), link: None };
     live(h.state_mut()).status.people = vec![person(9, "\u{202e}\u{200b}", Role::Owner), person(10, &"W".repeat(128), Role::Edit)];
     h.run_steps(3);
     assert!(is_there(&h, "No name") && is_there(&h, "Full control · chose this name themselves"));
@@ -625,6 +666,7 @@ fn everything_in_the_panel_fits_small_windows_and_long_lists() {
             name: format!("Someone with a rather long name, number {n}"),
             role: [Role::View, Role::Comment, Role::Edit][n as usize % 3],
             presence: Default::default(),
+            link: Some(format!("{n:064x}")),
         });
         live(h.state_mut()).status.people = people.collect();
         h.run_steps(4);
@@ -693,15 +735,15 @@ fn pictures_of_links_people_and_private_canvases() {
     owner.session.dispatch("canvas.set_private", &json!({"canvas": DRAFT, "private": true})).unwrap();
     let mut h = open(owner, size, 2.0);
     save_both(&mut h, &dir, "share-2-first-link");
-    for (name, role, expires) in [("Ana", "comment", Some(now() + 7 * 86_400)), ("Ben", "edit", Some(now() + 86_400)), ("Studio screen", "view", None)] {
-        make(&mut h, name, role, expires);
-    }
+    let made = [("Ana", "comment", Some(now() + 7 * 86_400)), ("Ben", "edit", Some(now() + 86_400)), ("Studio screen", "view", None)]
+        .map(|(name, role, expires)| (name, make(&mut h, name, role, expires).0));
     let canvas = h.state().canvas;
     let person = |peer, name: &str, role| nodecraft_sync::Person {
         peer,
         name: name.into(),
         role,
         presence: nodecraft_sync::Presence { canvas: Some(canvas), ..Default::default() },
+        link: made.iter().find(|(link, _)| *link == name).map(|(_, id)| id.clone()),
     };
     live(h.state_mut()).status.people = vec![person(1, "Ana", Role::Comment), person(2, "Ben", Role::Edit), person(3, "Kim, laptop", Role::Owner)];
     h.state_mut().sharing.as_mut().unwrap().panel.links = Default::default();

@@ -129,7 +129,8 @@ out. What they already received stays with them. Only the window that made a lin
 until it closes; make a new one if you need it later.
 
 **People** lists who is here and what they may do. **Remove** revokes the link someone came with, which
-also puts out anyone else using that link.
+also puts out anyone else using that link. It works in the window that made the link, and needs a relay
+that says who came with which: one from NodeCraft 0.6.0 or older doesn't.
 
 The **join link** under **Your other devices** opens the project with full control, its links included.
 It can't be changed, revoked or run out, and who comes in with it can't be removed: keep it to yourself.

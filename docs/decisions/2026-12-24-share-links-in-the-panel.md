@@ -15,9 +15,11 @@ costs one click, a leaked one lets someone in. A link goes to the clipboard only
 button that says so; no command result shown in the app, notice or log has it.
 
 **Removing someone is revoking their link.** There is no other way to keep a person out, so the panel says
-what it does, and that others on that link go too. The relay calls a link holder by the link's name and
-role; where two links share both, or another window made the link, Remove is off and says why. People who
-came by the join link can't be removed, and nothing offers it.
+what it does, and that others on that link go too. The relay tells the owners, and nobody else, which link
+each person came by (its hash), so Remove takes back that one, whatever the names are. Where another
+window made the link, or an older relay doesn't say which it was, Remove is off and says why. An owner's app
+asks for this in its hello, since NodeCraft 0.6.0 couldn't read it. People who came by the join link can't
+be removed, and nothing offers it.
 
 **Names by the join link are self-declared.** This changes [presence](2026-10-23-presence.md), where
 everyone with the room id was "Owner". `share.set_name` keeps a name in settings (`[share] name`); the

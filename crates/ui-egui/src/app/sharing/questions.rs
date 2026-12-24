@@ -119,7 +119,7 @@ impl NodeCraftApp {
                 let links = sharing.links_now();
                 let (_, grant) = links.iter().find(|(link, _)| link == id)?;
                 let mut words = vec!["Nobody can come in with it any more, and it can't be brought back.".to_owned()];
-                match links::holders(live, &links, grant) {
+                match links::holders(live, id) {
                     Some(0) => {}
                     Some(1) => words.push("1 person is here with it and is put out. What they already received stays with them.".into()),
                     Some(n) => words.push(format!("{n} people are here with it and are put out. What they already received stays with them.")),

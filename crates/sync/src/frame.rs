@@ -216,6 +216,9 @@ struct Hello {
     /// Passed over by relays from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    /// Passed over by relays from before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    links: bool,
 }
 
 /// One message between a peer and the relay.
@@ -224,7 +227,9 @@ pub enum Frame {
     /// A peer's first frame: which room, in which protocol. Whoever opens the room says a
     /// token, or [`AccessToken::none`]; whoever joins one that should be there says nothing.
     /// `name` is what the peer wants to be called. Nobody checks it: a room id names no one.
-    Hello { protocol: u32, room: RoomId, token: Option<AccessToken>, name: Option<String> },
+    /// `links`: it reads which link each person came by ([`Person::link`]), as NodeCraft 0.6.0
+    /// doesn't.
+    Hello { protocol: u32, room: RoomId, token: Option<AccessToken>, name: Option<String>, links: bool },
     /// "This is what I have": a state vector, answered with a `Step2`.
     Step1(Vec<u8>),
     /// What the asker lacks, as one update.
@@ -313,8 +318,9 @@ impl Frame {
     /// A frame that carries no bulk, whole.
     fn small(&self) -> Result<Vec<u8>, Error> {
         let (tag, body) = match self {
-            Self::Hello { protocol, room, token, name } => {
-                let hello = Hello { protocol: *protocol, room: room.0.clone(), token: token.as_ref().map(|token| token.0.clone()), name: name.clone() };
+            Self::Hello { protocol, room, token, name, links } => {
+                let token = token.as_ref().map(|token| token.0.clone());
+                let hello = Hello { protocol: *protocol, room: room.0.clone(), token, name: name.clone(), links: *links };
                 let body = serde_json::to_vec(&hello).map_err(|_| Error::new(ErrorKind::Internal, "the hello can't be written"))?;
                 (HELLO, body)
             }
@@ -378,7 +384,7 @@ impl Frame {
                 };
                 // A name that won't do keeps nobody out: they are called what the nameless are.
                 let name = hello.name.filter(|name| nodecraft_graph::validate_author(name).is_ok());
-                Self::Hello { protocol: hello.protocol, room: hello.room.parse()?, token, name }
+                Self::Hello { protocol: hello.protocol, room: hello.room.parse()?, token, name, links: hello.links }
             }
             STEP1 => Self::Step1(body.to_vec()),
             STEP2 => Self::Step2(checked(body, MAX_UPDATE_BYTES, "update")?.to_vec()),
@@ -460,6 +466,9 @@ impl Frame {
                 person.presence.validate()?;
                 if person.name.trim().is_empty() || person.name.chars().count() > MAX_NAME_CHARS {
                     return Err(invalid("the person's name isn't readable"));
+                }
+                if person.link.as_deref().is_some_and(|link| unhex(link).is_none()) {
+                    return Err(invalid("the person's link isn't readable"));
                 }
                 Self::Person(Box::new(person))
             }
@@ -554,9 +563,9 @@ mod tests {
         let bytes = b"pixels".to_vec();
         let hash = *blake3::hash(&bytes).as_bytes();
         for frame in [
-            Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None },
-            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(AccessToken::none()), name: Some("Ana".into()) },
-            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some("a-word-of-sixteen".parse().unwrap()), name: None },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None, links: false },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(AccessToken::none()), name: Some("Ana".into()), links: true },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some("a-word-of-sixteen".parse().unwrap()), name: None, links: false },
             Frame::Step1(vec![1, 2]),
             Frame::Step2(vec![3]),
             Frame::Update(Vec::new()),
@@ -590,6 +599,7 @@ mod tests {
                     cursor: Some([1.5, -2.0]),
                     selection: vec![nodecraft_types::NodeId::from_bytes([2; 16]); crate::presence::MAX_SELECTION],
                 },
+                link: Some(hex(&hash)),
             })),
             Frame::Gone(3),
             Frame::AssetBad([5; 32]),
@@ -651,20 +661,20 @@ mod tests {
     #[test]
     fn an_access_token_stays_out_of_debug_output_and_a_hello_without_one_is_as_before() {
         let token: AccessToken = "a-word-of-sixteen".parse().unwrap();
-        let hello = Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(token), name: None };
+        let hello = Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(token), name: None, links: false };
         assert!(!format!("{hello:?}").contains("word"));
         for bad in ["too short", "with a space in it", &"x".repeat(257), "sixteen-or-more\n"] {
             assert!(bad.parse::<AccessToken>().is_err(), "{bad:?}");
         }
-        let plain = Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None }.encode().unwrap();
+        let plain = Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap();
         assert_eq!(plain[1..], *serde_json::to_vec(&serde_json::json!({"protocol": PROTOCOL, "room": room().as_str()})).unwrap());
     }
 
     #[test]
     fn a_name_that_will_not_do_is_left_out_of_the_hello_and_keeps_nobody_out() {
         for bad in [String::new(), "  ".into(), "two\nlines".into(), "x".repeat(4096)] {
-            let frame = Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: Some(bad) }.encode().unwrap();
-            assert_eq!(Frame::decode(&frame).unwrap(), Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None });
+            let frame = Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: Some(bad), links: false }.encode().unwrap();
+            assert_eq!(Frame::decode(&frame).unwrap(), Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None, links: false });
         }
     }
 
@@ -689,10 +699,12 @@ mod tests {
             frame.extend_from_slice(body.as_bytes());
             assert!(Frame::decode(&frame).is_err(), "{body}");
         }
-        let person = Person { peer: 1, name: "  ".into(), role: Role::View, presence: Presence::default() };
-        let mut frame = vec![PERSON];
-        frame.extend(serde_json::to_vec(&person).unwrap());
-        assert!(Frame::decode(&frame).is_err());
+        let person = Person { peer: 1, name: "  ".into(), role: Role::View, presence: Presence::default(), link: None };
+        for bad in [person.clone(), Person { name: "Ana".into(), link: Some("not a link".into()), ..person }] {
+            let mut frame = vec![PERSON];
+            frame.extend(serde_json::to_vec(&bad).unwrap());
+            assert!(Frame::decode(&frame).is_err());
+        }
         assert!(Frame::decode(&[GONE, 1, 2]).is_err());
         assert!(Frame::decode(&[ASSET_BAD, 1, 2]).is_err());
     }

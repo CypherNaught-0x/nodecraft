@@ -659,7 +659,7 @@ impl Collab {
         let hello = match &self.entry {
             Entry::Room(room) => {
                 self.outbox = self.links.again();
-                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone(), name: self.called.clone() }
+                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone(), name: self.called.clone(), links: true }
             }
             Entry::Link(link) => {
                 // The link's terms may have changed while away.

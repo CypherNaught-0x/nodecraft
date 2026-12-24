@@ -195,18 +195,19 @@ fn avatar(ui: &mut egui::Ui, person: &Person, side: f32, t: &Tokens) -> egui::Re
 
 /// What can be done about someone who came with a link.
 enum Theirs {
-    /// It is this one, and only this one.
+    /// It is this one of the links made here.
     One(String),
-    /// Several links are called that, or none this window knows: why it can't be done here.
+    /// It isn't, or nobody can tell: why it can't be done here.
     Not(&'static str),
 }
 
+/// The link `person` came with, as the relay says. A name and role don't tell: two links may share
+/// both, in this window or in another of the owner's.
 fn theirs(person: &Person, links: &[(String, Grant)]) -> Theirs {
-    let mut theirs = links.iter().filter(|(_, grant)| grant.name == person.name && grant.role == person.role);
-    match (theirs.next(), theirs.next()) {
-        (Some((id, _)), None) => Theirs::One(id.clone()),
-        (Some(_), Some(_)) => Theirs::Not("Several links have this name and role. Revoke the right one under Links."),
-        _ => Theirs::Not("Another window made the link they came with. Revoke it there."),
+    match &person.link {
+        Some(id) if links.iter().any(|(link, _)| link == id) => Theirs::One(id.clone()),
+        Some(_) => Theirs::Not("Another window made the link they came with. Revoke it there."),
+        None => Theirs::Not("This relay is an older one and doesn't say which link they came with. Revoke their link under Links."),
     }
 }
 
