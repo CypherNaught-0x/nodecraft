@@ -7,8 +7,10 @@ use crate::video::{Videos, video_of};
 use egui::Vec2;
 use nodecraft_engine::{Session, action_exec, convert_cmds};
 use nodecraft_graph::{Canvas, Edge};
+use nodecraft_nodes::{batch, router};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const CONVERT: (&str, &str, Act, Option<&str>) = (
     "Convert for editing",
@@ -29,12 +31,21 @@ pub(super) fn foreign_video(session: &Session, videos: &Videos, canvas: CanvasId
     })
 }
 
-/// The card with the video that `node` was given and can't edit: the one known to need converting,
-/// or the only one there is.
+/// The card with the video that `node` was given and can't edit, also through a batch or a router: the one
+/// known to need converting, or the only one there is.
 fn given(canvas: &Canvas, videos: &Videos, node: NodeId) -> Option<NodeId> {
-    let mut wires: Vec<&Edge> = canvas.edges().values().filter(|edge| edge.to.node == node).collect();
-    wires.sort_by(|a, b| (&a.to.port, a.order, a.id).cmp(&(&b.to.port, b.order, b.id)));
-    let given: Vec<_> = wires.iter().filter_map(|wire| Some((wire.from.node, video_of(canvas.nodes().get(&wire.from.node)?)?))).collect();
+    let (mut open, mut seen, mut given) = (vec![node], BTreeSet::from([node]), Vec::new());
+    while let Some(id) = open.pop() {
+        let Some(card) = canvas.nodes().get(&id) else { continue };
+        if id != node && card.kind != batch::ID && card.kind != router::ID {
+            given.extend(video_of(card).map(|video| (id, video)));
+            continue;
+        }
+        let mut wires: Vec<&Edge> = canvas.edges().values().filter(|edge| edge.to.node == id).collect();
+        // The first is looked at first, so it goes on last.
+        wires.sort_by(|a, b| (&b.to.port, b.order, b.id).cmp(&(&a.to.port, a.order, a.id)));
+        open.extend(wires.iter().map(|wire| wire.from.node).filter(|from| seen.insert(*from)));
+    }
     let known = given.iter().find(|(_, video)| videos.foreign(&video.hash).is_some());
     known.or_else(|| given.first().filter(|_| given.len() == 1)).map(|(node, _)| *node)
 }

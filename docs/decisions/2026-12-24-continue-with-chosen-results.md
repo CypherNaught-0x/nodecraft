@@ -33,6 +33,11 @@ this the editors list a Batch's items as a run receives them, not one empty plac
 such a Batch has no result, its places can't be told. The edit is left untouched then, `edits`
 says `unfollowed`, and the notice says to check it; guessing could put a trim on the wrong take.
 
+**What a file's header says is recorded with its card.** A model's result records how its colors are read and nothing
+else, while an added file records its size and embedded profile, which the offers for a large photo and a color profile
+go by. The step fills in what is missing for pictures, and keeps how the colors were read, so the card looks as the result
+did. The result itself doesn't change.
+
 **The viewer over App mode's form doesn't choose.** The form is for people who don't see the canvas, and Continue makes
 and selects cards there. So the viewer has no boxes and no Continue over it, and `T` does nothing. **Send to canvas** is the
 form's way there. Ticks made on the canvas are still there after the form closes.

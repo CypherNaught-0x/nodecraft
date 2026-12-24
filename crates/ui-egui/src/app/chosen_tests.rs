@@ -91,6 +91,11 @@ fn text(text: &str) -> Value {
 }
 
 fn app() -> (NodeCraftApp, Runs) {
+    app_with(Vec::new(), &[])
+}
+
+/// The same with more cards and the files they hold.
+fn app_with(more: Vec<Node>, held: &[Vec<u8>]) -> (NodeCraftApp, Runs) {
     let snapshot = GenerationCatalog::new(RunCatalog::new(nodecraft_catalog::Catalog::from_toml(CATALOG).unwrap()).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let make = |id, kind: &str, values: &[(&str, Value)], title: &str, [x, y]: [f32; 2]| {
@@ -132,7 +137,7 @@ fn app() -> (NodeCraftApp, Runs) {
     let wires = [wire(1, &fox, &turn), wire(2, &snow, &small)];
     let mut project = Project::new(ProjectId::from_bytes([0xc3; 16]), "Foxes").unwrap();
     let canvases = [(C, "Canvas"), (OTHER, "Second")].map(|(id, name)| Change::AddCanvas { canvas: Canvas::new(id, name) });
-    let cards = [fox, turn, snow, small, words].map(|node| Change::AddNode { canvas: C, node });
+    let cards = [fox, turn, snow, small, words].into_iter().chain(more).map(|node| Change::AddNode { canvas: C, node });
     for change in canvases.into_iter().chain(cards).chain(wires) {
         change.apply(&mut project).unwrap();
     }
@@ -156,7 +161,7 @@ fn app() -> (NodeCraftApp, Runs) {
     }
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
-    for file in &files {
+    for file in files.iter().chain(held) {
         session.import_asset(file).unwrap();
     }
     (NodeCraftApp::from_session(session, C).unwrap(), runs)
@@ -179,7 +184,10 @@ fn settle(h: &mut Window) {
 }
 
 fn window_of(size: Vec2) -> (Window, Runs) {
-    let (app, runs) = app();
+    shown(app(), size)
+}
+
+fn shown((app, runs): (NodeCraftApp, Runs), size: Vec2) -> (Window, Runs) {
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_max_steps(200).with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     settle(&mut h);
     (h, runs)
@@ -536,6 +544,38 @@ fn layers_that_cant_be_followed_are_named_in_the_notice() {
     settle(&mut h);
     let said = told(&h);
     assert!(said.contains("A Batch before “Poster” has no result for one of its cards") && said.contains("Check it before you run it."), "{said}");
+}
+
+/// A result file is looked at with its own colours, and so is the card it goes on in, whose menu offers the
+/// profile as that of a file that was added.
+#[test]
+fn a_chosen_picture_shows_the_same_colours_in_its_card() {
+    let p3 = nodecraft_media::display_p3_png(64, 64, [200, 100, 50]).unwrap();
+    let mut file = asset(&p3, "image/png", [64, 64]);
+    file.meta = nodecraft_types::MediaMeta { color_profile: nodecraft_format::image_color_profile(&p3), ..Default::default() };
+    let made = NodeId::from_bytes([0xab; 16]);
+    let mut node = Node::new(made, "test.gen");
+    node.title = "Wide".into();
+    node.outputs = vec![nodecraft_graph::Port { name: "out".into(), port_type: nodecraft_types::PortType { modality: Modality::Image, many: false } }];
+    (node.history, node.active) = (vec![Generation::new(g(30), vec![Value::Media(file.clone())])], Some(g(30)));
+    let (mut h, _) = shown(app_with(vec![node], std::slice::from_ref(&p3)), Vec2::new(1400.0, 900.0));
+    let t = *h.state().theme.tokens();
+    h.state_mut().continue_chosen(Some((made, g(30))), &t);
+    settle(&mut h);
+    let card = canvas(&h).nodes().values().find(|node| node.title.starts_with("Wide ·")).unwrap().clone();
+    let Some(Value::Media(held)) = card.params.get("asset") else { panic!("no file: {card:?}") };
+    let pixel = |meta| nodecraft_format::decode_image(meta, &p3, &Default::default()).unwrap().1.into_rgba8().get_pixel(9, 9).0;
+    assert_eq!(pixel(&held.meta), pixel(&file.meta));
+    assert_ne!(pixel(&held.meta), [200, 100, 50, 255], "the profile is used");
+    assert_eq!((held.meta.width, held.meta.color_space), (Some(64), Some(nodecraft_types::ColorSpace::IccProfile)));
+    // It still counts as a copy of that result, also with its profile ignored.
+    for apply in [true, false] {
+        h.state_mut().session.dispatch("image.use_profile", &json!({"canvas": C, "id": card.id, "apply": apply})).unwrap();
+        h.state_mut().selection.only(card.id);
+        h.state_mut().open_details(None);
+        settle(&mut h);
+        assert!(h.query_by_label("The selected card holds a copy of this result.").is_some(), "{apply}");
+    }
 }
 
 #[test]

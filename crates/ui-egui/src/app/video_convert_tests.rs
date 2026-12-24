@@ -93,6 +93,39 @@ fn a_card_that_was_given_such_a_video_offers_the_same() {
     assert!(media_convert::message(&app.session, &app.videos, app.canvas, id(VIDEO), why).is_none(), "nothing is connected to it");
 }
 
+/// Clips chosen among a card's results go through a Batch (#1248). The card that edits them offers to convert the
+/// one that needs it, and gets it converted, in its place.
+#[test]
+fn a_card_behind_a_batch_offers_it_for_the_clip_that_needs_it() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    let mut h = app_with(&clip);
+    let (other, through) = (id(4), id(5));
+    clip.push(1);
+    let app = h.state_mut();
+    let (canvas_id, at) = (app.canvas, nodecraft_graph::Position { x: 0.0, y: 700.0 });
+    import_files(&mut app.session, canvas_id, at, 300.0, &[Incoming { name: "second.mov", bytes: &clip }], &[other]).unwrap();
+    let config = nodecraft_nodes::batch::config(Modality::Video);
+    let node = app.session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(through, config, &Default::default()).unwrap();
+    app.session.dispatch("node.add", &json!({"canvas": canvas_id, "node": node})).unwrap();
+    app.session.dispatch("edge.disconnect", &json!({"canvas": canvas_id, "id": EdgeId::from_bytes([3; 16])})).unwrap();
+    let wires = [(6, id(VIDEO), "out", through, "in", 0), (7, other, "out", through, "in", 1), (8, through, "item", id(TRIM), "video", 0)];
+    for (n, from, output, to, input, order) in wires {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": output}, "to": {"node": to, "port": input}, "order": order});
+        app.session.dispatch("edge.connect", &json!({"canvas": canvas_id, "edge": edge})).unwrap();
+    }
+    let why = "a connected video is AV1, which can't be edited as it is; convert it for editing first";
+    let offered = |app: &NodeCraftApp| media_convert::message(&app.session, &app.videos, app.canvas, id(TRIM), why).is_some();
+    assert!(!offered(app), "nobody knows yet which of the two it is");
+    let hash = crate::video::video_of(&app.session.document().canvases()[&canvas_id].nodes()[&other]).unwrap().hash;
+    app.videos.test_foreign(hash, "AV1");
+    assert!(offered(app));
+    app.convert_video(id(TRIM));
+    let into: Vec<_> = canvas(&h).edges().values().filter(|edge| edge.to.node == through).map(|edge| (edge.id, edge.from.node)).collect();
+    let converted = nodecraft_engine::convert_cmds::conversion(canvas(&h), other).unwrap();
+    assert_eq!(into, [(EdgeId::from_bytes([6; 16]), id(VIDEO)), (EdgeId::from_bytes([7; 16]), converted)]);
+}
+
 /// The whole way with a real clip: `NODECRAFT_VIDEO_TEST_SHOT=/abs/dir` also saves pictures of it.
 #[test]
 #[ignore = "needs installed ffmpeg with libx265, and ffprobe"]

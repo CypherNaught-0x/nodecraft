@@ -8,7 +8,7 @@ use super::generate::{Quote, RunKind};
 use super::notices::{NoticeKind, Target};
 use super::*;
 use crate::history::Choosing;
-use nodecraft_engine::continue_cmds::{Chosen, origin, output_of, value_of, values_of, values_of_item};
+use nodecraft_engine::continue_cmds::{Chosen, holds, origin, output_of, value_of, values_of, values_of_item};
 use nodecraft_engine::library_attach_cmds::MAX_ITEMS;
 use nodecraft_engine::result_settings::{Recorded, call_of};
 use nodecraft_engine::run_cmds::quote_ahead;
@@ -353,7 +353,7 @@ impl NodeCraftApp {
         let card = nodes.get(&from.node)?;
         let value = value_of(card, &from)?;
         // Another file or text may have been put into it since.
-        holder.params.values().find(|held| *held == value)?;
+        holds(holder, value).then_some(())?;
         let call = call_of(card, from.generation, from.port.as_deref()?, from.item);
         Some(Recorded { canvas: self.canvas, id: from.node, generation: from.generation, call })
     }

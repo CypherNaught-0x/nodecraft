@@ -6,7 +6,7 @@ use nodecraft_engine::{
     Session,
     access::Access,
     commands::{Registry, Resources, Services},
-    continue_cmds::{ORIGIN_CONFIG, origin, values_of_item},
+    continue_cmds::{ORIGIN_CONFIG, holds, origin, values_of_item},
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
     provider_routing::ProviderRouting,
@@ -262,7 +262,8 @@ fn chosen_pictures_take_over_the_wire_and_the_next_card_runs_once_for_each() {
     assert_eq!(cards.iter().map(|card| card.title.as_str()).collect::<Vec<_>>(), ["Fox · 3/4", "Fox · 1/4", "Fox · 4/4"]);
     assert_eq!(cards.iter().map(|card| origin(card).unwrap().generation).collect::<Vec<_>>(), [g(3), g(1), g(4)]);
     assert_eq!((origin(cards[0]).unwrap().port.as_deref(), origin(cards[0]).unwrap().item), (Some("out"), Some(0)));
-    assert_eq!(cards[0].params["asset"], asset(&png(3), "image/png"));
+    let (Value::Media(held), Value::Media(file)) = (&cards[0].params["asset"], asset(&png(3), "image/png")) else { panic!("files") };
+    assert_eq!((held.hash, &held.mime, held.meta.width), (file.hash, &file.mime, Some(4)), "the same file, and what its header says");
     let places: Vec<_> = cards.iter().map(|card| (card.pos.x, card.pos.y)).collect();
     assert_eq!(places[..2], [(1000.0, 50.0), (1320.0, 50.0)]);
     assert_eq!(canvas(&f.s).nodes()[&NEW].title, "3 chosen pictures");
@@ -387,13 +388,14 @@ fn single_items_of_a_batch_and_whole_results_both_go_on() {
     let mut f = fixture_with(|_| vec![node]);
     let one = |item: usize| json!({"node": n(0x24), "generation": g(0x24), "port": "out", "item": item});
     let answer = go(&mut f.s, vec![one(2), one(0), json!({"node": n(0x24), "generation": g(0x25)})]);
-    let held: Vec<Value> = answer["sources"]
+    let held: Vec<Node> = answer["sources"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| canvas(&f.s).nodes()[&serde_json::from_value::<NodeId>(s["id"].clone()).unwrap()].params["asset"].clone())
+        .map(|s| canvas(&f.s).nodes()[&serde_json::from_value::<NodeId>(s["id"].clone()).unwrap()].clone())
         .collect();
-    assert_eq!(held, [3, 1, 4, 5].map(|k| asset(&png(k), "image/png")));
+    assert_eq!(held.len(), 4);
+    assert!(held.iter().zip([3, 1, 4, 5]).all(|(card, k)| holds(card, &asset(&png(k), "image/png"))), "{held:?}");
     let titles: Vec<Json> =
         answer["sources"].as_array().unwrap().iter().map(|s| json!(canvas(&f.s).nodes()[&serde_json::from_value(s["id"].clone()).unwrap()].title)).collect();
     assert_eq!(titles, ["test.gen · 1/2 · 3", "test.gen · 1/2 · 1", "test.gen · 2/2 · 1", "test.gen · 2/2 · 2"]);
@@ -430,11 +432,10 @@ fn each_kind_of_result_goes_on() {
         wire(&mut f.s, (n(0x31), "made"), (n(0x32), "in"), 0);
         let answer = go(&mut f.s, chosen(n(0x31), &[0x31, 0x32]));
         assert_eq!(into(&f.s, n(0x32), "in"), [(NEW, "item".into(), 0)], "{modality:?}: the output that feeds something is the one meant");
-        let kept: Vec<Value> = into(&f.s, NEW, "in")
-            .iter()
-            .map(|wire| canvas(&f.s).nodes()[&wire.0].params.values().find(|v| **v == first || **v == second).unwrap().clone())
-            .collect();
-        assert_eq!(kept, [first, second], "{modality:?}");
+        let kept: Vec<Node> = into(&f.s, NEW, "in").iter().map(|wire| canvas(&f.s).nodes()[&wire.0].clone()).collect();
+        assert_eq!(kept.len(), 2, "{modality:?}");
+        assert!(holds(&kept[0], &first) && holds(&kept[1], &second), "{modality:?}: {kept:?}");
+        assert!(!holds(&kept[0], &second) && !holds(&kept[1], &first), "{modality:?}: {kept:?}");
         assert_eq!(answer["kept"], json!([]));
     }
 }
@@ -797,3 +798,5 @@ fn layers_of_what_wasnt_chosen_are_named_and_layers_keep_their_look() {
 
 #[path = "continue1248/limits.rs"]
 mod limits;
+#[path = "continue1248/media.rs"]
+mod media;

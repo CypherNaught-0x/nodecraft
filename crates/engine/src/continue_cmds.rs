@@ -10,7 +10,7 @@
 //! - **Edits stay.** Clips and layers cut from the result in use go on with a chosen one ([`edits`]).
 //! - **All or nothing.** A result that is gone, whose file is missing or that is of another kind
 //!   refuses the whole request.
-use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::commands::{CommandSpec, Context, Effect, Phase, invalid, params};
 use crate::history_cmds::{list_items, result_value, source_kind, uuid};
 use crate::library_attach_cmds::{MAX_ITEMS, columns};
 use crate::library_browse_cmds::{kind_of, short_label};
@@ -21,7 +21,7 @@ use crate::source_grid::{Card, Grid, result_value_schema, schema as grid_schema}
 use nodecraft_exec::node_mentions;
 use nodecraft_graph::{Canvas, CanvasKind, Change, Changeset, Edge, Endpoint, Generation, Node, Position};
 use nodecraft_nodes::{Registry, batch, router};
-use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, Modality, NodeId, ParamValues, Value};
+use nodecraft_types::{AssetRef, CanvasId, ColorProfile, ColorSpace, EdgeId, Error, ErrorKind, Modality, NodeId, ParamValues, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,6 +93,14 @@ fn output<'a>(node: &Node, result: &'a Generation, port: &str) -> Option<&'a Val
     result.outputs.get(node.outputs.iter().position(|output| output.name == port)?)
 }
 
+/// Whether the card `holder` still holds `value`, however its file is described there.
+pub fn holds(holder: &Node, value: &Value) -> bool {
+    holder.params.values().any(|held| match (held, value) {
+        (Value::Media(held), Value::Media(file)) => held.hash == file.hash,
+        _ => held == value,
+    })
+}
+
 /// How many values a list holds on output `port` of `result`; `None` where it isn't a list. Counts no
 /// further than one more than can go on.
 fn count_of(node: &Node, result: &Generation, port: &str) -> Option<usize> {
@@ -122,6 +130,31 @@ pub fn values_of_item(node: &Node, result: &Generation, port: &str, item: usize)
         start = start.saturating_add(count);
     }
     Vec::new()
+}
+
+/// `value` as a source card holds it. A picture a model made says nothing about its size or its colour space,
+/// while a card made of a file says what the file's header proves (#393). So does this one: what is offered for
+/// a large photo, or for an embedded colour profile, goes by it. How its colours are read stays as it was.
+fn described(c: &Context<'_>, value: &Value) -> Option<Value> {
+    let Value::Media(asset) = value else { return None };
+    if !asset.mime.essence().starts_with("image/") || asset.meta.width.is_some() {
+        return None;
+    }
+    let read;
+    let bytes = match c.assets.get(&asset.hash) {
+        Some(bytes) => bytes,
+        // Only on disk: read once, for the change itself.
+        None if c.phase == Phase::Dispatch => {
+            read = c.assets.preview_read(asset).ok()?.read_verified(&Default::default(), &Default::default()).ok()?;
+            &read
+        }
+        None => return None,
+    };
+    let mut meta = nodecraft_format::image_header_meta(&nodecraft_media::probe_image(bytes, &Default::default()).ok()?);
+    // A profile nobody can use isn't offered; one that wasn't used so far is.
+    let unusable = meta.color_space == Some(ColorSpace::IccProfile) && nodecraft_format::image_color_profile(bytes).is_none();
+    meta.color_profile = asset.meta.color_profile.or(unusable.then_some(ColorProfile::Unsupported));
+    Some(Value::Media(AssetRef { meta, ..asset.clone() }))
 }
 
 /// Every value the request names, in its order.
@@ -268,7 +301,8 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         let id = fresh(if one { p.id } else { NodeId::from_bytes(derive(p.id, "source", index)) })?;
         let record = json!(piece.from);
         let config = BTreeMap::from([(ORIGIN_CONFIG.to_owned(), Value::Text(record.to_string()))]);
-        let node = grid.card(index, Card { id, modality, value: piece.value, config, title: piece.title.clone() })?;
+        let described = described(c, piece.value);
+        let node = grid.card(index, Card { id, modality, value: described.as_ref().unwrap_or(piece.value), config, title: piece.title.clone() })?;
         let port = node.outputs.first().map(|port| port.name.clone()).ok_or_else(|| internal("a source card has no output"))?;
         sources.push(json!({"id": id, "kind": node.kind, "from": record}));
         changes.push(Change::AddNode { canvas: p.canvas, node });
