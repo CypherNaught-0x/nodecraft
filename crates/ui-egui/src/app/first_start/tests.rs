@@ -346,6 +346,23 @@ fn chosen_files_never_go_into_another_project() {
     assert!(said.starts_with("Another project was opened while the file picker was open"), "{said}");
 }
 
+/// Nor do they wait unseen for the next plain canvas when a sheet was opened meanwhile.
+#[test]
+fn files_chosen_while_a_sheet_was_opened_go_onto_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("note.txt");
+    std::fs::write(&path, "words").unwrap();
+    let mut h = window_with_files(folder.path());
+    h.state_mut().first_start.answer = vec![path];
+    h.state_mut().choose_files();
+    let sheet = CanvasId::from_bytes([0x53; 16]);
+    h.state_mut().session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Foxes"})).unwrap();
+    h.state_mut().open_canvas(sheet);
+    read(&mut h);
+    assert!(h.state().on_sheet() && h.state().first_start.choosing.is_none());
+    assert_eq!(cards(&h).len(), 1, "{:?}", h.state().notice);
+}
+
 /// The last ones are 640 x 400 at 200 % and smaller still.
 #[test]
 fn all_of_it_fits_clear_of_the_bars_at_every_size() {

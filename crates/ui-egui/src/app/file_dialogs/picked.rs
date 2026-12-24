@@ -15,7 +15,7 @@ impl NodeCraftApp {
         }
         if let Some(message) = self.file_unavailable_message() {
             self.notice = self.notices.error(message);
-        } else {
+        } else if self.commit_sheet_drafts() {
             self.files.own_frame(ctx);
             self.notice = None;
             self.open_another(path.to_path_buf(), ctx);

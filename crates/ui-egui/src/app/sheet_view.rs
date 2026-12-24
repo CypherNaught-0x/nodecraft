@@ -381,7 +381,7 @@ impl NodeCraftApp {
 
     /// Commits every typed prompt, so saving or opening keeps it; false, with the error shown, if
     /// one could not be.
-    fn commit_sheet_drafts(&mut self) -> bool {
+    pub(super) fn commit_sheet_drafts(&mut self) -> bool {
         let drafts = std::mem::take(&mut self.sheet.drafts);
         let canvas = self.canvas;
         let changed: Vec<(NodeId, String)> =
@@ -412,6 +412,8 @@ impl NodeCraftApp {
         if !blocked {
             self.drop_files(ui, viewport, t);
         }
+        // The question on an empty canvas may have opened a file picker before the sheet was opened.
+        self.poll_chosen_files(ui.ctx(), viewport, t);
         self.show_notices(ui, t);
         #[cfg(not(target_arch = "wasm32"))]
         self.show_update_banner(ui, t);

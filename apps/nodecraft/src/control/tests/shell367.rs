@@ -1,5 +1,5 @@
 //! The startup open starts before the shell pumps any request (#367): a control request queued
-//! before the first frame is refused as busy, never applied to the sample project and then
+//! before the first frame is refused as busy, never applied to the starter project and then
 //! discarded by the open.
 use super::*;
 use crate::shell::Shell;
