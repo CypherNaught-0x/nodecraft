@@ -125,6 +125,8 @@ fn value(result: u8, outputs: Vec<Value>) -> Generation {
 fn record(h: &mut App, made: Generation) {
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": PLACED, "generation": made}]})).unwrap();
+    // A technique that works by itself goes back to its own result, or makes it again.
+    crate::app::tests::cards_done(h);
     settle(h);
 }
 
