@@ -6,7 +6,7 @@ use nodecraft_engine::provider_setup::Readiness;
 use nodecraft_engine::run_cmds::RunCatalog;
 use nodecraft_graph::{Canvas, Change, Project};
 use nodecraft_provider_testkit::mock::{MockFailure, MockModel, MockOutput, MockProvider};
-use nodecraft_providers::Provider;
+use nodecraft_providers::{BoxFuture, JobHandle, Provider, ProviderError, Submission};
 use nodecraft_types::ProjectId;
 
 const C: CanvasId = CanvasId::from_bytes([91; 16]);
@@ -35,6 +35,11 @@ fn scene(model: MockModel) -> (Session, Runner) {
 
 /// [`scene`], its runner held to `spend` when given.
 fn scene_with(model: MockModel, spend: Option<&Spend>) -> (Session, Runner) {
+    scene_on(Arc::new(MockProvider::new("mock", [("mock-image".to_owned(), model)])), spend)
+}
+
+/// [`scene`] with `provider` in the mock's place.
+fn scene_on(provider: Arc<dyn Provider>, spend: Option<&Spend>) -> (Session, Runner) {
     let catalog = nodecraft_catalog::Catalog::from_toml(MOCK_IMAGE).unwrap();
     let snapshot = GenerationCatalog::new(RunCatalog::new(catalog).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
@@ -60,9 +65,8 @@ fn scene_with(model: MockModel, spend: Option<&Spend>) -> (Session, Runner) {
         None => Runner::new(&mut services, "cli-test".into()).unwrap(),
     };
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
-    let mock = MockProvider::new("mock", [("mock-image".to_owned(), model)]);
     let mut maker = move |adapter: &str| -> Result<Arc<dyn Provider>, Readiness> {
-        if adapter == "mock" { Ok(Arc::new(mock.clone())) } else { Err(Readiness::NotSetUp("not in this test".into())) }
+        if adapter == "mock" { Ok(Arc::clone(&provider)) } else { Err(Readiness::NotSetUp("not in this test".into())) }
     };
     crate::quote::prepare(&mut session, C, &[N], &mut maker).unwrap();
     runner.install(&mut session);
@@ -112,6 +116,43 @@ fn a_failed_step_is_reported_not_raised() {
     let [step] = steps.as_slice() else { panic!("{steps:?}") };
     assert_eq!(step["status"], "failed", "{step}");
     assert!(report_text(&json!({"steps": steps})).contains("failed"));
+}
+
+/// Paints a real picture at once.
+struct Painter;
+
+impl Provider for Painter {
+    fn id(&self) -> &str {
+        "mock"
+    }
+    fn submit<'a>(&'a self, _: &'a nodecraft_providers::ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        let png = include_bytes!("../../../../assets/app-icon/hicolor/16x16/apps/io.github.cyphernaught0x.nodecraft.png");
+        let made = nodecraft_providers::Completed::new(vec![nodecraft_providers::Output::Bytes { mime: "image/png".into(), bytes: png.as_slice().into() }]);
+        Box::pin(async move { Ok(Submission::Finished(made)) })
+    }
+    fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<nodecraft_providers::JobProgress, ProviderError>> {
+        Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::NotFound, "it answers at once")) })
+    }
+    fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The step's picture didn't exist when the run began: it failed, with the picture before it paid for.
+#[test]
+fn a_picture_step_reads_what_the_run_generated() {
+    let editor = NodeId::from_bytes([94; 16]);
+    let (mut session, mut runner) = scene_on(Arc::new(Painter), None);
+    let dir = tempfile::tempdir().unwrap();
+    session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    session.dispatch("file.save_as", &json!({"location": dir.path().join("square.ncraft")})).unwrap();
+    let node = json!({"canvas": C, "id": editor, "kind": nodecraft_nodes::layers::ID, "pos": {"x": 400.0, "y": 0.0}});
+    session.dispatch("node.create", &node).unwrap();
+    let ends = json!({"id": nodecraft_types::EdgeId::from_bytes([95; 16]), "from": {"node": N, "port": "out"}, "to": {"node": editor, "port": nodecraft_nodes::layers::INPUT}, "order": 0});
+    session.dispatch("edge.connect", &json!({"canvas": C, "edge": ends})).unwrap();
+    let quote = crate::quote::quote(&mut session, C, &[N, editor]).unwrap();
+    let steps = runner.run(&mut session, C, &[N, editor], &quote, Consent { spend: true }).unwrap();
+    assert_eq!(steps, [json!({"node": N, "status": "recorded"}), json!({"node": editor, "status": "recorded"})]);
 }
 
 /// A result that lacks a file is kept, and the report says so beside it.

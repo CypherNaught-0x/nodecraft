@@ -25,7 +25,7 @@ const PRICED: &str = r#"type = "per_call", price = "0.03 USD""#;
 /// It says what it cost once it has run.
 const METERED: &str = r#"type = "by_usage", currency = "USD""#;
 
-/// Paints at once, for [`PRICE`] each, and counts the keys it was sent.
+/// Paints or models at once, for [`PRICE`] each, and counts the keys it was sent.
 #[derive(Default)]
 struct Painter(Mutex<Vec<String>>);
 
@@ -39,7 +39,11 @@ impl Provider for Painter {
         keys.push(job.idempotency_key.clone());
         let shade = u8::try_from(keys.len()).unwrap();
         let png = nodecraft_media::encode_png(8, 6, &[shade, 80, 160, 255].repeat(48), &Default::default()).unwrap();
-        let mut made = Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: png.into() }]);
+        let (mime, bytes) = match job.model.as_str() {
+            "canned-mesh" => ("model/obj", format!("v 0 0 0\nv {shade} 0 0\nv 1 1 0\nf 1 2 3\n").into_bytes()),
+            _ => ("image/png", png),
+        };
+        let mut made = Completed::new(vec![Output::Bytes { mime: mime.into(), bytes: bytes.into() }]);
         made.usage.cost = Some(Money::new(Currency::USD, PRICE));
         Box::pin(async move { Ok(Submission::Finished(made)) })
     }
@@ -60,8 +64,24 @@ struct Chain {
     _dir: tempfile::TempDir,
 }
 
-/// Text → [`FIRST`] (paid) → [`LOCAL`] → [`SECOND`] (paid), and [`ASIDE`] (paid) on the text alone.
+/// Where a project's files are while it is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kept {
+    /// In memory only, as in the browser.
+    Memory,
+    /// In the private storage every project of the desktop app and the CLI has.
+    Unsaved,
+    /// There as well, the project saved to its file before the run.
+    Saved,
+}
+
+/// [`chain_kept`] in an unsaved project.
 fn chain(pricing: &str) -> Chain {
+    chain_kept(pricing, Kept::Unsaved)
+}
+
+/// Text → [`FIRST`] (paid) → [`LOCAL`] → [`SECOND`] (paid), and [`ASIDE`] (paid) on the text alone.
+fn chain_kept(pricing: &str, kept: Kept) -> Chain {
     let catalog = nodecraft_catalog::Catalog::from_toml(&format!(
         r#"[[model]]
 id = "{MODEL}"
@@ -80,6 +100,19 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
 id = "image-to-image"
 output = "image"
 inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}, {{ role = "image", modality = "image", min = 1, max = 1 }}]
+[[model]]
+id = "fixture.sculptor"
+provider = "mock"
+provider_model = "canned-mesh"
+label = "Fixture sculptor"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = {{ {pricing} }}
+[[model.modes]]
+id = "text-to-mesh"
+output = "mesh"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
 "#
     ))
     .unwrap();
@@ -106,7 +139,9 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
-    session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    if kept != Kept::Memory {
+        session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    }
     let png = nodecraft_media::encode_png(4, 4, &[250, 200, 90, 255].repeat(16), &Default::default()).unwrap();
     import_files(&mut session, C, Position { x: -300., y: 0. }, 200., &[Incoming { name: "sun.png", bytes: &png }], &[IMAGE]).unwrap();
     let wires = [
@@ -121,6 +156,9 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
         let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": port}, "to": {"node": to, "port": into}, "order": order});
         session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
     }
+    if kept == Kept::Saved {
+        session.dispatch("file.save_as", &json!({"location": dir.path().join("sea.ncraft")})).unwrap();
+    }
     let painter = Arc::new(Painter::default());
     host.install(&mut session);
     let mut f = Chain { session, host, painter, budget, notices: Vec::new(), _dir: dir };
@@ -129,6 +167,15 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
 }
 
 impl Chain {
+    fn add<const N: usize>(&mut self, id: NodeId, kind: &str, params: [(&str, &str); N]) {
+        let params = params.map(|(name, value)| (name.to_owned(), Value::Text(value.into()))).into();
+        let node = self.session.kinds().get(kind).unwrap().instantiate_instance(id, Default::default(), &params).unwrap();
+        self.session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    }
+    fn wire(&mut self, n: u8, from: (NodeId, &str), to: (NodeId, &str)) {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": 0});
+        self.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
     fn route(&mut self, nodes: &[NodeId]) {
         let mut routing = ProviderRouting::new();
         let binding = routing.bind_default(Arc::<Painter>::clone(&self.painter)).unwrap();
@@ -196,13 +243,44 @@ impl Chain {
 
 /// A local step works from the project as it was when its run began, and a card before it has added to
 /// that since. It used to fail with "the input image isn't in this project", with the card before it
-/// paid for.
+/// paid for, wherever the project keeps its files.
 #[test]
 fn a_picture_step_reads_what_a_paid_card_before_it_made() {
-    let mut f = chain(PRICED);
-    f.start("selected", &[FIRST, LOCAL, SECOND], 2);
-    f.done();
-    assert_eq!((f.bought(), f.results([FIRST, LOCAL, SECOND])), (2, [1, 1, 1]), "{:?}", f.notices);
+    const SMALL: NodeId = NodeId::from_bytes([9; 16]);
+    for kept in [Kept::Memory, Kept::Unsaved, Kept::Saved] {
+        let mut f = chain_kept(PRICED, kept);
+        // A step behind the step, which reads what that one made.
+        f.add(SMALL, "image.resize", []);
+        f.wire(50, (LOCAL, "image"), (SMALL, "image"));
+        f.start("selected", &[FIRST, LOCAL, SMALL, SECOND], 2);
+        f.done();
+        assert_eq!((f.bought(), f.results([FIRST, LOCAL, SMALL, SECOND])), (2, [1, 1, 1, 1]), "{kept:?}: {:?}", f.notices);
+    }
+}
+
+/// A step fed by a card that runs once for each item of a batch runs once for each as well. Every item's
+/// file comes while the run is going on, the later ones after the step has read the first.
+#[test]
+fn every_item_of_a_batch_reads_what_a_paid_card_before_it_made() {
+    const PROMPTS: NodeId = NodeId::from_bytes([9; 16]);
+    const MODELLED: NodeId = NodeId::from_bytes([10; 16]);
+    const CONVERTED: NodeId = NodeId::from_bytes([11; 16]);
+    for kept in [Kept::Memory, Kept::Unsaved, Kept::Saved] {
+        let mut f = chain_kept(PRICED, kept);
+        f.add(PROMPTS, nodecraft_nodes::batch::ID, []);
+        f.add(MODELLED, nodecraft_nodes::generation::MESH_KIND, [("model", "fixture.sculptor")]);
+        f.add(CONVERTED, nodecraft_nodes::mesh::CONVERT, []);
+        let text = json!({"canvas": C, "id": PROMPTS, "name": "text", "value": Value::Text("a cup\na bowl\na plate".into())});
+        f.session.dispatch("node.param_set", &text).unwrap();
+        f.wire(50, (PROMPTS, "item"), (MODELLED, "prompt"));
+        f.wire(51, (MODELLED, "out"), (CONVERTED, "model"));
+        f.route(&[FIRST, SECOND, ASIDE, MODELLED]);
+        f.start("selected", &[MODELLED, CONVERTED], 3);
+        f.done();
+        assert_eq!((f.bought(), f.results([MODELLED, CONVERTED])), (3, [1, 1]), "{kept:?}: {:?}", f.notices);
+        let made = &f.session.document().canvases()[&C].nodes()[&CONVERTED].history[0].outputs;
+        assert!(matches!(&made[..], [Value::List(models)] if models.len() == 3) || made.len() == 3, "{made:?}");
+    }
 }
 
 /// The second paid card was accepted with the first. Nothing of its price stays taken when the step

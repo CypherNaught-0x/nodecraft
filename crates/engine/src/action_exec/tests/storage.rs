@@ -5,7 +5,7 @@ use super::*;
 use crate::export::busy::Hold;
 use nodecraft_exec::run::Report;
 use nodecraft_format::{NativeStorage, ProjectStorage};
-use nodecraft_nodes::{layers, mesh, timeline};
+use nodecraft_nodes::{JobSpec, layers, mesh, timeline};
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
@@ -380,4 +380,55 @@ fn each_kind_of_video_step_finishes_once_the_storage_is_free() {
         ran += 1;
     }
     assert!(ran > 10, "{ran}");
+}
+
+/// Every kind of step finds a file that came to the project after its run had begun, such as what a
+/// paid card before it made. One that looked only among the files of the start would fail with that
+/// card already charged.
+#[test]
+fn every_kind_of_step_reads_a_file_that_came_during_its_run() {
+    const MP4: &[u8] = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 not looked at";
+    let work = |id: &str, params: &ParamValues, inputs: &[Value]| {
+        let (node, action, params) = (NodeId::from_bytes([1; 16]), id.to_owned(), params.clone());
+        JobSpec::Action { node, action, params, inputs: inputs.to_vec(), output: "out".into() }
+    };
+    let mut disk = Disk::new();
+    let mut steps = steps(&mut disk);
+    let kinds = Registry::builtins().unwrap();
+    steps.push((mesh::TURNTABLE.into(), defaults(&kinds, mesh::TURNTABLE), vec![disk.add(OBJ, "model/obj")]));
+    let mut placed = defaults(&kinds, layers::ID);
+    placed.insert(layers::SOURCES_PARAM.into(), Value::List(vec![Value::Text("a".into())]));
+    steps.push((layers::ID.into(), placed, vec![disk.add(&png(8, 6), "image/png")]));
+    let (font, video) = (disk.add(&big_lato(), "font/ttf"), disk.add(MP4, "video/mp4"));
+    // As a project without storage of its own keeps them, in the browser.
+    let mut memory = AssetStore::default();
+    for value in steps.iter().flat_map(|(.., inputs)| inputs).chain([&font, &video]) {
+        let Value::Media(asset) = value else { panic!("{value:?}") };
+        let file = disk.assets.open_verified(asset, &Default::default(), &Default::default()).unwrap();
+        let bytes = file.read_small(1 << 24, &Default::default()).unwrap();
+        assert_eq!(memory.insert(&bytes).unwrap(), asset.hash);
+    }
+    for now in [&disk.assets, &memory] {
+        for (id, params, inputs) in &steps {
+            let actions = LocalActions::new(AssetStore::default());
+            let missing = |made: &Result<Value, String>| made.as_ref().is_err_and(|error| error.contains("isn't in this project"));
+            let made = actions.execute(id, params, inputs);
+            assert!(missing(&made) || id == mesh::TURNTABLE, "{id}: {made:?}");
+            actions.see_inputs(&work(id, params, inputs), now);
+            let made = actions.execute(id, params, inputs);
+            // What a test machine may not have.
+            let lacks = |error: &String| error.contains("GPU") || error.contains("[media]");
+            assert!(made.is_ok() || made.as_ref().is_err_and(lacks), "{id}: {made:?}");
+        }
+        // A font that isn't there is left out.
+        let actions = LocalActions::new(AssetStore::default());
+        let (params, lato) = (lettering(std::slice::from_ref(&font)), actions.execute(layers::ID, &lettering(&[]), &[]).unwrap());
+        assert_eq!(actions.execute(layers::ID, &params, &[]).unwrap(), lato);
+        actions.see_inputs(&work(layers::ID, &params, &[]), now);
+        assert_ne!(actions.execute(layers::ID, &params, &[]).unwrap(), lato);
+        // What every video step and the Timeline read their videos and sounds with.
+        let actions = LocalActions::new(AssetStore::default());
+        actions.see_inputs(&work(nodecraft_nodes::video_edit::IDS[0], &ParamValues::new(), &[Value::List(vec![video.clone()])]), now);
+        assert_eq!(*actions.video_bytes(Some(&video), false, "", &Step::new(Watch::quiet(&|| false))).unwrap(), *MP4);
+    }
 }
