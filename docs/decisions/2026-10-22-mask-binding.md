@@ -20,6 +20,9 @@
   one, centred, and moves the strokes and brush sizes with it, Expand margins keeping their size in
   pixels. Either is one undo step. Only an explicit `mask.refit` moves the binding, so nothing
   stretches strokes silently.
+  Since #1258 the image is the one a run reads, past bypassed cards, and strokes may carry the Expand
+  `margins` they are placed in: see
+  [bypassed cards](2026-12-24-bypassed-cards-and-run-from-here.md).
 - **Transparent areas count as marked.** With "include transparent areas" on, `mask.edit` accepts
   a mask with no strokes or margins when the source image has a transparent pixel (a cut-out), and
   refuses one that has none.

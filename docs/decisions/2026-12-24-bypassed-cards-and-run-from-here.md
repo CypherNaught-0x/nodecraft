@@ -38,15 +38,38 @@ and the one that waits both say so before a run.
 | Export, Deck, Note, comments, fields | no, a run never touches them |
 | A sheet's rows | no, a row is run by choosing it and nothing follows it |
 
-A file that sets the switch on one of the others changes nothing. A mentioned text card that is bypassed gives
+A file that sets the switch on one of the others, or on a sheet's row, changes nothing. A mentioned text card that is bypassed gives
 the text it passes on. Ports, wiring rules, the model picker and the parameters treat a bypassed card as if it
 were on, so switching back never finds a wire gone.
 
+**Clips and layers stay with their card.** What comes past a bypassed card still counts as that card's (the
+nearest one to the card that reads it): a Timeline's clip and a Layers card's layer are stored for the card on the
+wire, so their trims, order and places hold while it is bypassed, and an edit made meanwhile holds afterwards. A
+prompt's mention works the same way.
+
+**Masks.** A mask is checked against the picture a run would read: what comes past the bypassed cards before it,
+with the margins of an Expand card only while that one is on. Bypassing a Crop, or an Expand card with margins,
+therefore marks the mask as reshaped, and a run that uses it waits until the strokes are kept or fitted, as when
+an image changes shape ([masks](2026-10-22-mask-binding.md)). Switching alone never touches the mask, so switching
+back needs no answer. Strokes that are painted or fitted while an Expand card's margins are bypassed carry the
+`margins` they are placed in, and only those do; NodeCraft 0.6.0 refuses a mask that has them.
+
 **Results.** The switch is no part of any input hash. What follows a bypassed card has another hash because it
 reads something else, and has its old one again when the card is back; projects without a bypassed card keep
-every hash. `node.bypass_set` also looks through the histories of the cards after it: one that holds a result of
-exactly what it reads now shows it again, in the same undo step. Comparing with and without a card therefore
-buys each side once. A reselected result was the card's own; no other card's is taken.
+every hash. For a Timeline and a Layers card the hash also says which card an input came past, as another clip's or
+layer's edits would apply to it without that card on the wire.
+
+`node.bypass_set` also looks through the histories of the switched cards and those after them: one that holds a
+result of exactly what it reads now shows it again, in the same undo step. Comparing with and without a card
+therefore buys each side once. A reselected result was the card's own; no other card's is taken.
+
+A card can hold several results of the same inputs (another take of a prompt), and what follows was made from one
+of them. Where the histories alone don't say which was shown, a bypassed card keeps it in its config
+(`nodecraft.bypass.shown`: card, input hash, result; at most 512), so switching off brings back exactly what was
+there. Nothing of it stays once no card is bypassed, and a published version never has it. Switched on again after
+that, a card with several takes shows the one most of the cards after it have a result from, the newest where that
+is no help. Rejected: always the newest, which showed another picture than before and left what followed to be paid
+for again.
 
 **Techniques.** A card bypassed inside a version is part of that version and stays so wherever it runs. A bypassed
 card can't be an output or stand for an input when publishing, as its result isn't the one the Technique would
@@ -60,7 +83,17 @@ The switch is `nodecraft.bypass` in a card's config. NodeCraft 0.6.0 keeps confi
 open such a project, show the card as an ordinary one and **run and bill it**. A project with a bypassed card is
 therefore written with number 5 ([storage](../storage.md)), which 0.6.0 refuses with "unsupported project format version;
 use a compatible NodeCraft build". Switching every bypass off writes the old number again. Projects that never
-used it stay readable by 0.6.0.
+used it stay readable by 0.6.0. A sheet's row with the switch set doesn't raise the number, as it means nothing there.
+
+The technique library is a file of its own that all projects share. It is written as version 2 while a version in it
+has a bypassed card, and as 1 otherwise. 0.6.0 refuses a library with version 2 as a whole and leaves the file alone:
+its other Techniques can't be placed from there until that version is removed here. Projects bring their own versions
+and aren't affected.
+
+**Known gap: recovery after a crash.** The recovery journal has the number the project had at its last checkpoint. A
+bypass switched on after that is in a later entry, which 0.6.0 replays. Only this order meets it: a crash of this
+build before its next checkpoint, then opening the recovered project with 0.6.0. The card is then shown as on there,
+and a run names and prices it before anything is sent. This build reads the switch back as it was.
 
 A shared canvas needs no new protocol version. A person on 0.6.0 keeps the switch through their own edits; their
 window shows the card as on, and a run there names and prices it before anything is sent. Who may edit may switch.
@@ -98,7 +131,8 @@ drawing. Far out the card is a dashed outline, on the minimap a plain one.
 
 ### Size in the browser
 
-The first version added 100 kB to the browser module, more than its budget had left; this one adds 28 kB. Most of
+The first version added 100 kB to the browser module, more than its budget had left; this one adds 41 kB, of which
+13 kB are for masks, clips, layers and the results shown before. Most of
 the difference is `collect()` into a `BTreeMap`: each one brings its own copy of the sorting code, 3 to 4 kB, even
 for a map type that exists already. `extend` on an empty map inserts one by one and shares that code. The maps here
 hold one entry per card at most, so it costs no time that matters; code that runs for a canvas uses it.

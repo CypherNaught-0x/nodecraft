@@ -18,7 +18,8 @@ A project's [named versions](decisions/2026-12-22-named-versions.md) (`version.*
 manifest whose states are assets, so the media they name is held once and counts as the project's
 wherever assets do. A file that holds any is manifest version 5 in either container; older builds
 refuse it instead of dropping them. So is a file with a [bypassed card](decisions/2026-12-24-bypassed-cards-and-run-from-here.md),
-which older builds would run and bill. Without either the numbers stay 3 and 4.
+which older builds would run and bill. Without either the numbers stay 3 and 4. For the same reason the
+technique library's file is version 2 instead of 1 while a version in it has a bypassed card.
 
 On the desktop each save first links the file it replaces into `earlier-saves/` beside the recovery
 journal ([decision](decisions/2026-12-22-earlier-saves.md)): the last ten saves of a project and then one a
