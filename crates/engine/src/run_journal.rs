@@ -102,6 +102,19 @@ pub struct Submitted {
     /// another, once it failed here without the provider saying it is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<JobRequest>,
+    /// Set for a job of a card inside a technique, whose next run takes its result up if it can't go
+    /// on the card. `None` for any other card's, and in entries saved before NodeCraft noted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technique: Option<InTechnique>,
+}
+
+/// What a job of a card inside a technique made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InTechnique {
+    /// The batch item it was for; none outside a batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
 }
 
 impl Submitted {

@@ -4,7 +4,7 @@
 use super::*;
 use nodecraft_engine::held_store::{HeldStore, MemoryHeld};
 use nodecraft_engine::run_host::HeldView;
-use nodecraft_engine::run_journal::MemoryJournal;
+use nodecraft_engine::run_journal::{Journal, JournalStore, MemoryJournal};
 
 const OUTER_VERSION: CanvasId = CanvasId::from_bytes([31; 16]);
 const OUTER: NodeId = NodeId::from_bytes([32; 16]);
@@ -349,4 +349,80 @@ fn what_finished_items_share_was_used() {
     assert!(f.host.held_results().is_empty(), "{:?}", f.host.held_results());
     // Such a technique runs in full again, and its price says so.
     assert_eq!(quote(&mut f, CARD)["totals"]["USD"]["micros"], 30_000);
+}
+
+/// Quits while the provider is at what `node` asks it for the owl, a job that needs others' results.
+/// With `older`, the journal says of it only what a NodeCraft before this wrote down.
+fn quit_at_the_owl(make: impl Fn() -> Fixture, node: NodeId, older: bool) -> (MemoryHeld, MemoryJournal) {
+    let (store, journal) = (MemoryHeld::default(), MemoryJournal::default());
+    let mut f = make();
+    f.host.open_held(Box::new(store.clone())).unwrap();
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    *f.canned.stuck.lock().unwrap() = Some("an owl".into());
+    start_node(&mut f, node);
+    // The fox is written by then. Nothing is edited before both are.
+    pump_until(&mut f, "the owl was never asked for", |f| {
+        f.canned.requests() == 2
+            && journal.saved().is_some_and(|saved| saved.submitted.iter().map(|job| job.handle.remote_id.as_str()).eq(["canned-text|an owl"]))
+    });
+    f.host.shut_down();
+    if older {
+        let mut saved: serde_json::Value = serde_json::from_slice(&journal.saved().unwrap().to_bytes().unwrap()).unwrap();
+        let job = saved["submitted"][0].as_object_mut().unwrap();
+        job.remove("recipe");
+        job.remove("technique");
+        journal.save(&Journal::from_bytes(&serde_json::to_vec(&saved).unwrap()).unwrap()).unwrap();
+    }
+    (store, journal)
+}
+
+/// The owl among what is held after the next launch, `meanwhile` something happened to the project.
+fn owl_after(make: impl Fn() -> Fixture, store: &MemoryHeld, journal: &MemoryJournal, meanwhile: impl FnOnce(&mut Fixture)) -> (Fixture, HeldView) {
+    let mut f = make();
+    f.host.open_held(Box::new(store.clone())).unwrap();
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    let binding = ProviderRouting::new().bind_default(Arc::new(f.canned.clone())).unwrap();
+    f.host.resume(&f.session, &binding);
+    meanwhile(&mut f);
+    pump_until(&mut f, "the owl never came", |f| !f.host.is_busy());
+    let view = f.host.held_results().into_iter().find(|view| view.reason != "NodeCraft stopped before the rest of its step finished");
+    (f, view.expect("the owl is held"))
+}
+
+/// What is known of a job that another NodeCraft saved is read off its card; a plain card's next run
+/// never uses a held result, so nobody is told that it does.
+#[test]
+fn only_what_is_known_to_be_a_techniques_waits_for_its_next_run() {
+    let of_technique = || on_a_batch("a fox\nan owl");
+    let of_card = || batch_into(fixture(), WRITER, "a fox\nan owl");
+    // A plain batch card's.
+    let (store, journal) = quit_at_the_owl(of_card, WRITER, true);
+    let (f, owl) = owl_after(of_card, &store, &journal, |_| {});
+    assert!(owl.node == WRITER && owl.paid && !owl.reuse && !owl.retry, "{owl:?}");
+    let holds = nodecraft_engine::sheet_cmds::batch::RetryHolds::of(C, &[], &f.host.held_results(), &Default::default());
+    assert_eq!(holds.held, [WRITER].into(), "it waits for a person's decision");
+    assert_eq!(f.host.held_results().iter().filter(|view| view.reuse).count(), 0);
+    // A technique's, whether or not the journal says so.
+    for older in [true, false] {
+        let (store, journal) = quit_at_the_owl(of_technique, PLACED, older);
+        let (mut f, owl) = owl_after(of_technique, &store, &journal, |_| {});
+        assert!(owl.node == PLACED && owl.paid && owl.reuse, "{older}: {owl:?}");
+        assert_eq!(run(&mut f, PLACED), 2, "{older}: both are only edited");
+        assert!(f.host.held_results().is_empty(), "{:?}", f.host.held_results());
+    }
+    // Its project isn't open, or its card is gone.
+    let closed = |f: &mut Fixture| {
+        let project = Project::new(ProjectId::from_bytes([0x77; 16]), "Another").unwrap();
+        f.session = Session::new(project).unwrap();
+    };
+    let deleted = |f: &mut Fixture| {
+        f.session.dispatch("node.remove", &json!({"canvas": C, "id": PLACED})).unwrap();
+    };
+    for older in [true, false] {
+        for (meanwhile, what) in [(&closed as &dyn Fn(&mut Fixture), "closed"), (&deleted, "deleted")] {
+            let (store, journal) = quit_at_the_owl(of_technique, PLACED, older);
+            let (_, owl) = owl_after(of_technique, &store, &journal, meanwhile);
+            assert_eq!(owl.reuse, !older, "{what}: {owl:?}");
+        }
+    }
 }

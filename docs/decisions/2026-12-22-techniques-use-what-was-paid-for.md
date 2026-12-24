@@ -26,6 +26,11 @@
 - **A price doesn't count on it.** Quotes and spending caps count such a job at its full price, and
   the price dialog says that a paid result waits: whether a request is exactly the same is known only
   once the steps before it have run. So a quote is the most it costs, never too little.
+- **Only what is known to be a technique's.** The journal entry of a job says whether it is of a card
+  inside a technique (`technique`, with its batch item), written only for those. An entry saved before
+  that is judged by its recipe, and without one by the card it is for, while its project is open and
+  the card is there. If none of them tells, nothing promises that the result is used: it waits for a
+  person, as a plain card's does, whose next run would buy it again.
 - **Not done.** What a technique inside a technique made isn't put on the card after a restart; the
   next run uses it. A paid step shared by all items of a batch keeps the technique from running only
   what is missing: it is run in full, and quoted so, and uses what is held.

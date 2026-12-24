@@ -12,7 +12,7 @@ use crate::held_store::HeldItem;
 use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, QueuedJob, Sent};
 use crate::provider_routing::RegisteredProvider;
 use crate::run_jobs::{JobKey, JobState, JobView, Reports, RunJobs};
-use crate::run_journal::{MAX_ANSWERS, Submitted};
+use crate::run_journal::{InTechnique, MAX_ANSWERS, Submitted};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
@@ -258,6 +258,7 @@ impl Resumes {
             let (canvas, node) = (entry.canvas, entry.node);
             let runner = self.runner.clone();
             let mut entry = entry;
+            recall_technique(session, &mut entry);
             let forget = || {
                 if let Some(runner) = &runner {
                     runner.forget(id);
@@ -311,8 +312,7 @@ impl Resumes {
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
                     let sent = entry.sent_key();
-                    let inner = of_technique(&entry);
-                    held::hold(held, super::completed_result(entry, sent, super::CANCELLED_HELD.into(), delivery.completion.completed, inner));
+                    held::hold(held, super::completed_result(entry, sent, super::CANCELLED_HELD.into(), delivery.completion.completed));
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
@@ -401,13 +401,24 @@ fn of_batch(entry: &Submitted) -> bool {
     entry.recipe.as_ref().is_some_and(|recipe| recipe.item.is_some())
 }
 
-/// For the job of a card inside a technique, the batch item it made (none outside a batch), as far as
-/// its recipe tells: without one, a job isn't known to be anything else.
-fn of_technique(entry: &Submitted) -> Option<Option<u32>> {
-    match &entry.recipe {
-        Some(recipe) => (recipe.technique == Some(true)).then(|| recipe.item.as_ref().map(|item| item.index)),
-        None => Some(None),
+/// Notes on `entry` that it is of a card inside a technique, where an earlier NodeCraft saved it without
+/// saying so: its recipe tells, or else the card it is for, while its project is open. Of one that can't be
+/// told nothing is noted. Its result then waits for a person, as a plain card's does, whose next run would
+/// buy it again.
+fn recall_technique(session: &Session, entry: &mut Submitted) {
+    if entry.technique.is_some() {
+        return;
     }
+    let is = match &entry.recipe {
+        Some(recipe) => recipe.technique == Some(true),
+        None => {
+            let document = session.document();
+            let card = document.canvases().get(&entry.canvas).and_then(|canvas| canvas.nodes().get(&entry.node));
+            document.id() == entry.project && card.is_some_and(|card| card.kind == nodecraft_nodes::technique::ID)
+        }
+    };
+    let item = entry.recipe.as_ref().and_then(|recipe| recipe.item.as_ref()).map(|item| item.index);
+    entry.technique = is.then_some(InTechnique { item });
 }
 
 /// Records a restored job's result on its card, when its step can be assembled from it alone and
@@ -441,7 +452,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
             RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }
         }
         Err(reason) => {
-            let mut result = super::completed_result(entry.clone(), sent, reason.clone(), delivery.completed, of_technique(entry));
+            let mut result = super::completed_result(entry.clone(), sent, reason.clone(), delivery.completed);
             if cut_short {
                 result.mark_cut_short();
             }

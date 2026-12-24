@@ -1501,6 +1501,7 @@ mod plugin_maker_tests {
             ended: false,
             plugin: None,
             request: None,
+            technique: None,
         };
         let journal = nodecraft_engine::run_journal::FileJournal::at(path.clone());
         journal.save(&Journal { version: JOURNAL_VERSION, usage, submitted: vec![job] }).unwrap();

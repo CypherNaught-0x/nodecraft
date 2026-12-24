@@ -2184,6 +2184,7 @@ fn prepare(
                 ended: false,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
+                technique: (node != step).then(|| crate::run_journal::InTechnique { item: active.run.item_of(spec.id) }),
             };
             if let Some(view) = active.jobs.live.get_mut(&spec.id) {
                 view.priced = template.is_paid();
@@ -2579,9 +2580,8 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     }
     let Some(template) = template else { return converted.map(|outputs| (outputs, delivery.completed.usage)) };
     let sent = sent_key(active, job, &template);
-    let inner = inner_item(active, job, step);
     let kept = |reason: String, completed: Completed| {
-        let mut result = completed_result(template.clone(), sent.clone(), reason, completed, inner);
+        let mut result = completed_result(template.clone(), sent.clone(), reason, completed);
         if partial {
             result.mark_cut_short();
         }
@@ -2612,11 +2612,6 @@ fn sent_key(active: &Active, job: JobId, template: &Submitted) -> String {
     active.journal.get(&job).unwrap_or(template).sent_key()
 }
 
-/// For a job of a card inside a technique, the batch item it made: none outside a batch.
-fn inner_item(active: &Active, job: JobId, step: NodeId) -> Option<Option<u32>> {
-    (active.run.owner(step) != step).then(|| active.run.item_of(job))
-}
-
 fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, reason: &str) {
     let Some(delivery) = lock(&active.mailbox).deliveries.remove(&job) else { return };
     if lock(held).give_back((active.seq, job), None) {
@@ -2624,16 +2619,15 @@ fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, rea
     }
     let Some(entry) = lock(&active.templates).get(&job).cloned() else { return };
     let sent = sent_key(active, job, &entry);
-    let inner = active.run.work(job).and_then(|work| inner_item(active, job, node_of(work)));
-    held::hold(held, completed_result(entry, sent, reason.into(), delivery.completion.completed, inner));
+    held::hold(held, completed_result(entry, sent, reason.into(), delivery.completion.completed));
 }
 
-/// The result of a job that finished, as it is held. `inner` for one of a card inside a technique,
-/// with the batch item it made: what it asked for is then kept with it, so that a later run of the
-/// technique takes it up. Not where something of it is missing: a person decides about that.
-fn completed_result(entry: Submitted, sent: String, reason: String, completed: Completed, inner: Option<Option<u32>>) -> held::HeldResult {
+/// The result of a job that finished, as it is held. For one of a card inside a technique what it asked
+/// for is kept with it, so that a later run of the technique takes it up. Not where something of it is
+/// missing: a person decides about that.
+fn completed_result(entry: Submitted, sent: String, reason: String, completed: Completed) -> held::HeldResult {
     let whole = completed.cut_short.is_none() && completed.notice.is_none();
-    let jobs = inner.map(|item| {
+    let jobs = entry.technique.map(|crate::run_journal::InTechnique { item }| {
         let request = entry.request.clone().filter(|_| whole && entry.is_paid());
         crate::held_store::HeldJob {
             outputs: u32::try_from(completed.outputs.len()).unwrap_or(u32::MAX),
@@ -2679,9 +2673,9 @@ fn spare_delivered(active: &Active, held: &Mutex<held::Held>) {
         if completed.outputs.is_empty() {
             continue;
         }
-        let (sent, inner) = (sent_key(active, job, &entry), inner_item(active, job, *step));
+        let sent = sent_key(active, job, &entry);
         let room = held::Room::of_spare(entry.priced, active.journal.contains_key(&job));
-        held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed, inner)), room);
+        held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed)), room);
     }
 }
 
