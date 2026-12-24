@@ -861,6 +861,7 @@ fn properties(
     if !s.wired {
         note(ui, t, "Its media isn't wired in, so it doesn't play. Wire it in again, or delete the clip.");
     }
+    ui.add_space(t.space_xs);
     let still = clip.input == Input::Stills;
     let end = s.end_us();
     let limit = seconds(s.media_us.unwrap_or(timeline::MAX_US));

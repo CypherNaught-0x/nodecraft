@@ -496,7 +496,7 @@ pub(super) fn either<T: PartialEq + Copy>(ui: &mut egui::Ui, t: &Tokens, label: 
     let room = ui.available_width();
     if name + wide > room {
         ui.label(Role::Label.text(label, t.text_muted));
-        return controls::segmented(ui, t, label, value, items).changed();
+        return controls::segmented_across(ui, t, label, value, items).changed();
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;

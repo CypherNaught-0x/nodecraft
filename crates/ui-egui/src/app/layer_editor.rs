@@ -13,6 +13,7 @@ use super::editor_frame::{self, Asked, Does, Head, Kept, Tool, choice, either, p
 use super::layer_fonts::{self, FontFiles, HeldFont};
 use crate::controls::{self, MenuRow, PartRow, PartTool, Size, note, part_head, section_head};
 use crate::icons::Icon;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use crate::type_roles::Role;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
@@ -803,6 +804,7 @@ impl NodeCraftApp {
     }
 }
 
+const ADD_FONT: &str = "Add font file…";
 /// Whether the font picker is offered here.
 pub(super) const PICKS_FONTS: bool = cfg!(not(target_arch = "wasm32"));
 
@@ -817,15 +819,28 @@ pub(super) fn font_fallback(files: &FontFiles, held: &[HeldFont], font: &str) ->
     }
 }
 
-/// A choice of Lato and the card's fonts for a text; the name chosen, when it changed.
-pub(super) fn font_choice(ui: &mut egui::Ui, t: &Tokens, font: &str, held: &[HeldFont]) -> Option<String> {
+/// What was chosen for a text.
+pub(super) enum Font {
+    Named(String),
+    /// One from a file, which the card is to hold from now on.
+    File,
+}
+
+/// A choice of Lato, the card's fonts and a file for a text; what was chosen, when it changed.
+pub(super) fn font_choice(ui: &mut egui::Ui, t: &Tokens, font: &str, held: &[HeldFont]) -> Option<Font> {
     let mut chosen = None;
     let names = || std::iter::once("Lato").chain(held.iter().map(|f| f.name.as_str()));
     choice(ui, t, "Font", names().find(|name| same_name(name, font)).unwrap_or(font), |ui| {
         for name in names() {
             let now = same_name(name, font);
             if (MenuRow { name, chosen: Some(now), ..Default::default() }).show(ui, t).clicked() && !now {
-                chosen = Some(name.to_owned());
+                chosen = Some(Font::Named(name.to_owned()));
+            }
+        }
+        if PICKS_FONTS {
+            ui.menu_line();
+            if (MenuRow { icon: Some(Icon::Plus), name: ADD_FONT, ..Default::default() }).show(ui, t).clicked() {
+                chosen = Some(Font::File);
             }
         }
     });
@@ -835,11 +850,6 @@ pub(super) fn font_choice(ui: &mut egui::Ui, t: &Tokens, font: &str, held: &[Hel
 /// Something to know about the setting above, that may need to be put right.
 pub(super) fn caution(ui: &mut egui::Ui, t: &Tokens, text: &str) {
     controls::standing(ui, t, Icon::Warning, t.stale, text);
-}
-
-/// The way to add a font to the card, and whether it was taken.
-pub(super) fn add_font(ui: &mut egui::Ui, t: &Tokens) -> bool {
-    PICKS_FONTS && controls::button("Add font file…").size(Size::Card).show(ui, t).clicked()
 }
 
 /// What the text's own font and Lato lack: characters left out, and those another font draws.
@@ -880,7 +890,7 @@ pub(super) fn held_fonts(ui: &mut egui::Ui, held: &[HeldFont], files: &FontFiles
             removed = Some(font.name.clone());
         }
     }
-    let add = add_font(ui, t);
+    let add = PICKS_FONTS && controls::button(ADD_FONT).size(Size::Card).show(ui, t).clicked();
     note(ui, t, "A .ttf or .otf file, up to 16 MiB; at most 16 per card, and one of a name the card holds replaces it. It is saved with the project.");
     (removed, add)
 }
@@ -1277,17 +1287,16 @@ fn content_fields(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing
             if let Some(v) = text_field(ui, t, &mut editor.draft, &key("text"), "Text", text, true) {
                 set.push(json!({"content": {"text": v}}));
             }
-            if let Some(v) = font_choice(ui, t, font, &listing.fonts) {
-                set.push(json!({"content": {"font": v}}));
+            match font_choice(ui, t, font, &listing.fonts) {
+                Some(Font::Named(v)) => set.push(json!({"content": {"font": v}})),
+                Some(Font::File) => editor.add_font = Some(Some(id.to_owned())),
+                None => {}
             }
             if let Some(why) = font_fallback(&editor.font_files, &listing.fonts, font) {
                 caution(ui, t, &why);
             }
             if let Some(rendered) = editor.textures.get(id) {
                 text_notes(ui, &rendered.report, t);
-            }
-            if add_font(ui, t) {
-                editor.add_font = Some(Some(id.to_owned()));
             }
             for (field, label, value, range, speed) in [
                 ("size", "Size", *size, layers::MIN_TEXT_SIZE..=layers::MAX_TEXT_SIZE, 0.5),

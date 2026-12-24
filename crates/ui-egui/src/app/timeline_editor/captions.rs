@@ -4,7 +4,7 @@
 use super::{Commands, TimelineEditor, duration, micros, seconds};
 use crate::app::NodeCraftApp;
 use crate::app::editor_frame::{either, pair};
-use crate::app::layer_editor::{add_font, caution, colour_field, font_choice, font_fallback, held_fonts, number, text_field, text_notes};
+use crate::app::layer_editor::{Font, caution, colour_field, font_choice, font_fallback, held_fonts, number, text_field, text_notes};
 use crate::app::layer_fonts::HeldFont;
 use crate::controls::{self, PartRow, PartTool, Size, note, part_head, section_head};
 use crate::icons::Icon;
@@ -115,6 +115,7 @@ pub(super) fn properties(
         return false;
     };
     ui.add(egui::Label::new(Role::Name.text(format!("Caption · {}", title(c)), t.text)).truncate());
+    ui.add_space(t.space_xs);
     if let Some(text) = text_field(ui, t, &mut editor.draft, &key(id, "text"), "Text", &c.text, true)
         && !text.trim().is_empty()
     {
@@ -166,8 +167,10 @@ pub(super) fn properties(
     }
     note(ui, t, "Drawn over the picture from its start to its end, a twentieth of the frame from the edge it sits by; past the output's end it is cut.");
     section_head(ui, t, "Look", "");
-    if let Some(font) = font_choice(ui, t, &c.font, held_by_card) {
-        commands.push(update(editor, id, json!({"font": font})));
+    match font_choice(ui, t, &c.font, held_by_card) {
+        Some(Font::Named(font)) => commands.push(update(editor, id, json!({"font": font}))),
+        Some(Font::File) => editor.add_font = Some(Some(id.to_owned())),
+        None => {}
     }
     if let Some(why) = font_fallback(&editor.font_files, held_by_card, &c.font) {
         caution(ui, t, &why);
@@ -176,9 +179,6 @@ pub(super) fn properties(
     text_notes(ui, &report, t);
     if !report.missing.is_empty() && c.enabled {
         caution(ui, t, "The timeline won't render until then.");
-    }
-    if add_font(ui, t) {
-        editor.add_font = Some(Some(id.to_owned()));
     }
     let (low, high) = (f64::from(caption::MIN_CAPTION_SIZE), f64::from(caption::MAX_CAPTION_SIZE));
     if let Some(v) = number(ui, t, &mut editor.draft, &key(id, "size"), "Size (px)", f64::from(c.size), low..=high, 1.0, 0) {

@@ -393,22 +393,27 @@ pub fn chip(ui: &mut Ui, t: &Tokens, face: Chip<'_>, name: &str, on: bool, off: 
 /// name and stays a button that is pressed or not, as a selectable label is. The response has changed
 /// when `value` has.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
-    parts(ui, t, name, value, items, WidgetType::SelectableLabel)
+    parts(ui, t, name, value, items, WidgetType::SelectableLabel, false)
+}
+
+/// [`segmented`] on a line of its own, all of it.
+pub(crate) fn segmented_across<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    parts(ui, t, name, value, items, WidgetType::SelectableLabel, true)
 }
 
 /// [`segmented`] for the answer to a question: a screen reader hears radio buttons, one of which is
 /// chosen.
 pub fn radios<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
-    parts(ui, t, name, value, items, WidgetType::RadioButton)
+    parts(ui, t, name, value, items, WidgetType::RadioButton, false)
 }
 
-fn parts<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)], kind: WidgetType) -> Response {
+fn parts<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)], kind: WidgetType, across: bool) -> Response {
     let words: Vec<_> = items.iter().map(|(_, text)| line(ui, text, Role::Label.weight(500.0))).collect();
     let [_, padding, _] = t.button_padding_x;
     let wanted: f32 = words.iter().map(|words| words.size().x + padding * 2.0).sum();
     let room = (ui.available_width() - t.inset * 2.0).max(t.control_height);
     // Too narrow for all of them: every part gives way in proportion, and says its name on hover.
-    let share = if wanted > room { room / wanted } else { 1.0 };
+    let share = if wanted > room || across && wanted > 0.0 { room / wanted } else { 1.0 };
     let (rect, mut all) = ui.allocate_exact_size(vec2(wanted * share + t.inset * 2.0, t.control_height), Sense::hover());
     all.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, ui.is_enabled(), name));
     ui.painter().rect_filled(rect, t.control_radius, t.prompt_fill);
