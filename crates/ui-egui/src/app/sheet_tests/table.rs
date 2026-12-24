@@ -80,10 +80,11 @@ fn paste(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
     h.run_steps(6);
 }
 
-/// Frames until a dialog or a notice says what became of a file.
+/// Frames until a dialog or a notice says what became of a file. The window that says a file is still
+/// being read, which a slow computer shows, has a Cancel too.
 fn read(h: &mut Harness<'static, NodeCraftApp>) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while h.query_by_label("Cancel").is_none() && h.state().notice.is_none() {
+    while h.state().sheet.import.is_reading() || (h.query_by_label("Cancel").is_none() && h.state().notice.is_none()) {
         assert!(Instant::now() < deadline, "the table is never read");
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(2);
@@ -116,6 +117,13 @@ fn choose(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
         h.run_steps(1);
     }
     h.run_steps(8);
+}
+
+/// Asks for a file with a table. A fixed number of frames follows: the window doesn't come to rest while a
+/// slow computer shows that it reads.
+fn from_table(h: &mut Harness<'static, NodeCraftApp>) {
+    reach(h, "From a table\u{2026}");
+    choose(h, Role::Button, "From a table\u{2026}");
 }
 
 fn param(h: &Harness<'static, NodeCraftApp>, row: usize, name: &str) -> Option<Value> {
@@ -243,7 +251,7 @@ fn a_chosen_file_is_read_as_spreadsheet_programs_write_it() {
     let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Prompt\tSteps\r\nein Füchslein\t12\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
     let (_folder, path) = file("wide.txt", &wide);
     h.state_mut().sheet.import.answer = Some(path);
-    press(&mut h, Role::Button, "From a table\u{2026}");
+    from_table(&mut h);
     read(&mut h);
     choose(&mut h, Role::Button, "Add 1 row");
     let (_folder, path) = file("shots.csv", b"Beschreibung;Guidance;Steps\r\n\"M\xE4rchen; \"\"alt\"\"\";7,5;15\r\n");
@@ -468,7 +476,7 @@ fn an_empty_sheet_offers_it_and_a_column_names_the_model() {
     let mut h = table(&[]);
     let (_folder, path) = file("start.csv", b"Prompt,Model,Steps\na fox,Mock sketch,9\nan owl,mock-plain,\na cat,Somebody else,\n");
     h.state_mut().sheet.import.answer = Some(path);
-    press(&mut h, Role::Button, "From a table\u{2026}");
+    from_table(&mut h);
     read(&mut h);
     assert_eq!((goes(&h, "Model"), goes(&h, "Steps")), ("Model".into(), "Steps".into()), "the settings of the models it names");
     assert!(says(&h, "Row 4, Model: \u{201c}Somebody else\u{201d}"));

@@ -45,6 +45,11 @@ impl Import {
     pub(in crate::app) fn waits_for_nothing(&self) -> bool {
         self.waits.is_none() && self.draft.is_none()
     }
+
+    /// Whether a table is still being chosen or read.
+    pub(in crate::app) fn is_reading(&self) -> bool {
+        self.waits.is_some()
+    }
 }
 
 enum Wait {
