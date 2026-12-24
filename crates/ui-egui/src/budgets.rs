@@ -71,10 +71,7 @@ impl BudgetsPanel {
         let wrong = self.wrong.filter(|_| notice.is_some());
         let (mut edited, mut pressed) = (false, false);
         let body = |ui: &mut egui::Ui| {
-            ui.label(Role::Hint.text(
-                "Runs that would go past a cap don't start, here or in nodecraft-cli. Leave a field empty for no cap. Amounts are in US dollars.",
-                t.text_muted,
-            ));
+            ui.label(Role::Hint.text("Runs past a cap don't start, also in nodecraft-cli. Empty means no cap. Amounts are in US dollars.", t.text_muted));
             ui.add_space(t.space_xs);
             ui.spacing_mut().item_spacing.y = t.space_m;
             for (at, ((label, hint), value)) in CAPS.iter().zip(fields.iter_mut()).enumerate() {
