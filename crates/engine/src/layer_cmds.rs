@@ -55,9 +55,11 @@ pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(Stri
     let incoming = nodecraft_exec::routing::incoming(canvas, c.kinds)?;
     let feeds = incoming.feeds.get(&id).into_iter().flatten().filter(|(port, ..)| *port == INPUT);
     let mut out = Vec::new();
-    for (_, _, from, from_port) in feeds {
+    for (port, position, from, from_port) in feeds {
+        // A layer is stored for the card on the wire, also while that one is bypassed (#1258).
+        let origin = incoming.passed_by(id, port, *position).unwrap_or(from);
         let images = canvas.nodes().get(from).map(|node| shown(node, from_port)).unwrap_or_else(|| vec![None]);
-        out.extend(images.into_iter().map(|image| (from.to_string(), image.cloned())));
+        out.extend(images.into_iter().map(|image| (origin.to_string(), image.cloned())));
         if out.len() > MAX_INPUTS {
             out.truncate(MAX_INPUTS);
             break;

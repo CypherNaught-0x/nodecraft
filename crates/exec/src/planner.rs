@@ -74,7 +74,8 @@ pub struct PlannedInput {
     pub port: String,
     pub port_type: PortType,
     pub from: Vec<InputSource>,
-    /// The upstream node behind each entry of `from` (past any router), in the same order.
+    /// The upstream node behind each entry of `from` (past any router), in the same order. What comes
+    /// past a bypassed card still counts as that card's (#1258).
     pub origins: Vec<NodeId>,
 }
 
@@ -1134,15 +1135,16 @@ impl<'a> Graph<'a> {
                         // A fanned feed's stand-in is an empty list.
                         || matches!(from.last(), Some(InputSource::Step { list: true, .. } | InputSource::Item { .. } | InputSource::Value(Value::List(_))))
                 };
-                // A bypassed card's mention gives another card's text; the prompt still names the first.
-                let mentioned = (port.name == mention::PORT).then(|| self.routing.mentioned_as(id, *position)).flatten().unwrap_or(up);
+                // What comes past a bypassed card still counts as that card's: a prompt names it, and a
+                // Timeline's clips and a Layers card's layers are stored for it.
+                let origin = self.routing.passed_by(id, &port.name, *position).unwrap_or(up);
                 if port.name == mention::PORT && several() {
-                    let title = crate::node_mentions::title_of(node, *mentioned);
+                    let title = crate::node_mentions::title_of(node, *origin);
                     let reason = crate::node_mentions::reason(title, crate::node_mentions::Problem::Several);
                     blockers.push(blocker(Some(nodecraft_nodes::generation::PROMPT), Some(*up), Reason::PublicInvalid(reason)));
                     break;
                 }
-                origins.resize(from.len(), *mentioned);
+                origins.resize(from.len(), *origin);
                 // A single input takes one value; through a router it could receive several.
                 if !port.port_type.many && from.len() > 1 {
                     blockers.push(blocker(

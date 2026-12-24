@@ -47,17 +47,19 @@ pub struct Incoming<'a> {
     pub mention_problems: BTreeMap<NodeId, String>,
     /// (consumer, mentioned card) pairs left unfed because the card is made from the consumer.
     pub mention_loops: BTreeSet<(NodeId, NodeId)>,
-    /// The mentioned card of each mention's feed that gives another card's text, because the
-    /// mentioned one is bypassed: per consumer, by position on [`mention::PORT`].
-    pub mentioned_as: BTreeMap<NodeId, Vec<Feed<'a>>>,
+    /// The feeds that come past a bypassed card (#1258), with that card (the nearest to the
+    /// consumer) instead of their source: per consumer, by port and position.
+    pub passed: BTreeMap<NodeId, Vec<Feed<'a>>>,
 }
 
 impl Incoming<'_> {
-    /// The card a prompt of `node` mentions for the feed at `position`, if that isn't where its text
-    /// comes from.
-    pub fn mentioned_as(&self, node: NodeId, position: u32) -> Option<&NodeId> {
-        let feeds = self.mentioned_as.get(&node)?;
-        feeds.get(feeds.partition_point(|feed| feed.1 < position)).filter(|feed| feed.1 == position).map(|feed| &feed.2)
+    /// The card the feed at `position` of `port` counts as coming from, if that isn't its source: the
+    /// one it would come from if nothing were bypassed. A prompt mentions that card, and a Timeline's
+    /// clips and a Layers card's layers are stored for it.
+    pub fn passed_by(&self, node: NodeId, port: &str, position: u32) -> Option<&NodeId> {
+        let feeds = self.passed.get(&node)?;
+        let at = feeds.partition_point(|feed| (feed.0, feed.1) < (port, position));
+        feeds.get(at).filter(|feed| (feed.0, feed.1) == (port, position)).map(|feed| &feed.2)
     }
 }
 
@@ -84,6 +86,13 @@ fn too_large() -> Error {
 
 /// An output: a node, and the port's name.
 type Out<'a> = (NodeId, &'a str);
+
+/// An output a gate gives, and the bypassed card it came past last, if any.
+type Source<'a> = (Out<'a>, Option<NodeId>);
+
+fn in_order(a: &Feed<'_>, b: &Feed<'_>) -> std::cmp::Ordering {
+    (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3))
+}
 
 /// What a gate passes on.
 #[derive(Clone, Copy)]
@@ -119,7 +128,7 @@ struct Gate<'a> {
     /// The gates it feeds.
     next: Vec<usize>,
     /// What it gives. Nothing until it is resolved.
-    sources: Vec<Out<'a>>,
+    sources: Vec<Source<'a>>,
     /// The invalid router, or the bypassed card with nothing to pass on, because of which it can't
     /// be resolved.
     failure: Option<NodeId>,
@@ -187,7 +196,7 @@ fn routes<'a>(canvas: &'a Canvas, kinds: &Registry, bypassing: bool) -> Result<R
         raw.entry(edge.to.node).or_default().push((edge.to.port.as_str(), edge.order, edge.from.node, edge.from.port.as_str()));
     }
     for feeds in raw.values_mut() {
-        feeds.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
+        feeds.sort_by(in_order);
     }
     let routers: BTreeSet<NodeId> = canvas.nodes().values().filter(|n| n.kind == router::ID).map(|n| n.id).collect();
     let bypassed: BTreeSet<NodeId> =
@@ -229,8 +238,9 @@ fn routes<'a>(canvas: &'a Canvas, kinds: &Registry, bypassing: bool) -> Result<R
         let Some(gate) = routes.gates.get(at) else { continue };
         let own = |found: bool| found.then_some(gate.node);
         let mut failure = own(routes.invalid_routers.contains_key(&gate.node) || matches!(gate.takes, Takes::Nothing));
-        let mut through = own(routes.bypassed.contains(&gate.node));
-        let mut sources: Vec<Out<'_>> = Vec::new();
+        let bypassed = own(routes.bypassed.contains(&gate.node));
+        let mut through = bypassed;
+        let mut sources: Vec<Source<'_>> = Vec::new();
         // Inspect every upstream gate even after the feed cap: invalid tails cannot vanish.
         for (out, from) in routes.taken(at) {
             let room = MAX_FEEDS_PER_PORT.saturating_sub(sources.len());
@@ -238,9 +248,9 @@ fn routes<'a>(canvas: &'a Canvas, kinds: &Registry, bypassing: bool) -> Result<R
                 Some(from) => {
                     failure = failure.or(from.failure);
                     through = through.or(from.through);
-                    sources.extend(from.sources.iter().take(room));
+                    sources.extend(from.sources.iter().take(room).map(|(source, past)| (*source, bypassed.or(*past))));
                 }
-                None if room > 0 => sources.push(out),
+                None if room > 0 => sources.push((out, bypassed)),
                 None => {}
             }
         }
@@ -269,6 +279,7 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
     let mut resolved = BTreeMap::new();
     let mut invalid = BTreeMap::new();
     let mut through = BTreeMap::new();
+    let mut passed: BTreeMap<NodeId, Vec<Feed<'_>>> = BTreeMap::new();
     for (target, feeds) in &routes.raw {
         // Routers never run, so nothing reads their own inputs.
         if routes.routers.contains(target) {
@@ -291,18 +302,18 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
                     invalid.entry((*target, *port)).or_insert(failure);
                 }
             }
-            if let Some(passed) = gate.and_then(|gate| gate.through) {
-                through.entry((*target, *port)).or_insert(passed);
+            if let Some(card) = gate.and_then(|gate| gate.through) {
+                through.entry((*target, *port)).or_insert(card);
             }
             if current_port != Some(*port) {
                 current_port = Some(*port);
                 position = 0;
                 in_port = 0;
             }
-            let sources: Vec<Out<'_>> = if routes.passes_on(*from) {
+            let sources: Vec<Source<'_>> = if routes.passes_on(*from) {
                 gate.into_iter().flat_map(|gate| &gate.sources).take(MAX_FEEDS_PER_PORT.saturating_sub(in_port)).copied().collect()
             } else if in_port < MAX_FEEDS_PER_PORT {
-                vec![(*from, *from_port)]
+                vec![((*from, *from_port), None)]
             } else {
                 Vec::new()
             };
@@ -310,8 +321,11 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
             if steps > MAX_RESOLUTION_STEPS {
                 return Err(too_large());
             }
-            for (source, source_port) in sources {
+            for ((source, source_port), past) in sources {
                 out.push((port, position, source, source_port));
+                if let Some(card) = past {
+                    passed.entry(*target).or_default().push((port, position, card, source_port));
+                }
                 position = position.saturating_add(1);
                 in_port = in_port.saturating_add(1);
             }
@@ -355,7 +369,6 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
     let mut mention_problems: BTreeMap<NodeId, String> = BTreeMap::new();
     mention_problems.extend(mentioned_nodes.problems.iter().map(|(id, (title, problem))| (*id, crate::node_mentions::reason(title, *problem))));
     let mut mention_loops = BTreeSet::new();
-    let mut mentioned_as: BTreeMap<NodeId, Vec<Feed<'_>>> = BTreeMap::new();
     // What each mention feeds: the consumer, the card it mentions, and the output its text comes
     // from. A card that is bypassed gives the text it passes on, under its own name.
     let mut mention_feeds: Vec<(NodeId, NodeId, Out<'_>)> = Vec::new();
@@ -368,7 +381,7 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
                 }
                 Some(gate) if gate.failure.is_some() => crate::node_mentions::Problem::Bypassed,
                 Some(gate) => match gate.sources.as_slice() {
-                    [source] => {
+                    [(source, _)] => {
                         mention_feeds.push((target, card, *source));
                         continue;
                     }
@@ -398,7 +411,7 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
             let in_port = u32::try_from(out.iter().filter(|feed| feed.0 == mention::PORT).count()).unwrap_or(u32::MAX);
             out.push((mention::PORT, in_port, from, from_port));
             if card != from {
-                mentioned_as.entry(target).or_default().push((mention::PORT, in_port, card, from_port));
+                passed.entry(target).or_default().push((mention::PORT, in_port, card, from_port));
             }
         }
         for (target, card) in &mention_loops {
@@ -411,6 +424,8 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
             mention_problems.insert(*target, crate::node_mentions::reason(title, crate::node_mentions::Problem::Loop));
         }
     }
+    // Mentions came last, whatever their port is called.
+    passed.values_mut().for_each(|feeds| feeds.sort_by(in_order));
     let Routes { invalid_routers, bypassed, .. } = routes;
     Ok(Incoming {
         feeds: resolved,
@@ -422,7 +437,7 @@ pub fn incoming<'a>(canvas: &'a Canvas, kinds: &Registry) -> Result<Incoming<'a>
         ambiguous: mentioned.ambiguous,
         mention_problems,
         mention_loops,
-        mentioned_as,
+        passed,
     })
 }
 
@@ -465,7 +480,8 @@ pub(crate) fn consumers_past(canvas: &Canvas, incoming: &Incoming<'_>, from: &BT
         }
     }
     let reached: BTreeSet<NodeId> = seen.into_iter().map(|gate| gate.0).collect();
-    found.extend(incoming.mentioned_as.iter().filter(|(_, cards)| cards.iter().any(|card| reached.contains(&card.2))).map(|(consumer, _)| *consumer));
+    let mentions = |feeds: &[Feed<'_>]| feeds.iter().any(|feed| feed.0 == mention::PORT && reached.contains(&feed.2));
+    found.extend(incoming.passed.iter().filter(|(_, feeds)| mentions(feeds)).map(|(consumer, _)| *consumer));
     found
 }
 

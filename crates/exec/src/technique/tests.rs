@@ -919,7 +919,8 @@ fn a_bypassed_technique_passes_its_input_on() {
     assert!(expanded.inner.is_empty() && expanded.collects.is_empty());
     let plan = ready(planned(&project, &kinds, &[after]).unwrap());
     let [step] = plan.steps.as_slice() else { panic!("{plan:?}") };
-    assert_eq!((step.node, step.inputs[0].origins.clone()), (after, vec![SOURCE]));
+    let dog = crate::planner::InputSource::Value(Value::Text("dog".into()));
+    assert_eq!((step.node, &step.inputs[0].from, &step.inputs[0].origins), (after, &vec![dog], &vec![T]), "its value, on the technique's wire");
     assert!(planned(&project, &kinds, &[T]).unwrap_err().message.contains("switch bypass off"));
 }
 

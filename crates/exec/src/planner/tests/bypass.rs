@@ -31,6 +31,14 @@ fn blocked(planned: Planned, p: &Project) -> Vec<String> {
 fn origins(plan: &RunPlan, n: u8) -> Vec<Vec<NodeId>> {
     plan.steps.iter().find(|step| step.node == id(n)).unwrap().inputs.iter().map(|input| input.origins.clone()).collect()
 }
+/// The card each value really comes from, whichever it counts as; `None` where it is known already.
+fn sources(input: &PlannedInput) -> Vec<Option<NodeId>> {
+    let from = |source: &InputSource| match source {
+        InputSource::Step { node, .. } | InputSource::Item { node, .. } => Some(*node),
+        InputSource::Value(_) => None,
+    };
+    input.from.iter().map(from).collect()
+}
 fn titled(mut node: Node, title: &str) -> Node {
     node.title = title.into();
     node
@@ -42,7 +50,7 @@ fn a_bypassed_card_passes_its_input_on_and_never_runs() {
     for mode in [RunMode::Selected, RunMode::WithUpstream] {
         let plan = ready(planned(&p, &mode, &[2, 3], &[2]));
         assert_eq!(order(&plan), [id(3)]);
-        assert_eq!(origins(&plan, 3), [vec![id(1)]]);
+        assert_eq!(origins(&plan, 3), [vec![id(2)]], "it still counts as the bypassed card's");
         assert_eq!(plan.steps[0].inputs[0].from, [InputSource::Value(Value::Text("dawn".into()))], "its own old result isn't used");
     }
     for mode in [RunMode::AllStale, RunMode::Pending, RunMode::Workflow] {
@@ -61,7 +69,8 @@ fn what_feeds_only_a_bypassed_card_isnt_run_for_it() {
     );
     let plan = ready(planned(&p, &RunMode::WithUpstream, &[3, 4], &[]));
     assert_eq!(order(&plan), [id(4)], "the first wired text passes; the second is asked for by nobody");
-    assert_eq!(origins(&plan, 4), [vec![id(1)]]);
+    assert_eq!(plan.steps[0].inputs[0].from, [InputSource::Value(Value::Text("a".into()))]);
+    assert_eq!(origins(&plan, 4), [vec![id(3)]]);
 }
 
 #[test]
@@ -74,7 +83,9 @@ fn a_chain_of_bypassed_cards_and_routers_passes_through() {
         vec![text(1, "a"), text(2, "b"), router(3), off(relay(4, None)), off(relay(5, None)), router(6), relay(7, None)],
         &[((1, "out"), (3, "in")), ((2, "out"), (3, "in")), ((3, "out"), (4, "in")), ((4, "out"), (5, "in")), ((5, "out"), (6, "in")), ((6, "out"), (7, "in"))],
     );
-    assert_eq!(origins(&ready(planned(&p, &RunMode::Selected, &[7], &[])), 7), [vec![id(1), id(2)]]);
+    let plan = ready(planned(&p, &RunMode::Selected, &[7], &[]));
+    assert_eq!(plan.steps[0].inputs[0].from, ["a", "b"].map(|text| InputSource::Value(Value::Text(text.into()))));
+    assert_eq!(origins(&plan, 7), [vec![id(5), id(5)]], "of several, the one nearest to the card that reads it");
     // Everything after any of them can be run from it.
     for from in [1, 3, 4, 5, 6, 7] {
         assert_eq!(order(&ready(planned(&p, &RunMode::FromHere, &[from], &[]))), [id(7)], "from {from}");
@@ -179,19 +190,20 @@ fn an_out_of_date_result_before_the_run_is_named() {
 }
 
 /// What `(node, port)` reads, by definition: along the wires, past each bypassed card by the first
-/// wired input of the output's type. `None`: a bypassed card on the way has nothing to pass on.
-fn read(canvas: &Canvas, node: NodeId, port: &str) -> Option<Vec<NodeId>> {
+/// wired input of the output's type. Each with the card at the end of the wire, which it counts as.
+/// `None`: a bypassed card on the way has nothing to pass on.
+fn read(canvas: &Canvas, node: NodeId, port: &str) -> Option<Vec<(NodeId, NodeId)>> {
     let mut edges: Vec<_> = canvas.edges().values().filter(|e| e.to.node == node && e.to.port == port).collect();
     edges.sort_by_key(|e| e.order);
     let mut all = Vec::new();
     for edge in edges {
         let from = canvas.nodes().get(&edge.from.node).unwrap();
         if !from.bypass_switch() || from.kind == "source.text" {
-            all.push(from.id);
+            all.push((from.id, from.id));
             continue;
         }
         let first = from.inputs.iter().find(|input| canvas.edges().values().any(|e| e.to.node == from.id && e.to.port == input.name))?;
-        all.extend(read(canvas, from.id, &first.name)?);
+        all.extend(read(canvas, from.id, &first.name)?.into_iter().map(|(source, _)| (source, from.id)));
     }
     Some(all)
 }
@@ -248,6 +260,39 @@ fn bypassed_graph() -> impl Strategy<Value = (Project, BTreeSet<NodeId>, BTreeSe
         })
 }
 
+/// A Timeline's clips and a Layers card's layers are stored for the card on the wire: they stay with it
+/// while it is bypassed, and only then does what these cards read say so.
+#[test]
+fn clips_and_layers_stay_with_the_bypassed_card_on_the_wire() {
+    use crate::staleness::input_hash;
+    let asset = |mime: &str| {
+        let asset = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([9; 32]), mime: mime.parse().unwrap(), meta: Default::default() };
+        Value::Media(asset)
+    };
+    for (source, mime, between, port, editor, input) in [
+        ("source.image", "image/png", "image.blur", "image", nodecraft_nodes::layers::ID, "layers"),
+        ("source.video", "video/webm", "video.reverse", "video", nodecraft_nodes::timeline::ID, "clips"),
+    ] {
+        let card = |n: u8, kind: &str| kinds().get(kind).unwrap().instantiate_instance(id(n), BTreeMap::new(), &BTreeMap::new()).unwrap();
+        let first = || {
+            let mut node = card(1, source);
+            node.params.insert("asset".into(), asset(mime));
+            node
+        };
+        let through = wired(vec![first(), off(card(2, between)), card(3, editor)], &[((1, "out"), (2, port)), ((2, "out"), (3, input))]);
+        let direct = wired(vec![first(), card(2, between), card(3, editor)], &[((1, "out"), (3, input))]);
+        let planned = |p: &Project| ready(planned(p, &RunMode::Selected, &[3], &[]));
+        assert_eq!((origins(&planned(&through), 3), origins(&planned(&direct), 3)), (vec![vec![id(2)]], vec![vec![id(1)]]), "{editor}");
+        assert_eq!(planned(&through).steps[0].inputs[0].from, planned(&direct).steps[0].inputs[0].from, "{editor}: the same picture");
+        let hash = |p: &Project| input_hash(canvas(p), &kinds(), id(3)).unwrap();
+        assert_ne!(hash(&through), hash(&direct), "{editor}: other edits apply to it");
+    }
+    // Any other card only reads the value: past a bypassed card or straight from its source is the same.
+    let through = wired(vec![text(1, "a"), off(relay(2, None)), relay(3, None)], &[((1, "out"), (2, "in")), ((2, "out"), (3, "in"))]);
+    let direct = wired(vec![text(1, "a"), relay(3, None)], &[((1, "out"), (3, "in"))]);
+    assert_eq!(input_hash(canvas(&through), &kinds(), id(3)).unwrap(), input_hash(canvas(&direct), &kinds(), id(3)).unwrap());
+}
+
 /// The switch means nothing on a sheet: a row there runs, and what is wired to it reads its result.
 #[test]
 fn a_switch_on_a_sheets_row_is_ignored() {
@@ -261,7 +306,7 @@ fn a_switch_on_a_sheets_row_is_ignored() {
     let plan = ready(planned(&p2, &RunMode::Selected, &[3], &[]));
     assert_eq!((origins(&plan, 3), &plan.steps[0].inputs[0].from), (vec![vec![id(2)]], &vec![InputSource::Value(Value::Text("two".into()))]));
     let incoming = crate::routing::incoming(canvas(&p2), &kinds()).unwrap();
-    assert!(incoming.bypassed.is_empty());
+    assert!(incoming.bypassed.is_empty() && incoming.passed.is_empty());
 }
 
 proptest! {
@@ -278,7 +323,12 @@ proptest! {
                 Planned::Ready(plan) => for step in &plan.steps {
                     prop_assert!(!bypassed(&step.node) && !step.after.iter().any(bypassed), "{:?}", mode);
                     for input in &step.inputs {
-                        prop_assert_eq!(Some(input.origins.clone()), read(canvas, step.node, &input.port), "{:?}", mode);
+                        let read = read(canvas, step.node, &input.port).unwrap();
+                        let (wanted, counted): (Vec<NodeId>, Vec<NodeId>) = read.into_iter().unzip();
+                        prop_assert_eq!(&input.origins, &counted, "{:?}", mode);
+                        let sources = sources(input);
+                        prop_assert_eq!(sources.len(), wanted.len());
+                        prop_assert!(sources.iter().zip(&wanted).all(|(source, wanted)| source.is_none_or(|source| source == *wanted)), "{:?}", mode);
                     }
                 },
                 // Blocked by a bypassed card exactly when nothing comes through to that input.

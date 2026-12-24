@@ -66,9 +66,11 @@ pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(Wire
     let mut out = Vec::new();
     for input in Input::ALL {
         let feeds = incoming.feeds.get(&id).into_iter().flatten().filter(|(port, ..)| *port == input.port());
-        for (_, _, from, from_port) in feeds {
+        for (port, position, from, from_port) in feeds {
+            // A clip is stored for the card on the wire, also while that one is bypassed (#1258).
+            let origin = incoming.passed_by(id, port, *position).unwrap_or(from);
             let items = canvas.nodes().get(from).map(|node| shown(node, from_port, input)).unwrap_or_else(|| vec![None]);
-            out.extend(items.into_iter().map(|v| (Wire::new(input, from.to_string()), v.cloned())));
+            out.extend(items.into_iter().map(|v| (Wire::new(input, origin.to_string()), v.cloned())));
             if out.len() > MAX_INPUTS {
                 return Err(Error::new(ErrorKind::InvalidInput, format!("a timeline has more than {MAX_INPUTS} wired inputs: disconnect some before editing")));
             }

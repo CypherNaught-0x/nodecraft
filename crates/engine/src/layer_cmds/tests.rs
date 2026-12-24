@@ -41,6 +41,26 @@ fn on(layer: &str) -> Json {
     json!({"canvas": CANVAS, "id": EDITOR, "layer": layer})
 }
 
+/// Bypassing a card on the way (#1258) keeps the edits made on its layer.
+#[test]
+fn a_layers_edits_stay_while_its_card_is_bypassed() {
+    let mut s = session();
+    let grade = NodeId::from_bytes([6; 16]);
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": grade, "kind": "image.blur", "pos": {"x": 200, "y": 0}})).unwrap();
+    let wire = |n: u8, from: NodeId, to: NodeId, (port, order): (&str, u32)| json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": order});
+    s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": wire(8, A, grade, ("image", 0))})).unwrap();
+    s.dispatch("edge.rewire", &json!({"canvas": CANVAS, "edge": wire(9, grade, EDITOR, (INPUT, 1)), "replace": [EdgeId::from_bytes([1; 16])]})).unwrap();
+    let layer = layers::auto_id(&grade.to_string(), 0);
+    let mut change = on(&layer);
+    change["set"] = json!({"x": 30, "opacity": 0.5});
+    s.dispatch("layers.update", &change).unwrap();
+    let before = (list(&mut s), node(&s));
+    for bypassed in [true, false] {
+        s.dispatch("node.bypass_set", &json!({"canvas": CANVAS, "nodes": [grade], "bypassed": bypassed})).unwrap();
+        assert_eq!((list(&mut s), node(&s)), before, "bypassed: {bypassed}");
+    }
+}
+
 #[test]
 fn each_wired_image_is_listed_as_a_fitted_layer_until_it_is_stored() {
     let mut s = session();

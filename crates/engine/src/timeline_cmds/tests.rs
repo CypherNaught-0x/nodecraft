@@ -56,6 +56,31 @@ fn many_wired(count: u8) -> Session {
     s
 }
 
+/// Bypassing a card on the way (#1258) keeps the edits made on its clip.
+#[test]
+fn a_clips_edits_stay_while_its_card_is_bypassed() {
+    let mut s = session();
+    let grade = NodeId::from_bytes([6; 16]);
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": grade, "kind": "video.reverse", "pos": {"x": 200, "y": 0}})).unwrap();
+    let wire = |n: u8, from: NodeId, to: NodeId, (port, order): (&str, u32)| json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": order});
+    s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": wire(8, A, grade, ("video", 0))})).unwrap();
+    s.dispatch("edge.rewire", &json!({"canvas": CANVAS, "edge": wire(9, grade, EDITOR, (timeline::INPUT, 1)), "replace": [EdgeId::from_bytes([1; 16])]}))
+        .unwrap();
+    let clip = timeline::auto_id(timeline::Input::Clips, &grade.to_string(), 0);
+    s.dispatch("timeline.update", &with(on(&clip), json!({"set": {"in_us": 250_000, "out_us": 1_000_000}}))).unwrap();
+    let (before, stored_before) = (list(&mut s), node(&s));
+    let switch = |s: &mut Session, bypassed: bool| s.dispatch("node.bypass_set", &json!({"canvas": CANVAS, "nodes": [grade], "bypassed": bypassed})).unwrap();
+    switch(&mut s, true);
+    let trims = |clips: &[Json]| clips.iter().map(|c| [&c["id"], &c["origin"], &c["in_us"], &c["out_us"], &c["wired"]].map(Json::clone)).collect::<Vec<_>>();
+    assert_eq!(trims(&list(&mut s)), trims(&before));
+    // An edit made meanwhile is one of the same clip.
+    s.dispatch("timeline.update", &with(on(&clip), json!({"set": {"in_us": 500_000}}))).unwrap();
+    switch(&mut s, false);
+    assert_eq!(list(&mut s).iter().find(|c| c["id"] == clip.as_str()).unwrap()["in_us"], 500_000);
+    s.dispatch("timeline.update", &with(on(&clip), json!({"set": {"in_us": 250_000}}))).unwrap();
+    assert_eq!((list(&mut s), node(&s)), (before, stored_before));
+}
+
 #[test]
 fn forty_wired_takes_edit_without_rendering_more_than_thirty_two() {
     let mut s = many_wired(40);

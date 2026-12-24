@@ -34,7 +34,7 @@ pub fn value_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint) 
         return Ok(vec![own]);
     }
     let routes = routes(canvas, kinds, true)?;
-    routes.gate((from.node, own.port.name.as_str())).into_iter().flat_map(|gate| &gate.sources).map(|(id, port)| stored(canvas, *id, port)).collect()
+    routes.gate((from.node, own.port.name.as_str())).into_iter().flat_map(|gate| &gate.sources).map(|((id, port), _)| stored(canvas, *id, port)).collect()
 }
 
 /// Ephemeral metadata resolver: prepare the bounded Router index at most once for a chooser.
@@ -84,7 +84,7 @@ impl<'a, 'k> OutputResolver<'a, 'k> {
         }
         let mut resolved = Vec::new();
         resolved.try_reserve_exact(sources.len()).map_err(|_| invalid("Router output metadata could not be reserved"))?;
-        for (id, port) in sources {
+        for ((id, port), _) in sources {
             let source = stored(canvas, *id, port)?;
             // Duplicate feeds remain distinct, but dynamic kinds can rebuild substantial
             // descriptors. Cache only a successful check under this immutable canvas borrow.

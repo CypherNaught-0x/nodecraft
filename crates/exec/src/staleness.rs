@@ -29,8 +29,8 @@
 //! result is never shown as fresh when we can't vouch for it.
 
 use crate::variations::VARIATIONS_CONFIG;
-use nodecraft_graph::BYPASS_CONFIG;
 use nodecraft_graph::{Canvas, Node};
+use nodecraft_nodes::bypass::BYPASS_CONFIG;
 use nodecraft_nodes::{Category, Registry, mention};
 use nodecraft_types::{Blake3, Error, ErrorKind, NodeId, ParamValues, Value};
 use std::{
@@ -335,6 +335,9 @@ pub struct InputHasher {
     invalid: BTreeMap<NodeId, NodeId>,
     /// Inputs wired to a bypassed card with nothing to pass on to them (#1258), in order.
     withheld: Vec<(NodeId, String)>,
+    /// Where a Timeline's or a Layers card's feeds count as another card's than their source, because
+    /// they come past a bypassed one: consumer, port, position, that card, in order.
+    passed: Vec<(NodeId, String, u32, NodeId)>,
     /// Bypassed cards: their results are neither used nor out of date.
     bypassed: BTreeSet<NodeId>,
     recipes: BTreeMap<NodeId, Recipe>,
@@ -391,10 +394,21 @@ impl InputHasher {
                 invalid.entry(*target).or_insert(*failed);
             }
         }
+        // Which clip or layer such a feed is depends on the card, so with the same picture wired in
+        // directly the result is another one. Other kinds only read the value.
+        let mut passed = Vec::new();
+        for (target, list) in &incoming.passed {
+            let kept = canvas.nodes().get(target).is_some_and(|node| node.kind == nodecraft_nodes::timeline::ID || node.kind == nodecraft_nodes::layers::ID);
+            for (port, position, card, _) in list.iter().filter(|_| kept) {
+                meter.charge(VALUE_COST.saturating_add(port.len()))?;
+                passed.push((*target, (*port).to_owned(), *position, *card));
+            }
+        }
         Ok(Self {
             feeds,
             invalid,
             withheld,
+            passed,
             bypassed: incoming.bypassed,
             recipes: BTreeMap::new(),
             outputs: BTreeMap::new(),
@@ -688,10 +702,15 @@ impl InputHasher {
                     w.text("fan");
                 }
             }
-            for (_, from, from_port) in list {
+            for (position, from, from_port) in list {
                 // Each feed costs a little, so huge fan-ins count against the budget too.
                 self.meter.charge(VALUE_COST.saturating_add(from_port.len()))?;
                 w.text(&from_port);
+                let at = self.passed.partition_point(|(to, port, order, _)| (to, port.as_str(), order) < (&id, name, &position));
+                if let Some((.., card)) = self.passed.get(at).filter(|(to, port, order, _)| (to, port.as_str(), order) == (&id, name, &position)) {
+                    w.text("passed by");
+                    w.bytes(card.as_bytes());
+                }
                 match canvas.nodes().get(&from) {
                     // A batch (#92) never runs: it contributes its items' recipe, which is its
                     // own settings and whatever feeds it.
