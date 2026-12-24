@@ -1,6 +1,8 @@
 //! Convert 3D (#111): decodes the connected model within the media limits and writes it as GLB
 //! or OBJ, or geometry-only binary STL, staged like any other action result.
-use super::{LocalActions, word};
+use super::storage::Unread;
+use super::{LocalActions, Step, word};
+use nodecraft_format::PreviewReadError;
 use nodecraft_media::{MeshFormat, MeshLimits, decode_mesh, encode_glb, encode_obj, encode_stl};
 use nodecraft_types::{AssetRef, MediaMeta, ParamValues, Value};
 use std::sync::PoisonError;
@@ -8,40 +10,49 @@ use std::sync::PoisonError;
 impl LocalActions {
     /// The bytes of the model `value` names: one of the project's, or one an earlier action in
     /// this run made.
-    pub(super) fn model_bytes(&self, value: Option<&Value>) -> Result<Vec<u8>, String> {
-        self.media_bytes(value, "3D model")
+    pub(super) fn model_bytes(&self, value: Option<&Value>, step: &Step<'_>) -> Result<Vec<u8>, String> {
+        self.media_bytes(value, "3D model", step)
     }
 
     /// The bytes of the media `value` names (a `noun`, for messages): one of the project's, or
     /// one an earlier action in this run made.
-    pub(super) fn media_bytes(&self, value: Option<&Value>, noun: &str) -> Result<Vec<u8>, String> {
-        self.check_work()?;
+    pub(super) fn media_bytes(&self, value: Option<&Value>, noun: &str, step: &Step<'_>) -> Result<Vec<u8>, String> {
+        self.check_step(step)?;
         let Some(Value::Media(source)) = value else { return Err(format!("connect a {noun} first")) };
-        if let Some(staged) = self.staged.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash) {
-            self.charge_work(u64::try_from(staged.len()).unwrap_or(u64::MAX))?;
-            return Ok(staged.to_vec());
-        }
-        if let Some(resident) = self.assets.get(&source.hash) {
-            self.charge_work(u64::try_from(resident.len()).unwrap_or(u64::MAX))?;
-            return Ok(resident.to_vec());
-        }
-        let input = self.assets.preview_read(source).map_err(|error| match error {
-            nodecraft_format::PreviewReadError::Missing => format!("the input {noun} isn't in this project"),
-            nodecraft_format::PreviewReadError::TooLarge => format!("the input {noun} is too large to read"),
-            _ => format!("the input {noun} can't be read"),
-        })?;
-        self.charge_work(input.byte_len())?;
-        input.read_verified(&Default::default(), &Default::default()).map_err(|_| format!("the input {noun} can't be read"))
+        self.input_bytes(source, step).map_err(|unread| {
+            unread.reason(|error| match error {
+                PreviewReadError::Missing => format!("the input {noun} isn't in this project"),
+                PreviewReadError::TooLarge => format!("the input {noun} is too large to read"),
+                _ => format!("the input {noun} can't be read"),
+            })
+        })
     }
 
-    pub(super) fn convert_mesh(&self, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    /// The bytes of `source`: staged by an earlier action in this run, in memory, or stored.
+    pub(super) fn input_bytes(&self, source: &AssetRef, step: &Step<'_>) -> Result<Vec<u8>, Unread> {
+        let charge = |bytes: usize| self.charge_work(u64::try_from(bytes).unwrap_or(u64::MAX)).map_err(Unread::Step);
+        if let Some(staged) = self.staged.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash) {
+            charge(staged.len())?;
+            return Ok(staged.to_vec());
+        }
+        if let Some(resident) = self.resident(&source.hash) {
+            charge(resident.len())?;
+            return Ok(resident.into_owned());
+        }
+        let input = self.stored(source).map_err(Unread::Input)?;
+        self.charge_work(input.byte_len()).map_err(Unread::Step)?;
+        self.read_stored(&input, step)
+    }
+
+    pub(super) fn convert_mesh(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         let format = match word(params, "format")? {
             "glb" => MeshFormat::Glb,
             "obj" => MeshFormat::Obj,
             "stl" => MeshFormat::Stl,
             other => return Err(format!("{other} isn't a 3D format NodeCraft writes")),
         };
-        let bytes = self.model_bytes(inputs.first())?;
+        let bytes = self.model_bytes(inputs.first(), step)?;
+        let _turn = self.turn(step)?;
         let mesh = decode_mesh(&bytes, &MeshLimits::default()).map_err(|e| format!("the input model can't be read: {e}"))?;
         let encoded = match format {
             MeshFormat::Obj => encode_obj(&mesh),

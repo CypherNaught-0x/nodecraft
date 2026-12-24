@@ -1377,6 +1377,38 @@ fn nothing_joins_a_whole_canvas_run_only_for_a_node_that_waits() {
     assert_eq!(waiting, ids(&[9]));
 }
 
+/// Going on after a run that failed names its cards, and those between them. One behind a batch that the
+/// run feeds can't be in it, nor can what comes after that one, nor what lay between only for its sake.
+#[test]
+fn going_on_leaves_what_comes_after_a_batch_it_feeds() {
+    let kinds = kinds();
+    let pair = kinds.get("test.pair").unwrap().descriptor().instantiate(id(9), &BTreeMap::new()).unwrap();
+    // 1 (text) → 2 → batch 5 → 3 → 9, 2 → 6 → 9 and 2 → 7 → 8.
+    let p = wired(
+        vec![text(1, "dawn"), relay(2, None), batch(5, "", "cross"), single(3), relay(6, Some("cut")), pair, relay(7, Some("old")), relay(8, None)],
+        &[
+            (1, "out", 2, "in"),
+            (2, "out", 5, "in"),
+            (5, "item", 3, "in"),
+            (3, "out", 9, "a"),
+            (2, "out", 6, "in"),
+            (6, "out", 9, "b"),
+            (2, "out", 7, "in"),
+            (7, "out", 8, "in"),
+        ],
+    );
+    let links = Links::of(&p.canvases()[&C], &kinds).unwrap();
+    assert_eq!(links.between(&ids(&[2, 9])), ids(&[3, 6]));
+    assert!(matches!(plan_of(&p, &[2, 3, 9]), Planned::Blocked(_)), "one run can't make them all");
+    assert_eq!(links.going_on(&ids(&[2, 9])), (ids(&[2]), ids(&[3, 9])));
+    assert_eq!(links.going_on(&ids(&[2, 8, 9])), (ids(&[2, 7, 8]), ids(&[3, 9])));
+    // What it leaves is only what it would have run: 3 and 9 wait for nothing here.
+    assert_eq!(links.going_on(&ids(&[2, 8])), (ids(&[2, 7, 8]), ids(&[])));
+    // The batch has what it collects.
+    assert_eq!(links.going_on(&ids(&[3, 9])), (ids(&[3, 9]), ids(&[])));
+    ready(plan_of(&p, &[2, 7, 8]));
+}
+
 // Export to folder cards (#746).
 
 fn exporting() -> Project {

@@ -1,15 +1,14 @@
 //! Converting a video for editing: its picture and sound decoded by the person's own ffmpeg and
 //! written as the WebM every other video action makes and takes. Natively only: browsers have no
 //! video service.
-use super::LocalActions;
-use nodecraft_exec::run::Watch;
+use super::{LocalActions, Step};
 use nodecraft_types::{ParamValues, Value};
 
 const UNCONNECTED: &str = "connect a video first";
 
 #[cfg(target_arch = "wasm32")]
 impl LocalActions {
-    pub(super) fn video_convert(&self, _: &ParamValues, inputs: &[Value], _: Watch<'_>) -> Result<Value, String> {
+    pub(super) fn video_convert(&self, _: &ParamValues, inputs: &[Value], _: &Step<'_>) -> Result<Value, String> {
         if inputs.is_empty() {
             return Err(UNCONNECTED.into());
         }
@@ -19,11 +18,12 @@ impl LocalActions {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LocalActions {
-    pub(super) fn video_convert(&self, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+    pub(super) fn video_convert(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         use super::timeline::native::{begin, follow, message, service, staged};
         use nodecraft_media::video::VideoError;
+        let watch = step.watch;
         let quality = super::video::quality(params)?;
-        let bytes = self.video_bytes(inputs.first(), false, UNCONNECTED)?;
+        let bytes = self.video_bytes(inputs.first(), false, UNCONNECTED, step)?;
         let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to convert videos")?;
         let service = service(tools, watch.cancelled)?;
         let video = staged(service.import_foreign(bytes).map_err(|(error, _)| error), watch)?;

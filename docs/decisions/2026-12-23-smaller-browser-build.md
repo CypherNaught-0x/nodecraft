@@ -44,9 +44,10 @@ app, everything is still in the one file, and the desktop app is built as before
   | the zip we ship | 10,499,361 | 10,250,856 |
 
 - **The module has a budget**: `WASM_BUDGET_BYTES` in `packaging/web/package.sh`, 23,000,000 bytes at
-  first and 24,000,000 since [the first features on top](#the-budget-is-24000000-bytes). Over it packaging
-  warns and the nightly workflow fails. The warning at 90 % of the cap stays, but it had been passed
-  without anybody looking. Raise the budget in a commit that says what the room went to.
+  first, 24,000,000 after [the first features on top](#the-second-budget-24000000-bytes) and
+  [25,000,000 now](#the-budget-is-25000000-bytes). Over it packaging warns and the nightly workflow
+  fails. The warning at 90 % of the cap stays, but it had been passed without anybody looking. Raise
+  the budget in a commit that says what the room went to.
 - **`rig-core`'s model list stays.** The first record says we never read it; rig does, when it is told
   nothing about a model. Compressed with the rest it costs a fraction of its 1.1 MB.
 - **Tried, and not worth it:**
@@ -64,7 +65,7 @@ app, everything is still in the one file, and the desktop app is built as before
   and started by a small one: about 10 MB as a file. That makes start-up depend on a second step, so it
   should wait until it is needed.
 
-### The budget is 24,000,000 bytes
+### The second budget: 24,000,000 bytes
 
 Seven changes used up the room of the first budget. Each was measured as it was added to the ones before:
 
@@ -83,3 +84,29 @@ before, and no new crate came in. What was cheap to cut is cut (above). A change
 210 kB, about 100 on average, so the new budget has room for about ten more and stays 2.2 MB below the cap.
 The warning at 90 % of the cap (23,592,960 bytes) comes about halfway there. It stops nothing; it is
 the time to look for the next saving.
+
+### The budget is 25,000,000 bytes
+
+The second budget lasted until 24 December 2026. With #1249 merged the module had 23,686,166 bytes, and
+seven changes took the rest. Each was measured as it was added to the ones before:
+
+| With | Module, bytes | More |
+|---|---|---|
+| the features up to the new look (#1249) | 23,686,166 | |
+| more media formats (#1252) | 23,744,718 | 58,552 |
+| App mode results (#1253) | 23,763,074 | 18,356 |
+| spreadsheet rows (#1255) | 23,873,465 | 110,391 |
+| spending limits (#1257) | 23,955,539 | 82,074 |
+| chosen variations (#1259) | 23,996,237 | 40,698 |
+| small rough edges (#1260) | 23,997,441 | 1,204 |
+| steps that wait for storage, and the cards between (#1256) | 24,024,098 | 26,657 |
+
+The last one was looked through for savings first, function by function. It brought no crate, no second
+copy of anything and no single large piece. Waiting is already left out of the browser app, which has one
+thread. What remains is spread over planning, prices and the texts that explain them; the function that
+grew most, which runs a local step, mostly took in others that were separate before.
+
+The new budget has room for 975,902 bytes, about twenty changes like these seven or ten as large as the
+first ones. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
+the budget. The warning at 90 % of the cap (23,592,960 bytes) now shows on every build. Before the budget
+is raised a third time, take the next saving instead ("What is next" above).

@@ -4,7 +4,7 @@
 //! frame renderer, so memory holds a bounded stretch of frames, never the whole video. Every run is bounded in frames,
 //! pixels and seconds, and checks for a cancel between frames. Natively only: browsers have no
 //! video service.
-use super::{LocalActions, number, whole, word};
+use super::{LocalActions, Step, number, whole, word};
 use nodecraft_nodes::video_frames::{CONTACT_SHEET, FRAMES, KEN_BURNS, LONG_EXPOSURE, MAX_FRAME_SIDE, MAX_PAN_SECONDS, MAX_PAN_SIDE, MAX_PICTURES, REVERSE};
 use nodecraft_types::ParamValues;
 
@@ -458,7 +458,7 @@ impl LocalActions {
         action: &str,
         params: &ParamValues,
         inputs: &[nodecraft_types::Value],
-        _: nodecraft_exec::run::Watch<'_>,
+        _: &Step<'_>,
     ) -> Result<nodecraft_types::Value, String> {
         job(action, params, inputs.len())?;
         Err("working with video frames needs the desktop app".into())
@@ -473,8 +473,8 @@ pub(super) mod native {
     use super::super::video_progress::Meter;
     use super::reversible;
     use super::{
-        Exposure, Job, LocalActions, Pick, Sheet, fit, frame_count, frame_start, job, on_frame, pan_frame, picks, scaled, scene_picks, spread, turned, view,
-        within_side,
+        Exposure, Job, LocalActions, Pick, Sheet, Step, fit, frame_count, frame_start, job, on_frame, pan_frame, picks, scaled, scene_picks, spread, turned,
+        view, within_side,
     };
     use nodecraft_actions::image::{ImageLimits, Raster};
     use nodecraft_exec::run::Watch;
@@ -571,17 +571,18 @@ pub(super) mod native {
     }
 
     impl LocalActions {
-        pub(in crate::action_exec) fn video_frames(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        pub(in crate::action_exec) fn video_frames(&self, action: &str, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+            let watch = step.watch;
             let cancelled = watch.cancelled;
             let job = job(action, params, inputs.len())?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to work with videos")?;
             if let Job::Pan { length_us, fps, size, motion } = job {
-                let picture = self.raster(inputs.first())?;
+                let picture = self.raster(inputs.first(), step)?;
                 let service = service(tools, cancelled)?;
                 return self.pan(&service, &picture, length_us, fps, size, motion, params, watch);
             }
             let service = service(tools, cancelled)?;
-            let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
+            let video = self.import_video(&service, inputs.first(), "connect a video first", step)?;
             let length = video.metadata().duration_us;
             let m = video.metadata();
             let (shape, fps) = frame_for(m.width, m.height, m.sar, m.rotation, m.frame_rate);

@@ -212,3 +212,32 @@ fn asking_again_asks_again_and_a_changed_card_is_not_priced() {
     assert_eq!(quote["quoted"], json!([]));
     assert!(step(&quote, QUOTED)["price"].is_null());
 }
+
+/// A card that keeps the result it has isn't part of the price, and its inputs are sent to nobody.
+#[test]
+fn only_the_cards_that_run_are_asked_about() {
+    let mut f = fixture(Budgets::default());
+    let one = json!({"canvas": C, "mode": "selected", "nodes": [QUOTED]});
+    let quote = f.session.dispatch("run.quote", &one).unwrap();
+    let mut start = one.clone();
+    start["accept"] = json!({"token": quote["token"], "partial": true, "unpriced_jobs": 1, "amounts": {}});
+    f.session.dispatch("run.start", &start).unwrap();
+    pump_until(&mut f, |host| !host.is_busy());
+
+    assert_eq!(asked(&mut f, &run()), ["usage-quoted", "usage-failing"], "both are named as cards to run");
+    let mut between = run();
+    between["if_outdated"] = json!([QUOTED]);
+    assert_eq!(asked(&mut f, &between), ["usage-failing"], "the other's result is still right");
+    f.session.dispatch("node.cache_set", &json!({"canvas": C, "id": QUOTED, "enabled": true})).unwrap();
+    assert_eq!(asked(&mut f, &run()), ["usage-failing"], "it reuses its result");
+}
+
+/// The models `run.estimate` asks for a price of `request`, which are those the run's quote lists.
+fn asked(f: &mut Fixture, request: &serde_json::Value) -> Vec<String> {
+    let (before, quote) = (f.mock.quoted().len(), f.session.dispatch("run.quote", request).unwrap());
+    f.session.dispatch("run.estimate", request).unwrap();
+    pump_until(f, |host| !host.is_estimating());
+    let models: Vec<String> = f.mock.quoted().split_off(before).into_iter().map(|job| job.model).collect();
+    assert_eq!(models.len(), quote["steps"].as_array().unwrap().len(), "{quote}");
+    models
+}

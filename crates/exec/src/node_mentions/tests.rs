@@ -293,3 +293,21 @@ fn a_card_that_mentions_an_out_of_date_card_is_out_of_date_with_it() {
     stamp(&mut p, 3);
     assert_eq!(stale(&p), [id(1)].into_iter().collect());
 }
+
+/// What lies between two cards of a run is found as a plan reads the canvas: through a prompt's
+/// mention, which is no wire, and past what has nothing to run.
+#[test]
+fn the_cards_between_two_others_are_found_through_mentions() {
+    let mentioning = writer(3, &format!("Shorten {}", token(2, "Second")));
+    let p = project(
+        vec![text_source(9, "a fox"), writer(1, ""), writer(2, ""), mentioning, writer(4, ""), writer(5, "")],
+        &[(9, "out", 1, "prompt"), (1, "text", 2, "prompt"), (3, "text", 4, "prompt"), (1, "text", 5, "prompt")],
+    );
+    let links = crate::planner::Links::of(&p.canvases()[&C], &kinds()).unwrap();
+    let ids = |of: &[u8]| of.iter().map(|n| id(*n)).collect::<BTreeSet<_>>();
+    assert_eq!(links.between(&ids(&[1, 4])), ids(&[2, 3]));
+    assert_eq!(links.between(&ids(&[1, 3, 5])), ids(&[2]));
+    assert_eq!(links.between(&ids(&[9, 2])), ids(&[1]));
+    assert_eq!(links.between(&ids(&[4])), ids(&[]));
+    assert_eq!((links.after(&ids(&[2])), links.before(&ids(&[2]))), (ids(&[3, 4]), ids(&[1, 9])));
+}

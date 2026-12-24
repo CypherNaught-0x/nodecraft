@@ -41,7 +41,11 @@ fn with_editor(h: &mut Harness<'static, NodeCraftApp>) {
 
 /// Opens the editor from the Layer Editor card's menu.
 pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
-    let mut h = harness();
+    opened_in(harness())
+}
+
+/// [`opened`] in an app of the test's.
+fn opened_in(mut h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
     with_editor(&mut h);
     // A slow runner can drop the menu click when a background result lands in the same frame,
     // so open the menu again until the click takes.
@@ -305,6 +309,50 @@ fn a_text_layer_picks_a_project_font_and_a_missing_one_says_it_draws_as_lato() {
     h.run_steps(3);
     assert!(h.state().layer_editor.as_ref().unwrap().picking.is_none());
     assert_eq!(font_of(&h), "Lito");
+}
+
+/// While a large import has the project's storage, a font that can't be read is neither called
+/// unreadable nor asked for again, and the card is recomputed once it is free, with no edit (#1256).
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_font_waits_for_busy_storage_and_shows_when_it_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    h.state_mut().session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    let mut h = opened_in(h);
+    add_text(&mut h);
+    let canvas = h.state().canvas;
+    nodecraft_engine::layer_cmds::fonts::import(&mut h.state_mut().session, canvas, EDITOR, &lito()).unwrap();
+    h.run_steps(2);
+    let until = |h: &mut Harness<'static, NodeCraftApp>, what: &str, done: &dyn Fn(&Harness<'static, NodeCraftApp>) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !done(h) {
+            assert!(std::time::Instant::now() < deadline, "{what}: {:?}", h.state().notice);
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let live = |h: &Harness<'static, NodeCraftApp>| h.state().live.failure(canvas, EDITOR).map(str::to_owned);
+
+    let hold = super::layer_fonts::busy::Hold::new(h.state().session.assets());
+    h.state_mut().layer_editor.as_mut().unwrap().font_files = Default::default();
+    let set = json!({"canvas": canvas, "id": EDITOR, "layer": "text-1", "set": {"content": {"font": "Lito"}}});
+    h.state_mut().session.dispatch("layers.update", &set).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("storage is busy, so Lito draws as Lato here until it is free").is_some());
+    assert!(h.query_by_label_contains("can't be read").is_none() && h.query_by_label_contains("Add the font file").is_none());
+    until(&mut h, "the card meets the busy storage", &|h| live(h).is_some());
+    assert!(live(&h).unwrap().contains("updates when it is free"), "{:?}", live(&h));
+    // With nothing selected the card's fonts are listed.
+    h.state_mut().layer_editor.as_mut().unwrap().selected.clear();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("shows when the storage is free").is_some());
+    h.state_mut().layer_editor.as_mut().unwrap().selected = vec!["text-1".into()];
+    let revision = h.state().session.revision();
+    drop(hold);
+    until(&mut h, "the font shows", &|h| h.query_by_label_contains("draws as Lato").is_none());
+    until(&mut h, "the card is made again", &|h| live(h).is_none() && h.state().session.revision() > revision);
+    assert!(editor_node(&h).active.is_some());
 }
 
 #[test]

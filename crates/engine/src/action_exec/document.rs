@@ -2,7 +2,8 @@
 //! range at a time. Pages are drawn on the action worker and staged as PNG like any other image
 //! result; text is what the pages draw. A scan draws none: PDF to text marks such pages and PDF to
 //! images can draw just them, for a vision model to recognise (#592).
-use super::{LocalActions, whole, word};
+use super::storage::Turn;
+use super::{LocalActions, Step, whole, word};
 use nodecraft_actions::image::{ImageLimits, Raster};
 use nodecraft_media::{Document, DocumentLimits};
 use nodecraft_nodes::document::{MAX_IMAGE_PAGES, MAX_PAGE_SIDE, MAX_TEXT_PAGES, page_range};
@@ -34,10 +35,13 @@ fn append(out: &mut String, s: &str) -> bool {
 }
 
 impl LocalActions {
-    fn document(&self, inputs: &[Value]) -> Result<Document, String> {
+    /// The connected PDF, and the turn to work on it.
+    fn document(&self, inputs: &[Value], step: &Step<'_>) -> Result<(Turn, Document), String> {
         self.check_work()?;
-        let bytes = self.media_bytes(inputs.first(), "PDF")?;
-        Document::open(&bytes, &DocumentLimits::default()).map_err(|e| format!("the PDF can't be read: {e}"))
+        let bytes = self.media_bytes(inputs.first(), "PDF", step)?;
+        let turn = self.turn(step)?;
+        let document = Document::open(&bytes, &DocumentLimits::default()).map_err(|e| format!("the PDF can't be read: {e}"))?;
+        Ok((turn, document))
     }
 
     fn pages(&self, params: &ParamValues, document: &Document, cap: u64) -> Result<std::ops::Range<u32>, String> {
@@ -45,7 +49,7 @@ impl LocalActions {
     }
 
     /// Each page in the range as an image, in page order.
-    pub(super) fn document_pages(&self, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    pub(super) fn document_pages(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         let size = u32::try_from(whole(params, "size")?.clamp(1, MAX_PAGE_SIDE)).map_err(|_| "the size is too large".to_owned())?;
         let background = rgba(word(params, "background")?)?;
         let scans_only = match word(params, "only")? {
@@ -53,7 +57,7 @@ impl LocalActions {
             "without_text" => true,
             other => return Err(format!("{other} isn't a choice of pages")),
         };
-        let document = self.document(inputs)?;
+        let (_turn, document) = self.document(inputs, step)?;
         let reader = document.reader().with_cancel_check(self.pdf_check());
         // Picking scans reads every page's text first and counts them before drawing any, so the drawing
         // cap applies to the pages drawn and a range with too many scans fails before it costs anything.
@@ -85,13 +89,13 @@ impl LocalActions {
     }
 
     /// The text of the pages in the range, one after another.
-    pub(super) fn document_text(&self, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    pub(super) fn document_text(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         let headings = match word(params, "separator")? {
             "blank" => false,
             "heading" => true,
             other => return Err(format!("{other} isn't a way to separate pages")),
         };
-        let document = self.document(inputs)?;
+        let (_turn, document) = self.document(inputs, step)?;
         let reader = document.reader().with_cancel_check(self.pdf_check());
         let mut out = String::new();
         for index in self.pages(params, &document, MAX_TEXT_PAGES)? {

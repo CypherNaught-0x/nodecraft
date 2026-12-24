@@ -176,9 +176,12 @@ pub(super) fn properties(
         caution(ui, t, &why);
     }
     let report = report(editor, c, held_by_card);
-    text_notes(ui, &report, t);
-    if !report.missing.is_empty() && c.enabled {
-        caution(ui, t, "The timeline won't render until then.");
+    // What the font lacks isn't known before it is read.
+    if !editor.font_files.waits(held_by_card, &c.font) {
+        text_notes(ui, &report, t);
+        if !report.missing.is_empty() && c.enabled {
+            caution(ui, t, "The timeline won't render until then.");
+        }
     }
     let (low, high) = (f64::from(caption::MIN_CAPTION_SIZE), f64::from(caption::MAX_CAPTION_SIZE));
     if let Some(v) = number(ui, t, &mut editor.draft, &key(id, "size"), "Size (px)", f64::from(c.size), low..=high, 1.0, 0) {

@@ -452,7 +452,7 @@ impl NodeCraftApp {
         let tracks = listing.tracks.clone();
         let shown_captions = listing.captions.clone();
         let held = listing.fonts.clone();
-        editor.font_files.load(self.session.assets(), &held);
+        editor.font_files.load(ui.ctx(), self.session.assets(), &held);
         let clips = &mut listing.clips;
         let t = *self.theme.tokens();
         let ctx = ui.ctx().clone();

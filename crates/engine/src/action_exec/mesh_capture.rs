@@ -2,13 +2,14 @@
 //! card's viewer draws it, and stage the result as an ordinary PNG. The camera, style and
 //! background are the node's parameters (saved with the project), so a capture repeats exactly;
 //! the viewer's own orbit is view state and only seeds them (`mesh.capture`).
-use super::{LocalActions, capture_state, color, number, whole, word};
+use super::{LocalActions, Step, capture_state, color, number, whole, word};
 use nodecraft_actions::image::{ImageLimits, Raster};
 use nodecraft_gpu::mesh::capture::{CaptureError, MeshCapture, TIMEOUT};
 use nodecraft_gpu::mesh::{MeshData, Orbit, Style, View};
 use nodecraft_media::{MeshLimits, decode_mesh};
 use nodecraft_nodes::mesh::{MAX_PHOTO_SIDE, MAX_VIEW_SIDE, PHOTO, VIEWS, sheet_grid};
 use nodecraft_types::{ParamValues, Value};
+use std::sync::atomic::Ordering;
 
 /// Most edges the wireframe style draws (as the viewer).
 pub(super) const MAX_EDGES: usize = 6_000_000;
@@ -84,30 +85,32 @@ fn shot(action: &str, params: &ParamValues) -> Result<Shot, String> {
 }
 
 impl LocalActions {
-    pub(super) fn capture_mesh(&self, action: &str, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
-        capture_state::with(cancelled, |slot, stopping| self.capture_mesh_in(action, params, inputs, slot, stopping))
-    }
-
-    fn capture_mesh_in(
-        &self,
-        action: &str,
-        params: &ParamValues,
-        inputs: &[Value],
-        slot: &mut Option<MeshCapture>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Value, String> {
+    pub(super) fn capture_mesh(&self, action: &str, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+        let cancelled = &|| (step.watch.cancelled)() || self.capture_cancel.load(Ordering::Acquire);
         if cancelled() {
             return Err("the 3D capture was cancelled".into());
         }
         let shot = shot(action, params)?;
+        // Before the capture's turn: reading may wait for the project's storage.
+        let bytes = self.model_bytes(inputs.first(), step)?;
+        capture_state::with(cancelled, |slot, stopping| self.capture_mesh_in(&shot, params, &bytes, slot, stopping))
+    }
+
+    fn capture_mesh_in(
+        &self,
+        shot: &Shot,
+        params: &ParamValues,
+        bytes: &[u8],
+        slot: &mut Option<MeshCapture>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
         let style = style(params)?;
         let pitch = degrees(params, "pitch")?;
         let zoom = number(params, "zoom")? as f32;
         let background = linear(word(params, "background")?)?;
         // Hidden unless the style is wireframe.
         let line = linear(word(params, "line").unwrap_or("#e6e6e6ff"))?;
-        let bytes = self.model_bytes(inputs.first())?;
-        let mesh = decode_mesh(&bytes, &MeshLimits::default()).map_err(|e| format!("the input model can't be read: {e}"))?;
+        let mesh = decode_mesh(bytes, &MeshLimits::default()).map_err(|e| format!("the input model can't be read: {e}"))?;
         let bounds = mesh.bounds().ok_or("the input model has nothing to draw")?;
         let edges = if style == Style::Wireframe { mesh.edges(MAX_EDGES) } else { None };
         let data = MeshData { positions: &mesh.positions, normals: &mesh.normals, colors: &mesh.colors, indices: &mesh.indices, edges: edges.as_deref() };

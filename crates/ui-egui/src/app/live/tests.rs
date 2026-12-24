@@ -868,3 +868,61 @@ fn an_element_settles_while_what_its_unrun_sheet_card_reads_waits_for_a_run() {
         assert_eq!(output(h.state()).unwrap(), "a sea in the rain", "the cards that do follow it");
     });
 }
+
+/// Storage in use says nothing about a card (#1256): it is worked out again in the next round, and
+/// what it said goes once it has a result.
+#[test]
+fn a_card_that_met_busy_storage_is_tried_again() {
+    let mut app = app();
+    let canvas = app.canvas;
+    let failed = [(REPLACE, nodecraft_engine::action_exec::STORAGE_BUSY.to_owned(), Some(nodecraft_types::Blake3::from_bytes([3; 32])))];
+    app.live_failures(&failed);
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("storage")) && app.live.failure(canvas, REPLACE).is_some());
+    app.notice = None;
+    app.live_failures(&failed);
+    assert!(app.notice.is_none(), "said once");
+    assert!(!app.live.failed.contains_key(&REPLACE));
+    // Nor is a card remembered that only got nothing from it, or said instead of it.
+    let after = NodeId::from_bytes([88; 16]);
+    let skipped = format!("{}: “Replace” didn't produce a result", nodecraft_exec::run::SKIPPED);
+    let [busy] = failed;
+    app.live_failures(&[busy, (after, skipped, Some(nodecraft_types::Blake3::from_bytes([4; 32])))]);
+    assert!(app.notice.is_none() && !app.live.failed.contains_key(&after));
+    let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    settle(&mut h, |app| output(app).is_some());
+    assert_eq!(h.state().live.failure(canvas, REPLACE), None);
+}
+
+/// A run whose picture step gave up on busy storage leaves the card and a notice saying so. The result
+/// live recompute makes a moment later is what the card shows, so neither says "failed" beside it. What
+/// may have been charged isn't settled by that, so its notice stays.
+#[test]
+fn a_card_whose_run_gave_up_says_so_until_it_is_worked_out_live() {
+    let charged = "the connection was lost; the job may have been charged";
+    for (reason, stays) in [(nodecraft_engine::action_exec::STORAGE_BUSY, false), (charged, true)] {
+        let mut app = app();
+        let canvas = app.canvas;
+        let make: super::super::runs::Make = Box::new(|_, _| Err(nodecraft_engine::provider_setup::Readiness::NotSetUp("not in this test".into())));
+        let runs = app.runs.insert(super::super::runs::Runs::with_inline_maker(&mut nodecraft_engine::commands::Services::default(), make).unwrap());
+        let other = NodeId::from_bytes([89; 16]);
+        runs.test_failed(canvas, REPLACE, reason);
+        runs.test_failed(canvas, other, "this one still has none");
+        let mut say = |text: &str, cards: &[NodeId], work| {
+            let failed: Vec<_> = cards.iter().map(|card| ((canvas, *card), work)).collect();
+            app.notice = app.notices.failure(super::super::notices::NoticeKind::Error, text, failed, None);
+        };
+        use super::super::notices::Work;
+        say("Replace failed", &[REPLACE], Work::Run);
+        say("Replace failed after an edit", &[REPLACE], Work::Live);
+        say("Two cards failed", &[REPLACE, other], Work::Run);
+        let failure = |app: &NodeCraftApp, node| app.runs.as_ref().unwrap().failure(canvas, node).is_some();
+        let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        settle(&mut h, |app| output(app).is_some());
+        assert!(!failure(h.state(), REPLACE), "it has a result");
+        assert!(failure(h.state(), other));
+        let told = |text| h.state().notices.kind_of(text).is_some();
+        assert_eq!(told("Replace failed"), stays, "{reason}");
+        assert!(!told("Replace failed after an edit"));
+        assert!(told("Two cards failed"), "the other one still has none");
+    }
+}

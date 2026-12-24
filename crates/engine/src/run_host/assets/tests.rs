@@ -7,6 +7,7 @@ use crate::{
     jobs::JobBudget,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_host::{RunHost, RunNotice},
+    run_jobs::JobState,
 };
 use nodecraft_exec::driver::TaskFuture;
 use nodecraft_graph::{Canvas, Change, Position, Project};
@@ -21,6 +22,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+mod chain;
 
 const C: CanvasId = CanvasId::from_bytes([137; 16]);
 const N: NodeId = NodeId::from_bytes([138; 16]);
@@ -426,6 +429,73 @@ fn the_runtime_goes_on_while_a_result_is_prepared() {
     gate.still_blocked();
     gate.release();
     f.until(|f| f.host.held_results().is_empty());
+}
+
+/// Cards that wait for the project's storage (#1256) hold neither the runtime, nor a paid job, nor
+/// a card that needs no file, even with more of them than run at once. All of them finish once the
+/// storage is free, and a Stop ends them while it is not.
+#[test]
+fn cards_waiting_for_storage_hold_nothing_else_up() {
+    const CARDS: [u8; 6] = [1, 2, 3, 4, 5, 6];
+    const SAID: NodeId = NodeId::from_bytes([150; 16]);
+    const TEXT: NodeId = NodeId::from_bytes([151; 16]);
+    // Before the text card, so they are given their places first.
+    let card = |n: u8| NodeId::from_bytes([n; 16]);
+    for stop in [false, true] {
+        let (on, _stop) = OneThread::new();
+        let on = Arc::new(on);
+        let mut f = fixture_on(on.clone(), Threads::new());
+        *f.answer.png.lock().unwrap() = small_png();
+        let mut wire = 0;
+        let mut add = |f: &mut Fixture, id: NodeId, kind: &str, from: Option<(NodeId, &str)>| {
+            f.session.dispatch("node.create", &json!({"canvas":C,"id":id,"kind":kind,"pos":{"x":0,"y":300}})).unwrap();
+            let Some((from, port)) = from else { return };
+            wire += 1;
+            let edge = json!({"id":EdgeId::from_bytes([wire;16]),"from":{"node":from,"port":"out"},"to":{"node":id,"port":port},"order":0});
+            f.session.dispatch("edge.connect", &json!({"canvas":C,"edge":edge})).unwrap();
+        };
+        for n in CARDS {
+            add(&mut f, card(n), "image.resize", Some((IMAGE, "image")));
+        }
+        add(&mut f, SAID, "source.text", None);
+        add(&mut f, TEXT, "text.replace", Some((SAID, "text")));
+        for (id, name, value) in [(SAID, "text", "a fox"), (TEXT, "find", "fox")] {
+            f.session.dispatch("node.param_set", &json!({"canvas":C,"id":id,"name":name,"value":Value::Text(value.into())})).unwrap();
+        }
+        f.answer.wait.store(true, Ordering::SeqCst);
+        f.start();
+        f.until(|f| f.answer.creates.load(Ordering::SeqCst) == 1);
+
+        let hold = crate::export::busy::Hold::new(f.session.assets());
+        let nodes: Vec<_> = CARDS.into_iter().map(card).chain([TEXT]).collect();
+        let mut request = json!({"canvas":C,"mode":"selected","nodes":nodes});
+        let quote = f.session.dispatch("run.quote", &request).unwrap();
+        request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":false,"unpriced_jobs":0});
+        f.session.dispatch("run.start", &request).unwrap();
+        let made = |f: &Fixture, id: NodeId| !f.session.document().canvases()[&C].nodes()[&id].history.is_empty();
+        let states = |f: &Fixture| f.host.jobs().into_iter().filter(|job| CARDS.map(card).contains(&job.node)).map(|job| job.state).collect::<Vec<_>>();
+        // As many as run at once wait, and their cards say so.
+        f.until(|f| {
+            let waits = |state: &&JobState| matches!(state, JobState::Running { waiting: true, message: Some(said), .. } if said.contains("storage"));
+            states(f).iter().filter(waits).count() == 4
+        });
+        assert!(on.is_free());
+        f.until(|f| made(f, TEXT));
+        f.answer.wait.store(false, Ordering::SeqCst);
+        f.until(|f| made(f, N));
+        assert_eq!(f.answer.creates.load(Ordering::SeqCst), 1);
+        assert!(!states(&f).iter().any(JobState::is_final), "{:?}", states(&f));
+        if stop {
+            f.host.cancel_all();
+            f.done();
+            assert!(states(&f).iter().all(|state| *state == JobState::Cancelled), "{:?}", states(&f));
+            drop(hold);
+        } else {
+            drop(hold);
+            f.done();
+            assert!(CARDS.into_iter().all(|n| made(&f, card(n))), "{:?}", states(&f));
+        }
+    }
 }
 
 #[test]

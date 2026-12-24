@@ -36,10 +36,19 @@ pub(super) struct Work {
     cancelled: Arc<AtomicBool>,
     remaining: AtomicUsize,
     exhausted: AtomicBool,
+    /// How long the round's steps have waited for storage so far.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) waited: std::sync::Mutex<std::time::Duration>,
 }
 impl Work {
     fn new(cancelled: Arc<AtomicBool>, units: usize) -> Self {
-        Self { cancelled, remaining: AtomicUsize::new(units), exhausted: AtomicBool::new(false) }
+        Self {
+            cancelled,
+            remaining: AtomicUsize::new(units),
+            exhausted: AtomicBool::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            waited: Default::default(),
+        }
     }
     fn check(&self) -> Result<(), Stop> {
         if self.cancelled.load(Ordering::Acquire) {
@@ -90,6 +99,10 @@ impl LocalActions {
     pub(crate) fn with_live_control(mut self, cancelled: Arc<AtomicBool>, units: usize) -> Self {
         self.capture_cancel = Arc::clone(&cancelled);
         self.work = Some(Arc::new(Work::new(cancelled, units)));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.patience = super::storage::Patience::LIVE;
+        }
         self
     }
     pub(crate) fn admit_live_action(&self, params: &ParamValues, inputs: &[Value]) -> Result<(), String> {

@@ -147,7 +147,7 @@ fn each_look_changes_the_picture_as_it_says() {
         }
         let frames = actions.execute(nodecraft_nodes::video_frames::FRAMES, &planned_frames(), std::slice::from_ref(video)).unwrap();
         let Value::List(frames) = frames else { panic!("frames") };
-        actions.raster(frames.first()).unwrap()
+        actions.raster(frames.first(), &Step::new(nodecraft_exec::run::Watch::quiet(&|| false))).unwrap()
     };
     let at = |picture: &nodecraft_actions::image::Raster, x: u32, y: u32| {
         let i = ((y * picture.width() + x) * 4) as usize;
