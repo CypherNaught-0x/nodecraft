@@ -8,8 +8,9 @@ use super::generate::{Quote, RunKind};
 use super::notices::{NoticeKind, Target};
 use super::*;
 use crate::history::Choosing;
-use nodecraft_engine::continue_cmds::{Chosen, output_of, values_of, values_of_item};
+use nodecraft_engine::continue_cmds::{Chosen, origin, output_of, values_of, values_of_item};
 use nodecraft_engine::library_attach_cmds::MAX_ITEMS;
+use nodecraft_engine::result_settings::{Recorded, call_of};
 use nodecraft_engine::run_cmds::quote_ahead;
 use nodecraft_types::GenerationId;
 
@@ -323,6 +324,24 @@ impl NodeCraftApp {
             None if kind == NoticeKind::Warning => self.notices.warning(text),
             None => self.notices.success(text),
         };
+    }
+
+    /// The result a card made this way holds, while that is there.
+    pub(super) fn result_held(&self, id: NodeId) -> Option<Recorded> {
+        let nodes = self.session.document().canvases().get(&self.canvas)?.nodes();
+        let holder = nodes.get(&id)?;
+        let from = origin(holder)?;
+        let card = nodes.get(&from.node)?;
+        let result = card.history.iter().find(|result| result.id == from.generation)?;
+        let port = from.port.as_deref()?;
+        let value = card.outputs.iter().position(|output| output.name == port).and_then(|at| result.outputs.get(at))?;
+        let mut budget = nodecraft_engine::export_leaves::Budget::default();
+        let mut leaves = nodecraft_engine::export_leaves::iter(value, !result.items.is_empty(), &mut budget).flatten();
+        let value = leaves.find(|leaf| leaf.item == from.item)?.value;
+        // Another file or text may have been put into it since.
+        holder.params.values().find(|held| *held == value)?;
+        let call = call_of(card, from.generation, port, from.item);
+        Some(Recorded { canvas: self.canvas, id: from.node, generation: from.generation, call })
     }
 }
 

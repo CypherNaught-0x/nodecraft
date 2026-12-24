@@ -1728,6 +1728,9 @@ History tab) stays.
 
 The rules are in the [decision](decisions/2026-12-22-show-and-reuse-settings.md).
 
+A source card made by [going on with several results](#going-on-with-several-results) has no result of its own.
+Selected, it shows the one it holds a copy of, and says so, as long as it still holds that.
+
 ## Going on with several results
 
 Results are ticked wherever they are looked at, and **Continue with 4** goes on with all of them

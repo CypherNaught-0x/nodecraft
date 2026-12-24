@@ -483,6 +483,25 @@ fn results_that_feed_nothing_become_a_batch_and_one_needs_none() {
 }
 
 #[test]
+fn details_of_a_card_made_this_way_are_those_of_the_result_it_holds() {
+    let (mut h, _) = window();
+    let t = *h.state().theme.tokens();
+    h.state_mut().continue_chosen(Some((FOX, g(2))), &t);
+    settle(&mut h);
+    let made = feeds(&h, TURN)[0];
+    h.state_mut().selection.only(made);
+    h.state_mut().open_details(None);
+    settle(&mut h);
+    assert!(h.query_by_label("The selected card holds a copy of this result.").is_some());
+    assert!(h.query_by_label("Result 2 of 6").is_some());
+    // With another picture in it, it says nothing of that result.
+    let other = canvas(&h).nodes()[&SNOW].history[0].outputs[0].clone();
+    h.state_mut().session.dispatch("node.param_set", &json!({"canvas": C, "id": made, "name": "asset", "value": other})).unwrap();
+    settle(&mut h);
+    assert!(h.query_by_label("The selected card holds a copy of this result.").is_none());
+}
+
+#[test]
 fn ticks_stay_with_their_canvas_and_go_with_their_result() {
     let (mut h, _) = window();
     choosing(&mut h);
