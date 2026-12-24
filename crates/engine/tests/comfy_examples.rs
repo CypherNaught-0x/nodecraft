@@ -419,6 +419,62 @@ fn a_randomised_seed_differs_on_every_run_and_is_recorded() {
     assert_eq!(server.prompts.lock().unwrap()[3]["prompt"]["2"]["inputs"]["seed"], json!(used));
 }
 
+/// A workflow card's result shows what the card sent, by the names of its settings, and gives it
+/// back (#1232): the seed only when asked, since the run drew it.
+#[test]
+fn a_workflow_results_settings_are_shown_and_put_back() {
+    use nodecraft_engine::result_settings::{Chosen, ModelState, Recorded};
+    let (mut studio, server) = fake(1, NOISE);
+    studio.run();
+    let (used, _) = studio.used_seed();
+    let result = studio.card().history[0].id;
+    let at = json!({"canvas": C, "id": CARD, "generation": result});
+    let said = studio.session.result_settings(Recorded { canvas: C, id: CARD, generation: result, call: 0 }).unwrap();
+    let model = said.model.unwrap();
+    assert_eq!((model.name.as_str(), model.state, said.provider.as_deref()), ("ComfyUI workflow", ModelState::Here, Some("ComfyUI")));
+    let seed = said.settings.iter().find(|setting| setting.seed.is_some()).unwrap();
+    assert_eq!((seed.value.clone(), seed.seed), (used.to_string(), Some(Chosen::Run)));
+    assert!(said.settings.iter().all(|setting| setting.known), "every value has its setting: {:?}", said.settings);
+
+    // Everything else on the card changes, and goes back as it was sent.
+    let before = studio.card().params.clone();
+    let seeds = studio.seed_names();
+    let specs: Vec<_> = comfy_workflow::mapping(studio.card()).unwrap().params.into_iter().map(|param| param.spec).collect();
+    let mut changed = 0;
+    for spec in specs.iter().filter(|spec| spec.name != seeds.0) {
+        let now = before.get(&spec.name).or(spec.default.as_ref()).cloned();
+        let other = match now {
+            Some(Value::Unsigned(Unsigned(n))) => Value::Unsigned(Unsigned(n.saturating_add(1))),
+            Some(Value::Text(text)) if matches!(spec.control, nodecraft_types::ParamControl::Text { .. }) => Value::Text(format!("{text}!")),
+            _ => continue,
+        };
+        let set = json!({"canvas": C, "id": CARD, "name": spec.name, "value": other});
+        changed += usize::from(studio.session.dispatch("node.param_set", &set).is_ok());
+    }
+    assert!(changed > 0, "{specs:?}");
+    let done = studio.session.dispatch("history.restore_settings", &at).unwrap();
+    assert_eq!(done["left_out"], json!([]));
+    let effective = |studio: &Studio| specs.iter().map(|spec| studio.card().params.get(&spec.name).or(spec.default.as_ref()).cloned()).collect::<Vec<_>>();
+    let wanted: Vec<_> = specs.iter().map(|spec| before.get(&spec.name).or(spec.default.as_ref()).cloned()).collect();
+    assert_eq!(effective(&studio), wanted, "the seed and its mode are the card's own again too");
+    assert_eq!(server.prompts.lock().unwrap().len(), 1, "nothing ran");
+
+    let mut seed = at.clone();
+    seed["what"] = json!("seed");
+    studio.session.dispatch("history.restore_settings", &seed).unwrap();
+    assert_eq!((studio.seed(), studio.mode()), (Some(&Value::Unsigned(Unsigned(used))), Some(&Value::Text("fixed".into()))));
+    studio.run();
+    assert_eq!(server.prompts.lock().unwrap()[1]["prompt"]["2"]["inputs"]["seed"], json!(used));
+
+    // A new card is a copy of this one, without its results.
+    let mut copy = at.clone();
+    copy["node"] = json!(NodeId::from_bytes([0x55; 16]));
+    copy["pos"] = json!({"x": 900.0, "y": 0.0});
+    studio.session.dispatch("history.restore_settings", &copy).unwrap();
+    let made = &studio.session.document().canvases()[&C].nodes()[&NodeId::from_bytes([0x55; 16])];
+    assert!(made.history.is_empty() && made.config == studio.card().config, "{made:?}");
+}
+
 #[test]
 fn a_counting_seed_goes_on_from_the_last_result() {
     let (mut studio, server) = fake(1, NOISE);

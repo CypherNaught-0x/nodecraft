@@ -468,6 +468,7 @@ impl Registry {
             crate::live_cmds::specs,
             crate::order_cmds::specs,
             crate::history_cmds::specs,
+            crate::result_settings::specs,
             crate::export_cmds::specs,
             crate::copy_cmds::specs,
             crate::turn_into_cmds::specs,

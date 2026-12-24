@@ -208,6 +208,7 @@ fn enormous_nested_result_stops_before_materializing_the_inner_list() {
         settings: Vec::new(),
         incomplete: None,
         source_versions: Vec::new(),
+        job_keys: None,
     });
     // A 2-million-item inner list previously made a 2-million-reference temporary Vec
     // before the outer take(129). Measure allocation so the old implementation fails

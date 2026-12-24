@@ -52,6 +52,7 @@ fn fixture() -> (Session, Arc<Held>) {
                 billable_units: None,
                 execution_ms: None,
                 cut_short: false,
+                drawn: None,
             }];
             n.active = Some(g.id);
             n.history.push(g);
@@ -110,6 +111,7 @@ fn results966_nested_mixed_duplicates_use_exact_indices_and_original_fan_setting
             billable_units: None,
             execution_ms: None,
             cut_short: false,
+            drawn: None,
         })
         .collect();
     let mut node = Node::new(id, "test.media");

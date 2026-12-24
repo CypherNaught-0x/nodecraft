@@ -163,7 +163,7 @@ pub fn entry(canvas: &Canvas) -> Result<Canvas, Error> {
         node.history = example
             .map(|mut kept| {
                 kept.settings.clear();
-                kept
+                kept.without_charges()
             })
             .into_iter()
             .collect();

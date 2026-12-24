@@ -458,6 +458,7 @@ mod queue_panel;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
+mod result_details;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
@@ -723,6 +724,7 @@ pub struct NodeCraftApp {
     spending: spending_view::Spending,
     project_storage: project_storage::ProjectStoragePanel,
     versions: versions::VersionsPanel,
+    details: result_details::ResultDetails,
     upkeep: journal_upkeep::Upkeep,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
@@ -1305,6 +1307,7 @@ impl NodeCraftApp {
         self.selection.clear();
         self.editors.clear();
         self.mesh_views.clear();
+        self.details.replaced();
         self.centred = false;
         self.sheet.project_replaced();
         self.close_editors();
@@ -1539,6 +1542,7 @@ impl NodeCraftApp {
             spending: Default::default(),
             project_storage: Default::default(),
             versions: Default::default(),
+            details: Default::default(),
             upkeep: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
@@ -3042,6 +3046,7 @@ impl NodeCraftApp {
         self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.versions_panel(ctx, t);
+        self.details_panel(ctx, t);
         self.settings_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
@@ -3498,6 +3503,10 @@ impl NodeCraftApp {
             }
             HistoryIntent::SaveToFolder { generation, port, item } => {
                 self.start_results_save(Some(vec![nodecraft_engine::results_export::ResultSelector { node: id, generation, port, item }]));
+                return None;
+            }
+            HistoryIntent::Details { generation, port, item } => {
+                self.open_details_of(id, generation, port.as_deref(), item);
                 return None;
             }
             HistoryIntent::Copy { generation, port, item } => {

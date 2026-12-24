@@ -107,6 +107,7 @@ fn of_kind(n: u8, kind: &str, result: Option<Value>) -> Node {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -153,6 +154,7 @@ fn relay(n: u8, result: Option<&str>) -> Node {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -639,6 +641,7 @@ fn an_unusable_active_result_is_rerun_not_waited_on() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     stale_layout.active = Some(generation);
@@ -1036,6 +1039,7 @@ fn an_existing_fanned_result_fans_its_consumers_out() {
         items: items.clone(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     node.active = Some(generation);
@@ -1092,6 +1096,7 @@ fn a_list_per_item_reaches_a_collecting_list_input_flattened() {
         items,
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     node.active = Some(generation);

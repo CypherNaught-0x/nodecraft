@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
 
 mod cmds;
-mod rebuild;
+pub(crate) mod rebuild;
 mod scrub;
 pub(crate) mod store;
 pub use cmds::specs;
@@ -174,7 +174,7 @@ pub fn build(card: &str, generation: &Generation, fan: Option<usize>, catalog: O
 
 /// The kind and catalog model a recorded job names: by the catalog id recorded with it, or (for
 /// a result recorded before that was kept) by the provider's name for the model.
-fn catalog_model<'a>(card: &'a str, job: &JobSettings, catalog: &'a GenerationCatalog) -> Option<(&'static str, &'a GenerationModel)> {
+pub(crate) fn catalog_model<'a>(card: &'a str, job: &JobSettings, catalog: &'a GenerationCatalog) -> Option<(&'static str, &'a GenerationModel)> {
     catalog.find(card, |model| model.provider == job.provider && job.catalog.as_ref().map_or(model.remote == job.model, |entry| entry.model == model.id))
 }
 
@@ -223,6 +223,12 @@ fn entry(card: &str, job: &JobSettings, catalog: Option<&GenerationCatalog>, lef
     })
 }
 
+/// `text` without what looks like a web address, a file path, an email address or a key, and
+/// whether anything was taken out.
+pub(crate) fn scrubbed(text: &str) -> (String, bool) {
+    scrub::text(text)
+}
+
 /// `text` without what must not travel, saying so when something went.
 fn clean(text: &str, place: &str, left_out: &mut LeftOut) -> String {
     let (text, found) = scrub::text(text);
@@ -254,7 +260,7 @@ fn setting(spec: &ParamSpec, value: &Value, left_out: &mut LeftOut) -> Option<Sc
 }
 
 /// A name for a message: short, without control characters.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(80).collect()
 }
 

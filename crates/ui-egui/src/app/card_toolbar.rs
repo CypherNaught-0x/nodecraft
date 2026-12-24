@@ -256,6 +256,7 @@ fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bo
 pub(super) fn press(h: &mut egui_kittest::Harness<'static, NodeCraftApp>, label: &str) {
     use egui_kittest::kittest::Queryable as _;
     super::tests::pictures(h);
+    super::tests::cards_done(h);
     let bar = h.ctx.memory(|memory| {
         let id = h.state().selection.nodes().first().copied();
         id.and_then(|id| memory.area_rect(egui::Id::new(("card_toolbar", id))))
@@ -263,5 +264,6 @@ pub(super) fn press(h: &mut egui_kittest::Harness<'static, NodeCraftApp>, label:
     let bar = bar.expect("there is a toolbar");
     let button = h.get_all_by_role_and_label(egui::accesskit::Role::Button, label).find(|button| bar.contains_rect(button.rect()));
     button.expect("it is on the toolbar").click();
-    h.run();
+    // Not `run`: prices are worked out one card a frame, which can take more frames than it allows.
+    h.run_steps(4);
 }

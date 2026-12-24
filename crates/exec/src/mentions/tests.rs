@@ -74,6 +74,7 @@ fn with_result(mut node: Node, n: u8, value: Value) -> Node {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     node.active = Some(generation);

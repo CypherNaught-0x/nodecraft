@@ -355,7 +355,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "canvas.duplicate",
             "Duplicate canvas",
             schema(&["canvas", "copy"], json!({"canvas": uuid(), "copy": uuid(), "title": title_schema()})),
-            "{canvas, copy: fresh id, title?} -> {canvas, title, nodes, results}. Copies a canvas or a sheet as `copy`, as one undo step: its cards with their settings and results, wires, groups, tags and discussions, each with an id of its own derived from `copy`; what names a card of the canvas names its copy there. Nothing is run or bought, and up-to-date results stay up to date. Not copied: runs, queued jobs and held results, and what a partly failed result remembers about jobs that may have been charged, so running those items again on the copy is a new purchase.",
+            "{canvas, copy: fresh id, title?} -> {canvas, title, nodes, results}. Copies a canvas or a sheet as `copy`, as one undo step: its cards with their settings and results, wires, groups, tags and discussions, each with an id of its own derived from `copy`; what names a card of the canvas names its copy there. Nothing is run or bought, and up-to-date results stay up to date. Not copied: runs, queued jobs and held results, and what a partly failed result remembers about jobs that may have been charged, so running those items again on the copy is a new purchase; nor what the results cost, which only the originals were charged.",
             duplicate
         ),
         spec!(

@@ -234,7 +234,10 @@ the bridge section above, #423). `file.new` is human-only: it closes the project
 open (#1226). `history.export` writes a result to a file anywhere on the
 machine, so it is human-only for the same reason (#557), as are `timeline.export_interchange` and
 `deck.export` (#692) with `deck.export_images`, and `file.save_copy`, which writes a copy of the whole project.
-`history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
+`history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831).
+Agents read what a result was made with through `history.settings` and put it back, or on a new card, with
+`history.restore_settings` (#1232); neither runs anything, and texts come without what looks like a key,
+address or file path. `library.history` finds results by their prompt or model. `run.record` writes results the host ran, and
 `usage.reconcile_ownership` records a person's judgement about historical charges against their
 own provider records (#325), as does `usage.resolve_charge` for what a reconciled charge was billed
 (#332), and `usage.resolve_unresolved` for what an ordinary unresolved charge was billed (#298);

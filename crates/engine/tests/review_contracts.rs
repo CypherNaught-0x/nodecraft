@@ -103,6 +103,7 @@ fn caller_generation_history_and_invalid_noop_gestures_are_rejected() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     assert!(session.dispatch("node.add", &json!({"canvas":canvas(),"node":candidate})).is_err());

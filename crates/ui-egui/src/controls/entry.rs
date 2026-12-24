@@ -102,7 +102,7 @@ impl Entry<'_> {
 }
 
 /// A thing in a list with a control among its words, such as a [`super::pick`], and what can be done
-/// with it at the right end, `column` wide: its picture, what the picture is called, then the words.
+/// with it at the right end, `column` wide (0 for nothing): its picture, what the picture is called, then the words.
 pub fn entry_row(ui: &mut Ui, t: &Tokens, picture: (Tile<'_>, &str), column: f32, words: impl FnOnce(&mut Ui), buttons: impl FnOnce(&mut Ui)) {
     let (picture, name) = picture;
     let size = vec2(ui.available_width(), t.object_picture + t.space_s);
@@ -118,11 +118,14 @@ pub fn entry_row(ui: &mut Ui, t: &Tokens, picture: (Tile<'_>, &str), column: f32
             ui.spacing_mut().interact_size.y = t.min_target;
             words(ui);
         });
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = t.space_s;
-            ui.spacing_mut().interact_size.y = t.card_row_height;
-            buttons(ui);
-        });
+        // Nothing there would still take the space before it, and make the list wider than its panel.
+        if column > 0.0 {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = t.space_s;
+                ui.spacing_mut().interact_size.y = t.card_row_height;
+                buttons(ui);
+            });
+        }
     });
 }
 

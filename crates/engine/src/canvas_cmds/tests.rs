@@ -233,6 +233,42 @@ fn a_copys_results_are_as_current_as_the_originals_and_its_failed_items_forget_t
     assert_eq!(kept, 1, "the original still can");
 }
 
+/// What a result cost was paid for the card that ran. The copy's result is made the same way, but
+/// neither the charge nor the provider's time is its own; the original keeps both, also after its
+/// canvas went and came back.
+#[test]
+fn a_copys_results_know_their_settings_and_claim_no_charge() {
+    const KEY: &str = "nodecraft:07070707070707070707070707070707:1";
+    let canvas = busy_canvas();
+    let mut nodes: Vec<Node> = canvas.nodes().values().cloned().collect();
+    let paid = &mut nodes[1].history[0];
+    paid.job_keys = Some(vec![KEY.into()]);
+    paid.settings[0].execution_ms = Some(900);
+    paid.settings[0].billable_units = Some(serde_json::from_value(json!("2")).unwrap());
+    // A Technique's that called no model: that is as true of the copy.
+    nodes[2].history[0].job_keys = Some(Vec::new());
+    (nodes[1].field, nodes[1].tag) = (None, None);
+    let canvas = Canvas::holding(C, "Mood board", CanvasKind::Canvas, CanvasContents { nodes, ..Default::default() }).unwrap();
+    let mut s = session_of(vec![canvas, Canvas::new(D, "Other")]);
+    let before = s.document().clone();
+    s.dispatch("canvas.duplicate", &json!({"canvas": C, "copy": COPY})).unwrap();
+    let copy: Vec<Node> = s.document().canvases()[&COPY].nodes().values().cloned().collect();
+    let copied = &copy[1].history[0];
+    assert_eq!(copied.job_keys, None);
+    assert_eq!((copied.settings[0].execution_ms, copied.settings[0].billable_units), (None, None));
+    assert_eq!(copied.settings[0].model, "m", "what it was made with is known");
+    assert_eq!(copy[2].history[0].job_keys, Some(Vec::new()));
+    let at = crate::result_settings::Recorded { canvas: COPY, id: copy[1].id, generation: copied.id, call: 0 };
+    let cost = s.result_settings(at).unwrap().cost;
+    assert!(!cost.traced && cost.amounts.is_empty() && cost.says.starts_with("Not known: "), "{cost:?}");
+
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.document(), &before);
+    s.dispatch("canvas.remove", &json!({"canvas": C})).unwrap();
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.document(), &before, "with the keys its charges are found by");
+}
+
 #[test]
 fn a_batchs_items_keep_their_place_in_the_copy() {
     let kinds = kinds();

@@ -1256,6 +1256,12 @@ impl Session {
     /// Inspect the exact fresh node described by a creation command, without publishing or
     /// executing services. Hosts can measure it before supplying the final position.
     pub fn preview_created_node(&self, command: &str, params: &Value, id: nodecraft_types::NodeId) -> Result<nodecraft_graph::Node, Error> {
+        let created = self.preview_created_nodes(command, params)?;
+        created.into_iter().find(|node| node.id == id).ok_or_else(|| invalid("command does not create that node"))
+    }
+
+    /// As [`Self::preview_created_node`], every card a command makes that may add several.
+    pub fn preview_created_nodes(&self, command: &str, params: &Value) -> Result<Vec<nodecraft_graph::Node>, Error> {
         guard(|| {
             let spec = self.registry.get(command)?;
             let effect = Self::describe(spec, &self.context(Phase::Preview), params)?;
@@ -1263,14 +1269,8 @@ impl Session {
                 Effect::Edit { changes, .. } | Effect::Place { changes, .. } => changes,
                 _ => return Err(invalid("command does not describe a node creation")),
             };
-            changes
-                .changes
-                .into_iter()
-                .find_map(|change| match change {
-                    Change::AddNode { node, .. } if node.id == id => Some(node),
-                    _ => None,
-                })
-                .ok_or_else(|| invalid("command does not create that node"))
+            let created = changes.changes.into_iter().filter_map(|change| if let Change::AddNode { node, .. } = change { Some(node) } else { None });
+            Ok(created.collect())
         })
     }
 
@@ -2228,6 +2228,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2240,6 +2241,7 @@ mod tests {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![Change::AddGeneration { canvas, id, index: 3, generation }]);
@@ -2297,6 +2299,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2329,6 +2332,7 @@ mod tests {
                 meta: Default::default(),
             })])],
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![

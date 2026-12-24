@@ -173,6 +173,7 @@ fn a_technique_node_runs_its_version_on_its_inputs_and_parameters() {
     let (finished, failed) = drive(&project, &kinds, &plan, None);
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(outputs(&finished), vec![(T, vec!["FOX!".to_owned(), "f+o+x".to_owned()])], "only the technique node's result is recorded");
+    assert_eq!(finished[0].generation.job_keys, Some(Vec::new()), "it says that no model was called");
 }
 
 #[test]
@@ -862,6 +863,7 @@ fn a_technique_after_a_batch_the_run_feeds_waits_with_its_inlined_nodes() {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
             middle.active = Some(generation);

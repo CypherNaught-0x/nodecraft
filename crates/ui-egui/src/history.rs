@@ -45,6 +45,12 @@ pub enum HistoryIntent {
         port: Option<String>,
         item: Option<usize>,
     },
+    /// Show what a result was made with, for the model call behind one of its values.
+    Details {
+        generation: GenerationId,
+        port: Option<String>,
+        item: Option<usize>,
+    },
     /// Put one text or image output (or list item) on the OS clipboard.
     Copy {
         generation: GenerationId,
@@ -232,10 +238,10 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
     let follow_key = ui.id().with(("history_chip_focus", node.id));
     let follow = ui.data(|d| d.get_temp::<bool>(follow_key)).unwrap_or(false);
     let mut chip_focus = false;
-    let mut clear_focus = false;
+    let mut end_focus = false;
     ui.horizontal(|ui| {
-        let clear = Chip::Words("Clear");
-        let room = ui.available_width() - clear.width(ui, t) - ui.spacing().item_spacing.x;
+        let (clear, details) = (Chip::Words("Clear"), Chip::Words("Details"));
+        let room = ui.available_width() - clear.width(ui, t) - details.width(ui, t) - ui.spacing().item_spacing.x * 2.0;
         let shown = window(count, active, chips_that_fit(ui, count, room, t));
         for (index, generation) in node.history.iter().enumerate().skip(shown.start).take(shown.len()) {
             let is_active = active == Some(index);
@@ -266,13 +272,20 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let clear = controls::chip(ui, t, clear, CLEAR, false, false);
-            clear_focus = clear.has_focus();
+            end_focus = clear.has_focus();
             if clear.on_hover_text(CLEAR_ABOUT).clicked() {
                 intent = Some(HistoryIntent::Clear);
             }
+            // The one in use, or the newest while none is.
+            let shown = node.history.iter().find(|result| Some(result.id) == node.active).or(node.history.last());
+            let details = controls::chip(ui, t, details, DETAILS, false, false);
+            end_focus |= details.has_focus();
+            if details.on_hover_text(DETAILS_ABOUT).clicked() {
+                intent = shown.map(|result| HistoryIntent::Details { generation: result.id, port: None, item: None });
+            }
         });
     });
-    focused |= chip_focus || clear_focus;
+    focused |= chip_focus || end_focus;
     let mut stepped = false;
     if focused && intent.is_none() {
         let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
@@ -287,6 +300,8 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
     intent
 }
 
+pub(crate) const DETAILS: &str = "Result details";
+pub(crate) const DETAILS_ABOUT: &str = "The prompt, model, settings, seed, time and cost of this result, and the way to use them again";
 const CLEAR: &str = "Clear results";
 const CLEAR_ABOUT: &str = "Remove every result of this node (undoable)";
 
@@ -307,6 +322,9 @@ fn result_menu(ui: &mut egui::Ui, node: &Node, result: &Generation, is_active: b
     let mut intent = None;
     if ui.menu_row(Icon::Check, "Use this result", is_active.then_some("Its card uses it already")).clicked() {
         intent = Some(HistoryIntent::Select(generation));
+    }
+    if ui.menu_row(Icon::Info, DETAILS, None).on_hover_text(DETAILS_ABOUT).clicked() {
+        intent = Some(HistoryIntent::Details { generation, port: None, item: None });
     }
     let targets = extract_targets(node, result);
     if let Some((_, port, item)) = one_of(ui, Icon::Plus, ["Extract to canvas"; 2], "It has no output to put there", &targets, |(label, ..)| label) {

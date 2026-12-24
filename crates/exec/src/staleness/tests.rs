@@ -95,6 +95,7 @@ fn stamp(project: &mut Project, kinds: &Registry, n: u8) {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     Changeset::new(vec![
@@ -486,6 +487,7 @@ fn a_large_source_fanned_out_is_hashed_once_and_oversized_queries_are_refused() 
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         });
@@ -955,6 +957,7 @@ fn diagnostic_results(project: &mut Project) {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -1077,6 +1080,7 @@ fn report_shared_rejected_source_reuses_cache_and_target_rejection_names_target(
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     source.active = Some(generation);
