@@ -2205,6 +2205,7 @@ fn budgets201_visual() {
 mod app_mode;
 mod batch_back;
 mod bypass1258;
+mod bypass_at_once;
 mod card_says;
 mod going_on;
 mod known_media795;

@@ -290,9 +290,11 @@ impl NodeCraftApp {
         // It would take an outdated result that the run leaves as it is.
         self.refresh_stale_badges();
         let (Some(canvas), Some(stale)) = (self.session.document().canvases().get(&confirm.canvas), &self.stale_badges) else { return Some(Asks::Plain) };
-        let outdated =
-            |edge: &nodecraft_graph::Edge| cards.contains(&edge.to.node) && !cards.contains(&edge.from.node) && stale.nodes.contains(&edge.from.node);
-        canvas.edges().values().any(outdated).then_some(Asks::Outdated)
+        // Read as the run reads it: past routers and bypassed cards, out of a batch and by a mention.
+        match nodecraft_exec::planner::outdated_inputs(canvas, self.session.kinds(), &cards, &stale.nodes) {
+            Ok(outdated) => (!outdated.is_empty()).then_some(Asks::Outdated),
+            Err(_) => Some(Asks::Plain),
+        }
     }
 
     /// What a sentence calls `cards`.
@@ -337,6 +339,7 @@ fn run_cards(confirm: &RunConfirm) -> BTreeSet<NodeId> {
 impl RunConfirm {
     /// Whether the question has nothing to say but the cards and their price.
     fn is_plain(&self) -> bool {
+        // Run from here is none of these: it takes in cards nobody chose and uses what is outdated before them.
         let new = matches!(self.kind, RunKind::Generate | RunKind::Refresh | RunKind::Changed | RunKind::Workflow);
         let alone = self.between.is_empty() && self.later.is_empty();
         let nothing_said = alone && self.left.is_empty() && self.makes.is_empty() && !self.drafts && self.error.is_none() && self.estimate_note.is_none();

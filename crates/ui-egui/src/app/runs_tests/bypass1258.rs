@@ -3,9 +3,9 @@
 use super::*;
 use crate::app::bypass::{BYPASS, FROM_HERE, UNBYPASS};
 
-const WRITER: NodeId = NodeId::from_bytes([81; 16]);
-const GRADE: NodeId = NodeId::from_bytes([82; 16]);
-const POSTER: NodeId = NodeId::from_bytes([83; 16]);
+pub(super) const WRITER: NodeId = NodeId::from_bytes([81; 16]);
+pub(super) const GRADE: NodeId = NodeId::from_bytes([82; 16]);
+pub(super) const POSTER: NodeId = NodeId::from_bytes([83; 16]);
 
 const MORE: &str = r#"
 [[model]]
@@ -52,12 +52,12 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
 "#;
 
 /// Writer → Dune (`N`) → Grade → Poster. `writer` is the writer's model.
-fn chain(writer: &str, x: f32) -> (Harness<'static, NodeCraftApp>, MockProvider) {
+pub(super) fn chain(writer: &str, x: f32) -> (Harness<'static, NodeCraftApp>, MockProvider) {
     chain_with(writer, x, MockModel::new(MockOutput::Image))
 }
 
 /// [`chain`], with Dune's model.
-fn chain_with(writer: &str, x: f32, dune: MockModel) -> (Harness<'static, NodeCraftApp>, MockProvider) {
+pub(super) fn chain_with(writer: &str, x: f32, dune: MockModel) -> (Harness<'static, NodeCraftApp>, MockProvider) {
     let other = |name: &str, output| (name.to_owned(), MockModel::new(output));
     let mock = MockProvider::new(
         "mock",
@@ -89,7 +89,7 @@ fn chain_with(writer: &str, x: f32, dune: MockModel) -> (Harness<'static, NodeCr
 }
 
 /// The chain with a result on every card, which cost four calls.
-fn made() -> (Harness<'static, NodeCraftApp>, MockProvider) {
+pub(super) fn made() -> (Harness<'static, NodeCraftApp>, MockProvider) {
     let (mut h, mock) = chain("mock-writer", 20.0);
     keys(&mut h, egui::Modifiers::COMMAND, egui::Key::Enter);
     go(&mut h, "Run changed for 0.12 USD");
@@ -97,24 +97,24 @@ fn made() -> (Harness<'static, NodeCraftApp>, MockProvider) {
     (h, mock)
 }
 
-fn asked(mock: &MockProvider) -> Vec<String> {
+pub(super) fn asked(mock: &MockProvider) -> Vec<String> {
     mock.requests().iter().map(|request| request.model.clone()).collect()
 }
 
 /// Presses a key once what may still arrive has: a card that works by itself changes the canvas.
-fn keys(h: &mut Harness<'static, NodeCraftApp>, modifiers: egui::Modifiers, key: egui::Key) {
+pub(super) fn keys(h: &mut Harness<'static, NodeCraftApp>, modifiers: egui::Modifiers, key: egui::Key) {
     settled(h);
     h.key_press_modifiers(modifiers, key);
     h.run_steps(4);
 }
 
-fn settled(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn settled(h: &mut Harness<'static, NodeCraftApp>) {
     crate::app::tests::pictures(h);
     crate::app::tests::cards_done(h);
 }
 
 /// Accepts the question that comes, whose button is called `label`, and waits for the end of the run.
-fn go(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+pub(super) fn go(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     frames_until(h, |app| app.run_confirm.is_some());
     h.get_by_role_and_label(Role::Button, label);
     press(h, Role::Button, label);
@@ -123,15 +123,15 @@ fn go(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     h.run_steps(4);
 }
 
-fn card(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> nodecraft_graph::Node {
+pub(super) fn card(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> nodecraft_graph::Node {
     h.state().session.document().canvases()[&C].nodes()[&id].clone()
 }
 
-fn bypassed(h: &Harness<'static, NodeCraftApp>) -> Vec<NodeId> {
+pub(super) fn bypassed(h: &Harness<'static, NodeCraftApp>) -> Vec<NodeId> {
     h.state().session.document().canvases()[&C].nodes().values().filter(|node| node.bypass_switch()).map(|node| node.id).collect()
 }
 
-fn choose(h: &mut Harness<'static, NodeCraftApp>, cards: &[NodeId]) {
+pub(super) fn choose(h: &mut Harness<'static, NodeCraftApp>, cards: &[NodeId]) {
     settled(h);
     h.state_mut().selection.replace(cards.iter().copied().collect());
     h.run_steps(4);
