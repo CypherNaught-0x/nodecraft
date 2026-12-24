@@ -1,6 +1,6 @@
 //! Start without asking (#1261), from the press to the run: which runs begin at once, and that every
 //! other one asks as before. Providers are mocks whose jobs stay under way unless a test ends them.
-use super::guide::{FLUX, FOX, at, until};
+use super::guide::{FLUX, FOX, LOCAL, at, until};
 use super::*;
 use crate::app::generate::RunKind;
 use nodecraft_engine::settings::{BudgetSettings, RunSettings};
@@ -157,7 +157,7 @@ fn only_a_press_in_this_window_starts() {
     assert!(h.state().runs.as_ref().unwrap().is_waiting());
     h.state_mut().session.dispatch("node.move", &json!({"canvas": C, "id": FOX, "pos": {"x": 1.0, "y": 1.0}})).unwrap();
     until(&mut h, settled);
-    assert!(asks(&h));
+    assert!(asks(&h) && says(&h, "You are asked because something changed since you pressed"));
 }
 
 #[test]
@@ -189,6 +189,100 @@ fn a_card_whose_last_run_failed_asks_again() {
     frames_until(&mut h, |app| app.run_confirm.is_some());
     super::super::runs::LATER_MS.set(0);
     assert!(idle(h.state()), "it may have been charged");
+    h.run_steps(4);
+    assert!(says(&h, "You are asked because the last run of “") && says(&h, "” failed or was stopped."));
+}
+
+/// Presses, waits until the job is sent, and stops it.
+fn start_and_stop(h: &mut Harness<'static, NodeCraftApp>) {
+    super::super::runs::LATER_MS.set(super::super::runs::LATER_MS.get() + 5_000);
+    h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
+    until(h, |app| app.run_confirm.is_some() || app.runs.as_ref().unwrap().jobs().last().is_some_and(|job| job.sent && !job.state.is_final()));
+    assert!(h.state().run_confirm.is_none(), "{:?} {:?}", h.state().start_at_once.asks, h.state().run_confirm.as_ref().map(|asked| asked.told()));
+    h.state_mut().stop_started(C, vec![N]);
+    until(h, idle);
+    let last = h.state().runs.as_ref().unwrap().jobs().last().cloned().unwrap();
+    assert!(last.may_have_been_charged(), "it goes by what was sent, not by the price: {last:?}");
+}
+
+/// On a ComfyUI of one's own nothing can have been charged, so a stop is no reason to ask (#1261).
+#[test]
+fn a_free_card_on_a_comfyui_of_ones_own_starts_again_after_a_stop() {
+    let (mut h, _) = at(LOCAL, &[], LONG, WINDOW);
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf())).0;
+    store.update(|settings| {
+        settings.providers = nodecraft_engine::settings::ProviderSettings::with_comfyui(nodecraft_engine::provider_guide::LOCAL_COMFY, "test");
+        settings.runs = RunSettings { start_without_asking: true, at_most_usd_cents: 0 };
+    });
+    h.state_mut().start_at_once.settings = store.get().runs.clone();
+    h.state_mut().store = Some(store);
+    h.run_steps(2);
+    start_and_stop(&mut h);
+    assert!(h.state().runs.as_ref().unwrap().jobs().iter().all(|job| !job.priced));
+    start_and_stop(&mut h);
+    // Nor once the queue has forgotten the job.
+    h.state_mut().runs.as_mut().unwrap().clear_finished();
+    start_and_stop(&mut h);
+    super::super::runs::LATER_MS.set(0);
+}
+
+#[test]
+fn a_paid_card_that_was_stopped_asks_and_says_why() {
+    let mut h = ready(Some(5), LONG);
+    start_and_stop(&mut h);
+    for clear in [false, true] {
+        if clear {
+            h.state_mut().runs.as_mut().unwrap().clear_finished();
+        }
+        h.state_mut().run_confirm = None;
+        super::super::runs::LATER_MS.set(20_000);
+        h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
+        until(&mut h, |app| app.run_confirm.is_some());
+        assert!(says(&h, "You are asked because the last run of “Fox in the snow” failed or was stopped."), "cleared: {clear}");
+    }
+    super::super::runs::LATER_MS.set(0);
+}
+
+/// The form of a Technique hides what runs, and may be someone else's; its own run button always asks.
+#[test]
+fn a_form_and_a_canvas_being_published_ask_although_the_same_run_would_start() {
+    const VERSION: CanvasId = CanvasId::from_bytes([0x71; 16]);
+    const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
+    let place = |h: &mut Harness<'static, NodeCraftApp>| {
+        let publish = json!({"canvas": C, "published": VERSION, "seed": NodeId::from_bytes([40; 16]),
+            "technique": nodecraft_types::TechniqueId::from_bytes([0x7e; 16]), "name": "Fox maker", "inputs": [],
+            "outputs": [{"node": N, "name": "Picture"}], "params": []});
+        let session = &mut h.state_mut().session;
+        session.dispatch("technique.publish", &publish).unwrap();
+        session.dispatch("technique.place", &json!({"canvas": C, "version": VERSION, "id": PLACED, "pos": {"x": 560.0, "y": 420.0}})).unwrap();
+        crate::app::tests::cards_done(h);
+        h.run_steps(8);
+    };
+    // Its card is one like any other.
+    let mut h = ready(Some(5), LONG);
+    place(&mut h);
+    run(&mut h, vec![PLACED], RunKind::Refresh);
+    assert!(h.state().run_confirm.is_none() && started(h.state()) == 1, "{:?}", h.state().start_at_once.asks);
+
+    let mut h = ready(Some(5), LONG);
+    place(&mut h);
+    h.state_mut().selection.only(PLACED);
+    h.run_steps(8);
+    crate::app::card_toolbar::press(&mut h, "Open as app");
+    h.run_steps(8);
+    assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
+    h.query_all_by_role_and_label(Role::Button, "Run").last().unwrap().click();
+    h.run_steps(2);
+    until(&mut h, settled);
+    assert!(asks(&h));
+
+    let mut h = ready(Some(5), LONG);
+    h.state_mut().publish_canvas(None);
+    h.run_steps(8);
+    assert!(h.state().publishes_from(C), "{:?}", h.state().notice);
+    run(&mut h, vec![N], RunKind::Generate);
+    assert!(asks(&h) && says(&h, "You are asked because this canvas is being published as a Technique."));
 }
 
 #[test]
@@ -215,6 +309,7 @@ fn free_work_starts_unless_it_would_take_an_outdated_input() {
     super::super::runs::LATER_MS.set(5_000);
     h.state_mut().press_run(vec![layers], RunKind::Generate).unwrap();
     until(&mut h, |app| app.run_confirm.is_some());
+    assert!(says(&h, "You are asked because this would use an outdated result."));
     // With what comes before it nothing outdated is used, but that one costs something.
     h.state_mut().run_confirm = None;
     h.state_mut().press_run(vec![layers], RunKind::Refresh).unwrap();

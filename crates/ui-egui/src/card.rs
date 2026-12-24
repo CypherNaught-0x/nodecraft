@@ -111,7 +111,8 @@ pub enum Intent {
     /// Review changing to this model, the one that replaces a model its provider switches off.
     ReplaceModel(String),
     History(HistoryIntent),
-    /// Quote a run of this card and ask before starting it (#83).
+    /// The person pressed for a run of this card (#83): it is quoted, and asked about unless their settings
+    /// let one that small start at once.
     Generate,
     /// Record the answer a cancelled or failed run left on this text card (#504).
     KeepPartial,

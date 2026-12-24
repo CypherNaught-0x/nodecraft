@@ -45,6 +45,19 @@ struct Started {
 enum Asks {
     /// The question says it: a warning, a choice, or something that stands in the way.
     Plain,
+    /// The last run of this card may have been charged, and there is no result of it.
+    Unfinished(NodeId),
+    /// This card is still running.
+    Running(NodeId),
+    /// A result of this card waits for a decision.
+    Waits(NodeId),
+    Outdated,
+    /// The project isn't this person's.
+    Guest,
+    /// The canvas is being published as a Technique.
+    Publishing,
+    /// Between the press and the price.
+    Changed,
     Over(Money),
     /// What the runs of the last hour that didn't ask come to.
     Often(Money),
@@ -53,10 +66,18 @@ enum Asks {
 }
 
 impl Asks {
-    fn words(self) -> Option<String> {
+    /// `card`: what a sentence calls a card.
+    fn words(self, card: impl Fn(NodeId) -> String) -> Option<String> {
         use nodecraft_exec::cost::format_money;
         Some(match self {
             Self::Plain => return None,
+            Self::Unfinished(id) => format!("You are asked because the last run of {} failed or was stopped.", card(id)),
+            Self::Running(id) => format!("You are asked because {} is still running.", card(id)),
+            Self::Waits(id) => format!("You are asked because a result of {} waits in the queue panel.", card(id)),
+            Self::Outdated => "You are asked because this would use an outdated result.".into(),
+            Self::Guest => "You are asked because someone else shares this project with you.".into(),
+            Self::Publishing => "You are asked because this canvas is being published as a Technique.".into(),
+            Self::Changed => "You are asked because something changed since you pressed, or it took too long.".into(),
             Self::Over(most) if most.micros == 0 => "You are asked because only free runs start without asking.".into(),
             Self::Over(most) => format!("You are asked because only runs up to {} start without asking.", format_money(most)),
             Self::Often(spent) => format!("You are asked because runs started without asking in the last hour already come to {}.", format_money(spent)),
@@ -76,7 +97,7 @@ pub(in crate::app) struct StartAtOnce {
     /// When runs that cost something started, and the most each costs, for [`WINDOW_MS`].
     paid: Vec<(u64, u64)>,
     /// Why the open question is asked.
-    pub(super) asks: Option<String>,
+    pub(in crate::app) asks: Option<String>,
 }
 
 impl StartAtOnce {
@@ -184,7 +205,7 @@ impl NodeCraftApp {
         let price = match self.may_start(&press, &confirm) {
             Ok(price) => price,
             Err(asks) => {
-                self.start_at_once.asks = asks.words();
+                self.start_at_once.asks = asks.words(|card| self.cards_words(&BTreeSet::from([card])));
                 self.run_confirm = Some(confirm);
                 return false;
             }
@@ -218,19 +239,19 @@ impl NodeCraftApp {
             && press.revision == confirm.revision
             && (press.kind.whole() || press.nodes == confirm.nodes)
             && now_ms.saturating_sub(press.at_ms) < PRESS_LASTS_MS;
-        if !same || !confirm.is_plain() || self.warns_of(confirm) {
+        if !same {
+            return Err(Asks::Changed);
+        }
+        if !confirm.is_plain() {
             return Err(Asks::Plain);
+        }
+        if let Some(asks) = self.warns_of(confirm) {
+            return Err(asks);
         }
         let price = confirm.quote.known_price()?;
         self.start_at_once.allows(price, most, now_ms)?;
         if !is_far_from_caps(&self.session, price) {
             return Err(Asks::NearCap);
-        }
-        // What was paid for once may have been charged although it failed.
-        let runs = self.runs.as_ref();
-        let ended = |card: &NodeId| runs.is_some_and(|runs| runs.failure(confirm.canvas, *card).is_some() || runs.stopped(confirm.canvas, *card).is_some());
-        if confirm.quote.cards.iter().filter(|card| card.totals.values().any(|micros| *micros > 0)).any(|card| ended(&card.node)) {
-            return Err(Asks::Plain);
         }
         Ok(price)
     }
@@ -241,30 +262,36 @@ impl NodeCraftApp {
         self.shared_from_here() == Some(false) || self.publishes_from(canvas)
     }
 
-    /// Whether something about the cards or the window is worth a question.
-    fn warns_of(&mut self, confirm: &RunConfirm) -> bool {
-        if self.always_asks_on(confirm.canvas) || self.run_lacks(&confirm.nodes, &confirm.quote).is_some() {
-            return true;
+    /// What about the cards or the window is worth a question.
+    fn warns_of(&mut self, confirm: &RunConfirm) -> Option<Asks> {
+        if self.always_asks_on(confirm.canvas) {
+            return Some(if self.publishes_from(confirm.canvas) { Asks::Publishing } else { Asks::Guest });
+        }
+        if self.run_lacks(&confirm.nodes, &confirm.quote).is_some() {
+            return Some(Asks::Plain);
         }
         let cards = run_cards(confirm);
-        let Some(runs) = &self.runs else { return true };
-        let unsettled = |card: &NodeId| {
-            let jobs = runs.card(confirm.canvas, *card);
-            jobs.live
-                || jobs.maybe_charged
-                || jobs.held
-                || jobs.kept
-                || runs.is_running(confirm.canvas, *card)
-                || runs.possibly_charged().contains(&(confirm.canvas, *card))
-                || runs.held().iter().any(|held| held.canvas == confirm.canvas && held.node == *card)
+        let Some(runs) = &self.runs else { return Some(Asks::Plain) };
+        if let Some(card) = cards.iter().find(|card| runs.card(confirm.canvas, **card).live || runs.is_running(confirm.canvas, **card)) {
+            // The question of a whole canvas counts them itself.
+            return Some(if confirm.kind.whole() { Asks::Plain } else { Asks::Running(*card) });
+        }
+        let waits = |card: NodeId| {
+            let jobs = runs.card(confirm.canvas, card);
+            jobs.held || jobs.kept || runs.held().iter().any(|held| held.canvas == confirm.canvas && held.node == card)
         };
-        if cards.iter().any(unsettled) {
-            return true;
+        if let Some(card) = cards.iter().find(|card| waits(**card)) {
+            return Some(Asks::Waits(*card));
+        }
+        if let Some(card) = cards.iter().find(|card| unfinished(runs, confirm, **card)) {
+            return Some(Asks::Unfinished(*card));
         }
         // It would take an outdated result that the run leaves as it is.
         self.refresh_stale_badges();
-        let (Some(canvas), Some(stale)) = (self.session.document().canvases().get(&confirm.canvas), &self.stale_badges) else { return true };
-        canvas.edges().values().any(|edge| cards.contains(&edge.to.node) && !cards.contains(&edge.from.node) && stale.nodes.contains(&edge.from.node))
+        let (Some(canvas), Some(stale)) = (self.session.document().canvases().get(&confirm.canvas), &self.stale_badges) else { return Some(Asks::Plain) };
+        let outdated =
+            |edge: &nodecraft_graph::Edge| cards.contains(&edge.to.node) && !cards.contains(&edge.from.node) && stale.nodes.contains(&edge.from.node);
+        canvas.edges().values().any(outdated).then_some(Asks::Outdated)
     }
 
     /// What a sentence calls `cards`.
@@ -286,6 +313,17 @@ impl NodeCraftApp {
             self.notices.notify(NoticeKind::Info, "It had already finished, so there was nothing to stop.")
         };
     }
+}
+
+/// Whether the last run of `card` gave no result and may have been charged, or did so on a card that costs
+/// something now. What was free and is free, as on a ComfyUI of one's own, has no charge to be unsure about.
+fn unfinished(runs: &super::super::runs::Runs, confirm: &RunConfirm, card: NodeId) -> bool {
+    let canvas = confirm.canvas;
+    let charged = runs.card(canvas, card).maybe_charged || runs.possibly_charged().contains(&(canvas, card));
+    let paid = || runs.jobs().iter().any(|job| job.canvas == canvas && job.node == card && job.priced && job.may_have_been_charged());
+    let costs = || confirm.quote.cards.iter().any(|cost| cost.node == card && cost.totals.values().any(|micros| *micros > 0));
+    let ended = || runs.failure(canvas, card).is_some() || runs.stopped(canvas, card).is_some();
+    charged && paid() || (charged || ended()) && costs()
 }
 
 /// The cards a quoted run runs.

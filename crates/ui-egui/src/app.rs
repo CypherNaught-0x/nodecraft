@@ -1956,8 +1956,8 @@ impl NodeCraftApp {
                     // Invalid drafts remain view state across unrelated undo/redo.
                 }
             }
-            // Command+Enter quotes a run of everything that changed or hasn't run (#965); nothing
-            // starts until the person confirms the price. A focused text field keeps its own
+            // Command+Enter quotes a run of everything that changed or hasn't run (#965), and asks
+            // with the price unless the person's settings let a run that small start (#1261). A focused text field keeps its own
             // Command+Enter (a prompt quotes its card, a multiline value commits), and so do a
             // gesture in flight and an open menu or panel. Not while the recovery question is open
             // either: its answer may replace the document the run would be quoted on.

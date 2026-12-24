@@ -167,6 +167,11 @@ impl RunConfirm {
         self.quote.unpriced_jobs
     }
 
+    /// What it was quoted, for a failing test to print.
+    pub(super) fn told(&self) -> &Quote {
+        &self.quote
+    }
+
     /// Whether it warns that unsaved edits are not part of the run.
     pub(super) fn drafts(&self) -> bool {
         self.drafts
@@ -509,7 +514,8 @@ impl Quote {
 }
 
 impl NodeCraftApp {
-    /// Quote a run of one card and ask before starting it. Selection alone never starts a run.
+    /// The person pressed for a run of one card, on it: it is quoted, and asked about unless
+    /// [`Self::press_run`] may start it at once. Selection alone never starts a run.
     pub(super) fn request_generate(&mut self, id: NodeId) -> Result<(), Error> {
         self.press_run(vec![id], RunKind::Generate)
     }
@@ -538,8 +544,9 @@ impl NodeCraftApp {
         self.request_runs(vec![id], kind)
     }
 
-    /// Quote a run of the whole canvas (#965), Run changed or Run workflow, and ask before
-    /// starting it. Nothing starts from here; a canvas with nothing to run says so.
+    /// The person pressed for a run of the whole canvas (#965), Run changed or Run workflow: it is
+    /// quoted, and asked about unless [`Self::press_run`] may start it at once. A canvas with nothing to
+    /// run says so. What isn't a person's own press calls [`Self::request_runs`], which always asks.
     pub(super) fn request_whole(&mut self, kind: RunKind) -> Result<(), Error> {
         self.press_run(Vec::new(), kind)
     }
