@@ -24,9 +24,10 @@ fn asset(hash: Blake3) -> AssetRef {
 
 fn made(store: &AssetStore, look: Look, part: Part) -> (Vec<Color32>, Option<u8>) {
     let sources = std::iter::once(look.first).chain(look.second.map(|(hash, _)| hash)).map(|hash| store.preview_read(&asset(hash)).unwrap()).collect();
-    let made = Maker::default().make(&Job { look, part, sources, cancel: Default::default() }).ok().unwrap();
-    assert_eq!(made.image.size, part.out.map(|side| side as usize));
-    (made.image.pixels, made.most)
+    let made = Maker::default().make(&Job { want: Want::Piece(look, part), sources, cancel: Default::default() }).ok().unwrap();
+    let image = made.image.unwrap();
+    assert_eq!(image.size, part.out.map(|side| side as usize));
+    (image.pixels, made.most)
 }
 
 fn all(w: f32, h: f32) -> Rect {
@@ -85,8 +86,10 @@ fn a_drawing_is_sharp_at_any_size() {
     let all = whole(look, 8192);
     assert_eq!(all.out, [2048, 1024]);
     let source = AssetRef { mime: nodecraft_media::svg::MIME.parse().unwrap(), ..asset(hash) };
-    let job = Job { look, part: all, sources: vec![store.preview_read(&source).unwrap()], cancel: Default::default() };
-    let pixels = Maker::default().make(&job).ok().unwrap().image.pixels;
+    let job = Job { want: Want::Piece(look, all), sources: vec![store.preview_read(&source).unwrap()], cancel: Default::default() };
+    let made = Maker::default().make(&job).ok().unwrap();
+    assert_eq!(made.sizes, [(hash, [20, 10])], "its own size, not that of the pixels made of it");
+    let pixels = made.image.unwrap().pixels;
     assert_eq!([pixels[1000], pixels[1050]], [Color32::RED, Color32::BLUE], "the edge between them is two pixels wide at most");
 }
 
@@ -223,16 +226,66 @@ fn what_nobody_looks_at_any_more_is_stopped() {
     let hash = store.insert(&png(64, 64, place)).unwrap();
     let read = |hash| store.preview_read(&asset(hash));
     let look = Look { first: hash, second: None, frame: [64, 64], drawn: false };
-    let job = Job { look, part: whole(plain([64, 64]), 2048), sources: vec![read(hash).unwrap()], cancel: Default::default() };
+    let job = Job { want: Want::Piece(look, whole(plain([64, 64]), 2048)), sources: vec![read(hash).unwrap()], cancel: Default::default() };
     job.cancel.cancel();
     assert!(Maker::default().make(&job).is_err());
     let (ctx, mut loupe) = (egui::Context::default(), Loupe::default());
     loupe.begin(&ctx);
     loupe.show(&ctx, look, all(64.0, 64.0), 1.0, read);
-    let cancel = loupe.busy.as_ref().unwrap().2.clone();
+    let cancel = loupe.busy.as_ref().unwrap().1.clone();
     loupe.begin(&ctx);
     loupe.end();
     assert!(cancel.check().is_err() || loupe.settled());
     // Asked for again, it comes, whatever became of the first try.
     assert!(matches!(shown(&mut loupe, &ctx, &store, look, all(64.0, 64.0), 1.0).whole, Ok(Some(_))));
+}
+
+#[test]
+fn how_large_a_picture_is_comes_from_the_picture() {
+    let mut store = AssetStore::default();
+    let hash = store.insert(&png(30, 20, place)).unwrap();
+    let (ctx, mut loupe) = (egui::Context::default(), Loupe::default());
+    let until = Instant::now() + Duration::from_secs(60);
+    let size = |loupe: &mut Loupe, hash, told| loop {
+        loupe.begin(&ctx);
+        let size = loupe.size(&ctx, hash, told, |hash| store.preview_read(&asset(hash)));
+        loupe.end();
+        if size != Ok(None) {
+            return size;
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(size(&mut loupe, hash, Some([40, 40])), Ok(Some([40, 40])), "nothing is read for one that is recorded");
+    assert!(loupe.busy.is_none() && loupe.sizes.is_empty());
+    assert_eq!(size(&mut loupe, hash, None), Ok(Some([30, 20])));
+    assert_eq!(size(&mut loupe, hash, Some([40, 40])), Ok(Some([30, 20])), "what it is counts for more than what was recorded");
+    let missing = Blake3::from_bytes([9; 32]);
+    assert_eq!(size(&mut loupe, missing, None), Err("This picture's data is missing"));
+    assert!(loupe.sizes.last().unwrap().fault.unwrap().1.is_finite(), "it may come back");
+    assert_eq!(size(&mut loupe, hash, None), Ok(Some([30, 20])));
+    assert_eq!(loupe.sizes.len(), 1, "it is asked for again when it is next looked at");
+    // Nobody waits for it any more.
+    loupe.sizes.clear();
+    loupe.begin(&ctx);
+    assert_eq!(loupe.size(&ctx, hash, None, |hash| store.preview_read(&asset(hash))), Ok(None));
+    let cancel = loupe.busy.as_ref().unwrap().1.clone();
+    loupe.end();
+    assert!(cancel.check().is_ok());
+    loupe.close();
+    assert!(cancel.check().is_err() && loupe.sizes.is_empty());
+    // However many are looked at, no more than a few are remembered.
+    for n in 0..200u8 {
+        loupe.sizes.push(Measured { hash: Blake3::from_bytes([n; 32]), size: Some([1, 1]), fault: None, used: false });
+        loupe.end();
+    }
+    assert_eq!(loupe.sizes.len(), MAX_SIZES);
+}
+
+#[test]
+fn a_browser_says_what_it_cannot_show() {
+    let why = |len, drawing, size| refused(len, drawing, || Ok(size)).err().map(|fault| fault.why);
+    assert_eq!(why(INLINE_BYTES, false, [4096, 4096]), None);
+    let large = Some("This picture is too large to show here");
+    assert_eq!([why(INLINE_BYTES + 1, false, [1, 1]), why(10, false, [4097, 4096]), why(10, false, [u32::MAX; 2])], [large; 3]);
 }

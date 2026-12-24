@@ -9,7 +9,7 @@ use super::*;
 use crate::controls::{self, Entry, Look, Size, Tile};
 use crate::feedback::sign;
 use crate::icons::Icon;
-use crate::loupe::{Loupe, placed};
+use crate::loupe::{Loupe, frame_of, placed};
 use crate::preview::Preview;
 use crate::type_roles::Role;
 use egui::{FontId, Id, Key, TextureId};
@@ -91,6 +91,8 @@ pub(in crate::app) struct Viewer {
     shelves: Vec<Shelf>,
     told: Option<Told>,
     pub(in crate::app) loupe: Loupe,
+    /// The size the pictures are shown at together, as last known.
+    frame: Option<[u32; 2]>,
     /// How tall all below the picture was, as last drawn.
     below: Option<f32>,
     /// Asked for by keys in this frame.
@@ -115,6 +117,7 @@ impl Default for Viewer {
             shelves: Vec::new(),
             told: None,
             loupe: Loupe::default(),
+            frame: None,
             below: None,
             keys: Vec::new(),
             from: None,
@@ -150,8 +153,9 @@ struct Side {
     /// "Result 2 of 3", with the card's name before it when they are of two cards.
     name: String,
     picture: Result<AssetRef, &'static str>,
-    /// How large it is, once that is known.
+    /// How large it is, once that is known, or why it can't be.
     size: Option<[u32; 2]>,
+    unknown: Option<&'static str>,
     small: Preview,
     call: usize,
     in_use: bool,
@@ -385,6 +389,7 @@ impl NodeCraftApp {
         for act in v.keys.clone() {
             self.go_on(&mut v, id, act);
         }
+        v.loupe.begin(ctx);
         let shown = self.sides(ctx, &mut v, &t);
         let acts = match shown {
             Some((id, sides)) => {
@@ -495,7 +500,14 @@ impl NodeCraftApp {
                 (_, Ok((Some(w), Some(h)))) => Some([w, h]),
                 _ => None,
             };
-            sides.push(Side { spot, name, picture, size: size.filter(|size| !size.contains(&0)), small, call, in_use, beside });
+            let size = size.filter(|size| !size.contains(&0));
+            // What a model made has no size recorded, and there may be no small copy that tells it.
+            let size = match &picture {
+                Ok(asset) => v.loupe.size(ctx, asset.hash, size, |_| assets.preview_read(asset)),
+                Err(_) => Ok(None),
+            };
+            let (size, unknown) = (size.ok().flatten(), size.err());
+            sides.push(Side { spot, name, picture, size, unknown, small, call, in_use, beside });
         }
         Some((id, sides))
     }
@@ -548,7 +560,6 @@ impl NodeCraftApp {
         let session = &self.session;
         let mut window = Window { t, session, prefs: &self.canvas_prefs, v, sides, edits, partner, roomy, room, acts: Vec::new() };
         let hint = if window.sides.len() == 1 { title.unwrap_or_default() } else { String::new() };
-        window.v.loupe.begin(ctx);
         let panel = crate::floating::panel(ctx, "Image", id, crate::floating::Home::CenterTop, t).hint(hint).open(&mut open);
         panel.default_width(t.viewer_width).vscroll(!roomy).show_with(ctx, |ui| window.show(ui), footer);
         window.v.loupe.end();
@@ -626,13 +637,15 @@ impl Window<'_> {
         let t = self.t;
         ui.spacing_mut().item_spacing.y = t.space_s;
         let top = ui.cursor().top();
+        // While one is still read, all stays as it was: the next one is likely to be as large.
+        let waits = self.sides.iter().any(|side| side.picture.is_ok() && side.size.is_none() && side.unknown.is_none());
+        self.v.frame = self.v.frame.filter(|_| waits).or_else(|| frame_of(self.sides.iter().filter_map(|side| side.size)));
         self.tools(ui);
         if let Some(said) = self.v.said {
             sign(ui, t, Icon::Info, t.text_muted, said);
         }
-        let sizes: Vec<_> = self.sides.iter().map(|side| side.size).collect();
-        let largest = sizes.iter().flatten().max_by_key(|[w, h]| u64::from(*w).saturating_mul(u64::from(*h))).copied();
-        let frame = largest.unwrap_or([4, 3]);
+        // Only a place to say something in, while there is no size to show anything at.
+        let frame = self.v.frame.unwrap_or([4, 3]);
         let two = self.sides.len() == 2;
         let above = ui.cursor().top() - top;
         // Until all below it has been drawn once, about as much as it takes.
@@ -655,7 +668,7 @@ impl Window<'_> {
         let most = self.pictures(ui, area, frame);
         if two {
             self.captions(ui);
-            self.remarks(ui, sizes.as_slice(), most);
+            self.remarks(ui, most);
             self.settings(ui);
         } else if let Some(Side { picture: Ok(asset), .. }) = self.sides.first()
             && asset.mime.essence() == "image/gif"
@@ -740,7 +753,7 @@ impl Window<'_> {
 
     fn sizes(&mut self, ui: &mut egui::Ui, number: f32, ratios: [(Option<f32>, &str); 2]) {
         let t = self.t;
-        let there = self.sides.iter().any(|side| side.picture.is_ok());
+        let there = self.v.frame.is_some() && self.sides.iter().any(|side| side.picture.is_ok());
         let zoom = ui.data(|data| data.get_temp::<[f32; 3]>(Id::new(PANEL).with("zoom"))).filter(|_| there);
         let [now, least, most] = zoom.unwrap_or([0.0; 3]);
         let shown = if zoom.is_some() { format!("{:.0} %", now * 100.0) } else { "– %".into() };
@@ -782,7 +795,7 @@ impl Window<'_> {
         };
         let scale = ui.ctx().pixels_per_point();
         let stage = places.first().map(|place| Stage { place: *place, frame, scale })?;
-        let there = self.sides.iter().all(|side| side.picture.is_ok());
+        let there = self.v.frame.is_some() && self.sides.iter().all(|side| side.picture.is_ok());
         for act in self.v.keys.drain(..) {
             match act {
                 Act::Pan(by) => {
@@ -830,7 +843,8 @@ impl Window<'_> {
             ui.ctx().request_repaint();
         }
         let mut instead = [const { None::<String> }; 2];
-        let differs = if there { self.paint(ui, &places, &stage, &mut instead) } else { None };
+        let readable = self.sides.iter().all(|side| side.picture.is_ok());
+        let differs = if readable { self.paint(ui, &places, &stage, &mut instead) } else { None };
         if let Some(Side { picture: Err(what), name, .. }) = self.sides.iter().find(|side| side.picture.is_err()) {
             words(ui, area, &format!("{name} is {what}. Only pictures can be viewed and compared here."), &mut instead[0], t);
         }
@@ -847,7 +861,7 @@ impl Window<'_> {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, &name));
         }
         if two && self.v.way == Way::Wipe {
-            self.wipe(ui, area);
+            self.wipe(ui, area, frame);
         }
         differs
     }
@@ -911,7 +925,14 @@ impl Window<'_> {
             let scale = Vec2::new(frame[0] as f32, frame[1] as f32) / rect.size();
             Rect::from_min_max(((shown.min - rect.min) * scale).to_pos2(), ((shown.max - rect.min) * scale).to_pos2())
         };
+        const LOADING: &str = "Loading the picture…";
         if let ([Side { picture: Ok(a), .. }, Side { picture: Ok(b), .. }], Way::Difference) = (self.sides.as_slice(), self.v.way) {
+            // Neither can be fitted onto the other before both sizes are known.
+            if self.sides.iter().any(|side| side.size.is_none()) {
+                let why = self.sides.iter().find_map(|side| side.unknown).unwrap_or("Comparing…");
+                words(ui, stage.place, why, &mut instead[0], t);
+                return None;
+            }
             let rect = self.v.view.rect(stage);
             let gain = if self.v.bright { BRIGHTER } else { 1 };
             let drawn = self.sides.iter().all(Side::drawn);
@@ -925,40 +946,47 @@ impl Window<'_> {
             }
             return shown.most;
         }
-        let wipe = self.v.wipe;
+        let (wipe, mut letters) = (self.v.wipe, Vec::new());
         for (n, side) in self.sides.iter().enumerate() {
             let Ok(asset) = &side.picture else { continue };
             let place = places.get(n).copied().unwrap_or(stage.place);
             let stage = Stage { place, ..*stage };
             let rect = self.v.view.rect(&stage);
-            let look = crate::loupe::Look { first: asset.hash, second: None, frame, drawn: side.drawn() };
-            let shown = self.v.loupe.show(ctx, look, sight(place, rect), zoom, of);
             // Each has its own side of the wipe: what one can see through one shows nothing of the other.
             let clip = match (self.sides.len(), self.v.way, n) {
                 (2, Way::Wipe, 0) => place.with_max_x(wipe_at(place, rect, wipe)),
                 (2, Way::Wipe, _) => place.with_min_x(wipe_at(place, rect, wipe)),
                 _ => place,
             };
+            let instead = &mut instead[usize::from(places.len() > 1 && n == 1)];
+            if self.sides.len() == 2 {
+                letters.push((clip, n == 1));
+            }
+            if side.size.is_none() {
+                words(ui, clip, side.unknown.unwrap_or(LOADING), instead, t);
+                continue;
+            }
+            let look = crate::loupe::Look { first: asset.hash, second: None, frame, drawn: side.drawn() };
+            let shown = self.v.loupe.show(ctx, look, sight(place, rect), zoom, of);
             let small = side.small(frame);
             stage::paint(&clipped(clip), rect, frame, &shown, small);
-            let instead = &mut instead[usize::from(places.len() > 1 && n == 1)];
-            match (&shown.whole, small, &side.small) {
-                (Ok(Some(_)), ..) | (_, Some(_), _) => {}
-                (Err(why), ..) | (_, _, Preview::Unavailable(why)) => words(ui, clip, why, instead, t),
-                _ => words(ui, clip, "Loading the picture…", instead, t),
+            // Without a small copy there may still be the picture itself, so that has the last word.
+            match (shown.whole, small) {
+                (Ok(Some(_)), _) | (_, Some(_)) => {}
+                (Err(why), None) => words(ui, clip, why, instead, t),
+                (Ok(None), None) => words(ui, clip, LOADING, instead, t),
             }
-            if self.sides.len() == 2 {
-                letter(ui, clip, n == 1, places.len() == 1, t);
-            }
+        }
+        for (clip, second) in letters {
+            letter(ui, clip, second, places.len() == 1, t);
         }
         None
     }
 
     /// The line between two pictures, which the pointer and the arrow keys move.
-    fn wipe(&mut self, ui: &mut egui::Ui, area: Rect) {
+    fn wipe(&mut self, ui: &mut egui::Ui, area: Rect, frame: [u32; 2]) {
         let t = self.t;
         let scale = ui.ctx().pixels_per_point();
-        let frame = self.sides.iter().filter_map(|side| side.size).max_by_key(|[w, h]| u64::from(*w) * u64::from(*h)).unwrap_or([4, 3]);
         let rect = self.v.view.rect(&Stage { place: area, frame, scale });
         let grip = |at: f32| {
             Rect::from_center_size(Pos2::new(at, area.center().y), Vec2::new(t.min_target, area.height())).intersect(area.expand2(Vec2::new(t.min_target, 0.0)))
@@ -1046,10 +1074,11 @@ impl Window<'_> {
     }
 
     /// What to know about the comparison itself.
-    fn remarks(&mut self, ui: &mut egui::Ui, sizes: &[Option<[u32; 2]>], most: Option<u8>) {
+    fn remarks(&mut self, ui: &mut egui::Ui, most: Option<u8>) {
         let t = self.t;
         let mut say = Vec::new();
-        let [Side { picture: Ok(a), .. }, Side { picture: Ok(b), .. }] = self.sides.as_slice() else { return };
+        let [Side { picture: Ok(a), size: first, .. }, Side { picture: Ok(b), size: second, .. }] = self.sides.as_slice() else { return };
+        let sizes = [*first, *second];
         let same = a.hash == b.hash;
         // Shown smaller as a whole, where a faint difference averages out.
         let scaled = sizes.iter().flatten().flatten().any(|side| *side > crate::loupe::WHOLE_EDGE);

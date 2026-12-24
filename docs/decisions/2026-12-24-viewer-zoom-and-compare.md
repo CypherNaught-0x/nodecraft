@@ -15,6 +15,10 @@ third picture.
 the middle. One zoom and one place then hold for both, and the wipe and the difference compare the same
 part, whatever the sizes. Nothing is stretched to another shape.
 
+**The size comes from the picture.** What a model makes has no size recorded, and a small copy, which tells it, may
+come late or, for a larger file in a browser, never. The thread that decodes the pictures then reads it first. Until
+it is known the viewer says that it loads the picture: it never shows or compares one at a size that is a guess.
+
 **Fixed memory instead of tiles.** `loupe.rs` keeps two textures for a picture: the whole, at most 2048 pixels
 on a side, and one part in the sharpness the screen needs, at most 8 megapixels. For two pictures that is at most
 about 100 MB, and less on a graphics card with smaller textures. A part is made with room round it, so most

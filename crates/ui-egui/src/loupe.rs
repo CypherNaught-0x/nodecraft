@@ -41,8 +41,10 @@ const GRID: u32 = 64;
 /// How often a thread that died is started again.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_RESTARTS: u32 = 3;
-/// The largest file, and picture, a browser works on while the page waits.
-#[cfg(target_arch = "wasm32")]
+/// How many pictures' sizes are remembered.
+const MAX_SIZES: usize = 64;
+/// The largest file a browser works on while the page waits.
+#[cfg(any(test, target_arch = "wasm32"))]
 const INLINE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What is looked at: a picture, or how much two differ.
@@ -92,6 +94,11 @@ pub struct Shown {
     pub most: Option<u8>,
 }
 
+/// The frame pictures of `sizes` are shown in together: that of the largest.
+pub fn frame_of(sizes: impl IntoIterator<Item = [u32; 2]>) -> Option<[u32; 2]> {
+    sizes.into_iter().max_by_key(|[w, h]| u64::from(*w).saturating_mul(u64::from(*h)))
+}
+
 /// Where a picture of `size` stands in `frame`: as large as fits, in the middle.
 pub fn placed(size: [u32; 2], frame: [u32; 2]) -> Rect {
     let [size, frame] = [size, frame].map(|[w, h]| Vec2::new(w.max(1) as f32, h.max(1) as f32));
@@ -134,15 +141,34 @@ struct Seen {
     used: bool,
 }
 
+/// How large a picture is, read from the picture itself.
+struct Measured {
+    hash: Blake3,
+    size: Option<[u32; 2]>,
+    /// Why that can't be told, and when it is worth trying again.
+    fault: Option<(&'static str, f64)>,
+    /// Asked for in this frame.
+    used: bool,
+}
+
+/// What the thread is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Want {
+    /// How large a picture is. Its pixels are decoded for that, and kept for its first piece.
+    Size(Blake3),
+    Piece(Look, Part),
+}
+
 struct Job {
-    look: Look,
-    part: Part,
+    want: Want,
     sources: Vec<PreviewAssetRead>,
     cancel: TransferCancel,
 }
 
 struct Made {
-    image: ColorImage,
+    /// How large the pictures it is made of really are.
+    sizes: Vec<(Blake3, [u32; 2])>,
+    image: Option<ColorImage>,
     most: Option<u8>,
 }
 
@@ -150,8 +176,10 @@ struct Made {
 #[derive(Default)]
 pub struct Loupe {
     looks: Vec<Seen>,
-    /// The piece being made.
-    busy: Option<(Look, Part, TransferCancel)>,
+    /// The size of what was looked at, the last one asked for at the end.
+    sizes: Vec<Measured>,
+    /// What is being made.
+    busy: Option<(Want, TransferCancel)>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: Option<worker::Worker>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -161,11 +189,10 @@ pub struct Loupe {
 }
 
 impl Loupe {
-    /// Takes in what was made since the last frame. Call it before [`Self::show`].
+    /// Takes in what was made since the last frame. Call it before [`Self::size`] and [`Self::show`].
     pub fn begin(&mut self, ctx: &egui::Context) {
-        for seen in &mut self.looks {
-            seen.used = false;
-        }
+        self.looks.iter_mut().for_each(|seen| seen.used = false);
+        self.sizes.iter_mut().for_each(|size| size.used = false);
         #[cfg(not(target_arch = "wasm32"))]
         {
             use std::sync::mpsc::TryRecvError;
@@ -173,24 +200,57 @@ impl Loupe {
             match worker.done.try_recv() {
                 Ok(made) => {
                     // One that was stopped says nothing about the picture, should it be looked at again.
-                    if let Some((look, part, cancel)) = self.busy.take()
+                    if let Some((want, cancel)) = self.busy.take()
                         && cancel.check().is_ok()
                     {
-                        self.take(ctx, look, part, made);
+                        self.take(ctx, want, made);
                     }
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.worker = None;
                     self.restarts = self.restarts.saturating_add(1);
-                    if let Some((look, part, _)) = self.busy.take() {
-                        self.take(ctx, look, part, Err(BROKEN));
+                    if let Some((want, _)) = self.busy.take() {
+                        self.take(ctx, want, Err(BROKEN));
                     }
                 }
             }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = ctx;
+    }
+
+    /// How large the picture `hash` is: what it was found to be, or else `told`, or else it is read from the
+    /// picture. `None` until that is done; an error says why it can't be. A result of a model has no size
+    /// recorded, and without one nothing can be placed, zoomed or compared.
+    pub fn size(
+        &mut self,
+        ctx: &egui::Context,
+        hash: Blake3,
+        told: Option<[u32; 2]>,
+        read: impl Fn(Blake3) -> Result<PreviewAssetRead, PreviewReadError>,
+    ) -> Result<Option<[u32; 2]>, &'static str> {
+        let known = match self.sizes.iter().position(|known| known.hash == hash) {
+            // Asked for last, forgotten last.
+            Some(at) => self.sizes.remove(at),
+            None if told.is_some() => return Ok(told),
+            None => Measured { hash, size: None, fault: None, used: true },
+        };
+        let (size, fault) = (known.size.or(told), known.fault);
+        self.sizes.push(Measured { used: true, ..known });
+        if size.is_some() {
+            return Ok(size);
+        }
+        let now = ctx.input(|i| i.time);
+        if self.busy.is_none() && fault.is_none_or(|(_, due)| now >= due) {
+            self.start(ctx, Want::Size(hash), read);
+        }
+        let Some(known) = self.sizes.last() else { return Ok(None) };
+        if let Some((why, due)) = known.fault {
+            ask_again(ctx, now, due);
+            return Err(why);
+        }
+        Ok(known.size)
     }
 
     /// What there is of `look`, of which `sight` is on the screen, in pixels of its frame, and `density`
@@ -234,13 +294,11 @@ impl Loupe {
         };
         let waits = seen.fault.is_some_and(|(_, at)| now < at);
         if let Some(next) = next.filter(|_| self.busy.is_none() && !waits) {
-            self.start(ctx, look, next, read);
+            self.start(ctx, Want::Piece(look, next), read);
         }
         let Some(seen) = self.looks.get(at) else { return Shown { whole: Ok(None), part: None, most: None } };
-        if let Some((_, due)) = seen.fault
-            && due.is_finite()
-        {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).clamp(0.1, AGAIN_SECS)));
+        if let Some((_, due)) = seen.fault {
+            ask_again(ctx, now, due);
         }
         Shown {
             whole: match (&seen.whole, seen.fault) {
@@ -256,8 +314,14 @@ impl Loupe {
     /// Lets go of what wasn't asked for in this frame. Call it after [`Self::show`].
     pub fn end(&mut self) {
         self.looks.retain(|seen| seen.used);
-        if let Some((look, _, cancel)) = &self.busy
-            && !self.looks.iter().any(|seen| seen.look == *look)
+        self.sizes.retain(|known| known.used || known.size.is_some());
+        let over = self.sizes.len().saturating_sub(MAX_SIZES);
+        self.sizes.drain(..over);
+        if let Some((want, cancel)) = &self.busy
+            && !match want {
+                Want::Size(hash) => self.sizes.iter().any(|known| known.hash == *hash && known.used),
+                Want::Piece(look, _) => self.looks.iter().any(|seen| seen.look == *look),
+            }
         {
             cancel.cancel();
         }
@@ -266,6 +330,7 @@ impl Loupe {
     /// Nothing is looked at any more.
     pub fn close(&mut self) {
         self.looks.clear();
+        self.sizes.iter_mut().for_each(|known| known.used = false);
         self.end();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(worker) = &self.worker {
@@ -275,49 +340,64 @@ impl Loupe {
         self.maker.forget();
     }
 
-    fn start(&mut self, ctx: &egui::Context, look: Look, part: Part, read: impl Fn(Blake3) -> Result<PreviewAssetRead, PreviewReadError>) {
+    fn start(&mut self, ctx: &egui::Context, want: Want, read: impl Fn(Blake3) -> Result<PreviewAssetRead, PreviewReadError>) {
         let mut sources = Vec::with_capacity(MAX_LOOKS);
-        for hash in std::iter::once(look.first).chain(look.second.map(|(hash, _)| hash)) {
+        let (first, second) = match want {
+            Want::Size(hash) => (hash, None),
+            Want::Piece(look, _) => (look.first, look.second.map(|(hash, _)| hash)),
+        };
+        for hash in std::iter::once(first).chain(second) {
             match read(hash) {
                 Ok(source) if source.hash() == hash => sources.push(source),
-                Ok(_) => return self.take(ctx, look, part, Err(BROKEN)),
-                Err(why) => return self.take(ctx, look, part, Err(fault(why))),
+                Ok(_) => return self.take(ctx, want, Err(BROKEN)),
+                Err(why) => return self.take(ctx, want, Err(fault(why))),
             }
         }
         let cancel = TransferCancel::default();
-        let job = Job { look, part, sources, cancel: cancel.clone() };
+        let job = Job { want, sources, cancel: cancel.clone() };
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.worker.is_none() && self.restarts <= MAX_RESTARTS {
                 self.worker = worker::Worker::start(ctx.clone());
             }
             if self.worker.as_mut().is_some_and(|worker| worker.submit(job)) {
-                self.busy = Some((look, part, cancel));
+                self.busy = Some((want, cancel));
             } else {
-                self.take(ctx, look, part, Err(BROKEN));
+                self.take(ctx, want, Err(BROKEN));
             }
         }
         #[cfg(target_arch = "wasm32")]
         {
             let made = self.maker.make(&job);
-            self.take(ctx, look, part, made);
+            self.take(ctx, want, made);
             ctx.request_repaint();
         }
     }
 
     /// Puts a piece where it belongs, if anyone still looks at it.
-    fn take(&mut self, ctx: &egui::Context, look: Look, part: Part, made: Result<Made, Fault>) {
-        let Some(seen) = self.looks.iter_mut().find(|seen| seen.look == look) else { return };
-        match made {
-            Ok(Made { image, most }) => {
-                let handle = ctx.load_texture("viewer", image, TextureOptions::LINEAR);
-                let place = if part.whole { &mut seen.whole } else { &mut seen.part };
-                *place = Some(Texture { handle, part, most });
-                seen.fault = None;
+    fn take(&mut self, ctx: &egui::Context, want: Want, made: Result<Made, Fault>) {
+        let fault = made.as_ref().err().map(|Fault { why, again }| (*why, if *again { ctx.input(|i| i.time) + AGAIN_SECS } else { f64::INFINITY }));
+        let (sizes, image, most) = made.map_or((Vec::new(), None, None), |made| (made.sizes, made.image, made.most));
+        for (hash, size) in sizes {
+            match self.sizes.iter_mut().find(|known| known.hash == hash) {
+                Some(known) => (known.size, known.fault) = (Some(size), None),
+                None => self.sizes.push(Measured { hash, size: Some(size), fault: None, used: false }),
             }
-            Err(Fault { why, again }) => {
-                let now = ctx.input(|i| i.time);
-                seen.fault = Some((why, if again { now + AGAIN_SECS } else { f64::INFINITY }));
+        }
+        match want {
+            Want::Size(hash) => {
+                if let Some(known) = self.sizes.iter_mut().find(|known| known.hash == hash) {
+                    known.fault = fault;
+                }
+            }
+            Want::Piece(look, part) => {
+                let Some(seen) = self.looks.iter_mut().find(|seen| seen.look == look) else { return };
+                seen.fault = fault;
+                if let Some(image) = image {
+                    let handle = ctx.load_texture("viewer", image, TextureOptions::LINEAR);
+                    let place = if part.whole { &mut seen.whole } else { &mut seen.part };
+                    *place = Some(Texture { handle, part, most });
+                }
             }
         }
     }
@@ -333,6 +413,13 @@ impl Loupe {
     pub(crate) fn texture_bytes(&self) -> usize {
         let textures = self.looks.iter().flat_map(|seen| [&seen.whole, &seen.part]).flatten();
         textures.map(|texture| texture.part.out.iter().map(|side| *side as usize).product::<usize>() * 4).sum()
+    }
+}
+
+/// Asks for the frame in which something is worth trying again.
+fn ask_again(ctx: &egui::Context, now: f64, due: f64) {
+    if due.is_finite() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).clamp(0.1, AGAIN_SECS)));
     }
 }
 
@@ -394,7 +481,13 @@ fn serves(there: Part, wanted: Part, sight: Rect) -> bool {
 /// Makes the pieces, and keeps what it decoded for them.
 #[derive(Default)]
 struct Maker {
-    kept: Vec<(Blake3, Arc<Thumbnail>)>,
+    kept: Vec<(Blake3, Arc<Decoded>)>,
+}
+
+/// All pixels of a picture, upright, and its own size: of a drawing that isn't theirs.
+struct Decoded {
+    pixels: Thumbnail,
+    size: [u32; 2],
 }
 
 impl Maker {
@@ -413,22 +506,26 @@ impl Maker {
 
     fn piece(&mut self, job: &Job) -> Result<Made, Fault> {
         let stop = || job.cancel.check().is_err();
-        let size = job.part.out.map(|side| side as usize);
-        let mut sampled = Vec::with_capacity(MAX_LOOKS);
+        let (mut sizes, mut sampled) = (Vec::with_capacity(MAX_LOOKS), Vec::with_capacity(MAX_LOOKS));
         for source in &job.sources {
-            let pixels = self.pixels(source, &job.cancel)?;
-            sampled.push(sample(&pixels, job.look.frame, job.part, &stop).ok_or(fault(PreviewReadError::Cancelled))?);
+            let picture = self.pixels(source, &job.cancel)?;
+            sizes.push((source.hash(), picture.size));
+            if let Want::Piece(look, part) = job.want {
+                sampled.push(sample(&picture.pixels, look.frame, part, &stop).ok_or(fault(PreviewReadError::Cancelled))?);
+            }
         }
+        let Want::Piece(look, part) = job.want else { return Ok(Made { sizes, image: None, most: None }) };
+        let size = part.out.map(|side| side as usize);
         let mut sampled = sampled.into_iter();
         let (Some(first), second) = (sampled.next(), sampled.next()) else { return Err(BROKEN) };
-        let Some((second, (_, gain))) = second.zip(job.look.second) else {
-            return Ok(Made { image: ColorImage::new(size, first.pixels), most: None });
+        let Some((second, (_, gain))) = second.zip(look.second) else {
+            return Ok(Made { sizes, image: Some(ColorImage::new(size, first.pixels)), most: None });
         };
         let (image, most) = difference(first, &second, gain);
-        Ok(Made { image: ColorImage::new(size, image), most: Some(most) })
+        Ok(Made { sizes, image: Some(ColorImage::new(size, image)), most: Some(most) })
     }
 
-    fn pixels(&mut self, source: &PreviewAssetRead, cancel: &TransferCancel) -> Result<Arc<Thumbnail>, Fault> {
+    fn pixels(&mut self, source: &PreviewAssetRead, cancel: &TransferCancel) -> Result<Arc<Decoded>, Fault> {
         let hash = source.hash();
         if let Some(at) = self.kept.iter().position(|(kept, _)| *kept == hash) {
             // Used last, dropped last.
@@ -438,9 +535,9 @@ impl Maker {
             return Ok(pixels);
         }
         let pixels = Arc::new(decode(source, cancel)?);
-        let size = pixels.byte_size();
+        let size = pixels.pixels.byte_size();
         if size <= KEEP_BYTES {
-            while !self.kept.is_empty() && self.kept.iter().map(|(_, kept)| kept.byte_size()).sum::<usize>().saturating_add(size) > KEEP_BYTES {
+            while !self.kept.is_empty() && self.kept.iter().map(|(_, kept)| kept.pixels.byte_size()).sum::<usize>().saturating_add(size) > KEEP_BYTES {
                 self.kept.remove(0);
             }
             self.kept.push((hash, Arc::clone(&pixels)));
@@ -449,29 +546,38 @@ impl Maker {
     }
 }
 
+/// What a browser can't work on while the page waits: a picture of `len` bytes that is `drawing` from
+/// shapes, or has `size` pixels.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn refused(len: u64, drawing: bool, size: impl FnOnce() -> Result<[u32; 2], Fault>) -> Result<(), Fault> {
+    if len > INLINE_BYTES || drawing {
+        return Err(fault(PreviewReadError::TooLarge));
+    }
+    let [w, h] = size()?.map(u64::from);
+    if w.saturating_mul(h).saturating_mul(4) > crate::preview::MAX_INLINE_PIXEL_BYTES { Err(fault(PreviewReadError::TooLarge)) } else { Ok(()) }
+}
+
 /// All pixels of a picture, upright.
-fn decode(source: &PreviewAssetRead, cancel: &TransferCancel) -> Result<Thumbnail, Fault> {
+fn decode(source: &PreviewAssetRead, cancel: &TransferCancel) -> Result<Decoded, Fault> {
     let limits = Limits::default();
     #[cfg(target_arch = "wasm32")]
     {
         let Some(bytes) = source.resident() else { return Err(fault(PreviewReadError::Unavailable)) };
-        if source.byte_len() > INLINE_BYTES || nodecraft_media::svg::recognizes(bytes) {
-            return Err(fault(PreviewReadError::TooLarge));
-        }
-        let size = nodecraft_media::probe_image(bytes, &limits).map_err(|_| BROKEN)?;
-        if u64::from(size.width).saturating_mul(u64::from(size.height)).saturating_mul(4) > crate::preview::MAX_INLINE_PIXEL_BYTES {
-            return Err(fault(PreviewReadError::TooLarge));
-        }
+        refused(source.byte_len(), nodecraft_media::svg::recognizes(bytes), || {
+            nodecraft_media::probe_image(bytes, &limits).map(|size| [size.width, size.height]).map_err(|_| BROKEN)
+        })?;
     }
     let bytes = source.read_verified(cancel, &Default::default()).map_err(fault)?;
     source.validate_image(&bytes).map_err(fault)?;
     if nodecraft_media::svg::recognizes(&bytes) {
         let raster = nodecraft_media::svg::render(&bytes, WHOLE_EDGE, &limits).map_err(|_| BROKEN)?;
-        return Thumbnail::new(raster.width, raster.height, raster.rgba).map_err(|_| BROKEN);
+        let size = [raster.source_width, raster.source_height];
+        return Ok(Decoded { pixels: Thumbnail::new(raster.width, raster.height, raster.rgba).map_err(|_| BROKEN)?, size });
     }
     let (_, image) = decode_image(&bytes, &limits).map_err(|_| BROKEN)?;
     drop(bytes);
-    Ok(nodecraft_media::pixels(image))
+    let pixels = nodecraft_media::pixels(image);
+    Ok(Decoded { size: [pixels.width(), pixels.height()], pixels })
 }
 
 /// Where one pixel of a piece takes its colour from, along one side of a picture.

@@ -107,6 +107,11 @@ fn settings(prompt: &str, seed: u64, turbo: bool) -> JobSettings {
 
 /// The project all of this is tried in, its landscape pictures `size` large.
 fn project(size: [u32; 2], fine: bool) -> NodeCraftApp {
+    project_of(size, fine, true)
+}
+
+/// The same, whose pictures have their size recorded or, as those a model made, not.
+fn project_of(size: [u32; 2], fine: bool, recorded: bool) -> NodeCraftApp {
     let blank = Project::new(ProjectId::from_bytes([0xd9; 16]), "Lake study").unwrap();
     let scratch = Session::new(blank.clone()).unwrap();
     let make = |id, kind: &str, values: &[(&str, Value)], title: &str, x: f32| {
@@ -119,7 +124,13 @@ fn project(size: [u32; 2], fine: bool) -> NodeCraftApp {
     let tall = [size[1] / 2, size[1] * 3 / 4];
     let small = [size[0] / 4, size[1] / 4];
     let files: Vec<_> = (0..5).map(|n| scene(size, n, fine)).chain([scene(tall, 2, fine), scene(small, 1, fine)]).collect();
-    let picture = |n: usize, size| Value::Media(asset(&files[n], "image/png", size));
+    let picture = |n: usize, size| {
+        let mut picture = asset(&files[n], "image/png", size);
+        if !recorded {
+            picture.meta = MediaMeta::default();
+        }
+        Value::Media(picture)
+    };
     let film = Value::Media(asset(b"a film", "video/mp4", [640, 360]));
     let result = |id, value, settings| {
         let mut made = Generation::new(id, vec![value]);
@@ -648,6 +659,89 @@ fn a_missing_picture_is_said_and_shown_once_it_is_back() {
     assert!(shown(&h));
 }
 
+/// A window on pictures without a recorded size, whose small copies come from `previews`.
+fn unrecorded(previews: crate::preview::Previews) -> Window {
+    let mut app = project_of([1200, 800], true, false);
+    app.previews = previews;
+    app.selection.only(LAKE);
+    app.viewer = Some(LAKE);
+    Harness::builder()
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(160)
+        .with_size(Vec2::new(1280.0, 860.0))
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app)
+}
+
+/// What a model made has no size recorded. Neither while its small copy is on the way nor where there
+/// won't be one, as for a larger file in a browser, is it shown or compared at a size it hasn't.
+#[test]
+fn a_picture_without_a_recorded_size_is_shown_at_its_own_once_that_is_read() {
+    use crate::preview::{MAX_INLINE_BYTES, Preview, Previews};
+    let last = scene([1200, 800], 4, true);
+    assert!(last.len() > MAX_INLINE_BYTES, "{}", last.len());
+    let last = asset(&last, "image/png", [1200, 800]).hash;
+    for (previews, comes) in [(Previews::never_ready(), true), (Previews::without_worker(), false)] {
+        let mut h = unrecorded(previews);
+        // Every frame until it is there: the size is the right one or none.
+        let rest = |h: &mut Window, looks: usize| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut quiet = 0;
+            while quiet < 6 {
+                let frame = h.state().viewing.frame;
+                assert!(frame.is_none_or(|frame| frame == [1200, 800]), "{frame:?}");
+                if h.state().viewing.loupe.texture_bytes() == 0 {
+                    let said: Vec<_> = h.query_all_by(|node| node.role() == Access::Image).filter_map(|node| node.accesskit_node().label()).collect();
+                    assert!(said.iter().any(|said| ["Loading the picture…", "Comparing…"].iter().any(|words| said.contains(words))), "{said:?} {frame:?}");
+                }
+                assert!(!says(h, "No difference"));
+                let there = h.state().viewing.loupe.settled() && h.state().viewing.loupe.texture_bytes() >= looks * 1200 * 800 * 4;
+                quiet = if there { quiet + 1 } else { 0 };
+                assert!(std::time::Instant::now() < until, "the picture never came");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                h.step();
+            }
+        };
+        rest(&mut h, 1);
+        let ctx = h.ctx.clone();
+        let small = h.state_mut().previews.request(&ctx, last, 512.0, || None);
+        assert!(if comes { matches!(small, Preview::Pending) } else { matches!(small, Preview::Unavailable(_)) });
+        assert!(says(&h, "1200 × 800 · in use"));
+        h.key_press(Key::Num1);
+        rest(&mut h, 1);
+        assert_eq!((zoom(&h), rect(&h).size()), (Some(1.0), Vec2::new(1200.0, 800.0) / h.ctx.pixels_per_point()));
+        h.key_press(Key::ArrowLeft);
+        h.step();
+        assert_eq!(h.state().viewing.frame, Some([1200, 800]), "the window doesn't jump on the way to the next one");
+        rest(&mut h, 1);
+        h.state_mut().viewing.way = Way::Difference;
+        h.key_press(Key::C);
+        h.step();
+        rest(&mut h, 1);
+        assert!(says(&h, "The lighter, the more they differ:"));
+        h.state_mut().viewing.way = Way::Beside;
+        h.step();
+        rest(&mut h, 2);
+    }
+}
+
+#[test]
+fn a_picture_whose_size_cannot_be_read_says_why_and_the_other_is_still_shown() {
+    let mut h = window();
+    let lost = AssetRef { meta: MediaMeta::default(), ..asset(b"lost", "image/png", [1, 1]) };
+    let made = Generation::new(GenerationId::from_bytes([0xe8; 16]), vec![Value::Media(lost)]);
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": LAKE, "generation": made}]})).unwrap();
+    settle(&mut h);
+    assert!(says(&h, "This picture's data is missing") && says(&h, "– %"));
+    assert!(h.get_by_label("1:1").accesskit_node().is_disabled(), "there is nothing to zoom");
+    tick(&mut h);
+    for way in [Way::Wipe, Way::Beside, Way::Difference] {
+        h.state_mut().viewing.way = way;
+        settle(&mut h);
+        assert!(says(&h, "This picture's data is missing") && !says(&h, "No difference"), "{way:?}");
+        assert_eq!(h.state().viewing.loupe.texture_bytes() > 0, way != Way::Difference, "{way:?}");
+    }
+}
+
 #[test]
 fn a_video_is_refused_where_two_cards_are_compared() {
     let mut h = sized(Vec2::new(1280.0, 860.0));
@@ -792,6 +886,26 @@ fn pictures_of_the_viewer() {
     h.state_mut().viewing.way = Way::Beside;
     h.state_mut().compare_selected();
     save(&mut h, "two-cards");
+    // Two of about as many pixels in other shapes, as a model makes them: no size recorded, no small copy.
+    let mut app = project_of([1344, 768], true, false);
+    app.previews = crate::preview::Previews::without_worker();
+    let bytes = scene([832, 1216], 2, true);
+    app.session.import_asset(&bytes).unwrap();
+    let standing = AssetRef { meta: MediaMeta::default(), ..asset(&bytes, "image/png", [832, 1216]) };
+    let made = Generation::new(GenerationId::from_bytes([0xe9; 16]), vec![Value::Media(standing)]);
+    app.session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": LAKE, "generation": made}]})).unwrap();
+    app.viewer = Some(LAKE);
+    let mut h = shell(app, big, crate::theme::ThemeKind::Dark);
+    settle(&mut h);
+    save(&mut h, "no-recorded-size");
+    for (way, name) in [(Way::Beside, "other-shapes"), (Way::Difference, "other-shapes-difference")] {
+        h.state_mut().viewing.way = way;
+        if h.state().viewing.compares().is_none() {
+            key(&mut h, Key::C);
+            key(&mut h, Key::ArrowLeft);
+        }
+        save(&mut h, name);
+    }
     for (size, name) in [(Vec2::new(320.0, 240.0), "small-320"), (Vec2::new(640.0, 400.0), "small-640")] {
         let mut h = open(size, Some(Way::Wipe));
         save(&mut h, name);
