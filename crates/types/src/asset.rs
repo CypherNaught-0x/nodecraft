@@ -241,6 +241,33 @@ impl MediaMeta {
         self.color_profile.is_some_and(|profile| !matches!(profile, ColorProfile::Srgb | ColorProfile::Unsupported))
     }
 
+    /// What of this somebody chose, without what only describes the file. The bytes say the rest, so
+    /// two references to one file that agree on this ask for the same thing. Leaving a field out
+    /// here takes a decision: a new one doesn't compile until it is listed, and one that is no more
+    /// than a description must follow from the bytes and reach no provider.
+    ///
+    /// The descriptions: sizes, lengths and counts are checked against what a model takes and used
+    /// to work out a price before anything is sent, transparency, bit depth and colour space are
+    /// shown. A provider gets the file's bytes and its MIME type, and reads them there itself.
+    pub fn choices(&self) -> Self {
+        let Self {
+            width: _,
+            height: _,
+            duration_ms: _,
+            sample_rate: _,
+            channels: _,
+            page_count: _,
+            vertices: _,
+            triangles: _,
+            has_alpha: _,
+            bits_per_channel: _,
+            color_space: _,
+            color_profile,
+        } = self;
+        // A profile that converts nothing (sRGB, or one that can't be used) reads the pixels as none does.
+        Self { color_profile: color_profile.filter(|_| self.converts_colors()), ..Self::default() }
+    }
+
     /// Whether this claims anything an image header can confirm: its size, alpha, bit depth or
     /// colour space.
     pub fn claims_image_header(&self) -> bool {
@@ -348,6 +375,18 @@ mod tests {
         assert!(serde_json::from_value::<MediaMeta>(serde_json::json!({"bits_per_channel": 256})).is_err());
     }
 
+    /// Every field, by name: one added later has to be put in one list or the other.
+    #[test]
+    fn a_description_of_the_file_is_no_choice() {
+        let all = serde_json::json!({
+            "width": 4, "height": 2, "duration_ms": 9, "sample_rate": 8000, "channels": 2, "page_count": 3, "vertices": 5, "triangles": 6,
+            "has_alpha": true, "bits_per_channel": 16, "color_space": "icc_profile", "color_profile": "display_p3"
+        });
+        let meta: MediaMeta = serde_json::from_value(all.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&meta).unwrap(), all);
+        assert_eq!(serde_json::to_value(meta.choices()).unwrap(), serde_json::json!({"color_profile": "display_p3"}));
+    }
+
     #[test]
     fn a_profile_is_applied_only_where_the_reference_says_so() {
         for (profile, name) in [
@@ -363,6 +402,7 @@ mod tests {
             assert_eq!(serde_json::from_value::<ColorProfile>(serde_json::json!(name)).unwrap(), profile);
             let meta = MediaMeta { color_profile: Some(profile), ..Default::default() };
             assert_eq!(meta.converts_colors(), !matches!(profile, ColorProfile::Srgb | ColorProfile::Unsupported));
+            assert_eq!(meta.choices(), if meta.converts_colors() { meta.clone() } else { MediaMeta::default() });
             assert!(meta.claims_image_header());
         }
         // An image added before profiles were applied, and a profile a newer build names.

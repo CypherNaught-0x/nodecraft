@@ -26,6 +26,17 @@ struct Meter {
     billed: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
     /// The jobs it refuses.
     fails: Arc<Mutex<Option<String>>>,
+    /// The job it takes and bills, while nothing more is heard of it.
+    lost: Arc<Mutex<Option<(String, Lost)>>>,
+}
+
+/// How far a job comes before the connection is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    /// The reply to its submission is.
+    Reply,
+    /// It is accepted, and can't be asked for.
+    Accepted,
 }
 
 impl Meter {
@@ -35,6 +46,27 @@ impl Meter {
     fn of(&self, model: &str) -> usize {
         self.billed.lock().unwrap().values().filter(|call| call.starts_with(model)).count()
     }
+    fn lose(&self, call: &str, how: Lost) {
+        *self.lost.lock().unwrap() = Some((call.into(), how));
+    }
+    fn is_lost(&self, call: &str) -> Option<Lost> {
+        self.lost.lock().unwrap().as_ref().filter(|(lost, _)| lost == call).map(|(_, how)| *how)
+    }
+}
+
+/// What `call` makes.
+fn result(call: &str) -> Completed {
+    let (model, shown) = call.split_once(' ').unwrap();
+    let output =
+        if model == "reader" { Output::Text(call.into()) } else { Output::Bytes { mime: "video/mp4".into(), bytes: Arc::from(film(shown.parse().unwrap())) } };
+    let mut done = Completed::new(vec![output]);
+    done.usage.cost = Some(Money::new(Currency::USD, EACH));
+    done
+}
+
+/// The fox's results, numbered from one: the last is in Display P3.
+fn pictures() -> Vec<Vec<u8>> {
+    (1..=6).map(png).chain([nodecraft_media::display_p3_png(4, 4, [200, 100, 50]).unwrap()]).collect()
 }
 
 impl Provider for Meter {
@@ -43,23 +75,34 @@ impl Provider for Meter {
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         let shown = job.inputs.iter().filter_map(|input| match input {
-            JobInput::Media { bytes, .. } => (1..=6u8).find(|shade| png(*shade)[..] == bytes[..]),
+            JobInput::Media { bytes, .. } => pictures().iter().position(|picture| picture[..] == bytes[..]).map(|index| index + 1),
             JobInput::Text { .. } => None,
         });
-        let shown: Vec<u8> = shown.collect();
+        let shown: Vec<usize> = shown.collect();
         assert_eq!(shown.len(), 1, "each job gets one picture");
         let call = format!("{} {}", job.model, shown[0]);
         if self.fails.lock().unwrap().as_ref() == Some(&call) {
             return Box::pin(async { Err(ProviderError::new(Fault::BlockedContent, "the fixture refuses this picture")) });
         }
         self.billed.lock().unwrap().insert(job.idempotency_key.clone(), call.clone());
-        let output = if job.model == "reader" { Output::Text(call) } else { Output::Bytes { mime: "video/mp4".into(), bytes: Arc::from(film(shown[0])) } };
-        let mut done = Completed::new(vec![output]);
-        done.usage.cost = Some(Money::new(Currency::USD, EACH));
-        Box::pin(async move { Ok(Submission::Finished(done)) })
+        let answer = match self.is_lost(&call) {
+            Some(Lost::Reply) => Err(ProviderError::new(Fault::Network, "the connection dropped")),
+            Some(Lost::Accepted) => Ok(Submission::Queued(JobHandle { remote_id: job.idempotency_key.clone(), data: Json::Null })),
+            None => Ok(Submission::Finished(result(&call))),
+        };
+        Box::pin(async move { answer })
     }
-    fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
-        Box::pin(async { Err(ProviderError::new(Fault::NotFound, "nothing is queued here")) })
+    /// One key, one job, however often it is sent.
+    fn retry_ambiguous_submit(&self) -> bool {
+        true
+    }
+    fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+        let answer = match self.billed.lock().unwrap().get(&handle.remote_id) {
+            None => Err(ProviderError::new(Fault::NotFound, "nothing is queued here")),
+            Some(call) if self.is_lost(call).is_some() => Err(ProviderError::new(Fault::Auth, "the key was refused")),
+            Some(call) => Ok(JobProgress::Done(result(call))),
+        };
+        Box::pin(async move { answer })
     }
     fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
         Box::pin(async { Ok(()) })
@@ -92,12 +135,22 @@ fn models(pricing: &str) -> Catalog {
 /// The fox's picture in use goes into a card that says what is in it and one that makes a video of it with
 /// what the first one says; `told`, a technique made of both stands there too, and gets the picture instead.
 fn limited(pricing: &str, told: bool) -> Limited {
-    let meter = Meter::default();
+    limited_by(Meter::default(), pricing, told)
+}
+
+/// The same with the provider `meter`, as after a restart.
+fn limited_by(meter: Meter, pricing: &str, told: bool) -> Limited {
     let snapshot = GenerationCatalog::new(RunCatalog::new(models(pricing)).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([9; 16]), "Limits").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
-    let shots = (1..=6).map(|k| (g(k), vec![asset(&png(k), "image/png")])).collect();
+    // As a run records them: how their colours are read, and nothing else about them.
+    let shot = |bytes: &Vec<u8>| {
+        let Value::Media(mut file) = asset(bytes, "image/png") else { panic!("a file") };
+        file.meta.color_profile = nodecraft_format::image_color_profile(bytes);
+        Value::Media(file)
+    };
+    let shots = pictures().iter().zip(1..).map(|(bytes, k)| (g(k), vec![shot(bytes)])).collect();
     let card = |id, kind: &str, model: &str| {
         let values = [("model".into(), text(model)), ("prompt".into(), text("A fox in the snow"))].into();
         kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap()
@@ -125,8 +178,8 @@ fn limited(pricing: &str, told: bool) -> Limited {
     host.register(&mut services).unwrap();
     let mut s = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     host.install(&mut s);
-    for shade in 1..=6 {
-        s.import_asset(&png(shade)).unwrap();
+    for picture in pictures() {
+        s.import_asset(&picture).unwrap();
     }
     let giver = if told { n(0x14) } else { FOX };
     wire(&mut s, (giver, "out"), (READER, "image"), 0);
@@ -171,6 +224,11 @@ impl Limited {
         }
         let before = self.meter.billed();
         self.s.dispatch("run.start", &json!({"canvas": C, "mode": "selected", "nodes": nodes, "accept": accept})).unwrap();
+        self.settle();
+        self.meter.billed() - before
+    }
+    /// Until nothing runs and nothing is followed.
+    fn settle(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while self.host.is_busy() {
             self.host.pump(&mut self.s);
@@ -178,7 +236,6 @@ impl Limited {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.host.pump(&mut self.s);
-        self.meter.billed() - before
     }
     fn spent(&self) -> u64 {
         self.budget.log.lock().unwrap().entries().map(|entry| entry.cost.micros).sum()
@@ -296,3 +353,6 @@ fn a_second_batch_on_the_same_input_is_refused_before_it_costs_anything() {
     assert_eq!(quoted["allowed"], false, "{quoted}");
     assert_eq!(f.meter.billed(), 0);
 }
+
+#[path = "paid.rs"]
+mod paid;
