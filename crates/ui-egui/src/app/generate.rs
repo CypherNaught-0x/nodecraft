@@ -601,7 +601,7 @@ impl NodeCraftApp {
         let goes_on = if kind.goes_on() { runs.variations_left(&self.session, self.canvas, nodes) } else { Default::default() };
         for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
             let all = nodecraft_exec::variations::requested(node);
-            let about = match goes_on.get(&node.id) {
+            let about = match goes_on.iter().find(|(id, _)| *id == node.id).map(|(_, left)| left) {
                 Some(VariationsLeft::Missing(missing)) if *missing > 0 => {
                     left.insert(node.id, *missing);
                     let (them, are) = if *missing == 1 { ("variation", "is") } else { ("variations", "are") };

@@ -164,8 +164,11 @@ impl View<'_> {
             if let Some(made) = made {
                 ui.add_space(t.space_s);
                 // What waits to be kept says nothing about how the last run ended, nor is it what is below.
+                let keeps = matches!(message.main, Some((_, _, Act::Keep(_), _)));
                 let below = match (word.map(|mark| mark.kind), made) {
-                    (Some(Mark::Held), _) => "The result below is another one.",
+                    (Some(Mark::Held), _) if keeps => "The result below is another one.",
+                    // What the next run uses is in no result yet.
+                    (Some(Mark::Held), _) => "The result below was made without it.",
                     (_, true) => "What it did finish is below.",
                     (_, false) => "The result below is from an earlier run.",
                 };

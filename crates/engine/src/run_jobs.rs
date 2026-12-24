@@ -482,8 +482,20 @@ pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
 /// Whether a job failed because its run reached the most it may cost, or the first of a card's items or
 /// variations that are missing did.
 pub fn is_limit_stop(reason: &str) -> bool {
-    let (_, why) = Unfinished::read(reason);
-    crate::jobs::is_budget_refusal(why) && crate::run_ceiling::is_limit_stop(why)
+    refused_for_money(reason).is_some_and(|(_, why)| crate::run_ceiling::is_limit_stop(why))
+}
+
+/// For a failure because of a budget or the run's own limit: how much is missing where the rest was
+/// made, and what was refused why. A technique's failure names the card inside it that was refused,
+/// before or after the count.
+pub fn refused_for_money(reason: &str) -> Option<(Option<Unfinished>, &str)> {
+    let unnamed = |reason: &'_ str| -> usize {
+        let name = reason.strip_prefix('“').and_then(|rest| rest.split_once("”: "));
+        name.map_or(0, |(_, rest)| reason.len().saturating_sub(rest.len()))
+    };
+    let (unfinished, why) = Unfinished::read(reason.get(unnamed(reason)..)?);
+    let why = why.get(unnamed(why)..)?;
+    why.strip_prefix(crate::jobs::REFUSAL_PREFIX).map(|why| (unfinished, why))
 }
 
 /// [`fix_hint`] for a failure whose text is known, with the context-window refusal's own advice.
@@ -510,11 +522,10 @@ pub fn says_may_be_billed(reason: &str) -> bool {
 /// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal. For a
 /// card that made the rest of its items or variations, why the first of those is missing that aren't there.
 pub fn cause_of(reason: &str) -> Option<Cause> {
-    let (_, why) = Unfinished::read(reason);
-    if crate::jobs::is_budget_refusal(why) {
+    if refused_for_money(reason).is_some() {
         return Some(Cause::Budget);
     }
-    Cause::from_error_text(why)
+    Cause::from_error_text(Unfinished::read(reason).1)
 }
 
 /// The provider's reports for each job since the last pump, written by the update sink off the
@@ -920,6 +931,22 @@ mod tests {
             assert_eq!(cause_of(&ProviderError::new(kind, "details: with a colon").to_string()), Some(kind));
         }
         assert_eq!(cause_of("budget: over the session cap"), Some(Cause::Budget));
+        // A technique names its card that was refused, before or after what is missing.
+        let limit = "budget: the run stopped at its limit of 1 USD; quote and accept a higher one to go on";
+        for (reason, missing) in [
+            (format!("“An owl”: {limit}"), None),
+            (format!("“A: b”: 1 of 2 items didn't finish: {limit}"), Some(1)),
+            (format!("2 of 3 items didn't finish: “An owl”: {limit}"), Some(2)),
+            (format!("“An owl”: 1 of 4 variations didn't finish: “An owl”: {limit}"), Some(1)),
+        ] {
+            assert!(is_limit_stop(&reason) && cause_of(&reason) == Some(Cause::Budget), "{reason}");
+            let (unfinished, why) = refused_for_money(&reason).unwrap();
+            assert_eq!(unfinished.map(|unfinished| unfinished.missing), missing, "{reason}");
+            assert!(why.starts_with("the run stopped at its limit"), "{why}");
+        }
+        for reason in ["“An owl”", "“An owl”: ", "“", "", "“An owl”: unsupported input: budget: 1", "“An owl”: it said budget: 1"] {
+            assert!(refused_for_money(reason).is_none() && !is_limit_stop(reason), "{reason}");
+        }
         assert_eq!(cause_of("the model's result went missing"), None);
     }
 

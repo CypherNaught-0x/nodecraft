@@ -6,10 +6,12 @@ use std::sync::atomic::AtomicBool;
 const BATCH: NodeId = NodeId::from_bytes([98; 16]);
 
 /// Answers at once, but for the owl, which it paints until told to finish.
-#[derive(Clone)]
-struct Painter {
-    go: Arc<AtomicBool>,
-    sent: Arc<AtomicUsize>,
+#[derive(Clone, Default)]
+pub(super) struct Painter {
+    pub(super) go: Arc<AtomicBool>,
+    pub(super) sent: Arc<AtomicUsize>,
+    /// The provider cut the owl short.
+    pub(super) cut: Arc<AtomicBool>,
 }
 impl Provider for Painter {
     fn id(&self) -> &str {
@@ -27,7 +29,9 @@ impl Provider for Painter {
     }
     fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
         let progress = if self.go.load(Ordering::SeqCst) {
-            JobProgress::Done(picture([70, 90, 150]))
+            let mut owl = picture([70, 90, 150]);
+            owl.cut_short = self.cut.load(Ordering::SeqCst).then(|| "the model stopped before it was done".to_owned());
+            JobProgress::Done(owl)
         } else {
             JobProgress::Running { fraction: None, message: None, partial: None }
         };
@@ -81,7 +85,7 @@ fn missing(app: &NodeCraftApp) -> Option<usize> {
 
 #[test]
 fn a_batch_cut_off_by_a_restart_is_on_its_card_and_goes_on() {
-    let provider = Painter { go: Arc::default(), sent: Arc::default() };
+    let provider = Painter::default();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.json");
     let mut h = launch(&provider, &path, None);
@@ -112,4 +116,48 @@ fn a_batch_cut_off_by_a_restart_is_on_its_card_and_goes_on() {
     provider.go.store(true, Ordering::SeqCst);
     frames_until(&mut h, |app| idle(app) && missing(app) == Some(0));
     assert_eq!(provider.sent.load(Ordering::SeqCst), 3, "nothing is bought twice");
+}
+
+/// What an earlier release saved of a job doesn't say what it was for. A plain card's result then waits
+/// for a person, and nothing says that running the card again uses it: that would buy it again.
+#[test]
+fn a_plain_cards_result_never_counts_on_its_next_run() {
+    let provider = Painter::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.json");
+    let mut h = launch(&provider, &path, None);
+    h.state_mut().request_runs(vec![N], super::super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    let followed = |path: &std::path::Path| std::fs::read_to_string(path).is_ok_and(|journal| journal.matches("\"remote_id\":\"owl\"").count() == 1);
+    let held = dir.path().join("held");
+    let saved = || std::fs::read_dir(&held).map_or(0, |files| files.flatten().filter(|file| file.path().extension().is_some_and(|ext| ext == "held")).count());
+    frames_until(&mut h, |_| saved() == 2 && followed(&path));
+    let project = h.state().session.document().clone();
+    drop(h);
+    let mut journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let job = journal["submitted"].as_array_mut().unwrap().iter_mut().find(|job| job["handle"]["remote_id"] == "owl").unwrap();
+    assert!(job.as_object_mut().unwrap().remove("recipe").is_some());
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+    provider.go.store(true, Ordering::SeqCst);
+    let mut h = launch(&provider, &path, Some(project));
+    frames_until(&mut h, |app| idle(app) && missing(app) == Some(1) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
+    super::super::tests::pictures(&mut h);
+    super::super::tests::cards_done(&mut h);
+    let runs = h.state().runs.as_ref().unwrap();
+    assert!(!runs.held()[0].reuse && runs.card(C, N).held, "{:?}", runs.held()[0]);
+    h.run();
+    h.get_by_label("A paid result isn't on its card");
+    open_queue(&mut h);
+    h.run();
+    for promised in ["Run its card again to use it", "Running it again uses it"] {
+        assert!(h.query_by_label_contains(promised).is_none(), "{promised}");
+    }
+    stop_at::pictured(&mut h, "plain-card-held-after-restart");
+
+    h.state_mut().request_runs(vec![N], super::super::generate::RunKind::Again).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label_contains("A paid result waits in the queue panel. This run doesn't use it, so it may be charged again.");
+    assert_eq!(provider.sent.load(Ordering::SeqCst), 3);
 }

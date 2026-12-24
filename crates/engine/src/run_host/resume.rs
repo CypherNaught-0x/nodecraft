@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// The [`JobKey::run`] of restored jobs; runs started in this session count from 1.
-pub(super) const RESUMED_RUN: u64 = 0;
+pub const RESUMED_RUN: u64 = 0;
 /// Attempts at following a restored job when the provider can't be reached, before it is kept
 /// for the next launch.
 const ATTEMPTS: u32 = 3;

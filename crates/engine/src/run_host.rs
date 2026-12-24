@@ -73,6 +73,7 @@ mod made;
 mod news;
 mod partial;
 mod resume;
+pub use resume::RESUMED_RUN;
 mod share;
 mod unfinished;
 

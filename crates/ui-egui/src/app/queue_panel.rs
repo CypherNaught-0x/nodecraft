@@ -421,7 +421,7 @@ impl NodeCraftApp {
         };
         made_by_label(ui);
         ui.add_space(t.space_xs);
-        let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view)));
+        let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view)));
         let id = details_id(view.key);
         let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
@@ -448,7 +448,11 @@ impl NodeCraftApp {
         }
     }
 
-    /// Whether the run that sent `view` stopped at its limit and another can make only what it left out.
+    fn is_technique(&self, view: &JobView) -> bool {
+        self.runs.as_ref().is_some_and(|runs| runs.is_technique(view.canvas, view.node))
+    }
+
+    /// Whether the run that sent `view` stopped at its limit and another can go on from there.
     fn goes_on(&self, view: &JobView) -> bool {
         let stopped = matches!(&view.state, JobState::Failed { reason, .. } if is_limit_stop(reason));
         stopped && self.runs.as_ref().is_some_and(|runs| runs.goes_on_from(&self.session, view))
@@ -475,7 +479,12 @@ impl NodeCraftApp {
             let held = runs.card(view.canvas, view.node).held.then_some("Keep, place or discard its held result first");
             controls::entry_buttons(ui, t, |ui| {
                 let more = controls::button(super::generate::CONTINUE_HIGHER).size(Size::Card).enabled((!can).then_some(WAIT).or(held)).show(ui, t);
-                if more.on_hover_text("Quote only what is missing, and choose how much more it may cost").clicked() {
+                let about = if self.is_technique(view) {
+                    "Quote this card again, and choose how much more it may cost"
+                } else {
+                    "Quote only what is missing, and choose how much more it may cost"
+                };
+                if more.on_hover_text(about).clicked() {
                     *action = Some(Action::Further(waiting.unwrap_or_else(|| vec![view.node])));
                 }
             });
@@ -767,9 +776,9 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
     }
     if let Some(why) = runs.failure(canvas, node) {
         let cause = cause_of(why);
+        let goes_on = runs.left(canvas, node).is_known() && !runs.is_technique(canvas, node);
         let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-        let why =
-            cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, runs.left(canvas, node).is_known())));
+        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on)));
         return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
     }
     let unsent = runs.stopped(canvas, node)?;

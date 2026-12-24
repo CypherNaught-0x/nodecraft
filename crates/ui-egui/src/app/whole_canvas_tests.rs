@@ -96,6 +96,7 @@ pub(in crate::app) fn everything() -> NodeCraftApp {
     let failed = card_states::failure(
         "rate limited: the provider asked to wait",
         nodecraft_engine::run_host::VariationsLeft::All,
+        false,
         Some("Not charged."),
         Some(Act::Details),
     );

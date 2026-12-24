@@ -245,7 +245,8 @@ agents can still review those charges with `usage.ownership`, `usage.unsettled` 
 `usage.unresolved`, and see what was spent with `usage.summary`. `run.held_discard` lets a held paid result go for good (#369); agents can list held
 results with `run.held`, retry or place them with `run.held_retry` and `run.held_place`, and place all of the open project's with
 `run.held_place_all`. A held result with `reuse` was made inside a Technique that didn't finish: run the Technique again, and a step
-that asks for exactly the same uses it instead of paying again. `items` says which batch items it is for, and `pending: "use"` that
+that asks for exactly the same uses it instead of paying again. One without `reuse` waits for a person, and running its card would
+buy it again. `items` says which batch items it is for, and `pending: "use"` that
 a run has it just now.
 Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167), or everything
 or one card with `run.cancel_all`. `run.jobs` gives state, queue position and progress where the

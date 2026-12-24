@@ -73,7 +73,7 @@ pub(super) fn ask(h: &mut Harness<'static, NodeCraftApp>, cards: &[NodeId]) {
     asked(h);
 }
 
-fn asked(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn asked(h: &mut Harness<'static, NodeCraftApp>) {
     frames_until(h, |app| app.run_confirm.as_ref().is_some_and(|confirm| !confirm.estimating()));
     // The dialog's height settles after its text is known.
     h.run();
@@ -434,7 +434,7 @@ fn a_refused_card_tries_again_for_what_is_missing() {
 
 /// The cards of a technique only run together: what is offered is the whole of it again, under that name.
 #[test]
-fn a_technique_never_offers_only_what_is_missing() {
+fn a_technique_goes_on_with_what_was_paid_for() {
     const VERSION: CanvasId = CanvasId::from_bytes([100; 16]);
     const PLACED: NodeId = NodeId::from_bytes([101; 16]);
     let (mut h, provider) = two_on("mock-metered", 0);
@@ -455,9 +455,11 @@ fn a_technique_never_offers_only_what_is_missing() {
     assert_eq!(provider.mock.billed(), 1);
     open_queue(&mut h);
     h.run();
-    assert!(h.query_by_role_and_label(Role::Button, CONTINUE_HIGHER).is_none());
+    // It runs as a whole: nobody is told that it makes only what is missing.
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, CONTINUE_HIGHER).count(), 2, "on its card and in the queue");
+    assert!(h.query_by_role_and_label(Role::Button, "Retry").is_none());
     pictured(&mut h, "technique-at-its-limit");
-    press_first(&mut h, "Retry");
+    press_first(&mut h, CONTINUE_HIGHER);
     asked(&mut h);
     assert!(h.query_by_label_contains("missing").is_none());
     assert_eq!(unpriced(&h), all, "all of it");
@@ -479,13 +481,14 @@ fn a_technique_never_offers_only_what_is_missing() {
         };
         facts.of(C, PLACED, app.theme.tokens()).message.map(|message| message.about).unwrap_or_default()
     };
-    assert!(about(h.state()).ends_with("What was paid for is kept, and running it again uses it."), "{}", about(h.state()));
+    let kept = super::super::card_states::KEPT_PAID;
+    assert!(about(h.state()).contains("Run it again with a higher limit.") && about(h.state()).ends_with(kept), "{}", about(h.state()));
 
     // Its card says so after a restart too, when how the run ended isn't known any more.
     h.state_mut().runs.as_mut().unwrap().test_forget_ends();
     h.state_mut().queue_open = false;
     h.run_steps(4);
-    h.get_by_label("It isn't finished");
+    h.get_by_label("An earlier run didn't finish");
     pictured(&mut h, "technique-kept-after-restart");
     press_first(&mut h, "Run again");
     asked(&mut h);

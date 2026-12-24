@@ -470,7 +470,7 @@ fn going(share: Option<f32>) -> Status {
 
 fn failed() -> Status {
     let message =
-        failure("rate limited: the provider asked to wait", nodecraft_engine::run_host::VariationsLeft::All, Some("Not charged."), Some(Act::Details));
+        failure("rate limited: the provider asked to wait", nodecraft_engine::run_host::VariationsLeft::All, false, Some("Not charged."), Some(Act::Details));
     Status { marks: vec![mark(Kind::Failed, "Failed")], message: Some(message), ..Status::default() }
 }
 

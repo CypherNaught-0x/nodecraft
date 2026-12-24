@@ -33,6 +33,12 @@
   person, as a plain card's does, whose next run would buy it again.
 - **Not what was cut short.** What its provider cut short is never given to another run, however it
   came: a person decides about it.
+- **What App mode says.** The form shows the card's messages, and says of the result under them what is
+  true: "What it did finish is below.", or that it is from an earlier run. "The result below is
+  another one." stands only beside a result that a person can keep. What the next run uses has gone
+  into no result yet, so there it says "The result below was made without it."
+- **Which results are a run's own.** What comes back after a restart, and what a person keeps, belongs
+  to the run that asked for it, not to one that was started since.
 - **Not done.** What a technique inside a technique made isn't put on the card after a restart; the
   next run uses it. A paid step shared by all items of a batch keeps the technique from running only
   what is missing: it is run in full, and quoted so, and uses what is held.
