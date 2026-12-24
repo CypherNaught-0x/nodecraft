@@ -89,6 +89,36 @@ fn idle_with(motion: &str) {
     assert_still(&mut h, "after a change of theme");
 }
 
+/// Every panel, a notice that stays and a panel that floats: none of them keeps the window drawing.
+#[test]
+fn an_idle_window_with_a_panel_or_a_notice_open_asks_for_no_repaint() {
+    use crate::app::shell::{dock::Dockable, dock_tests::open_panel};
+    for motion in ["full", "less"] {
+        let mut h = chain_harness();
+        h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+        h.state_mut().sharing = Some(crate::app::sharing::tests::crowd(&["Mara", "Jon"]));
+        h.run_steps(8);
+        let mut opened = 0;
+        for panel in Dockable::ALL {
+            if open_panel(h.state_mut(), panel) {
+                opened += 1;
+                assert_still(&mut h, &format!("{panel:?} open, {motion} motion"));
+            }
+        }
+        assert!(opened >= Dockable::ALL.len() - 3, "{opened} panels opened");
+        h.state_mut().selection.only(chain_id(2));
+        h.state_mut().open_details(None);
+        assert_still(&mut h, &format!("the details of a card, {motion} motion"));
+        h.state_mut().details.open = false;
+        assert!(h.state_mut().publish_canvas(None), "{:?}", h.state().notice);
+        assert_still(&mut h, &format!("the panel to publish with, {motion} motion"));
+        h.state_mut().publishing = None;
+        let app = h.state_mut();
+        app.notice = app.notices.with_action(NoticeKind::Error, "One result was made but not kept.", "Show card", "canvas.fit_all");
+        assert_still(&mut h, &format!("a notice that stays, {motion} motion"));
+    }
+}
+
 #[test]
 fn an_empty_window_asks_for_no_repaint() {
     let mut h =
