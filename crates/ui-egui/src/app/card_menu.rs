@@ -2,8 +2,8 @@
 //! borrows the canvas. The groups come in this order: save its result, what only this kind of card
 //! can do, what every card can do, select, and lay the selection out.
 use super::{
-    NodeCraftApp, SelectQuery, batch_review, element_library_view, elements, fields, image_tools, mask_editor, publish_technique, reader, styles, tags,
-    technique_menu,
+    NodeCraftApp, SelectQuery, batch_review, element_library_view, elements, fields, image_tools, mask_editor, media_fixes, publish_technique, reader, styles,
+    tags, technique_menu,
 };
 use crate::{icons::Icon, selection, stock::StockUi as _, theme::Tokens};
 use nodecraft_engine::Session;
@@ -21,6 +21,7 @@ pub(super) enum Action {
     Field(fields::FieldAction),
     Select(SelectQuery),
     ImageTool(image_tools::Request),
+    Media(media_fixes::Fix),
     Split(NodeId, u32, u32),
     #[cfg(not(target_arch = "wasm32"))]
     ComfyServer(NodeId, Option<String>),
@@ -169,6 +170,9 @@ impl CardMenu<'_> {
         }
         if batch_review::reviewable(node) {
             row(ui, Icon::Table, "Review items…", "Step through each batch item's result, or see every combination", None, Action::Review(id));
+        }
+        if let Some(fix) = media_fixes::menu(ui, node) {
+            action = Some(Action::Media(fix));
         }
         if node.kind != nodecraft_nodes::mask::ID
             && let Some(from) = image_tools::output(node)
@@ -326,6 +330,7 @@ impl NodeCraftApp {
                 self.selection.replace(chosen);
             }
             Action::ImageTool(request) => self.image_tool(request),
+            Action::Media(fix) => self.media_fix(fix),
             Action::Split(node, rows, columns) => self.split_grid(node, rows, columns, t),
             #[cfg(not(target_arch = "wasm32"))]
             Action::ComfyServer(node, server) => {

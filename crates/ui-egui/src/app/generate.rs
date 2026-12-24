@@ -882,9 +882,8 @@ impl NodeCraftApp {
             return;
         };
         let edge = t.viewer_width * ctx.pixels_per_point();
-        let hash = asset.hash;
         let assets = self.session.assets();
-        let preview = self.previews.request_asset(ctx, hash, edge, || assets.preview_read(&asset));
+        let preview = self.previews.request_asset(ctx, &asset, edge, || assets.preview_read(&asset));
         let mut open = true;
         // A tall image is shown smaller rather than past the bottom of the window (#959).
         let room = crate::floating::body_room(ctx, egui::Id::new("image_viewer"), &t);

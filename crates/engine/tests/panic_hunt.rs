@@ -412,6 +412,18 @@ fn template(id: &str) -> (Session, Value) {
         )
         .unwrap();
     }
+    if id == "image.use_profile" {
+        let bytes = nodecraft_media::display_p3_png(4, 4, [200, 100, 50]).unwrap();
+        nodecraft_engine::import::import_files(
+            &mut session,
+            canvas(),
+            nodecraft_graph::Position::default(),
+            0.0,
+            &[nodecraft_engine::import::Incoming { name: "p3.png", bytes: &bytes }],
+            &[node_id(5)],
+        )
+        .unwrap();
+    }
     if id.starts_with("canvas.search_") {
         session.swap_resource(Some(nodecraft_engine::search_cmds::SearchContext {
             canvas: canvas(),
@@ -987,6 +999,7 @@ fn template(id: &str) -> (Session, Value) {
         "image.tools" => json!({"canvas":canvas(),"from":{"node":node_id(5),"port":"out"}}),
         "image.tool" => json!({"canvas":canvas(),"tool":"grade","from":{"node":node_id(5),"port":"out"},"id":node_id(7),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16])],"pos":{"x":1,"y":2}}),
+        "image.use_profile" => json!({"canvas":canvas(),"id":node_id(5),"apply":false}),
         "mask.refit" => json!({"canvas":canvas(),"id":node_id(1),"fit":true}),
         "mask.status" => json!({"canvas":canvas()}),
         "layers.list" => json!({"canvas":canvas(),"id":node_id(9)}),

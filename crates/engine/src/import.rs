@@ -188,7 +188,11 @@ fn plan<'a>(file: &Incoming<'a>, text_left: usize) -> Result<Plan<'a>, String> {
             match probe_image(file.bytes, &Limits::default()) {
                 // Everything the header proves travels with the asset (#393), and is checked again
                 // whenever the reference is written.
-                Ok(probed) => meta = nodecraft_format::image_header_meta(&probed),
+                Ok(probed) => {
+                    meta = nodecraft_format::image_header_meta(&probed);
+                    // Its colours are converted from its profile wherever it is used from now on.
+                    meta.color_profile = nodecraft_format::image_color_profile(file.bytes);
+                }
                 Err(_) if decodes_later(&sniffed) => {}
                 Err(_) => return Err("the image can't be read".into()),
             }

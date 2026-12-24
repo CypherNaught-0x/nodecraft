@@ -171,7 +171,7 @@ impl NodeCraftApp {
                 && (asset.mime.essence().starts_with("image/") || asset.mime.essence() == "application/pdf")
             {
                 let assets = self.session.assets();
-                let preview = self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(&asset));
+                let preview = self.previews.request_asset(&ctx, &asset, edge, || assets.preview_read(&asset));
                 thumbnails.insert(asset.hash, preview);
             }
         }

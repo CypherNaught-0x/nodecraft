@@ -682,7 +682,7 @@ pub(super) fn thumbnail<'a>(
     let kind = kind_of(&asset.mime);
     let preview = matches!(kind, Some(Modality::Image | Modality::Document)).then(|| {
         let assets = session.assets();
-        previews.request_asset(ctx, asset.hash, t.object_picture * ctx.pixels_per_point(), || assets.preview_read(asset))
+        previews.request_asset(ctx, asset, t.object_picture * ctx.pixels_per_point(), || assets.preview_read(asset))
     });
     let sign = kind_tile(t, kind);
     match preview {

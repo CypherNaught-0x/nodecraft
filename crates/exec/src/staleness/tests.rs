@@ -596,6 +596,7 @@ fn effective_default_and_stored_payloads_have_identical_hashes_and_admission_bou
                     has_alpha: Some(true),
                     bits_per_channel: Some(u8::MAX),
                     color_space: Some(nodecraft_types::ColorSpace::IccProfile),
+                    color_profile: Some(nodecraft_types::ColorProfile::ProPhotoRgb),
                 },
             }),
         ),
@@ -677,6 +678,7 @@ fn scalar_and_media_reservations_cover_json_before_serialization_and_keep_v2_byt
                 has_alpha: Some(true),
                 bits_per_channel: Some(u8::MAX),
                 color_space: Some(nodecraft_types::ColorSpace::IccProfile),
+                color_profile: Some(nodecraft_types::ColorProfile::ProPhotoRgb),
             },
         }),
     ];

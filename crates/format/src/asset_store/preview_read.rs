@@ -23,6 +23,7 @@ pub struct PreviewAssetRead {
     mime: String,
     width: Option<u32>,
     height: Option<u32>,
+    converts_colors: bool,
 }
 impl AssetStore {
     /// Constant-size ownership capture after a descriptor lookup. No locks, reads, hashing,
@@ -47,7 +48,14 @@ impl AssetStore {
             return Err(PreviewReadError::Capacity);
         }
         mime.push_str(essence);
-        Ok(PreviewAssetRead { entry: entry.clone(), context: self.context.clone(), mime, width: asset.meta.width, height: asset.meta.height })
+        Ok(PreviewAssetRead {
+            entry: entry.clone(),
+            context: self.context.clone(),
+            mime,
+            width: asset.meta.width,
+            height: asset.meta.height,
+            converts_colors: asset.meta.converts_colors(),
+        })
     }
 }
 impl PreviewAssetRead {
@@ -56,6 +64,10 @@ impl PreviewAssetRead {
     }
     pub fn byte_len(&self) -> u64 {
         self.entry.identity.bytes
+    }
+    /// Whether the reference says its colours are converted from the embedded profile.
+    pub fn converts_colors(&self) -> bool {
+        self.converts_colors
     }
     pub fn is_empty(&self) -> bool {
         self.byte_len() == 0

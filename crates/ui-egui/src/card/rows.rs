@@ -279,10 +279,18 @@ pub(super) fn held(modality: Modality, value: Option<&Value>) -> String {
     let kind = asset.mime.essence();
     let kind = kind.rsplit(['/', '+']).next().unwrap_or(kind);
     let kind = kind.strip_prefix("x-").unwrap_or(kind).to_uppercase();
-    match (asset.meta.width, asset.meta.height) {
+    let mut said = match (asset.meta.width, asset.meta.height) {
         (Some(w), Some(h)) => format!("{w} × {h} · {kind}"),
         _ => kind,
+    };
+    // The colours its file was saved in, when they aren't sRGB (or may not be).
+    match (asset.meta.color_profile, asset.meta.color_space) {
+        (Some(nodecraft_types::ColorProfile::Srgb), _) => {}
+        (Some(profile), _) => said.push_str(&format!(" · {}", profile.label())),
+        (None, Some(nodecraft_types::ColorSpace::IccProfile)) => said.push_str(" · color profile not used"),
+        (None, _) => {}
     }
+    said
 }
 
 /// Something about the card that isn't changed here: no control, so no ground of one. An `Err` is what is said while there is nothing. `room` is kept

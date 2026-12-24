@@ -652,6 +652,9 @@ fn outputs_with_work(
                 let meta = if mime == nodecraft_media::svg::MIME {
                     let info = nodecraft_media::svg::probe(bytes, &Default::default()).map_err(|_| invalid("the provider returned an unsafe SVG"))?;
                     nodecraft_types::MediaMeta { width: Some(info.width), height: Some(info.height), ..Default::default() }
+                } else if mime.starts_with("image/") {
+                    // A picture made in a wide-gamut colour space is converted like an added one.
+                    nodecraft_types::MediaMeta { color_profile: nodecraft_format::image_color_profile(bytes), ..Default::default() }
                 } else {
                     crate::import::timed_meta(&mime, bytes)
                 };

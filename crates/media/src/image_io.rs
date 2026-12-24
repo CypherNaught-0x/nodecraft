@@ -1,7 +1,12 @@
 //! Image metadata and decoding behind size caps.
 
 mod color;
+mod profile;
 mod reader;
+pub use profile::RgbProfile;
+/// A one-colour PNG with an embedded Display P3 profile, for other crates' tests.
+#[cfg(any(test, feature = "fixtures"))]
+pub use profile::display_p3_png;
 pub use reader::{MAX_IMAGE_PROBE_BYTES, probe_image_reader};
 
 use std::io::Cursor;
@@ -81,8 +86,7 @@ pub struct ImageMeta {
     pub bits_per_channel: u8,
     pub has_alpha: bool,
     /// What the file says about its colour space, or `None` where this build doesn't read
-    /// everything the format can say (#393). NodeCraft decodes every image as sRGB and applies
-    /// no profile yet.
+    /// everything the format can say (#393). [`image_profile`] reads the profile itself.
     pub color_tag: Option<ColorTag>,
 }
 
@@ -114,8 +118,42 @@ pub fn image_requires_orientation(bytes: &[u8], limits: &Limits) -> Result<bool,
     Ok(orientation != Orientation::NoTransforms)
 }
 
+/// The embedded RGB profile [`decode_image_in_srgb`] converts an image from, read from its header;
+/// `None` for an image without one, or with one this build doesn't apply.
+pub fn image_profile(bytes: &[u8], limits: &Limits) -> Option<RgbProfile> {
+    let (meta, _, mut decoder) = open(bytes, limits).ok()?;
+    embedded(bytes, &meta, &mut decoder).map(|profile| profile.name)
+}
+
+/// The profile of an opened colour image. Another colour space the file declares (a PNG `cICP`
+/// chunk) outranks it, and a WebP whose chunks reach past its end isn't asked: its decoder would
+/// allocate what they claim.
+fn embedded(bytes: &[u8], meta: &ImageMeta, decoder: &mut impl ImageDecoder) -> Option<profile::Source> {
+    if !matches!(meta.color, ColorModel::Rgb | ColorModel::Rgba)
+        || matches!(meta.color_tag, Some(tag) if tag != ColorTag::IccProfile)
+        || (meta.mime == "image/webp" && !color::webp_exif_fits(bytes))
+    {
+        return None;
+    }
+    let icc = decoder.icc_profile().ok().flatten()?;
+    profile::Source::read(&icc)
+}
+
+/// As [`decode_image`], with the colours converted to sRGB from the image's embedded RGB profile.
+/// An image without one, or with one this build doesn't apply, decodes as [`decode_image`] does.
+pub fn decode_image_in_srgb(bytes: &[u8], limits: &Limits) -> Result<(ImageMeta, DynamicImage), MediaError> {
+    let (meta, orientation, mut decoder) = open(bytes, limits)?;
+    let profile = embedded(bytes, &meta, &mut decoder);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    if let Some(profile) = profile {
+        profile.convert(&mut image);
+    }
+    image.apply_orientation(orientation);
+    Ok((meta, image))
+}
+
 /// Decodes an image (the first frame of an animation) within `limits`, upright: the file's EXIF
-/// orientation is applied.
+/// orientation is applied. Its colours are the stored ones, whatever profile the file embeds.
 pub fn decode_image(bytes: &[u8], limits: &Limits) -> Result<(ImageMeta, DynamicImage), MediaError> {
     let (meta, orientation, decoder) = open(bytes, limits)?;
     let mut image = DynamicImage::from_decoder(decoder)?;

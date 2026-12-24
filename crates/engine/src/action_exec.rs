@@ -316,7 +316,7 @@ impl LocalActions {
         if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > actions.pixels {
             return Err(format!("the input image is larger than {} megapixels", actions.pixels / 1_000_000));
         }
-        let (_, decoded) = nodecraft_media::decode_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
+        let (_, decoded) = nodecraft_format::decode_image(&source.meta, bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
         let scale = self.scales.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash).copied().unwrap_or(1.0);
         let longer = decoded.width().max(decoded.height());
         if let Some(edge) = self.preview_edge.filter(|edge| longer > *edge) {

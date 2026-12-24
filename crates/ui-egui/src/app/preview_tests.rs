@@ -219,7 +219,7 @@ fn native_preview_busy_recovers_on_an_external_frame_without_a_busy_wake() {
     assert_eq!(h.state().previews.test_pending_and_failed(), (0, 0));
     let mut acquisitions = 0;
     let ctx = h.ctx.clone();
-    let _ = h.state_mut().previews.request_asset(&ctx, asset.hash, 320.0, || {
+    let _ = h.state_mut().previews.request_asset(&ctx, &asset, 320.0, || {
         acquisitions += 1;
         preview_store.preview_read(&asset)
     });

@@ -499,7 +499,7 @@ fn pictures(
     done.filter_map(|view| {
         let node = session.document().canvases().get(&view.canvas)?.nodes().get(&view.node)?;
         let asset = nodecraft_engine::split::image_made(node, &view.made.as_ref()?.assets)?;
-        match previews.request_asset(ctx, asset.hash, edge, || session.assets().preview_read(asset)) {
+        match previews.request_asset(ctx, asset, edge, || session.assets().preview_read(asset)) {
             crate::preview::Preview::Ready { texture, size, .. } => Some((view.key, Tile::Picture(texture, size))),
             _ => None,
         }

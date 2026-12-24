@@ -52,11 +52,24 @@ Decode sRGB channels to linear light with the standard piecewise sRGB transfer. 
 coverage. Color grade and tint formulas use unassociated linear RGB. Sampling, convolution and
 source-over use premultiplied linear RGBA, then unpremultiply and encode once per stage. Clamp final SDR
 channels to [0, 1], round to nearest byte; if quantized alpha is zero, newly computed RGB is zero.
-Luminance is `0.2126 R + 0.7152 G + 0.0722 B`. The media pipeline currently assumes sRGB rather
-than applying ICC profiles; this API does not claim HDR or color-profile fidelity. An imported
-image's reference records what its file says (`color_space`: untagged, sRGB, ICC profile or
-other), but no action reads or applies it yet, and action outputs record only their size
-([decision](decisions/2026-10-21-image-header-metadata.md)).
+Luminance is `0.2126 R + 0.7152 G + 0.0722 B`. The actions work on sRGB pixels. An
+image whose reference names the color profile its file embeds (`color_profile`) is converted to
+sRGB in the one decode step every reader of project images shares (`nodecraft_format::decode_image`:
+actions, thumbnails, layers, stills, exports), so nothing after it knows about profiles.
+
+- Read: RGB profiles made of primaries and tone curves, ICC version 2 or 4 (Display P3, Adobe RGB,
+  ProPhoto RGB, Rec. 2020 and custom monitor profiles). Colors outside sRGB are clipped, not
+  compressed. Alpha is untouched, and a 16-bit image is converted before it is reduced to 8 bits.
+- Left as they are: CMYK, gray and lookup-table profiles, and HDR (PQ or HLG) profiles. Such an
+  image has no `color_profile` and is read as sRGB, as before.
+- An image added now gets its `color_profile` when it is added. One added by an older version
+  keeps the pixels it always had, and so do the results made from it, until the card's **Use
+  embedded color profile** (`image.use_profile`) turns the conversion on. The source card names
+  the profile in use ([decision](decisions/2026-12-24-embedded-color-profiles.md)).
+
+This is no claim of HDR or print fidelity. An image's reference also records what its file says
+about color in general (`color_space`: untagged, sRGB, ICC profile or other;
+[decision](decisions/2026-10-21-image-header-metadata.md)). Action outputs are untagged sRGB.
 
 Admitted identity paths and exact byte copies/permutations preserve every stored byte, including
 hidden RGB at alpha zero and low-alpha colors. Computed operations may canonicalize hidden RGB.
@@ -330,7 +343,7 @@ with `min(CPU alpha, GPU alpha) <= 2` may instead use maximum alpha error `2/255
 per-channel **premultiplied linear RGB** error `2/255`, calculated from returned bytes. Their
 straight-channel maxima are reported. This exception never waives hard decisions, raw-byte
 contracts or computed zero-alpha canonicalization. These are tested tolerances, not a universal
-precision proof across f32 backends. There is no HDR/ICC or speedup claim.
+precision proof across f32 backends. There is no HDR or speedup claim.
 
 Actual-device tests are explicitly ignored in ordinary CI: run
 `cargo test -p nodecraft-gpu actual_gpu_ -- --ignored --nocapture` on a compatible adapter.

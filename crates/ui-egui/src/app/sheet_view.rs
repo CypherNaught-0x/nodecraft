@@ -820,7 +820,7 @@ impl NodeCraftApp {
                 Preview::Image(asset) => {
                     let edge = side * ui.ctx().pixels_per_point();
                     let assets = self.session.assets();
-                    let preview = self.previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset));
+                    let preview = self.previews.request_asset(ui.ctx(), asset, edge, || assets.preview_read(asset));
                     crate::card::show_image(ui, rect.shrink(t.inset), &preview, None, t);
                 }
                 Preview::Text(text) => {

@@ -417,6 +417,7 @@ mod library_view;
 mod live;
 mod mask_badges;
 mod mask_editor;
+mod media_fixes;
 mod mentions;
 #[cfg(test)]
 mod menus959_tests;
@@ -2209,7 +2210,7 @@ impl NodeCraftApp {
                     let previews = &mut self.previews;
                     let rows = rows
                         .iter()
-                        .map(|row| row.iter().map(|asset| previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset))).collect())
+                        .map(|row| row.iter().map(|&asset| previews.request_asset(ui.ctx(), asset, edge, || assets.preview_read(asset))).collect())
                         .collect();
                     // Each step of a drag makes new images: the last ones stay until these decode.
                     let rows = if preview.is_some() { self.live.steady(node.id, rows) } else { rows };
@@ -2276,7 +2277,7 @@ impl NodeCraftApp {
                             .map(|asset| {
                                 let kind = card::connected::MediaKind::of(asset);
                                 let edge = card::connected::request_edge(asset, side);
-                                let preview = kind.previews().then(|| previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset)));
+                                let preview = kind.previews().then(|| previews.request_asset(ui.ctx(), asset, edge, || assets.preview_read(asset)));
                                 card::connected::Thumb { kind, preview }
                             })
                             .collect();
@@ -2295,7 +2296,7 @@ impl NodeCraftApp {
                     let (store, previews) = (self.session.assets(), &mut self.previews);
                     let shown = assets.iter().take(card::PICTURES).map(|asset| {
                         let edge = card::connected::request_edge(asset, side);
-                        let preview = previews.request_asset(ui.ctx(), asset.hash, edge, || store.preview_read(asset));
+                        let preview = previews.request_asset(ui.ctx(), asset, edge, || store.preview_read(asset));
                         card::connected::Thumb { kind: card::connected::MediaKind::of(asset), preview: Some(preview) }
                     });
                     wired.push(card::Wired { port: port.name.clone(), pictures: shown.collect(), count: assets.len() });
@@ -4228,6 +4229,8 @@ mod card_states_tests;
 mod card_surface_tests;
 #[cfg(test)]
 mod floating957_tests;
+#[cfg(test)]
+mod media_fixes_tests;
 #[cfg(test)]
 mod ports_tests;
 #[cfg(test)]

@@ -255,7 +255,7 @@ impl Cache {
                                 .unwrap_or(input.session.assets());
                             match input.previews.request_asset(
                                 ui.ctx(),
-                                image.asset.hash,
+                                &image.asset,
                                 (size.x * input.view.zoom * ui.ctx().pixels_per_point()).min(512.0),
                                 || assets.preview_read(&image.asset),
                             ) {

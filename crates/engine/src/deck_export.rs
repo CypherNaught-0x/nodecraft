@@ -506,7 +506,7 @@ fn raster(
     if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > limits.pixels {
         return Err(Error::new(ErrorKind::InvalidInput, format!("an image on a slide is larger than {} megapixels", limits.pixels / 1_000_000)));
     }
-    let (_, decoded) = nodecraft_media::decode_image(bytes, &decode).map_err(|_| unreadable())?;
+    let (_, decoded) = nodecraft_format::decode_image(&asset.meta, bytes, &decode).map_err(|_| unreadable())?;
     let rgba = decoded.into_rgba8();
     nodecraft_actions::image::Raster::new(rgba.width(), rgba.height(), rgba.into_raw(), limits).map_err(|_| unreadable())
 }
