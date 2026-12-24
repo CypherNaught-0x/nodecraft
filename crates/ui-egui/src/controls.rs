@@ -164,7 +164,7 @@ impl<'a> Button<'a> {
     }
 
     /// How wide it is with its words on one line.
-    pub(crate) fn width(&self, ui: &Ui, t: &Tokens) -> f32 {
+    pub fn width(&self, ui: &Ui, t: &Tokens) -> f32 {
         let words = line(ui, &self.text, Role::Name.weight(500.0)).size().x;
         let detail = self.detail.map_or(0.0, |detail| line(ui, detail, Role::Name.weight(400.0)).size().x + t.space_s);
         (self.size.padding(t) * 2.0 + self.icon.map_or(0.0, |_| t.icon_size + ICON_GAP) + words + detail).max(self.at_least)

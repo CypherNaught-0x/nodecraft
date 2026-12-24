@@ -777,6 +777,28 @@ fn a_low_window_keeps_the_answers_the_settings_and_the_message_apart() {
     }
 }
 
+/// With the settings open, too, whoever is asked for a yes sees what it is for, beside the answers.
+#[test]
+fn steps_that_wait_are_in_sight_with_the_settings_open_in_a_low_window() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for size in [egui::vec2(640.0, 400.0), egui::vec2(900.0, 480.0), egui::vec2(1000.0, 700.0)] {
+        let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+        let mut h = Harness::builder().with_size(size).build_ui_state(frame, shell(panel));
+        h.run_steps(8);
+        h.get_by_label("Settings").click();
+        h.run_steps(8);
+        wait_for_a_yes(&mut h, &script);
+        h.run_steps(8);
+        assert!(h.state().agent.draft.is_some(), "{size:?}: the settings stay open");
+        let steps: Vec<_> = h.get_all_by_label("needs your approval").map(|step| step.rect()).collect();
+        assert_eq!(steps.len(), 2, "{size:?}: both steps are told");
+        let removed = h.get_all_by_label_contains("Harbour at dawn").map(|line| line.rect()).filter(|rect| rect.max.y <= steps[0].min.y + 1.0).count();
+        assert!(removed > 0, "{size:?}: the card that goes is named");
+        let answer = h.get_by_label("Approve next").rect();
+        assert!(steps[1].max.y <= answer.min.y && steps[1].max.y > 0.0, "{size:?}: {steps:?}, answers from {answer:?}");
+    }
+}
+
 /// The sidebar with nothing said, with steps that wait for a yes, and with its settings open.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
@@ -808,6 +830,16 @@ fn pictures_of_the_agent() {
             save(&mut h, "agent-details");
             h.get_by_label("@").click();
             save(&mut h, "agent-mention");
+            // Its settings were open when the steps came.
+            let (panel, script) = self::panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+            let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).wgpu();
+            let mut h = builder.build_ui_state(frame, shell(panel));
+            h.state_mut().app.theme = kind;
+            h.run_steps(8);
+            h.get_by_label("Settings").click();
+            h.run_steps(8);
+            wait_for_a_yes(&mut h, &script);
+            save(&mut h, "agent-waiting-settings");
         }
     }
 }

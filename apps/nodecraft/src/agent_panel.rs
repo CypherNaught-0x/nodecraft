@@ -382,8 +382,9 @@ impl AgentPanel {
                 self.message(ui, app, status, if short { 1 } else { 3 }, &mut intents);
             });
             // A conversation is read from its end; the settings in its place, and the words before the first
-            // question, from their start. Each keeps where it was scrolled to.
-            let settings = short && self.draft.is_some();
+            // question, from their start. Each keeps where it was scrolled to. Steps that wait for a yes are
+            // always told, settings or not: nobody can agree to what isn't in sight.
+            let settings = short && self.draft.is_some() && status != Status::Waiting;
             let any = self.agent.timeline().next().is_some();
             let list = egui::ScrollArea::vertical().id_salt(("nodecraft-agent-list", settings, any)).auto_shrink([false, false]);
             list.stick_to_bottom(any && !settings).show(ui, |ui| {
@@ -542,6 +543,11 @@ impl AgentPanel {
             })
             .collect();
         ui.add(egui::Label::new(Role::Body.text(waiting_text(&planned), t.text)).wrap());
+        let (all, next) = (format!("Approve all {}", planned.len()), "Approve next");
+        let wide = |ui: &egui::Ui, name: &str| controls::button(name).size(Size::Card).width(ui, t) + t.space_s;
+        let several = planned.len() > 1;
+        // In a sidebar too narrow for the three of them, No goes on a line of its own, at the left as ever.
+        let below = several && wide(ui, next) + wide(ui, &all) + wide(ui, "Decline") - t.space_s > ui.available_width();
         nodecraft_ui_egui::floating::answers(ui, t, |ui| {
             let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
             let why_not = busy.then_some("Available once the project has finished saving or opening");
@@ -550,16 +556,19 @@ impl AgentPanel {
                     intents.push(intent);
                 }
             };
-            if planned.len() > 1 {
-                approve(ui, "Approve next".into(), Look::Primary, "Run the first step that waits; the others ask again", Intent::ApproveNext);
-                approve(ui, format!("Approve all {}", planned.len()), Look::Secondary, "Run every step as it is described above", Intent::Approve);
+            if several {
+                approve(ui, next.into(), Look::Primary, "Run the first step that waits; the others ask again", Intent::ApproveNext);
+                approve(ui, all, Look::Secondary, "Run every step as it is described above", Intent::Approve);
             } else {
                 approve(ui, "Approve".into(), Look::Primary, "Run the step as it is described above", Intent::Approve);
             }
-            if controls::button("Decline").size(Size::Card).show(ui, t).clicked() {
+            if !below && controls::button("Decline").size(Size::Card).show(ui, t).clicked() {
                 intents.push(Intent::Decline);
             }
         });
+        if below && controls::button("Decline").size(Size::Card).show(ui, t).clicked() {
+            intents.push(Intent::Decline);
+        }
     }
 }
 
