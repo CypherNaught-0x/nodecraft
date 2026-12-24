@@ -312,8 +312,7 @@ fn uuid() -> Json {
 }
 
 fn pos() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    json!({"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}})
+    crate::command_schemas::position()
 }
 
 fn set_schema() -> Json {

@@ -530,6 +530,7 @@ fn price_of(c: &Context<'_>, routing: &RoutingAuthority, plan: &nodecraft_exec::
         return Some(TechniquePrice::default());
     }
     let mut quote = nodecraft_exec::admission::quote(plan, canvas, c.kinds, catalog).ok()?;
+    let later = plan.steps.iter().filter(|step| step.jobs.is_none()).map(|step| step.node).collect();
     crate::comfy_partner_quotes::apply(c.resources, &routing.routing, canvas, &mut quote).ok()?;
     let found = crate::provider_quotes::found(plan, c.resources, routing.nonce).ok()?;
     crate::provider_quotes::apply(&mut quote, &found).ok()?;
@@ -537,7 +538,7 @@ fn price_of(c: &Context<'_>, routing: &RoutingAuthority, plan: &nodecraft_exec::
     Some(TechniquePrice {
         totals: quote.totals.values().copied().collect(),
         complete: quote.is_complete(),
-        up_to: !crate::run_cmds::up_to(catalog, &quote.steps).is_empty(),
+        up_to: !crate::run_cmds::up_to(catalog, &quote.steps, &later).is_empty(),
     })
 }
 

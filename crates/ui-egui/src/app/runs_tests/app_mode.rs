@@ -5,6 +5,8 @@ use nodecraft_providers::{BoxFuture, ErrorKind, JobHandle, JobProgress, Provider
 use nodecraft_types::TechniqueId;
 use std::sync::atomic::AtomicBool;
 
+mod limits;
+
 const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
 const SUBJECT: NodeId = NodeId::from_bytes([0x51; 16]);
 const BATCH: NodeId = NodeId::from_bytes([0x52; 16]);
@@ -59,26 +61,38 @@ fn form(subjects: &str) -> Harness<'static, NodeCraftApp> {
     let choosy = Choosy(image(MockModel::new(MockOutput::Image)), Arc::default());
     let mut h =
         scene(Box::new(move |adapter, _| if adapter == "mock" { Ok(Arc::new(choosy.clone())) } else { Err(Readiness::NotSetUp("not in this test".into())) }));
+    placed(&mut h, subjects, &[(N, "Drawing")]);
+    h
+}
+
+/// Opens the form of a Technique that has each of `steps` draw each of these `subjects`, a result of its own each.
+fn placed(h: &mut Harness<'static, NodeCraftApp>, subjects: &str, steps: &[(NodeId, &str)]) {
     let session = &mut h.state_mut().session;
     let mut ask = |command: &str, params: serde_json::Value| session.dispatch(command, &params).unwrap();
     ask("node.create", json!({"canvas": C, "id": SUBJECT, "kind": "source.text", "pos": {"x": -300.0, "y": 420.0}}));
     ask("node.param_set", json!({"canvas": C, "id": SUBJECT, "name": "text", "value": Value::Text("a hill".into())}));
     let wire = |id: u8, from: (NodeId, &str), to: (NodeId, &str)| json!({"canvas": C, "edge": {"id": EdgeId::from_bytes([id; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": 0}});
-    ask("edge.connect", wire(1, (SUBJECT, "out"), (N, "prompt")));
+    for (id, (step, _)) in (1..).zip(steps) {
+        ask("edge.connect", wire(id, (SUBJECT, "out"), (*step, "prompt")));
+    }
     let version = CanvasId::from_bytes([0x71; 16]);
+    let outputs: Vec<_> = steps.iter().map(|(node, name)| json!({"node": node, "name": name})).collect();
     ask(
         "technique.publish",
         json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([40; 16]), "technique": TechniqueId::from_bytes([0x7e; 16]),
-            "name": "Draw", "inputs": [{"node": SUBJECT, "name": "Subject"}], "outputs": [{"node": N, "name": "Drawing"}], "params": []}),
+            "name": "Draw", "inputs": [{"node": SUBJECT, "name": "Subject"}], "outputs": outputs, "params": []}),
     );
     ask("technique.place", json!({"canvas": C, "version": version, "id": PLACED, "pos": {"x": 700.0, "y": 120.0}}));
     ask("node.create", json!({"canvas": C, "id": BATCH, "kind": nodecraft_nodes::batch::ID, "pos": {"x": 300.0, "y": 620.0}}));
     ask("node.param_set", json!({"canvas": C, "id": BATCH, "name": "text", "value": Value::Text(subjects.into())}));
-    ask("edge.connect", wire(2, (BATCH, "item"), (PLACED, "subject")));
+    ask("edge.connect", wire(9, (BATCH, "item"), (PLACED, "subject")));
+    opened(h);
+}
+
+fn opened(h: &mut Harness<'static, NodeCraftApp>) {
     h.state_mut().open_app_mode(PLACED);
-    crate::app::tests::pictures(&mut h);
+    crate::app::tests::pictures(h);
     h.run_steps(6);
-    h
 }
 
 fn results(app: &NodeCraftApp) -> &[nodecraft_graph::Generation] {

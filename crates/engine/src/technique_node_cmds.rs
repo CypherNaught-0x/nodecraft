@@ -336,10 +336,6 @@ macro_rules! spec {
     };
 }
 
-fn coordinate() -> Json {
-    json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE})
-}
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec!(
@@ -348,7 +344,7 @@ pub fn specs() -> Vec<CommandSpec> {
             schema(
                 &["canvas", "version", "id", "pos"],
                 json!({"canvas": uuid(), "version": uuid(), "id": uuid(),
-                    "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate(), "y": coordinate()}}})
+                    "pos": crate::command_schemas::position()})
             ),
             "{canvas, version: CanvasId of a published version, id: new NodeId, pos: {x, y}} -> {id, technique, version}; one node running that version: its inputs and outputs are the technique's, its parameters the ones the technique exposes. It keeps that version until upgraded.",
             place

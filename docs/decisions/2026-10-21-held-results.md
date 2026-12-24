@@ -1,5 +1,8 @@
 ## 2026-10-21 · Paid results a run can't keep are held, not dropped (#369)
 
+Amended by [Batch items return after a restart](2026-12-22-batch-items-return-after-restart.md): batch items can be retried, free jobs don't wait
+for held results, and `run.held_place_all`.
+
 - **What is held.** A finished model job's result is held, exactly as the provider returned it,
   when it can't be converted or imported, doesn't fit its card's ports, or can't be recorded. A
   text card given two texts, or an image card given a text, are examples; so is a card that was

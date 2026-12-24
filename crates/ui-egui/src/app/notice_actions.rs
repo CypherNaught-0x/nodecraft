@@ -27,6 +27,18 @@ impl NodeCraftApp {
             Target::DiscardPublishing(canvases) => self.discard_publishing(&canvases),
             Target::UndoCanvas(canvas) => self.undo_canvas(canvas),
             Target::HeldOpen => self.open_held(ctx),
+            Target::Run(canvas, mut cards) => {
+                if self.canvas != canvas {
+                    self.show_canvas(canvas);
+                }
+                let there = self.session.document().canvases().get(&self.canvas).filter(|open| open.id() == canvas);
+                cards.retain(|card| there.is_some_and(|canvas| canvas.nodes().contains_key(card)));
+                if cards.is_empty() {
+                    self.notice = self.notices.warning("Those cards are no longer in the project.");
+                } else if let Err(error) = self.request_runs(cards, super::generate::RunKind::Generate) {
+                    self.notice = self.notices.error(error.message);
+                }
+            }
         }
     }
 

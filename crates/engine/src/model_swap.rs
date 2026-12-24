@@ -1,7 +1,7 @@
 //! One source-aware preparation for single and bulk model choices. No services or paid work.
 use crate::{commands::Context, generation_catalog::GenerationCatalog};
 use nodecraft_graph::{Change, Changeset, MAX_CHANGES, Node};
-use nodecraft_nodes::generation::{MODEL, PROMPT, is_generation};
+use nodecraft_nodes::generation::{GenerationModel, MODEL, PROMPT, is_generation};
 use nodecraft_types::{CanvasId, DropReason, Error, ErrorKind, NodeId, ParamValues, Value};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -142,7 +142,7 @@ fn reason(reason: DropReason) -> &'static str {
         DropReason::InvalidInTarget => "invalid_in_target",
     }
 }
-fn selected_model(node: &Node) -> Result<Option<&str>, Error> {
+pub(crate) fn selected_model(node: &Node) -> Result<Option<&str>, Error> {
     match node.params.get(MODEL) {
         Some(value @ Value::Text(id)) => {
             // Saved Model values predate the current catalog-ID grammar. Their existing
@@ -154,6 +154,45 @@ fn selected_model(node: &Node) -> Result<Option<&str>, Error> {
         None => Ok(None),
         _ => Err(invalid("stored model selector must be text")),
     }
+}
+
+/// One card moved to another model.
+pub(crate) struct Migrated<'a> {
+    /// The model it had, if the catalog still has it.
+    source: Option<&'a GenerationModel>,
+    /// The values it carries over, without the model and the prompt.
+    proposed: ParamValues,
+    dropped: Vec<Dropped>,
+    reset: Vec<String>,
+    pub node: Node,
+}
+
+/// `node` with `destination` as its model, keeping the settings both models have. What it is wired
+/// to is the caller's to check.
+pub(crate) fn migrate<'a>(catalog: &'a GenerationCatalog, node: &Node, previous: Option<&str>, destination: &GenerationModel) -> Result<Migrated<'a>, Error> {
+    let source = previous.and_then(|id| catalog.model(&node.kind, id));
+    let model_values: ParamValues =
+        node.params.iter().filter(|(name, _)| name.as_str() != MODEL && name.as_str() != PROMPT).map(|(name, value)| (name.clone(), value.clone())).collect();
+    let (mut proposed, dropped) = if let Some(source) = source {
+        let migration = source.parameters.migrate(&destination.parameters, &model_values)?;
+        let dropped = migration.dropped.into_iter().map(|entry| Dropped { param: entry.param, reason: reason(entry.reason).into() }).collect();
+        (migration.kept, dropped)
+    } else {
+        // No fabricated source contract. An explicit preview accounts for every opaque
+        // override being removed; the source node remains unchanged and Undo retains it.
+        let dropped = model_values.keys().map(|name| Dropped { param: name.clone(), reason: "source_unavailable".into() }).collect();
+        (ParamValues::new(), dropped)
+    };
+    let resolved = destination.parameters.resolve(&proposed, false)?;
+    if !resolved.issues.is_empty() {
+        return Err(invalid("destination model settings fail their shared parameter contract"));
+    }
+    let reset: Vec<_> = resolved.params.iter().filter(|state| state.reset).map(|state| state.name.clone()).collect();
+    for name in &reset {
+        proposed.remove(name);
+    }
+    let node = catalog.prepare_instance(node, &destination.id, &proposed)?;
+    Ok(Migrated { source, proposed, dropped, reset, node })
 }
 
 /// Prepare the complete all-target proposal. The first pass is borrowed: source payloads,
@@ -219,32 +258,7 @@ pub fn prepare(c: &Context<'_>, selection: &Selection) -> Result<PreparedSwap, E
     for id in ids {
         let node = canvas.nodes().get(&id).ok_or_else(|| Error::new(ErrorKind::NotFound, "selected node does not exist"))?;
         let previous = selected_model(node)?;
-        let source = previous.and_then(|id| catalog.model(kind, id));
-        let model_values: ParamValues = node
-            .params
-            .iter()
-            .filter(|(name, _)| name.as_str() != MODEL && name.as_str() != PROMPT)
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        let (mut proposed, dropped) = if let Some(source) = source {
-            let migration = source.parameters.migrate(&destination.parameters, &model_values)?;
-            let dropped = migration.dropped.into_iter().map(|entry| Dropped { param: entry.param, reason: reason(entry.reason).into() }).collect();
-            (migration.kept, dropped)
-        } else {
-            // No fabricated source contract. An explicit preview accounts for every opaque
-            // override being removed; the source node remains unchanged and Undo retains it.
-            let dropped = model_values.keys().map(|name| Dropped { param: name.clone(), reason: "source_unavailable".into() }).collect();
-            (ParamValues::new(), dropped)
-        };
-        let resolved = destination.parameters.resolve(&proposed, false)?;
-        if !resolved.issues.is_empty() {
-            return Err(invalid("destination model settings fail their shared parameter contract"));
-        }
-        let reset: Vec<_> = resolved.params.iter().filter(|state| state.reset).map(|state| state.name.clone()).collect();
-        for name in &reset {
-            proposed.remove(name);
-        }
-        let candidate = catalog.prepare_instance(node, &selection.model, &proposed)?;
+        let Migrated { source, proposed, dropped, reset, node: candidate } = migrate(catalog, node, previous, destination)?;
         catalog.validate_wiring(canvas, c.kinds, &candidate, false)?;
         // All definitions of one kind share one `out` port type. Thus every selected
         // candidate's incoming checks see unchanged opposite outputs, even in a bulk swap.

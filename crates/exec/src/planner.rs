@@ -85,6 +85,13 @@ pub struct Step {
     /// How many variations it makes (#81): 1, or more for a generation node asked for several.
     /// Its `jobs` are then one variation's jobs repeated this many times, in variation order.
     pub variations: usize,
+    /// How many variations the card asks for: more than `variations` in a run that makes only some of
+    /// them ([`crate::variations::limit`]).
+    pub asked: usize,
+    /// How many jobs each item and variation makes, when its kind fixes that whatever the inputs
+    /// bring ([`nodecraft_nodes::NodeKind::fixed_jobs`]): a step whose `jobs` come later is
+    /// counted with it, and the run refuses to plan another number.
+    pub jobs_each: Option<usize>,
 }
 
 /// A step that runs once per batch item combination (#92).
@@ -952,7 +959,9 @@ impl<'a> Graph<'a> {
                     }
                     match state.fanned.get(up) {
                         // A list input collects every item's list, flattened in item order (#519).
-                        Some(tags) if list && collects => {
+                        // The list of an only item is a list like any other, also where a batch
+                        // would fan out (#1248).
+                        Some(tags) if list && (collects || tags.len() <= 1) => {
                             from.extend((0..tags.len()).map(|index| InputSource::Item { node: *up, port: (*up_port).to_owned(), index, list: true }))
                         }
                         Some(_) if list => {
@@ -986,7 +995,7 @@ impl<'a> Graph<'a> {
                             // contributes its items, not a nested list; so does a fanned result.
                             match value {
                                 // A list input collects every item's list, flattened (#519).
-                                Value::List(lists) if list && !items.is_empty() && collects => {
+                                Value::List(lists) if list && !items.is_empty() && (collects || items.len() == 1) => {
                                     from.extend(flatten(lists).cloned().map(InputSource::Value));
                                 }
                                 Value::List(_) if list && !items.is_empty() => {
@@ -1105,6 +1114,7 @@ impl<'a> Graph<'a> {
             Ok(Some(jobs))
         };
         let after = after.into_iter().collect();
+        let jobs_each = kind.fixed_jobs(node);
         // Variations (#81) are for generation nodes on the canvas: a step inlined from a
         // technique makes its technique node's one result.
         let variations = match kind.descriptor().category {
@@ -1123,11 +1133,11 @@ impl<'a> Graph<'a> {
                 let reason = format!("its variations would run more than {} jobs", crate::run::MAX_STEP_JOBS);
                 return Err(vec![blocker(None, None, Reason::Invalid(reason))]);
             }
-            return Ok(Step { node: id, kind: node.kind.clone(), mode, after, inputs, jobs, fanout: None, variations });
+            return Ok(Step { node: id, kind: node.kind.clone(), mode, after, inputs, jobs, fanout: None, variations, asked: variations, jobs_each });
         }
         if variations > 1 {
             let reason = "it makes one result per batch item: set its variations to 1 to run it over a list";
-            return Err(vec![blocker(None, None, Reason::Invalid(reason.into()))]);
+            return Err(vec![blocker(None, None, Reason::PublicInvalid(reason.into()))]);
         }
         let invalid = |message: String| vec![blocker(None, None, Reason::PublicInvalid(message))];
         let relations: Vec<&[ItemTag]> = fanned.iter().map(|f| f.tags.as_slice()).collect();
@@ -1192,6 +1202,8 @@ impl<'a> Graph<'a> {
             jobs,
             fanout: Some(Fanout { items, cells, jobs: counts, resume: None }),
             variations: 1,
+            asked: 1,
+            jobs_each,
         })
     }
 

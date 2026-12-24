@@ -81,6 +81,8 @@ fn assemble(done: &Completed, text: bool, many: bool) -> nodecraft_exec::run::Pr
             }]),
             fanout: None,
             variations: 1,
+            asked: 1,
+            jobs_each: None,
         }],
         edges: vec![],
         inner: Default::default(),

@@ -105,6 +105,8 @@ pub(crate) enum Target {
     UndoCanvas(nodecraft_types::CanvasId),
     /// Open the project that was held back.
     HeldOpen,
+    /// Asks whether to run these cards of this canvas, at the price it shows then.
+    Run(nodecraft_types::CanvasId, Vec<nodecraft_types::NodeId>),
 }
 
 /// A card, and the canvas it is on.

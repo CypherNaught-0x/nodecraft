@@ -265,7 +265,8 @@ fn a_streaming_sound_reports_how_much_has_arrived() {
     let mut services = Services::default();
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let told = Arc::clone(&lines);
-    let mut runner = Runner::with_progress(&mut services, "cli-test".into(), Box::new(move |line| told.lock().unwrap().push(line.to_owned()))).unwrap();
+    let mut runner =
+        Runner::with_progress(&mut services, "cli-test".into(), &Spend::default(), Box::new(move |line| told.lock().unwrap().push(line.to_owned()))).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     let mut model = MockModel::new(MockOutput::Audio);
     model.polls = u32::MAX;

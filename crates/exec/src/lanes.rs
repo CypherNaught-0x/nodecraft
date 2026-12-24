@@ -6,7 +6,14 @@
 //! that sets a limit here, so two runs together stay within it.
 //!
 //! Slots are shared fairly: while another run waits for a lane and holds fewer of its slots, a
-//! run can't take one more, so a long batch doesn't keep a short run waiting until it ends.
+//! run can't take one more, and runs that hold none take turns. So a long batch doesn't keep a short
+//! run waiting until it ends, on a lane with one slot either.
+//!
+//! A job holds at most one slot, takes it only when it starts, and never waits for another while it
+//! runs. So two runs can't each hold what the other needs.
+//!
+//! A limit set with [`SharedLanes::set_target_limit`] is the one that counts for every run,
+//! those that started under another included: a changed setting holds from the next job on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -20,11 +27,28 @@ struct Use {
     taken: BTreeMap<u64, usize>,
     /// Schedulers with a job that could start if a slot were free.
     waiting: BTreeSet<u64>,
+    /// When each scheduler last took a slot, counted in slots taken.
+    last: BTreeMap<u64, u64>,
+    turns: u64,
+}
+
+impl Use {
+    /// Who goes first: whoever holds fewer slots, and of those that hold none, whoever has gone
+    /// longest without. Otherwise a long batch on a lane of one slot would take it again each time
+    /// it gave it back, and another run would wait until the batch ends.
+    fn rank(&self, id: u64) -> (usize, u64, u64) {
+        match self.taken.get(&id).copied().unwrap_or(0) {
+            0 => (0, self.last.get(&id).copied().unwrap_or(0), id),
+            held => (held, 0, 0),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct Counts {
     lanes: BTreeMap<Box<str>, Use>,
+    /// The limits that hold for every run; `None` for a lane known to have none of its own.
+    limits: BTreeMap<Box<str>, Option<usize>>,
     next_share: u64,
     /// Goes up whenever something that could hold a job back has changed.
     version: u64,
@@ -56,6 +80,24 @@ impl SharedLanes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Sets how many jobs `target` is sent at once over every run, or that it has no limit of its
+    /// own. Jobs that run already carry on; those that wait look again.
+    pub fn set_target_limit(&self, target: &nodecraft_types::ProviderTarget, limit: Option<usize>) -> Result<(), nodecraft_types::Error> {
+        self.set_limit(&target.lane_name()?, limit);
+        Ok(())
+    }
+
+    pub(crate) fn set_limit(&self, lane: &str, limit: Option<usize>) {
+        let mut counts = self.lock();
+        let limit = limit.map(|limit| limit.max(1));
+        if counts.limits.insert(lane.into(), limit) == Some(limit) {
+            return;
+        }
+        let wakers = counts.changed();
+        drop(counts);
+        wake(wakers);
+    }
+
     /// One scheduler's part in the shared lanes.
     pub(crate) fn join(&self) -> Share {
         let mut counts = self.lock();
@@ -77,17 +119,24 @@ impl Share {
         self.lanes.lock().version
     }
 
+    /// The limit of `lane`: the shared one when it was set, or the scheduler's `own`.
+    pub(crate) fn limit(&self, lane: &str, own: Option<usize>) -> Option<usize> {
+        self.lanes.lock().limits.get(lane).copied().unwrap_or(own)
+    }
+
     /// A slot on `lane`, unless `limit` are taken or another scheduler's turn comes first.
     pub(crate) fn take(&self, lane: &str, limit: usize) -> Option<Permit> {
         let mut counts = self.lanes.lock();
         let used = counts.lanes.entry(lane.into()).or_default();
-        let held = |id: &u64| used.taken.get(id).copied().unwrap_or(0);
-        let mine = held(&self.id);
+        let mine = used.rank(self.id);
         let total = used.taken.values().fold(0usize, |sum, n| sum.saturating_add(*n));
-        if total >= limit || used.waiting.iter().any(|other| *other != self.id && held(other) < mine) {
+        // Without a limit there is room for everyone, and nobody's turn to wait for.
+        if total >= limit || (limit < usize::MAX && used.waiting.iter().any(|other| used.rank(*other) < mine)) {
             return None;
         }
         *used.taken.entry(self.id).or_insert(0) += 1;
+        used.turns = used.turns.saturating_add(1);
+        used.last.insert(self.id, used.turns);
         // Others may have been held back only because this one had fewer: let them look again.
         let ahead = used.waiting.contains(&self.id) && used.waiting.len() > 1;
         let wakers = if ahead { counts.changed() } else { Vec::new() };
@@ -124,6 +173,9 @@ impl Share {
 impl Drop for Share {
     fn drop(&mut self) {
         self.wait_for(&BTreeSet::new());
+        for used in self.lanes.lock().lanes.values_mut() {
+            used.last.remove(&self.id);
+        }
     }
 }
 
@@ -208,6 +260,25 @@ mod tests {
         let _slot = new.take("p", 2).unwrap();
         drop(held);
         assert!(busy.take("p", 2).is_some());
+    }
+
+    #[test]
+    fn runs_take_turns_on_a_lane_of_one_slot() {
+        let shared = SharedLanes::default();
+        let (long, short, third) = (shared.join(), shared.join(), shared.join());
+        let held = long.take("p", 1).unwrap();
+        assert!(third.take("p", 1).is_none() && short.take("p", 1).is_none());
+        short.wait_for(&lanes(&["p"]));
+        third.wait_for(&lanes(&["p"]));
+        drop(held);
+        long.wait_for(&lanes(&["p"]));
+        assert!(long.take("p", 1).is_none(), "it had its turn, though it holds none now");
+        assert!(third.take("p", 1).is_none(), "the one that came first goes first");
+        drop(short.take("p", 1).unwrap());
+        assert!(long.take("p", 1).is_none() && short.take("p", 1).is_none());
+        drop(third.take("p", 1).unwrap());
+        assert!(short.take("p", 1).is_none());
+        let _slot = long.take("p", 1).unwrap();
     }
 
     #[test]

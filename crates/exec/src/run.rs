@@ -146,6 +146,8 @@ struct StepState {
     lost: BTreeMap<usize, (Missing, String)>,
     /// The input hash taken when the step began (#518), recorded with its result as compared.
     hashed: Option<nodecraft_types::Blake3>,
+    /// The [`resume::items_digest`] of a fanned step's items, once a job of it was sent (#1239).
+    digest: Option<nodecraft_types::Blake3>,
     /// Steps that come after this one.
     dependents: Vec<NodeId>,
 }
@@ -177,8 +179,10 @@ struct JobState {
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
     /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
-    /// What it asks for, taken before the run chose its seeds ([`JobRequest::digest`]).
-    asked: Option<nodecraft_types::Blake3>,
+    /// It gets the result an earlier run paid for under `key` ([`Run::job_paid_before`]).
+    paid_before: bool,
+    /// What it asks for, taken before the run chose its seeds.
+    asked: Option<Asks>,
     /// The numbers the run chose for its seeds, kept with `billed_key`.
     seeds: ParamValues,
 }
@@ -469,6 +473,7 @@ impl Run {
                     gaps: BTreeMap::new(),
                     inherited: BTreeSet::new(),
                     hashed: None,
+                    digest: None,
                     dependents: Vec::new(),
                 },
             );
@@ -564,6 +569,12 @@ impl Run {
         self.steps
             .get(&node)
             .map_or_else(Vec::new, |state| state.jobs.iter().zip(&state.job_variants).filter(|(_, v)| **v == variant).map(|(job, _)| *job).collect())
+    }
+
+    /// For each card with variations (#81): how many the run makes of it, and how many the card asks
+    /// for. One of each for any other card; none for the cards inlined from a Technique.
+    pub fn variations(&self) -> impl Iterator<Item = (NodeId, usize, usize)> + '_ {
+        self.steps.iter().filter(|(id, _)| !self.inner.contains_key(id)).map(|(id, state)| (*id, state.step.variations, state.step.asked))
     }
 
     /// The jobs `node`'s result `generation` was made from, when it is one of several
@@ -820,6 +831,13 @@ impl Run {
 
     /// Fails `node` and, transitively, every step after it.
     fn fail(&mut self, node: NodeId, reason: String) -> Progress {
+        // One that was to make the rest of a card's variations and made none says how many are left
+        // all the same: going on from here must not make those that were finished before again.
+        let short = self.steps.get(&node).map(|state| (state.step.variations, state.step.asked)).filter(|(run, asked)| run < asked);
+        let reason = match short.filter(|_| self.cancel_reason.as_ref() != Some(&reason)) {
+            Some((run, asked)) => partly(run, asked, "variations", &reason),
+            None => reason,
+        };
         self.fail_with(node, reason, "didn't produce a result")
     }
 
@@ -923,7 +941,7 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    asked.push(again::digest(job));
+                    asked.push(Asks::of(job));
                     seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
                 let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
@@ -972,6 +990,7 @@ impl Run {
                     billed_key: None,
                     unsent: false,
                     key,
+                    paid_before: false,
                     asked: asked.next().flatten(),
                     seeds: seeds.next().unwrap_or_default(),
                 },
@@ -1074,6 +1093,7 @@ impl Run {
         let instance = self.canvas.nodes().get(&node).ok_or("the node is gone")?;
         let kind = kinds.get(&instance.kind).map_err(|e| e.message)?;
         let fanned = state.step.fanout.is_some();
+        let each = state.step.jobs_each;
         let mut jobs = Vec::new();
         let mut counts = Vec::with_capacity(if fanned { cells.len() } else { 0 });
         for (planned, skip) in cells.iter().zip(&skip) {
@@ -1107,6 +1127,10 @@ impl Run {
                     inputs: &inputs,
                 })
                 .map_err(|e| e.message)?;
+            // The quote counted the step with this number: more would be charged than was accepted.
+            if each.is_some_and(|each| each != planned.len()) {
+                return Err("it planned another number of jobs than its price was given for".into());
+            }
             if fanned {
                 counts.push(planned.len());
             }
@@ -1255,7 +1279,7 @@ impl Run {
             let reason = if gaps.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&gaps)
             } else {
-                format!("{} of {items} items didn't finish: {}", gaps.len(), first_reason(&gaps))
+                partly(gaps.len(), items, "items", &first_reason(&gaps))
             };
             let mut progress = self.fail_with(node, reason, "didn't produce a result for every item");
             progress.finished.insert(0, result);
@@ -1269,8 +1293,8 @@ impl Run {
     /// comes after it carries on from the last, and the variations that didn't finish are
     /// reported on the node.
     fn finish_variations(&mut self, kinds: &Registry, node: NodeId) -> (Progress, Vec<NodeId>) {
-        let (count, mut lost) = match self.steps.get_mut(&node) {
-            Some(state) => (state.job_variants.last().map_or(0, |v| v.saturating_add(1)), std::mem::take(&mut state.lost)),
+        let (count, asked, mut lost) = match self.steps.get_mut(&node) {
+            Some(state) => (state.job_variants.last().map_or(0, |v| v.saturating_add(1)), state.step.asked, std::mem::take(&mut state.lost)),
             None => return (Progress::default(), Vec::new()),
         };
         let mut finished = Vec::new();
@@ -1301,7 +1325,7 @@ impl Run {
             let reason = if lost.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&lost)
             } else {
-                format!("{} of {count} variations didn't finish: {}", lost.len(), first_reason(&lost))
+                partly(lost.len(), asked.max(count), "variations", &first_reason(&lost))
             };
             progress.failed.push(StepFailure { node, reason });
         }
@@ -1628,7 +1652,7 @@ fn end_group(
             }
             if !state.done {
                 state.done = true;
-                if state.billed_key.is_none() {
+                if state.billed_key.is_none() && !state.paid_before {
                     state.billed_key.clone_from(&state.key);
                 }
                 progress.cancel.push(*other);
@@ -1674,6 +1698,49 @@ fn recordable(mut generation: Generation) -> Result<Generation, String> {
 fn first_reason(missing: &BTreeMap<usize, (Missing, String)>) -> String {
     let failed = missing.values().find(|(why, _)| *why == Missing::Failed);
     failed.or_else(|| missing.values().next()).map_or_else(String::new, |(_, reason)| reason.clone())
+}
+
+/// What a step says that made the rest of its `all` items or variations, but not `missing` of them, the
+/// first because of `why`. [`Unfinished::read`] takes it apart.
+fn partly(missing: usize, all: usize, what: &str, why: &str) -> String {
+    format!("{missing} of {all} {what}{UNFINISHED}{why}")
+}
+
+const UNFINISHED: &str = " didn't finish: ";
+
+/// How much of a step is missing that made the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub missing: usize,
+    pub all: usize,
+    /// Of its variations (#81), rather than of a batch's items.
+    pub variations: bool,
+}
+
+impl Unfinished {
+    /// Takes a [`StepFailure`]'s reason apart: what is missing, when the step made the rest, and why
+    /// the first of it is.
+    pub fn read(reason: &str) -> (Option<Self>, &str) {
+        let split = || {
+            let (count, why) = reason.split_once(UNFINISHED)?;
+            let mut words = count.split(' ');
+            let missing = words.next()?.parse().ok()?;
+            let all = words.next().filter(|word| *word == "of").and_then(|_| words.next())?.parse().ok()?;
+            let variations = match words.next()? {
+                "variations" => true,
+                "items" => false,
+                _ => return None,
+            };
+            (words.next().is_none() && missing <= all).then_some((Some(Self { missing, all, variations }), why))
+        };
+        split().unwrap_or((None, reason))
+    }
+}
+
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} of {} {}", self.missing, self.all, if self.variations { "variations" } else { "items" })
+    }
 }
 
 /// The item each job is for, from how many jobs each item has; empty when not fanned.
@@ -1932,10 +1999,12 @@ impl crate::driver::JobRunner for SourceRunner {
 }
 
 mod again;
+mod land;
 mod resume;
 mod seed;
-pub use again::JobRequest;
-pub use resume::{RecipePort, ResumeRecipe};
+pub use again::{Asks, JobRequest};
+pub use land::{Layout, Part, fill_changes, land, layout};
+pub use resume::{RecipeItem, RecipePort, RecipeVariations, ResumeRecipe, items_digest};
 pub use seed::SeedCounts;
 #[cfg(test)]
 mod tests;
@@ -1945,6 +2014,9 @@ mod timeline_source_tests;
 
 #[cfg(test)]
 mod partial_tests;
+
+#[cfg(test)]
+mod land_tests;
 
 #[cfg(test)]
 mod variation_tests;

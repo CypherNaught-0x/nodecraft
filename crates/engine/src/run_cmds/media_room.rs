@@ -30,15 +30,17 @@ fn of_call(outputs: &[GenerateOutput], params: &ParamValues) -> u64 {
 }
 
 /// What the jobs a plan already knows make at least.
-#[derive(Clone, Copy)]
 pub(super) struct Known {
+    /// The steps whose jobs are planned already.
+    planned: BTreeSet<NodeId>,
     files: u64,
     /// A model makes some of them.
     bought: bool,
 }
 impl Known {
     pub fn of(plan: &RunPlan) -> Self {
-        let mut known = Self { files: 0, bought: false };
+        let planned = plan.steps.iter().filter(|step| step.jobs.is_some()).map(|step| step.node).collect();
+        let mut known = Self { planned, files: 0, bought: false };
         for job in plan.steps.iter().filter_map(|step| step.jobs.as_ref()).flatten() {
             let made = of_job(job);
             known.bought |= made > 0 && matches!(job, JobSpec::Generate { .. });
@@ -50,7 +52,7 @@ impl Known {
     /// on another step counts the jobs its price does. None when no model makes any, since what
     /// local actions make costs nothing to make again.
     pub fn with(mut self, quote: &nodecraft_exec::cost::Quote, catalog: &Catalog) -> u64 {
-        for step in quote.steps.iter().filter(|step| !step.jobs_known) {
+        for step in quote.steps.iter().filter(|step| !self.planned.contains(&step.node)) {
             if step.models.iter().filter_map(|id| catalog.get(id)).any(|model| model.modes.iter().all(|mode| mode.output != Modality::Text)) {
                 self.bought = true;
                 self.files = self.files.saturating_add(step.jobs);

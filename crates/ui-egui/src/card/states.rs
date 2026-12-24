@@ -102,6 +102,8 @@ pub enum Act {
     Mask,
     /// Quote the run again.
     Again,
+    /// Quote what a run left out that stopped at its limit.
+    Further,
     /// Open the queue at the failed job.
     Details,
     /// Open the queue.
@@ -122,7 +124,8 @@ impl Act {
             Self::Details | Self::Queue | Self::Mask | Self::Reduce => true,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Convert => true,
-            _ => false,
+            // Their price is asked over the form, and what they do is told on it.
+            Self::Again | Self::Further | Self::Refresh | Self::Stop | Self::Keep(_) => false,
         }
     }
 }

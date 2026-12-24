@@ -1,5 +1,8 @@
 ## 2026-10-17 · Cost quotes and budgets (#76)
 
+Amended by [A card whose kind fixes its number of jobs is priced whole](2026-12-22-fixed-job-counts-in-quotes.md):
+a step planned later is quoted as one job only when its number of jobs can't be known.
+
 - **Pricing lives in `cost::quote`.** A node is paid when its kind has a model parameter
   (`ParamControl::Model`); its price is the sum of the catalog models its model parameters name
   (each priced from its own parameters via `model_params`, which provider requests must use too)

@@ -561,6 +561,32 @@ fn a_full_store_refuses_new_jobs_before_they_are_sent() {
     assert_eq!(f.canned.requests(), MAX_HELD + 1);
 }
 
+/// What is held of paid jobs never stops a free one (#1239).
+#[test]
+fn a_free_job_runs_while_paid_results_fill_the_store() {
+    let (writer, painter) = models().split_once("[[model]]\nid = \"fixture.painter\"").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap();
+    let painter = painter.replace(r#"{ type = "per_call", price = "0.01 USD" }"#, r#"{ type = "free" }"#);
+    let models = format!("{writer}[[model]]\nid = \"fixture.painter\"{painter}");
+    let mut f = fixture_of(nodecraft_exec::run::RunLimits::default(), Catalog::from_toml(&models).unwrap());
+    f.canned.answer(vec![text("one"), text("two")]);
+    for _ in 0..MAX_HELD {
+        run(&mut f, WRITER);
+    }
+    assert!(failed(&run(&mut f, WRITER), WRITER).is_some_and(|reason| reason.contains("results are waiting")));
+    f.canned.answer(vec![image()]);
+    let notices = run(&mut f, PAINTER);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: PAINTER }), "{notices:?}");
+
+    // Free results that can't go on their card are kept too, up to as many.
+    f.canned.answer(vec![text("not a picture")]);
+    for _ in 0..MAX_HELD {
+        run(&mut f, PAINTER);
+    }
+    assert_eq!(f.host.held_results().len(), 2 * MAX_HELD);
+    assert!(failed(&run(&mut f, PAINTER), PAINTER).is_some_and(|reason| reason.contains("results are waiting")));
+    assert_eq!(f.host.held_results().len(), 2 * MAX_HELD);
+}
+
 #[test]
 fn without_a_host_the_held_commands_are_unsupported() {
     let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();

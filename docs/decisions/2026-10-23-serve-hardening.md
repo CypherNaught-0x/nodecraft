@@ -1,5 +1,8 @@
 ## 2026-10-23 · Serve mode's overall limits (#635)
 
+Amended by [One spending record for every program](2026-12-22-one-spending-record-for-every-program.md): `--max-total` is a
+cap of its own (`Budgets::launch`), beside the saved ones.
+
 `nodecraft-cli serve` now holds every run to limits that span runs, not just each run:
 
 - **One spend for the server's lifetime.** The worker gives each run's `Runner` the same usage

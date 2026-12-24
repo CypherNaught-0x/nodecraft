@@ -70,8 +70,27 @@ pub(super) fn kinds() -> Registry {
     };
     kinds.register(Box::new(Split(split.clone()))).unwrap();
     let upper = NodeDescriptor { id: "test.upper".into(), label: "Upper".into(), outputs: vec![Port { name: "out".into(), port_type: TEXT }], ..split };
-    kinds.register(Box::new(Upper(upper))).unwrap();
+    kinds.register(Box::new(Upper(upper.clone()))).unwrap();
+    kinds.register(Box::new(Fixed(NodeDescriptor { id: "test.fixed".into(), label: "Fixed".into(), ..upper }))).unwrap();
     kinds
+}
+
+/// Text in, text out: it says it always plans one job, and plans one per character.
+struct Fixed(NodeDescriptor);
+impl NodeKind for Fixed {
+    fn descriptor(&self) -> &NodeDescriptor {
+        &self.0
+    }
+    fn mode(&self, _: &[PortType]) -> Option<ModeId> {
+        ModeId::new("fixed").ok()
+    }
+    fn fixed_jobs(&self, _: &Node) -> Option<usize> {
+        Some(1)
+    }
+    fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
+        let text = ctx.inputs.first().map(|i| text_of(&i.value)).unwrap_or_default();
+        Ok(text.chars().map(|c| JobSpec::Source { node: ctx.node.id, output: "out".into(), value: Value::Text(c.to_string()) }).collect())
+    }
 }
 
 /// Text in, text out: upper case.
@@ -178,6 +197,24 @@ fn a_chain_runs_deferred_steps_on_upstream_outputs_and_leaves_nothing_stale() {
     // Editing the source makes both stale.
     Change::SetParam { canvas: C, id: id(1), name: "text".into(), value: Some(Value::Text("owl".into())) }.apply(&mut p).unwrap();
     assert_eq!(crate::staleness::stale(p.canvases().get(&C).unwrap(), &kinds).unwrap(), [id(2), id(3)].into_iter().collect());
+}
+
+#[test]
+fn a_step_never_runs_another_number_of_jobs_than_its_price_was_given_for() {
+    let kinds = kinds();
+    let ran = |text: &str| {
+        let p = project(&[(1, "source.text", text), (2, "test.upper", ""), (3, "test.fixed", "")], &[(1, "out", 2, 0), (2, "out", 3, 0)]);
+        let plan = plan_of(&p, &[2, 3]);
+        let step = plan.steps.iter().find(|step| step.node == id(3)).unwrap();
+        assert_eq!((step.jobs.is_none(), step.jobs_each), (true, Some(1)), "counted before its input is known");
+        let (mut run, first) = Run::start(&plan, C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, RunLimits::default())).unwrap();
+        drive(&mut run, &kinds, first, &BTreeSet::new())
+    };
+    let (finished, failed, _) = ran("a");
+    assert_eq!((output(&finished, 3).as_str(), failed.len()), ("A", 0));
+    let (finished, failed, jobs) = ran("ab");
+    assert_eq!((finished.len(), failed.len(), jobs.len()), (1, 1, 1), "nothing of it was sent");
+    assert!(failed[0].reason.contains("another number of jobs"), "{}", failed[0].reason);
 }
 
 #[test]

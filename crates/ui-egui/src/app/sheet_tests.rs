@@ -927,6 +927,7 @@ pub(super) mod batch;
 #[cfg(not(target_arch = "wasm32"))]
 mod look;
 mod place;
+mod table;
 
 /// #1113: a disabled sheet control still says why when hovered, instead of losing its tooltip.
 #[test]

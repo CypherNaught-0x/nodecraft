@@ -120,12 +120,22 @@ impl NodeCraftApp {
         Some(Recorded { canvas: self.canvas, id, generation, call: 0 })
     }
 
+    /// The result `id` uses now, or the one a card made to go on with it holds a copy of.
+    fn result_of(&self, id: NodeId) -> Option<Recorded> {
+        self.result_in_use(id).or_else(|| self.result_held(id))
+    }
+
+    /// Whether `at` is what its card uses.
+    fn uses(&self, at: Recorded) -> bool {
+        self.result_in_use(at.id).is_some_and(|used| used.generation == at.generation)
+    }
+
     /// Opens Details on `at`, or on what the selected card uses.
     pub(super) fn open_details(&mut self, at: Option<Recorded>) {
         let card = self.browse_selected_card();
-        let at = at.or_else(|| card.and_then(|card| self.result_in_use(card))).or(self.details.at);
+        let at = at.or_else(|| card.and_then(|card| self.result_of(card))).or(self.details.at);
         self.details.show(at);
-        self.details.in_use = at.is_some_and(|at| self.result_in_use(at.id).is_some_and(|used| used.generation == at.generation));
+        self.details.in_use = at.is_some_and(|at| self.uses(at));
         self.details.card = card;
         self.details.open = true;
     }
@@ -142,24 +152,24 @@ impl NodeCraftApp {
         let card = self.browse_selected_card();
         if self.details.card != card {
             self.details.card = card;
-            if let Some(used) = card.filter(|card| self.details.at.is_none_or(|at| at.id != *card)).and_then(|card| self.result_in_use(card)) {
+            if let Some(used) = card.filter(|card| self.details.at.is_none_or(|at| at.id != *card)).and_then(|card| self.result_of(card)) {
                 self.details.show(Some(used));
-                self.details.in_use = true;
+                self.details.in_use = self.uses(used);
             }
         }
         let Some(at) = self.details.at else {
-            let used = card.and_then(|card| self.result_in_use(card));
+            let used = card.and_then(|card| self.result_of(card));
             self.details.show(used);
-            self.details.in_use = used.is_some();
+            self.details.in_use = used.is_some_and(|used| self.uses(used));
             return;
         };
         let node = self.session.document().canvases().get(&at.canvas).filter(|_| at.canvas == self.canvas).and_then(|canvas| canvas.nodes().get(&at.id));
         let there = node.is_some_and(|node| node.history.iter().any(|result| result.id == at.generation));
         let used = self.result_in_use(at.id);
         if !there || (self.details.in_use && used.is_some_and(|used| used.generation != at.generation)) {
-            let next = used.or_else(|| card.and_then(|card| self.result_in_use(card)));
+            let next = used.or_else(|| card.and_then(|card| self.result_of(card)));
             self.details.show(next);
-            self.details.in_use = next.is_some();
+            self.details.in_use = next.is_some_and(|next| self.uses(next));
         }
         // Undone, or the new card was deleted: what was said of it holds no longer.
         let undone = self.details.done.as_ref().is_some_and(|done| {
@@ -244,6 +254,8 @@ impl NodeCraftApp {
         let panel = crate::floating::panel(ctx, "Result details", egui::Id::new(PANEL), crate::floating::Home::RightTop, t)
             .default_width(t.side_panel_width.min(crate::floating::body_width(ctx, t)))
             .open(&mut open);
+        let shown = self.details.at.map(|at| (at.id, at.generation));
+        let copied = self.details.card.and_then(|card| self.result_held(card)).is_some_and(|held| Some((held.id, held.generation)) == shown);
         let (state, session, previews) = (&self.details, &self.session, &mut self.previews);
         let results = state.at.and_then(|at| Some(&session.document().canvases().get(&at.canvas)?.nodes().get(&at.id)?.history));
         let offers = state.shown.as_ref().and_then(|shown| shown.offers.as_ref()).map(|(_, offers)| offers.clone()).unwrap_or_default();
@@ -259,7 +271,7 @@ impl NodeCraftApp {
                 };
                 match &shown.details {
                     Ok(details) => {
-                        let mut view = View { t, session, previews, state, at, details, offers: &offers };
+                        let mut view = View { t, session, previews, state, at, details, offers: &offers, copied };
                         asked = view.show(ui, shown.picture.as_ref(), results);
                     }
                     Err(why) => {
@@ -282,7 +294,7 @@ impl NodeCraftApp {
         match asked {
             Asked::Show(at) => {
                 self.details.show(Some(at));
-                self.details.in_use = self.result_in_use(at.id).is_some_and(|used| used.generation == at.generation);
+                self.details.in_use = self.uses(at);
                 return;
             }
             Asked::Whole(whole) => {
@@ -363,6 +375,8 @@ struct View<'a> {
     at: Recorded,
     details: &'a Details,
     offers: &'a Offers,
+    /// The selected card holds a copy of it.
+    copied: bool,
 }
 
 impl View<'_> {
@@ -371,6 +385,9 @@ impl View<'_> {
         ui.spacing_mut().item_spacing.y = t.space_xs;
         let mut asked = self.head(ui, picture, results);
         self.outcome(ui);
+        if self.copied {
+            controls::note(ui, t, "The selected card holds a copy of this result.");
+        }
         for said in &details.says {
             controls::note(ui, t, said);
         }

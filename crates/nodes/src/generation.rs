@@ -206,6 +206,12 @@ fn earlier(output: Modality, base: &NodeDescriptor, descriptor: &NodeDescriptor,
 fn saved_earlier(output: Modality, base: &[Port], current: &[Port], saved: &[Port]) -> bool {
     output == Modality::Text && saved == base && saved.len() < current.len() && current.starts_with(saved)
 }
+/// Whether no mode of a model takes more than one file as `role`, so a batch can only mean one run
+/// per file.
+fn takes_one(modes: &[GenerationMode], role: &str) -> bool {
+    modes.iter().flat_map(|mode| &mode.inputs).filter(|input| input.role == role).all(|input| input.max <= 1)
+}
+
 /// What a kind's messages call its output, so image wording stays exactly as it was.
 fn noun(output: Modality) -> &'static str {
     match output {
@@ -358,8 +364,10 @@ impl GenerationKind {
                     min: 0,
                     max: Some(if p.name == PROMPT { 1024 } else { 255 }),
                     // A batch of prompts makes one result per prompt (an answer, or a list of
-                    // media that a list port downstream flattens, #519); media roles collect.
-                    fans_out: p.name == PROMPT,
+                    // media that a list port downstream flattens, #519), and so does a batch into
+                    // a role that takes one file, such as a first frame (#1248): together its
+                    // files would only be refused. Roles taking several collect them.
+                    fans_out: p.name == PROMPT || takes_one(&model.modes, &p.name),
                 })
                 .collect();
             contract.modes = model
@@ -663,6 +671,10 @@ impl NodeKind for GenerationKind {
     }
     fn check_known_inputs(&self, ctx: &crate::PreflightCtx<'_>) -> Result<(), Error> {
         self.check_known_media(ctx)
+    }
+    /// One model call, whatever text or media its inputs bring.
+    fn fixed_jobs(&self, _: &Node) -> Option<usize> {
+        Some(1)
     }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
         self.validate_instance(ctx.node, true)?;

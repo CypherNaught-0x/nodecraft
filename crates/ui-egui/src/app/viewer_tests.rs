@@ -32,7 +32,7 @@ type Window = Harness<'static, NodeCraftApp>;
 
 /// A lake between hills, with a boat that is somewhere else for each `n`. Worked out for every other
 /// pixel unless it is `fine`.
-fn scene([w, h]: [u32; 2], n: u8, fine: bool) -> Vec<u8> {
+pub(in crate::app) fn scene([w, h]: [u32; 2], n: u8, fine: bool) -> Vec<u8> {
     let step = if fine { 1 } else { 2 };
     let (wide, high) = (w as f32, h as f32);
     let hour = f32::from(n) * 0.12;
@@ -75,7 +75,7 @@ fn scene([w, h]: [u32; 2], n: u8, fine: bool) -> Vec<u8> {
     nodecraft_media::encode_png(w, h, &pixels, &Default::default()).unwrap()
 }
 
-fn asset(bytes: &[u8], mime: &str, [w, h]: [u32; 2]) -> AssetRef {
+pub(in crate::app) fn asset(bytes: &[u8], mime: &str, [w, h]: [u32; 2]) -> AssetRef {
     let hash = Blake3::from_bytes(*blake3::hash(bytes).as_bytes());
     AssetRef { hash, mime: mime.parse().unwrap(), meta: MediaMeta { width: Some(w), height: Some(h), ..Default::default() } }
 }

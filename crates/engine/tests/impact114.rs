@@ -195,6 +195,11 @@ fn reads_edits_and_runs_are_told_apart_and_nothing_is_applied() {
     let Impact::Run(RunImpact { ceiling, partial: false, unpriced_jobs: 0, effects }) = impact else { panic!("{impact:?}") };
     assert_eq!(ceiling, BTreeMap::from([(Currency::USD, 10_000)]));
     assert_eq!(text(&effects), ["Runs 1 card: Generate text"]);
+    // The amount to stop at is what the run may cost where it is higher, in any currency.
+    start["accept"]["stop_at"] = json!({"USD": 100_000_000, "EUR": 5_000_000});
+    let impact = session.impact("run.start", &start).unwrap();
+    let Impact::Run(RunImpact { ceiling, .. }) = impact else { panic!("{impact:?}") };
+    assert_eq!(ceiling, BTreeMap::from([(Currency::USD, 100_000_000), (Currency::EUR, 5_000_000)]));
     assert!(!host.is_busy(), "describing a run doesn't start it");
     assert_eq!(session.revision(), revision);
 }

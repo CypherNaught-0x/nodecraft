@@ -43,7 +43,7 @@ fn cli97_two_csv_rows_use_fresh_documents_on_the_same_runner_and_save_distinct_r
     let mut files = Files::default();
     let bindings =
         ["first", "second"].into_iter().map(|value| target.bindings(&[format!("{node}={value}")], dir.path(), &mut files).unwrap()).collect::<Vec<_>>();
-    let report = execute(&config, &target, &bindings, &mut |_| panic!("local rows need no provider")).unwrap();
+    let report = execute(&config, &target, &bindings, &mut |_| panic!("local rows need no provider"), &Spend::default()).unwrap();
     assert_eq!(report["rows"][0]["status"], "done", "{report}");
     assert_eq!(report["rows"][1]["status"], "done", "{report}");
     assert_eq!(report["rows"][0]["results"][0]["text"], "first");
@@ -92,17 +92,17 @@ fn cli97_paid_batches_preflight_all_rows_and_aggregate_limits_without_any_genera
     let (target, rows) = paid_target(dir.path(), &config);
     let mock = MockProvider::new("fal", [("fal-ai/ideogram/v3".into(), MockModel::new(MockOutput::Image))]);
     let mut maker = |_: &str| Ok(Arc::new(mock.clone()) as Arc<dyn nodecraft_providers::Provider>);
-    let denied = execute(&config, &target, &rows, &mut maker).unwrap_err();
+    let denied = execute(&config, &target, &rows, &mut maker, &Spend::default()).unwrap_err();
     assert!(denied.message.contains("--yes"), "{denied:?}");
     config.options.yes = true;
     config.max_total = Some(("USD".into(), 119999));
-    assert!(execute(&config, &target, &rows, &mut maker).unwrap_err().message.contains("--max-total"));
+    assert!(execute(&config, &target, &rows, &mut maker, &Spend::default()).unwrap_err().message.contains("--max-total"));
     config.max_total = None;
     config.max_cost.insert("USD".into(), 59999);
-    assert!(execute(&config, &target, &rows, &mut maker).unwrap_err().message.contains("--max-cost"));
+    assert!(execute(&config, &target, &rows, &mut maker, &Spend::default()).unwrap_err().message.contains("--max-cost"));
     config.max_cost.clear();
     config.quote_only = true;
-    let quoted = execute(&config, &target, &rows, &mut maker).unwrap();
+    let quoted = execute(&config, &target, &rows, &mut maker, &Spend::default()).unwrap();
     assert_eq!(quoted["totals_micros"]["USD"], 120000);
     assert_eq!(quoted["rows"].as_array().unwrap().len(), 2);
     assert_eq!((&quoted["up_to"], &quoted["rows"][0]["up_to"]), (&json!(false), &json!(false)));
@@ -122,7 +122,8 @@ fn cli97_batch_fail_fast_and_keep_going_are_real_runner_results() {
         let mut model = MockModel::new(MockOutput::Image);
         model.fail = Some(MockFailure::Submit(nodecraft_providers::ErrorKind::UnsupportedInput));
         let mock = MockProvider::new("fal", [("fal-ai/ideogram/v3".into(), model)]);
-        let report = execute(&config, &target, &rows, &mut |_| Ok(Arc::new(mock.clone()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+        let report =
+            execute(&config, &target, &rows, &mut |_| Ok(Arc::new(mock.clone()) as Arc<dyn nodecraft_providers::Provider>), &Spend::default()).unwrap();
         assert_eq!(report["rows"][0]["status"], "failed", "{report}");
         assert_eq!(report["rows"][1]["status"], if keep_going { "failed" } else { "skipped" }, "{report}");
         assert_eq!(mock.requests().len(), if keep_going { 2 } else { 1 });
@@ -155,7 +156,7 @@ fn cli97_batch_returns_reused_results_when_a_row_matches_the_saved_project() {
     let config = paid_config(dir.path());
     let target = Target::open(path.to_str().unwrap(), &config.options).unwrap();
     let row = target.bindings(&[format!("{node}=same")], dir.path(), &mut Files::default()).unwrap();
-    let report = execute(&config, &target, &[row], &mut |_| panic!("local reuse")).unwrap();
+    let report = execute(&config, &target, &[row], &mut |_| panic!("local reuse"), &Spend::default()).unwrap();
     assert_eq!(report["rows"][0]["status"], "done", "{report}");
     assert_eq!(report["rows"][0]["results"][0]["text"], "same", "{report}");
 }
@@ -283,7 +284,8 @@ fn a_row_past_its_timeout_still_writes_what_it_finished() {
     config.timeout = Duration::from_millis(1500);
     let (target, rows) = prompted(dir.path(), &config, &[vec!["fox", "slow owl"], vec!["never", "sent"]]);
     let provider = ByPrompt::default();
-    let report = execute(&config, &target, &rows, &mut |_| Ok(Arc::new(provider.clone()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+    let report =
+        execute(&config, &target, &rows, &mut |_| Ok(Arc::new(provider.clone()) as Arc<dyn nodecraft_providers::Provider>), &Spend::default()).unwrap();
     let row = &report["rows"][0];
     assert_eq!(row["status"], "timed_out", "{report}");
     assert!(row["reason"].as_str().unwrap().contains("what finished is kept"), "{report}");
@@ -303,7 +305,8 @@ fn a_job_that_outlives_its_row_never_lands_in_the_next_one() {
     config.grace = Duration::from_millis(100);
     let (target, rows) = prompted(dir.path(), &config, &[vec!["stubborn owl"], vec!["fox"]]);
     let provider = ByPrompt::default();
-    let report = execute(&config, &target, &rows, &mut |_| Ok(Arc::new(provider.clone()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+    let report =
+        execute(&config, &target, &rows, &mut |_| Ok(Arc::new(provider.clone()) as Arc<dyn nodecraft_providers::Provider>), &Spend::default()).unwrap();
     assert_eq!(report["rows"][0]["status"], "timed_out", "{report}");
     assert_eq!(report["rows"][0]["steps"][0]["status"], "unfinished", "{report}");
     assert_eq!(report["rows"][1]["status"], "done", "{report}");
@@ -324,7 +327,7 @@ fn held_results_are_written_and_never_stop_later_rows() {
     let (target, rows) = prompted(dir.path(), &config, &rows);
     // Every row's paid result is a video, which its image card can't take.
     let mock = MockProvider::new("fal", [("fal-ai/ideogram/v3".into(), MockModel::new(MockOutput::Video))]);
-    let report = execute(&config, &target, &rows, &mut |_| Ok(Arc::new(mock.clone()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+    let report = execute(&config, &target, &rows, &mut |_| Ok(Arc::new(mock.clone()) as Arc<dyn nodecraft_providers::Provider>), &Spend::default()).unwrap();
     assert_eq!(mock.requests().len(), count, "{report}");
     for (index, row) in report["rows"].as_array().unwrap().iter().enumerate() {
         assert_eq!(row["status"], "partial", "{row}");
@@ -333,3 +336,5 @@ fn held_results_are_written_and_never_stop_later_rows() {
         assert_eq!(row_files(dir.path(), index + 1).len(), 1);
     }
 }
+
+mod shared_caps;

@@ -12,6 +12,7 @@ use crate::controls::{self, Look};
 use crate::icons::Icon;
 use crate::type_roles::Role;
 use egui::Color32;
+use nodecraft_engine::run_host::HeldAction;
 
 /// How much the bar says, from everything to the least.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -294,7 +295,7 @@ impl NodeCraftApp {
         // A result that is held says it for its job, too.
         let held = |job: &&nodecraft_engine::run_jobs::JobView| runs.held().iter().any(|held| (held.canvas, held.node) == (job.canvas, job.node));
         let open = self.shell.charges.waiting(runs.jobs().iter().filter(|job| !held(job)));
-        Under { live: live.len(), done, yours: runs.held().len() + open }
+        Under { live: live.len(), done, yours: runs.held().iter().filter(|held| held.pending != Some(HeldAction::Use)).count() + open }
     }
 
     pub(super) fn run_bar_says(&self) -> Says {

@@ -325,5 +325,12 @@ pub trait NodeKind: Send + Sync {
     fn check_known_inputs(&self, _ctx: &PreflightCtx<'_>) -> Result<(), Error> {
         Ok(())
     }
+    /// How many jobs [`Self::plan`] makes for one run of `node` (one item, one variation), when
+    /// that never depends on the values its inputs bring. A run counts and prices a step fed by
+    /// another step with it, and refuses to plan another number. `None` where an input's value
+    /// decides: the count is then known once the step before it is done.
+    fn fixed_jobs(&self, _node: &Node) -> Option<usize> {
+        None
+    }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error>;
 }

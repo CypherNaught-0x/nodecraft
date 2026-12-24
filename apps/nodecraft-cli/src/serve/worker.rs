@@ -456,8 +456,10 @@ struct Worker {
     /// The scratch canvas each run places its technique on.
     canvas: CanvasId,
     new_id: Box<dyn FnMut() -> [u8; 16]>,
-    /// What every run has spent, held to the server's overall budget.
+    /// What every run has spent, held to the server's overall budget and the saved caps.
     spend: Spend,
+    /// Every run while the server runs is one session's spending.
+    budget: String,
 }
 
 impl Worker {
@@ -466,7 +468,7 @@ impl Worker {
         let mut new_id = crate::random_bytes();
         let canvas = CanvasId::from_bytes(new_id());
         Change::AddCanvas { canvas: Canvas::roomy(canvas, "Served runs") }.apply(&mut loaded.snapshot.project)?;
-        let mut worker = Self { loaded, canvas, new_id: Box::new(new_id), spend };
+        let mut worker = Self { loaded, canvas, new_id: Box::new(new_id), spend, budget: format!("serve-{}", crate::session_id()) };
         let entries = worker.entries()?;
         Ok((worker, entries))
     }
@@ -543,7 +545,7 @@ impl Worker {
         // Counted from when the worker takes the job, not from when it was queued.
         let deadline = job.policy.run_timeout.and_then(|limit| Instant::now().checked_add(limit));
         let mut services = Services::default();
-        let mut runner = Runner::with_spend(&mut services, job.id.clone(), &self.spend).map_err(|e| (e, None))?;
+        let mut runner = Runner::with_spend(&mut services, self.budget.clone(), &self.spend).map_err(|e| (e, None))?;
         let mut session = self.session(services).map_err(|e| (e, None))?;
         let session = &mut session;
         let id = self.place(session, job.canvas).map_err(|e| (e, None))?;

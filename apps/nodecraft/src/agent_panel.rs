@@ -709,14 +709,17 @@ fn step_details(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
 /// what they may cost together.
 fn waiting_text(planned: &[&ToolStep]) -> String {
     let mut out = if planned.len() == 1 { "A step waits for your approval".to_owned() } else { format!("{} steps wait for your approval", planned.len()) };
-    let mut cost = 0u64;
+    let mut cost = BTreeMap::new();
     let (mut runs, mut unknown, mut removes) = (false, false, false);
     for step in planned {
         match &step.impact {
             Some(Impact::Run(run)) => {
                 runs = true;
-                cost = cost.saturating_add(run.ceiling.get(&Currency::USD).copied().unwrap_or(0));
-                unknown |= run.partial || run.unpriced_jobs > 0 || run.ceiling.keys().any(|currency| *currency != Currency::USD);
+                for (currency, micros) in &run.ceiling {
+                    let sum = cost.entry(*currency).or_insert(0u64);
+                    *sum = sum.saturating_add(*micros);
+                }
+                unknown |= run.partial || run.unpriced_jobs > 0;
             }
             Some(Impact::Edit(effects) | Impact::Host(effects)) => removes |= effects.lines.iter().any(|line| line.removes),
             Some(Impact::Read) => {}
@@ -725,7 +728,7 @@ fn waiting_text(planned: &[&ToolStep]) -> String {
         }
     }
     if runs {
-        out.push_str(&format!(", and may cost up to {}", usd(cost)));
+        out.push_str(&format!(", and may cost up to {}", amounts(&cost).unwrap_or_else(|| usd(0))));
         if unknown {
             out.push_str(" plus a part whose price is unknown");
         }
@@ -767,11 +770,7 @@ fn impact_text(impact: &Impact) -> String {
         Impact::Edit(_) => "changes the project".into(),
         Impact::Host(_) => "asks the app".into(),
         Impact::Run(run) => {
-            let mut out = match run.ceiling.get(&Currency::USD) {
-                Some(micros) => format!("runs, up to {}", usd(*micros)),
-                None if run.ceiling.is_empty() => "runs".to_owned(),
-                None => "runs, priced in another currency".to_owned(),
-            };
+            let mut out = amounts(&run.ceiling).map_or_else(|| "runs".to_owned(), |most| format!("runs, up to {most}"));
             if run.unpriced_jobs > 0 || run.partial {
                 out.push_str(", part of the price unknown");
             }
@@ -780,10 +779,21 @@ fn impact_text(impact: &Impact) -> String {
     }
 }
 
+/// Every amount of `most`, `None` when there is none.
+fn amounts(most: &BTreeMap<Currency, u64>) -> Option<String> {
+    let each =
+        most.iter().map(|(currency, micros)| if *currency == Currency::USD { usd(*micros) } else { format!("{} {}", cents(*micros), String::from(*currency)) });
+    (!most.is_empty()).then(|| each.collect::<Vec<_>>().join(" and "))
+}
+
 /// Micro-dollars as dollars and cents, rounded up so a cost never shows as less than it is.
 fn usd(micros: u64) -> String {
+    format!("${}", cents(micros))
+}
+
+fn cents(micros: u64) -> String {
     let cents = micros.div_ceil(10_000);
-    format!("${}.{:02}", cents / 100, cents % 100)
+    format!("{}.{:02}", cents / 100, cents % 100)
 }
 
 fn node_name(title: &str, kind: &str) -> String {

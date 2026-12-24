@@ -1123,6 +1123,30 @@ fn a_list_per_item_into_a_fanning_input_is_still_refused() {
     assert!(blocked(plan_of(&p, &[2, 4])).contains("isn't supported yet"));
 }
 
+/// A batch of one prompt makes one list, which an input that runs per item takes as it always has
+/// (#1248).
+#[test]
+fn the_list_of_an_only_item_reaches_a_fanning_input() {
+    let nodes = |split: Node| vec![batch(1, "a", "cross"), split, of_kind(4, "test.fanning", None)];
+    let wires = [(1, "item", 2, "in"), (2, "items", 4, "in")];
+    let p = wired(nodes(of_kind(2, "test.split", None)), &wires);
+    let plan = ready(plan_of(&p, &[2, 4]));
+    let last = plan.steps.iter().find(|s| s.node == id(4)).unwrap();
+    assert!(last.fanout.is_none());
+    assert_eq!(last.inputs.first().unwrap().from, vec![InputSource::Item { node: id(2), port: "items".into(), index: 0, list: true }]);
+
+    let items = plan.steps.iter().find(|s| s.node == id(2)).unwrap().fanout.as_ref().unwrap().items.clone();
+    let mut node = p.canvases().get(&C).unwrap().nodes().get(&id(2)).unwrap().clone();
+    let generation = GenerationId::from_bytes([2; 16]);
+    let mut made = Generation::new(generation, vec![Value::List(vec![Value::List(texts(&["a1", "a2"]))])]);
+    made.items = items;
+    node.history.push(made);
+    node.active = Some(generation);
+    let plan = ready(plan_of(&wired(nodes(node), &wires), &[4]));
+    let values: Vec<_> = texts(&["a1", "a2"]).into_iter().map(InputSource::Value).collect();
+    assert_eq!(plan.steps.first().unwrap().inputs.first().unwrap().from, values);
+}
+
 // Folders: their looping outputs fan out like a batch's item; their list outputs give every file.
 
 fn folder(n: u8, files: &[(&str, &str)], params: &[(&str, Value)]) -> Node {

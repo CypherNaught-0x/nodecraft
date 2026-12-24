@@ -131,6 +131,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "sheet.list",
     "sheet.rows",
     "sheet.rows_add",
+    "sheet.rows_import",
     "sheet.rows_duplicate",
     "sheet.rows_remove",
     "sheet.row_move",
@@ -213,6 +214,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "history.delete",
     "history.clear",
     "history.extract",
+    "history.continue",
     "history.settings",
     "history.compare_settings",
     "history.restore_settings",
@@ -262,6 +264,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "run.held",
     "run.held_retry",
     "run.held_place",
+    "run.held_place_all",
     // Seeing and stopping jobs never spends money (#167): an agent that can start a paid run can
     // stop it. A cancel is no refund, and run.jobs says when a job may still be billed.
     "run.jobs",

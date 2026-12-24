@@ -1,5 +1,8 @@
 ## 2026-10-20 · A batch keeps the items that finished, and running again completes it (#480)
 
+Amended by [Batch items return after a restart](2026-12-22-batch-items-return-after-restart.md): items that finish around a restart make or
+complete a partial result.
+
 - **Partial results.** When some items of a fanned step fail or are cancelled and others finish,
   the step records one generation with every finished item and an empty list in each missing
   item's place, and marks it `incomplete` with the missing items and why (failed or cancelled).
