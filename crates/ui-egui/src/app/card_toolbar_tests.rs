@@ -67,6 +67,25 @@ fn the_toolbar_lies_on_no_other_card_where_there_is_room_beside() {
     }
 }
 
+/// With cards below and at both sides it stays right under its card, rather than beside another one far away.
+#[test]
+fn the_toolbar_stays_with_its_card_where_there_is_no_room_round_it() {
+    let (mut h, _) = scene("mock-square");
+    let canvas = h.state().canvas;
+    let own = h.state_mut().navigation.geometry.rects[&N];
+    let beside = own.width() + 40.0;
+    for (n, at) in
+        [(0x5a, own.left_bottom() + Vec2::new(0.0, 24.0)), (0x5b, own.left_top() + Vec2::new(beside, 0.0)), (0x5c, own.left_top() - Vec2::new(beside, 0.0))]
+    {
+        let id = NodeId::from_bytes([n; 16]);
+        h.state_mut().session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "text.split", "pos": {"x": at.x, "y": at.y}})).unwrap();
+    }
+    let tall = card(&h).height();
+    put(&mut h, Vec2::new(1200.0, 850.0), Vec2::new(50.0, 90.0 - tall));
+    let (bar, card) = (bar(&h), card(&h));
+    assert!(bar.top() >= card.bottom() && bar.top() < card.bottom() + 20.0 && bar.left() == card.left(), "{bar:?} for {card:?}");
+}
+
 /// Window sizes, the interface at 100 % and at 200 %, which leaves half of the points each way.
 #[cfg(not(target_arch = "wasm32"))]
 fn windows() -> impl Iterator<Item = Vec2> {
