@@ -14,7 +14,11 @@ nodecraft-cli run project.ncraft --input 'Brief=a red fox' --out results --yes -
 
 Use an existing output folder. Without `--node`, ordinary projects run stale/never-run nodes on
 the selected canvas; `--canvas <id>` chooses among multiple canvases, and repeated `--node <id>`
-chooses targets with their stale upstream. `inspect` lists their ids. Media exports use the
+chooses targets with their stale upstream. With `--from-here` the run is of the `--node` cards and
+what follows them that has to be made again, and of nothing before them: a result before them that is out
+of date is used as it is and named, a missing one refuses the run. Repeated `--bypass <id>` leaves
+cards out of this one call, as [bypassed cards](decisions/2026-12-24-bypassed-cards-and-run-from-here.md)
+are: what is wired into them goes on past them. The project file isn't changed. `inspect` lists the ids and which cards are bypassed. Media exports use the
 engine's `history.export`, choosing a fresh filename on collision. Text results appear in the report.
 A NodeCraft recipe file (`<file name>.recipe.json`) already in the folder under a new file's name is
 never touched; that result then has `"old_recipe": "left"`, as the recipe may describe another image.
