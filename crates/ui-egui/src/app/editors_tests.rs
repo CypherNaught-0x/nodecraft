@@ -310,6 +310,9 @@ fn an_editor_nobody_touches_asks_for_no_frame() {
     for (kind, name) in KINDS {
         let mut h = opened(kind, Vec2::new(1000.0, 700.0), crate::theme::ThemeKind::Dark);
         pick(&mut h, kind);
+        // A picture that is ready, or a card that is done, is something to draw.
+        super::tests::cards_done(&mut h);
+        super::tests::pictures(&mut h);
         for motion in ["full", "less"] {
             h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
             h.hover_at(Pos2::new(1.0, 1.0));
