@@ -58,8 +58,8 @@ impl<'a> Expanded<'a> {
 
 /// Whether `node` is replaced by its version. A bypassed technique (#1258) isn't: nothing in it runs,
 /// and what is wired into it passes the card as it passes any bypassed card.
-fn inlines(node: &Node) -> bool {
-    node.kind == technique::ID && !node.bypass_switch()
+fn inlines(canvas: &Canvas, kinds: &Registry, node: &Node) -> bool {
+    node.kind == technique::ID && !bypass::is_on(canvas, kinds, node)
 }
 
 /// The id of `inner` (a node or edge of a version) inlined for the technique node `instance`.
@@ -85,7 +85,7 @@ struct Pending {
 /// blocker on its instance.
 pub fn expand<'a>(canvases: &BTreeMap<CanvasId, Canvas>, canvas: &'a Canvas, kinds: &Registry) -> Result<Expanded<'a>, Error> {
     let mut queue: VecDeque<Pending> =
-        canvas.nodes().values().filter(|node| inlines(node)).map(|node| Pending { id: node.id, owner: node.id, depth: 0 }).collect();
+        canvas.nodes().values().filter(|node| inlines(canvas, kinds, node)).map(|node| Pending { id: node.id, owner: node.id, depth: 0 }).collect();
     if queue.is_empty() {
         return Ok(Expanded::plain(canvas));
     }
@@ -144,7 +144,7 @@ pub fn expand<'a>(canvases: &BTreeMap<CanvasId, Canvas>, canvas: &'a Canvas, kin
             continue;
         }
         // Publishing refuses this; a file could still hold it.
-        if info.outputs.iter().any(|output| version.nodes().get(&output.node).is_some_and(|node| bypass::is_on(kinds, node))) {
+        if info.outputs.iter().any(|output| version.nodes().get(&output.node).is_some_and(|node| bypass::is_on(version, kinds, node))) {
             block(&mut blocked, owner, "the card inside its technique that makes an output is bypassed; upgrade it to a version where it isn't");
             continue;
         }
@@ -237,7 +237,7 @@ pub fn expand<'a>(canvases: &BTreeMap<CanvasId, Canvas>, canvas: &'a Canvas, kin
         collects.insert(id, outputs);
         for copy in copies {
             inner.insert(copy.id, owner);
-            if inlines(&copy) {
+            if inlines(version, kinds, &copy) {
                 queue.push_back(Pending { id: copy.id, owner, depth: depth.saturating_add(1) });
             }
             added.insert(copy.id, copy);

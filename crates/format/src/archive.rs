@@ -34,9 +34,10 @@ pub(crate) fn wire_of(project: &Project, small: bool) -> u32 {
     }
 }
 /// Whether a card is bypassed anywhere in `project`, its techniques included. The switch counts
-/// whatever the card's kind: a plugin's may be missing here.
+/// whatever the card's kind: a plugin's may be missing here. On a sheet's rows it means nothing.
 fn holds_bypass(project: &Project) -> bool {
-    project.canvases().values().any(|canvas| canvas.nodes().values().any(nodecraft_graph::Node::bypass_switch))
+    let canvases = project.canvases().values().filter(|canvas| canvas.kind() != nodecraft_graph::CanvasKind::Sheet);
+    canvases.flat_map(|canvas| canvas.nodes().values()).any(nodecraft_graph::Node::bypass_switch)
 }
 
 #[derive(Clone, Debug, PartialEq)]

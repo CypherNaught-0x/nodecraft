@@ -78,7 +78,7 @@ pub(crate) fn assumed(
     let mut routed = true;
     for (id, node) in expanded.canvas.nodes() {
         let Some(Param::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
-        if nodecraft_nodes::bypass::is_on(c.kinds, node) {
+        if nodecraft_nodes::bypass::is_on(&expanded.canvas, c.kinds, node) {
             continue;
         }
         let Some(model) = catalog.catalog().get(model).filter(|_| runs(expanded.owner(*id))) else { continue };

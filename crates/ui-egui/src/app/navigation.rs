@@ -339,10 +339,10 @@ impl NodeCraftApp {
         // The minimap shows a collapsed field as its header, as the canvas does (#707).
         let (membership, collapsed) = self.collapsed_fields(self.view.zoom);
         let t = self.theme.tokens();
-        let nodes = self.session.document().canvases().get(&self.canvas).map(|canvas| canvas.nodes());
+        let shown = self.session.document().canvases().get(&self.canvas);
         let color = |id: NodeId| {
-            let node = nodes.and_then(|nodes| nodes.get(&id));
-            if node.is_some_and(|node| nodecraft_nodes::bypass::is_on(self.session.kinds(), node)) {
+            let node = shown.and_then(|canvas| canvas.nodes().get(&id));
+            if shown.zip(node).is_some_and(|(canvas, node)| nodecraft_nodes::bypass::is_on(canvas, self.session.kinds(), node)) {
                 return (t.text_muted, true);
             }
             let output = node.and_then(|node| node.outputs.first());

@@ -1367,7 +1367,7 @@ pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, s
     let category = |node: &nodecraft_graph::Node| session.kinds().get(&node.kind).map(|kind| kind.descriptor().category);
     let generative = |node: &nodecraft_graph::Node| node.kind == nodecraft_nodes::technique::ID || matches!(category(node), Ok(Category::Generation));
     let has_work = |node: &nodecraft_graph::Node| {
-        (generative(node) || matches!(category(node), Ok(Category::Action) | Err(_))) && !nodecraft_nodes::bypass::is_on(session.kinds(), node)
+        (generative(node) || matches!(category(node), Ok(Category::Action) | Err(_))) && !nodecraft_nodes::bypass::is_on(on, session.kinds(), node)
     };
     let roots: Vec<NodeId> = on
         .nodes()
@@ -1451,7 +1451,7 @@ fn adapters_of(session: &Session, canvas: CanvasId, settings: &ProviderSettings)
     for (id, node) in expanded.canvas.nodes() {
         if let Some(nodecraft_types::Value::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL)
             && let Some(descriptor) = catalog.catalog().get(model)
-            && !nodecraft_nodes::bypass::is_on(session.kinds(), node)
+            && !nodecraft_nodes::bypass::is_on(&expanded.canvas, session.kinds(), node)
         {
             adapters.insert(*id, provider_setup::slot_for(&descriptor.provider, node, settings));
         }

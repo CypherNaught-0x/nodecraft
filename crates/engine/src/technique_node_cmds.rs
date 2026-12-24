@@ -198,7 +198,7 @@ fn detach(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: DetachParams = params(value)?;
     let (canvas, node, pinned) = instance(c, p.canvas, p.node)?;
     // Its cards would come out switched on.
-    if node.bypass_switch() {
+    if nodecraft_nodes::bypass::is_on(canvas, c.kinds, node) {
         return Err(Error::new(ErrorKind::Conflict, "this Technique is bypassed; switch bypass off first, then take it apart"));
     }
     let (version, info, now) = placeable(c, pinned.canvas)?;

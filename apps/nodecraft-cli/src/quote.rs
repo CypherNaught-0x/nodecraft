@@ -110,7 +110,7 @@ fn adapters_of(session: &Session, canvas: &Canvas, settings: &ProviderSettings) 
         .canvas
         .nodes()
         .iter()
-        .filter(|(_, node)| !nodecraft_nodes::bypass::is_on(session.kinds(), node))
+        .filter(|(_, node)| !nodecraft_nodes::bypass::is_on(&expanded.canvas, session.kinds(), node))
         .filter_map(|(id, node)| catalog.catalog().get(model_of(node)?).map(|descriptor| (*id, slot_for(&descriptor.provider, node, settings))))
         .collect();
     Ok((adapters, expanded.inner))
@@ -129,7 +129,7 @@ pub fn targets(session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Result<
         return Ok(nodes.to_vec());
     }
     let stale = nodecraft_exec::staleness::stale(graph, session.kinds())?;
-    let due = |n: &&nodecraft_graph::Node| (stale.contains(&n.id) || !has_result(n)) && !nodecraft_nodes::bypass::is_on(session.kinds(), n);
+    let due = |n: &&nodecraft_graph::Node| (stale.contains(&n.id) || !has_result(n)) && !nodecraft_nodes::bypass::is_on(graph, session.kinds(), n);
     Ok(graph.nodes().values().filter(due).map(|n| n.id).collect())
 }
 

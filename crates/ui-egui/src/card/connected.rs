@@ -97,7 +97,7 @@ fn gather(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, wires: &Wires<'_>,
     let mut edges: Vec<&Edge> = edges.iter().rev().copied().collect();
     while let Some(edge) = edges.pop() {
         let Some(up) = canvas.nodes().get(&edge.from.node) else { continue };
-        if nodecraft_nodes::bypass::is_on(kinds, up) {
+        if nodecraft_nodes::bypass::is_on(canvas, kinds, up) {
             // Bypassed cards may be wired in a circle: this ends it, too.
             if *budget == 0 {
                 return;

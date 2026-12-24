@@ -2364,7 +2364,7 @@ impl NodeCraftApp {
                     let (tiles, previews, zoom) = (&mut self.run_pictures, &mut self.previews, self.view.zoom);
                     move |ui: &egui::Ui, area: Rect| card_states::sketch(ui, tiles, previews, node.id, picture, area, zoom, t)
                 });
-                let bypassed = nodecraft_nodes::bypass::is_on(kinds, node);
+                let bypassed = nodecraft_nodes::bypass::is_on(canvas, kinds, node);
                 let result = card::show(
                     card_ui,
                     &self.view,

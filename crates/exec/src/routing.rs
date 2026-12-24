@@ -191,7 +191,7 @@ fn routes<'a>(canvas: &'a Canvas, kinds: &Registry, bypassing: bool) -> Result<R
     }
     let routers: BTreeSet<NodeId> = canvas.nodes().values().filter(|n| n.kind == router::ID).map(|n| n.id).collect();
     let bypassed: BTreeSet<NodeId> =
-        canvas.nodes().values().filter(|n| bypassing && !routers.contains(&n.id) && bypass::is_on(kinds, n)).map(|n| n.id).collect();
+        canvas.nodes().values().filter(|n| bypassing && !routers.contains(&n.id) && bypass::is_on(canvas, kinds, n)).map(|n| n.id).collect();
     let mut invalid_routers: BTreeMap<NodeId, &'static str> = BTreeMap::new();
     invalid_routers.extend(routers.iter().filter_map(|id| {
         let node = canvas.nodes().get(id)?;

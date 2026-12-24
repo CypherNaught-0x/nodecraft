@@ -60,3 +60,18 @@ fn a_recovery_file_holds_a_bypassed_card() {
     let on = project(Some(Value::Bool(true)));
     assert_eq!(journal::recover(&journal::checkpoint(&on).unwrap().bytes).unwrap().snapshot, on);
 }
+
+/// On a sheet the switch means nothing: a row runs whatever it says, here and in earlier builds.
+#[test]
+fn a_switch_on_a_sheets_row_needs_no_newer_build() {
+    let mut node = Node::new(NodeId::from_bytes([2; 16]), "image.adjust");
+    node.config.insert(BYPASS_CONFIG.into(), Value::Bool(true));
+    let mut project = Project::new(ProjectId::from_bytes([3; 16]), "Sea").unwrap();
+    Change::AddCanvas { canvas: Canvas::sheet(CANVAS, "Rows") }.apply(&mut project).unwrap();
+    let empty = encode(&Snapshot { project: project.clone(), assets: AssetStore::default(), epoch: 1 }).unwrap();
+    Change::AddNode { canvas: CANVAS, node }.apply(&mut project).unwrap();
+    let snapshot = Snapshot { project, assets: AssetStore::default(), epoch: 1 };
+    let archive = encode(&snapshot).unwrap();
+    assert_eq!(declared(&archive), declared(&empty));
+    assert_eq!(decode(&archive).unwrap(), snapshot);
+}

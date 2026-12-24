@@ -520,7 +520,8 @@ impl NodeCraftApp {
         }
         if !kind.finds_cards()
             && let Some(canvas) = self.session.document().canvases().get(&self.canvas)
-            && let Some(node) = nodes.iter().filter_map(|id| canvas.nodes().get(id)).find(|node| nodecraft_nodes::bypass::is_on(self.session.kinds(), node))
+            && let Some(node) =
+                nodes.iter().filter_map(|id| canvas.nodes().get(id)).find(|node| nodecraft_nodes::bypass::is_on(canvas, self.session.kinds(), node))
         {
             let who = bypass::named(node, self.session.kinds());
             return Err(Error::new(ErrorKind::Conflict, format!("“{who}” is bypassed. Switch bypass off to run it.")));

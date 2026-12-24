@@ -55,7 +55,7 @@ fn canvas_json(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, stale: &BTree
         .map(|node| {
             json!({"id": node.id, "kind": node.kind, "title": node.title, "model": model_of(node),
                 "result": has_result(node), "stale": stale.contains(&node.id),
-                "bypassed": nodecraft_nodes::bypass::is_on(kinds, node)})
+                "bypassed": nodecraft_nodes::bypass::is_on(canvas, kinds, node)})
         })
         .collect();
     json!({"id": canvas.id(), "title": canvas.title(), "kind": canvas.kind(), "nodes": nodes, "edges": canvas.edges().len()})

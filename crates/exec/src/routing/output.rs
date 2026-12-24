@@ -30,7 +30,7 @@ pub fn output_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint)
 /// bypassed. Empty where nothing does.
 pub fn value_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint) -> Result<Vec<OutputSource<'a>>, Error> {
     let own = stored(canvas, from.node, &from.port)?;
-    if own.node.kind != router::ID && !bypass::is_on(kinds, own.node) {
+    if own.node.kind != router::ID && !bypass::is_on(canvas, kinds, own.node) {
         return Ok(vec![own]);
     }
     let routes = routes(canvas, kinds, true)?;

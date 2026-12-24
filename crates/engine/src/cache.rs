@@ -201,7 +201,7 @@ pub fn own_again(
     while found.len() < MAX_HITS {
         let Some(canvas) = scratch.as_ref().unwrap_or(project).canvases().get(&canvas_id) else { break };
         // A bypassed card shows what it last made, and nothing reads it.
-        wanted.retain(|id| canvas.nodes().get(id).is_some_and(|node| !node.history.is_empty() && !nodecraft_nodes::bypass::is_on(kinds, node)));
+        wanted.retain(|id| canvas.nodes().get(id).is_some_and(|node| !node.history.is_empty() && !nodecraft_nodes::bypass::is_on(canvas, kinds, node)));
         let mut hasher = InputHasher::new(canvas, kinds, MAX_QUERY_BYTES)?;
         let mut round = Vec::new();
         for id in &wanted {

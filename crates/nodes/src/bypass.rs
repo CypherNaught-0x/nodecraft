@@ -11,7 +11,7 @@
 //! picture: a port called `mask` is only ever paired with another one called that.
 use crate::{Category, Registry, element, technique};
 pub use nodecraft_graph::BYPASS_CONFIG;
-use nodecraft_graph::{Node, Port};
+use nodecraft_graph::{Canvas, CanvasKind, Node, Port};
 
 const MASK: &str = "mask";
 
@@ -22,9 +22,10 @@ pub fn offered(kinds: &Registry, node: &Node) -> bool {
             && kinds.get(&node.kind).map_or(true, |kind| matches!(kind.descriptor().category, Category::Generation | Category::Action)))
 }
 
-/// Whether `node` is bypassed: its switch is on and means something.
-pub fn is_on(kinds: &Registry, node: &Node) -> bool {
-    node.bypass_switch() && offered(kinds, node)
+/// Whether `node` of `canvas` is bypassed: its switch is on and means something. On a sheet it doesn't:
+/// a row is run by being chosen and nothing follows it.
+pub fn is_on(canvas: &Canvas, kinds: &Registry, node: &Node) -> bool {
+    node.bypass_switch() && canvas.kind() != CanvasKind::Sheet && offered(kinds, node)
 }
 
 /// What one output of a bypassed card gives: everything wired into `input`, as it is, or nothing.
@@ -57,7 +58,7 @@ pub fn passages<'a>(node: &'a Node, wired: impl Fn(&str) -> bool) -> Vec<Passage
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodecraft_types::{Modality, NodeId, PortType, Value};
+    use nodecraft_types::{CanvasId, Modality, NodeId, PortType, Value};
 
     fn port(name: &str, modality: Modality) -> Port {
         Port { name: name.into(), port_type: PortType { modality, many: false } }
@@ -87,11 +88,14 @@ mod tests {
     #[test]
     fn the_switch_is_for_cards_with_work() {
         let kinds = Registry::builtins().unwrap();
+        let id = CanvasId::from_bytes([2; 16]);
+        let (canvas, sheet) = (Canvas::new(id, "Canvas"), Canvas::sheet(id, "Sheet"));
         let on = |kind: &str| {
             let mut node = Node::new(NodeId::from_bytes([1; 16]), kind);
-            assert!(!is_on(&kinds, &node), "{kind}: off unless it is switched on");
+            assert!(!is_on(&canvas, &kinds, &node), "{kind}: off unless it is switched on");
             node.config.insert(BYPASS_CONFIG.into(), Value::Bool(true));
-            is_on(&kinds, &node)
+            assert!(!is_on(&sheet, &kinds, &node), "{kind}: a sheet's row is never bypassed");
+            is_on(&canvas, &kinds, &node)
         };
         for kind in ["generation.image", "generation.comfy_workflow", "image.adjust", "image.layers", "video.timeline", technique::ID, "plugin.gone"] {
             assert!(on(kind), "{kind}");

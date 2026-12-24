@@ -32,7 +32,7 @@ pub(super) struct Stuck {
 impl Stuck {
     pub(super) fn of(canvas: &Canvas, kinds: &nodecraft_nodes::Registry) -> Self {
         // Few canvases have one: those pay for nothing else.
-        if !canvas.nodes().values().any(|node| nodecraft_nodes::bypass::is_on(kinds, node)) {
+        if !canvas.nodes().values().any(|node| nodecraft_nodes::bypass::is_on(canvas, kinds, node)) {
             return Self::default();
         }
         let Ok(incoming) = nodecraft_exec::routing::incoming(canvas, kinds) else { return Self::default() };

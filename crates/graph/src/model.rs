@@ -303,7 +303,7 @@ impl Node {
     }
 
     /// Whether the card's bypass switch is on. What it means depends on the kind: a run asks
-    /// `nodecraft_nodes::bypass::is_on`, which knows the kinds the switch is for.
+    /// `nodecraft_nodes::bypass::is_on`, which knows the kinds and canvases the switch is for.
     pub fn bypass_switch(&self) -> bool {
         matches!(self.config.get(BYPASS_CONFIG), Some(Value::Bool(true)))
     }

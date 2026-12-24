@@ -374,7 +374,7 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
     let gives = |id: NodeId| canvas.nodes().get(&id).is_some_and(|node| !node.outputs.is_empty());
     // Bypassed cards with nothing after them but others like them make nothing: what goes into them
     // is what ends here.
-    let off = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(c.kinds, node));
+    let off = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(canvas, c.kinds, node));
     let live = scope.iter().copied().filter(|id| gives(*id) && !off(id));
     let used = upstream_of(canvas, live);
     let idle = |id: &NodeId| off(id) && !used.contains(id);

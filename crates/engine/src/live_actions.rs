@@ -244,7 +244,8 @@ fn plan(
                 && expanded.inner.iter().filter(|(_, owner)| *owner == id).all(|(inner, _)| {
                     expanded.canvas.nodes().get(inner).is_some_and(|n| {
                         // What is bypassed in the version never runs.
-                        bypass::is_on(kinds, n) || !renders_video(&n.kind) && kinds.get(&n.kind).is_ok_and(|k| k.descriptor().category != Category::Generation)
+                        bypass::is_on(&expanded.canvas, kinds, n)
+                            || !renders_video(&n.kind) && kinds.get(&n.kind).is_ok_and(|k| k.descriptor().category != Category::Generation)
                     })
                 })
         })
@@ -254,7 +255,7 @@ fn plan(
     let wanted: BTreeSet<NodeId> = live
         .nodes()
         .iter()
-        .filter(|(_, node)| !renders_video(&node.kind) && !bypass::is_on(kinds, node))
+        .filter(|(_, node)| !renders_video(&node.kind) && !bypass::is_on(live, kinds, node))
         .filter(|(id, node)| refreshes(&node.kind, kinds) && !skip.contains(id) && (node.active.is_none() || stale.contains(id)))
         .filter(|(id, _)| only.is_none_or(|only| only.contains(id)))
         .filter(|(id, node)| node.kind != technique::ID || local_technique(id))

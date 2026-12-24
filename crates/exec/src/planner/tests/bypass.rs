@@ -248,11 +248,27 @@ fn bypassed_graph() -> impl Strategy<Value = (Project, BTreeSet<NodeId>, BTreeSe
         })
 }
 
+/// The switch means nothing on a sheet: a row there runs, and what is wired to it reads its result.
+#[test]
+fn a_switch_on_a_sheets_row_is_ignored() {
+    let p = wired(vec![text(1, "a"), off(relay(2, Some("two"))), relay(3, None)], &[((1, "out"), (2, "in")), ((2, "out"), (3, "in"))]);
+    let mut changes = vec![Change::AddCanvas { canvas: Canvas::sheet(C, "Rows") }];
+    changes.extend(canvas(&p).nodes().values().cloned().map(|node| Change::AddNode { canvas: C, node }));
+    changes.extend(canvas(&p).edges().values().cloned().map(|edge| Change::Connect { canvas: C, edge }));
+    let mut p2 = Project::new(p.id(), "P").unwrap();
+    nodecraft_graph::Changeset::new(changes).apply(&mut p2).unwrap();
+    assert_eq!(order(&ready(planned(&p2, &RunMode::Selected, &[2], &[2]))), [id(2)]);
+    let plan = ready(planned(&p2, &RunMode::Selected, &[3], &[]));
+    assert_eq!((origins(&plan, 3), &plan.steps[0].inputs[0].from), (vec![vec![id(2)]], &vec![InputSource::Value(Value::Text("two".into()))]));
+    let incoming = crate::routing::incoming(canvas(&p2), &kinds()).unwrap();
+    assert!(incoming.bypassed.is_empty());
+}
+
 proptest! {
     #[test]
     fn no_plan_holds_a_bypassed_card((p, stale, requested) in bypassed_graph()) {
         let (canvas, kinds) = (canvas(&p), kinds());
-        let bypassed = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(&kinds, node));
+        let bypassed = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(canvas, &kinds, node));
         for mode in [RunMode::Selected, RunMode::WithUpstream, RunMode::FromHere, RunMode::AllStale, RunMode::Pending, RunMode::Workflow] {
             let Ok(planned) = plan_run(canvas, &kinds, &mode, &requested, &stale) else {
                 prop_assert!(requested.iter().all(bypassed), "{:?}", mode);
