@@ -160,3 +160,50 @@ fn the_server_on_this_computer_is_saved_with_one_press() {
     assert_eq!(nodecraft_engine::browser_providers::comfyui_url(&settings).as_deref(), Some("http://127.0.0.1:8188"));
     assert!(h.query_by_label("Provider servers saved for this site.").is_some());
 }
+
+/// A check that was asked for in the panel tells its answer there, and in a notice only once the panel is closed.
+#[test]
+fn the_panel_tells_what_came_of_its_own_check() {
+    use crate::app::option_fetch::OptionFetcher;
+    use nodecraft_types::ErrorKind;
+    let mut h = harness(app(Arc::new(Origin::default())));
+    let why = "nothing answers at http://127.0.0.1:8188";
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = Arc::clone(&open);
+    let fetch = move |_, _| -> crate::app::option_fetch::FetchFuture {
+        let gate = Arc::clone(&gate);
+        Box::pin(std::future::poll_fn(move |_| match gate.load(std::sync::atomic::Ordering::SeqCst) {
+            true => std::task::Poll::Ready(Err(Error::new(ErrorKind::Network, why))),
+            false => std::task::Poll::Pending,
+        }))
+    };
+    h.state_mut().option_fetch = Some(OptionFetcher::asynchronous(Box::new(fetch)).0);
+    let said = |h: &Harness<'static, NodeCraftApp>, words: &str| h.query_all_by_label_contains(words).count();
+    let frames = |h: &mut Harness<'static, NodeCraftApp>| {
+        for _ in 0..6 {
+            let ctx = h.ctx.clone();
+            h.state_mut().tick_browser_providers();
+            h.state_mut().tick_option_fetch(&ctx);
+            h.step();
+        }
+    };
+    for closed in [false, true] {
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        h.state_mut().browser_providers.as_mut().unwrap().open = true;
+        h.step();
+        frames(&mut h);
+        let button = h.get_by_role_and_label(Role::Button, "Use the server on this computer");
+        button.click();
+        frames(&mut h);
+        assert_eq!((said(&h, "Checking the ComfyUI server"), h.state().notice.clone()), (1, None));
+        h.state_mut().browser_providers.as_mut().unwrap().open = !closed;
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        frames(&mut h);
+        assert_eq!((said(&h, why), said(&h, "Checking the ComfyUI server")), (1, 0), "once, wherever the person is");
+        assert_eq!(h.state().notice.is_some(), closed);
+    }
+    // In the open panel it is said already.
+    h.state_mut().browser_providers.as_mut().unwrap().open = true;
+    frames(&mut h);
+    assert!(h.state().notice.is_none());
+}

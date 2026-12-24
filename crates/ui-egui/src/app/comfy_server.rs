@@ -104,6 +104,8 @@ impl NodeCraftApp {
         if !self.comfy_server.loaded {
             self.comfy_server.rows = saved.clone();
             self.comfy_server.loaded = true;
+            // The rows say what their last checks found.
+            self.notices.withdraw(&super::notices::Target::Comfy, &mut self.notice);
         }
         let default = settings.default_comfy().map(|server| server.name.clone());
         let waiting = self.comfy_nodes.as_ref().is_some_and(|fetcher| fetcher.is_waiting());

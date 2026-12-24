@@ -1,5 +1,6 @@
 //! Browser server settings, saved by engine commands. No provider token enters these fields.
 use super::NodeCraftApp;
+use super::notices::{NoticeKind, Target};
 use crate::controls::{self, Field, Look};
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -23,6 +24,10 @@ pub(super) struct BrowserProviders {
     notice: Option<String>,
     /// The person asked whether the ComfyUI server saved last answers.
     check: bool,
+    /// That check is on its way.
+    checking: bool,
+    /// What came of it.
+    answer: Option<(NoticeKind, String)>,
     /// The run that waits for a server, as the host says each frame.
     waiting: Option<String>,
 }
@@ -42,6 +47,8 @@ impl BrowserProviders {
             applied: settings,
             notice,
             check: false,
+            checking: false,
+            answer: None,
             waiting: None,
         }
     }
@@ -90,13 +97,24 @@ impl BrowserProviders {
                 controls::standing(ui, t, Icon::Clock, t.text_muted, waiting);
             }
             let comfyui = address("ComfyUI server", egui::Id::new("browser_comfyui_url"), "http://127.0.0.1:8188").text(ui, t, &mut self.comfyui);
-            self.comfyui_insecure &= !comfyui.changed();
+            if comfyui.changed() {
+                self.comfyui_insecure = false;
+                self.answer = None;
+            }
             super::server_token::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
             let button = controls::button("Use the server on this computer").show(ui, t);
             if button.on_hover_text(format!("Saves {LOCAL_COMFY}, where ComfyUI usually listens, and checks it")).clicked() {
                 LOCAL_COMFY.clone_into(&mut self.comfyui);
                 self.comfyui_insecure = false;
                 local = true;
+            }
+            if let Some((kind, says)) = &self.answer {
+                let (icon, color) = match kind {
+                    NoticeKind::Info => (Icon::Clock, t.text_muted),
+                    NoticeKind::Success => (Icon::Success, t.done),
+                    _ => (Icon::Error, t.danger),
+                };
+                controls::standing(ui, t, icon, color, says);
             }
             address("LiteLLM server", egui::Id::new("browser_litellm_url"), "http://127.0.0.1:4000").text(ui, t, &mut self.litellm);
             controls::note(ui, t, "Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
@@ -129,6 +147,7 @@ impl BrowserProviders {
                 "litellm_url": self.litellm,
                 "base_urls": base_urls,
             });
+            self.answer = self.answer.take_if(|_| self.checking);
             match session.dispatch("providers.settings_set", &servers) {
                 Ok(_) => {
                     self.notice = Some("Provider servers saved for this site.".into());
@@ -149,6 +168,9 @@ fn base_urls(saved: impl Fn(&str) -> Option<String>) -> std::collections::BTreeM
 impl NodeCraftApp {
     pub(super) fn browser_providers_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
         let waiting = self.waits_for_comfy();
+        if self.browser_providers.as_ref().is_some_and(|providers| providers.open && !providers.was_open) {
+            self.notices.withdraw(&Target::Comfy, &mut self.notice);
+        }
         if let Some(providers) = &mut self.browser_providers {
             providers.waiting = waiting;
             providers.show(ctx, &mut self.session, t);
@@ -185,23 +207,56 @@ impl NodeCraftApp {
 
     /// Reads the lists of the ComfyUI server alone: what comes back says whether it answers.
     fn check_browser_comfy(&mut self) {
+        if self.browser_providers.as_ref().is_some_and(|providers| providers.checking) {
+            return;
+        }
         let sources = nodecraft_engine::option_fetch::comfy_sources(&self.session);
         if let Some(fetcher) = &mut self.option_fetch
             && !sources.is_empty()
         {
-            match fetcher.ask(sources) {
-                Ok(()) => self.notice = Some("Checking the ComfyUI server…".into()),
-                Err(error) => self.notice = self.notices.error(error.message),
+            let asked = fetcher.ask(sources);
+            if let Some(providers) = &mut self.browser_providers {
+                providers.checking = asked.is_ok();
+            }
+            match asked {
+                Ok(()) => self.tell_browser_comfy(NoticeKind::Info, "Checking the ComfyUI server…".into()),
+                Err(error) => self.tell_browser_comfy(NoticeKind::Error, error.message),
             }
         }
+    }
+
+    /// Says what came of a check of the ComfyUI server in the panel it was asked for in, or in a notice
+    /// once that is closed.
+    fn tell_browser_comfy(&mut self, kind: NoticeKind, says: String) {
+        match self.browser_providers.as_mut().filter(|providers| providers.open) {
+            Some(providers) => providers.answer = Some((kind, says)),
+            None if kind == NoticeKind::Error => self.notice = self.notices.with_target(kind, says, "Open providers", Target::Comfy),
+            None => self.notice = self.notices.notify(kind, says),
+        }
+    }
+
+    /// The lists that were asked for are here, or not: `says` tells which.
+    pub(super) fn lists_answered(&mut self, kind: NoticeKind, says: String) {
+        if self.stops_checking() {
+            self.tell_browser_comfy(kind, says);
+        } else {
+            self.notice = self.notices.notify(kind, says);
+        }
+    }
+
+    /// Whether a check of the ComfyUI server was on its way: it isn't any more.
+    fn stops_checking(&mut self) -> bool {
+        self.browser_providers.as_mut().is_some_and(|providers| std::mem::take(&mut providers.checking))
     }
 
     /// Drops the option lists read from the providers, and a read still under way: the providers are
     /// reached another way now.
     pub(super) fn forget_option_lists(&mut self) {
         nodecraft_engine::option_fetch::invalidate(&mut self.session);
+        let checking = self.stops_checking();
         if let Some(fetcher) = &mut self.option_fetch
             && let Some((kind, notice)) = fetcher.invalidate(&mut self.session)
+            && !checking
         {
             self.notice = self.notices.notify(kind, notice);
         }

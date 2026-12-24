@@ -454,7 +454,9 @@ fn a_server_that_answers_leads_back_to_the_run_and_one_that_doesnt_waits_on() {
     h.run_steps(1);
     checked(&mut h);
     assert!(h.state().run_confirm.is_none() && says(&h, "waits for a ComfyUI server"));
-    assert!(!says(&h, "ComfyUI isn't set up"), "it is now, although it doesn't answer");
+    // Said in the server's row, and there alone.
+    assert_eq!(h.query_all_by_label_contains("nothing answers there").count(), 1);
+    assert!(h.state().notice.is_none(), "{:?}", h.state().notice);
     up.store(true, Ordering::SeqCst);
     h.state_mut().check_comfy_server("This computer").unwrap();
     checked(&mut h);

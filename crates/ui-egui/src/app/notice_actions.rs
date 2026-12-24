@@ -1,5 +1,5 @@
 //! What the button on a notice does: run a command, as the palette would, or go where the notice
-//! says the problem is (a card, a canvas, the queue). Going somewhere changes only the
+//! says the problem is (a card, the ComfyUI panel). Going somewhere changes only the
 //! view, so it is no command.
 use super::notices::Target;
 use super::*;
@@ -19,6 +19,7 @@ impl NodeCraftApp {
                     self.open_shader_editor(node);
                 }
             }
+            Target::Comfy => self.open_comfy_setup(),
             Target::Canvas(canvas) => self.show_canvas(canvas),
             Target::Publishing(canvas) => self.show_publishing(canvas),
             Target::DiscardPublishing(canvases) => self.discard_publishing(&canvases),

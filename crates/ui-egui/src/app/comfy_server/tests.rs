@@ -177,7 +177,19 @@ fn each_server_is_checked_on_its_own_and_only_the_default_gives_the_node_list() 
     let spare = comfy_server_cmds::report(&h.state().session, "spare").unwrap();
     assert!(spare.error.is_some(), "{spare:?}");
     assert_eq!(nodes(&h), Some(1), "another server failing keeps the default's nodes");
-    assert!(h.state().notice.as_deref().unwrap_or_default().starts_with("spare: "), "{:?}", h.state().notice);
+    let notice = h.state().notice.clone().unwrap_or_default();
+    assert!(notice.starts_with("spare: "), "{notice}");
+    // Its button opens the panel, whose row says it as well: the notice goes, and one doesn't come back
+    // for a check while the person is there.
+    click_shown(&mut h, Role::Button, "Open ComfyUI");
+    h.run();
+    let failed = |h: &Harness<'static, NodeCraftApp>| h.query_all_by_label_contains("Check failed: ").count();
+    assert!(h.state().comfy_server.open && h.state().notice.is_none() && failed(&h) == 1);
+    h.state_mut().check_comfy_server("spare").unwrap();
+    answered(&mut h);
+    assert!(h.state().notice.is_none() && failed(&h) == 1, "{:?}", h.state().notice);
+    h.state_mut().comfy_server.open = false;
+    h.run();
     assert!(comfy_server_cmds::report(&h.state().session, "studio").unwrap().error.is_none());
 
     assert_eq!(h.state_mut().add_comfy_server("spare", "http://other:8188", "").unwrap_err().kind, ErrorKind::Conflict);

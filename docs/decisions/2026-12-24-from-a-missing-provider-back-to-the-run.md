@@ -21,4 +21,4 @@ A first run ended at "no provider is set up", with two panels to choose from and
   A reply that its adapter doesn't take for a refusal is never told that way, and where a charge can't be ruled out the notice says
   so, as the card does.
 - **The local ComfyUI is looked for on a press only.** **Use the server on this computer** fills in `http://127.0.0.1:8188` and
-  asks it for its nodes. No port is searched: the answer names the address, and what to look at if nothing or something else is there.
+  asks it for its nodes. While that panel is open the answer stands in it alone; a notice has it otherwise, and goes when the panel opens. No port is searched: the answer names the address, and what to look at if nothing or something else is there.

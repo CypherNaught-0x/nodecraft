@@ -1796,7 +1796,8 @@ check and the hidden-draft reminder). A timed notice's clock waits while the poi
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
 Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
 palette would (a staleness check that lost its context offers **Check again**) or goes to where the
-problem is: the card that failed, or a custom shader's editor. The same
+problem is: the card that failed, the ComfyUI panel, or a custom shader's editor. What a panel says itself
+is not said beside it: a check of a ComfyUI server is answered in the open panel, and a notice about one goes when the panel opens. The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`

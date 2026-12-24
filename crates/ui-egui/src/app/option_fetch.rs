@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) type Fetch = Box<dyn FnMut(&[String], &ProviderSettings) -> Result<Fetched, Error> + Send>;
 #[cfg(any(test, target_arch = "wasm32"))]
-type FetchFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Fetched, Error>>>>;
+pub(super) type FetchFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Fetched, Error>>>>;
 #[cfg(any(test, target_arch = "wasm32"))]
 type AsyncFetch = Box<dyn FnMut(Vec<String>, ProviderSettings) -> FetchFuture>;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,7 +100,7 @@ impl OptionFetcher {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    fn asynchronous(fetch: AsyncFetch) -> (Self, Service) {
+    pub(super) fn asynchronous(fetch: AsyncFetch) -> (Self, Service) {
         Self::with_worker(Worker::Async { fetch, pending: None })
     }
 
@@ -278,7 +278,7 @@ impl super::NodeCraftApp {
         if let Some((kind, notice)) = fetcher.tick(&mut self.session, || settings, ctx) {
             // Cards drawing a list resolve against the new lists (#676).
             self.schemas.forget_listed();
-            self.notice = self.notices.notify(kind, notice);
+            self.lists_answered(kind, notice);
             // In the browser this is what says that the ComfyUI server answers.
             if kind != NoticeKind::Error && self.browser_providers.as_ref().is_some_and(|_| self.provider_settings().default_comfy().is_some()) {
                 self.comfy_set_up();
