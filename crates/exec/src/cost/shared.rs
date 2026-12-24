@@ -31,13 +31,18 @@ impl UsageLog {
     /// been billed, so it is taken as unresolved. Returns how many charges were new. After an error
     /// some may have been taken: try it on a copy first.
     pub fn take_over(&mut self, other: &UsageLog) -> Result<usize, Error> {
+        self.take_over_with(other, |_| false)
+    }
+
+    /// The same where some of `other`'s jobs go on: an open charge that `followed` knows stays open.
+    pub fn take_over_with(&mut self, other: &UsageLog, followed: impl Fn(&UsageEntry) -> bool) -> Result<usize, Error> {
         if !other.lists_everything() {
             return Err(Error::new(ErrorKind::Unsupported, "that usage log no longer lists every charge it counts"));
         }
         let mut new = 0usize;
         for entry in other.pending().chain(other.entries()) {
             let mut entry = entry.clone();
-            if entry.status == Charge::Estimate {
+            if entry.status == Charge::Estimate && !followed(&entry) {
                 entry.status = Charge::Unresolved;
             }
             if self.record(entry)? {

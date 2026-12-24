@@ -191,8 +191,15 @@ impl Journal {
         let usage = if before.usage.is_empty() {
             self.usage.clone()
         } else {
+            // Its job is in one of the two and goes on: its charge isn't for a person to decide.
+            let followed = |entry: &UsageEntry| {
+                let is = |job: &Submitted| {
+                    job.target.adapter() == entry.provider && job.target.instance() == entry.instance && job.sent_key() == entry.idempotency_key
+                };
+                before.submitted.iter().chain(&self.submitted).any(is)
+            };
             // A log that let old charges go can only be the one that takes over.
-            let taken = |mut into: UsageLog, other: &UsageLog| into.take_over(other).is_ok().then_some(into);
+            let taken = |mut into: UsageLog, other: &UsageLog| into.take_over_with(other, followed).is_ok().then_some(into);
             taken(before.usage.clone(), &self.usage).or_else(|| taken(self.usage.clone(), &before.usage))?
         };
         let mut submitted = before.submitted;
@@ -375,6 +382,45 @@ mod tests {
         .unwrap();
         let journal = Journal { version: JOURNAL_VERSION, submitted: vec![entry; MAX_SUBMITTED + 1], ..Journal::default() };
         assert!(journal.to_bytes().is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn joining_two_journals_leaves_the_charges_of_jobs_that_go_on_open() {
+        let job = |key: &str| -> Submitted {
+            serde_json::from_value(serde_json::json!({
+                "project": ProjectId::from_bytes([1; 16]), "canvas": CanvasId::from_bytes([2; 16]), "node": NodeId::from_bytes([3; 16]),
+                "target": {"adapter": "mock"}, "key": key, "generation": 0, "priced": true,
+                "handle": {"remote_id": key}, "model": "m", "routes": []
+            }))
+            .unwrap()
+        };
+        let journal = |followed: &str, lost: &str| {
+            let mut usage = UsageLog::default();
+            for key in [followed, lost] {
+                let entry = UsageEntry {
+                    at_ms: 1,
+                    session: "app".into(),
+                    node: NodeId::from_bytes([3; 16]),
+                    provider: "mock".into(),
+                    instance: None,
+                    project: None,
+                    model: "m".into(),
+                    cost: Money::new(nodecraft_types::Currency::USD, 10),
+                    idempotency_key: sent_key(key, 0),
+                    status: nodecraft_exec::cost::Charge::Estimate,
+                    basis: None,
+                    quoted: None,
+                };
+                usage.record(entry).unwrap();
+            }
+            Journal { version: JOURNAL_VERSION, usage, submitted: vec![job(followed)] }
+        };
+        let joined = journal("since", "since, lost").joined(journal("before", "before, lost")).unwrap();
+        let status = |key: &str| joined.usage.charge("mock", &sent_key(key, 0)).unwrap().status;
+        assert_eq!(joined.submitted.len(), 2);
+        assert_eq!([status("since"), status("before")], [nodecraft_exec::cost::Charge::Estimate; 2], "their jobs are followed");
+        assert_eq!(status("since, lost"), nodecraft_exec::cost::Charge::Unresolved, "nobody follows it, and it may have been billed");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
