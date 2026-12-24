@@ -21,7 +21,7 @@ const CONVERT: (&str, &str, Act, Option<&str>) = (
 pub(super) fn foreign_video(session: &Session, videos: &Videos, canvas: CanvasId, node: NodeId) -> Option<Message> {
     let canvas = session.document().canvases().get(&canvas)?;
     let name = videos.foreign(&video_of(canvas.nodes().get(&node)?)?.hash)?;
-    (!convert_cmds::converted(canvas, node)).then(|| Message {
+    convert_cmds::conversion(canvas, node).is_none().then(|| Message {
         title: "This video needs converting".into(),
         about: format!("It is {name}, which can't be played or edited as it is."),
         main: Some(CONVERT),
@@ -58,8 +58,8 @@ impl NodeCraftApp {
         }
     }
 
-    /// The card to run after a Convert for editing card was added: that one, or `node` when it is
-    /// one that was given the video.
+    /// The card to run after a Convert for editing card was added (or the one there is was used):
+    /// that one, or `node` when it is one that was given the video.
     fn add_conversion(&mut self, node: NodeId) -> Result<NodeId, Error> {
         let t = self.theme.tokens();
         let missing = || Error::new(ErrorKind::NotFound, "that video isn't on this canvas any more");
@@ -79,7 +79,8 @@ impl NodeCraftApp {
         let spot = self.free_spot(wanted, room);
         let pos = egui::Pos2::new(spot.x - card * 0.5, spot.y + room.y * 0.5 - card);
         let params = json!({"canvas": self.canvas, "id": video, "convert": convert, "edge": edge, "pos": {"x": pos.x, "y": pos.y}});
-        self.session.dispatch("video.convert", &params)?;
+        let done = self.session.dispatch("video.convert", &params)?;
+        let convert = done.get("id").and_then(|id| serde_json::from_value(id.clone()).ok()).unwrap_or(convert);
         self.bring_into_view(&[video, convert]);
         Ok(if video == node { convert } else { node })
     }

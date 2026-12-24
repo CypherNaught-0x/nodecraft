@@ -37,7 +37,7 @@ fn what_edits_the_video_gets_the_converted_one_and_the_rest_keeps_the_original()
         &[(2, 2, "video"), (3, 3, "clips"), (4, 4, "video")],
     );
     let before = wires(&s);
-    assert!(!converted(&s.document().canvases()[&CANVAS], id(1)));
+    assert_eq!(conversion(&s.document().canvases()[&CANVAS], id(1)), None);
     s.enabled("video.convert", &ask(1)).unwrap();
     assert_eq!(s.dispatch("video.convert", &ask(1)).unwrap()["moved"], 2);
     let after = wires(&s);
@@ -46,14 +46,36 @@ fn what_edits_the_video_gets_the_converted_one_and_the_rest_keeps_the_original()
     assert_eq!(after[&edge(3)], (id(9), id(3), before[&edge(3)].2));
     assert_eq!(after[&edge(4)], before[&edge(4)], "a file written out is still the original");
     assert_eq!(after[&edge(9)].0, id(1), "linked to the original");
-    assert!(converted(&s.document().canvases()[&CANVAS], id(1)));
+    assert_eq!(conversion(&s.document().canvases()[&CANVAS], id(1)), Some(id(9)));
     s.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(wires(&s), before);
     assert!(!s.document().canvases()[&CANVAS].nodes().contains_key(&id(9)));
 }
 
 #[test]
-fn only_a_card_with_a_video_can_be_converted_once() {
+fn a_video_is_converted_by_one_card_however_often_it_is_asked() {
+    let mut s = session(&[(1, "source.video"), (2, "video.trim")], &[(2, 2, "video")]);
+    s.dispatch("video.convert", &ask(1)).unwrap();
+    let mut again = ask(1);
+    again["convert"] = json!(id(8));
+    again["edge"] = json!(edge(8));
+    let before = (s.document().clone(), s.revision());
+    s.enabled("video.convert", &again).unwrap();
+    assert_eq!(s.dispatch("video.convert", &again).unwrap(), json!({"id": id(9), "moved": 0}));
+    assert_eq!((s.document(), s.revision()), (&before.0, before.1), "nothing to do is no edit");
+
+    // A card given the original since then gets the video that is already converted.
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(3), "kind": "video.trim", "pos": {"x": 0, "y": 0}})).unwrap();
+    let wire = json!({"id": edge(3), "from": {"node": id(1), "port": "out"}, "to": {"node": id(3), "port": "video"}, "order": 0});
+    s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": wire})).unwrap();
+    assert_eq!(s.dispatch("video.convert", &again).unwrap(), json!({"id": id(9), "moved": 1}));
+    let after = wires(&s);
+    assert_eq!((after[&edge(3)].0, after[&edge(3)].1, after.len()), (id(9), id(3), 3));
+    assert!(!s.document().canvases()[&CANVAS].nodes().contains_key(&id(8)));
+}
+
+#[test]
+fn only_a_card_with_a_video_can_be_converted() {
     let mut s = session(&[(1, "source.video"), (2, "source.image"), (3, "video.convert")], &[]);
     assert!(s.dispatch("video.convert", &ask(2)).is_err());
     assert!(s.dispatch("video.convert", &ask(3)).is_err());
