@@ -227,7 +227,15 @@ impl NodeCraftApp {
             let edge = (ctx.content_rect().size().max_elem() * ctx.pixels_per_point()).min(2048.0);
             self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(asset))
         });
-        let models = self.session.generation_catalog().map(mask_cmds::inpaint_models).unwrap_or_default();
+        // Each by its id, with what it is called.
+        let models: Vec<(String, String)> = self
+            .session
+            .generation_catalog()
+            .map(|catalog| {
+                let called = |id: &str| catalog.run_catalog().catalog().get(id).map_or_else(|| id.to_owned(), |model| model.label.clone());
+                mask_cmds::inpaint_models(catalog).into_iter().map(|id| (id.clone(), called(&id))).collect()
+            })
+            .unwrap_or_default();
         let name = self.session.document().canvases().get(&self.canvas).and_then(|c| c.nodes().get(&editor.mask)).map(|n| n.title.clone()).unwrap_or_default();
         let mut commands = Commands::new();
         let mut close = false;
@@ -291,7 +299,7 @@ impl NodeCraftApp {
         true
     }
 
-    fn create_mask_edit(&mut self, editor: &MaskEditor, models: &[String], at: nodecraft_graph::Position) -> bool {
+    fn create_mask_edit(&mut self, editor: &MaskEditor, models: &[(String, String)], at: nodecraft_graph::Position) -> bool {
         let document = self.session.document();
         let revision = self.session.revision();
         let (Some(id), Some(first), Some(second)) = (
@@ -302,7 +310,7 @@ impl NodeCraftApp {
             self.notice = self.notices.error("Couldn't allocate node ids; try again.");
             return false;
         };
-        let model = editor.model.clone().filter(|m| models.contains(m)).or_else(|| models.first().cloned());
+        let model = chosen_model(editor, models).map(|(id, _)| id);
         let params = json!({"canvas": editor.canvas, "mask": editor.mask, "id": id, "edges": [first, second], "pos": mask_cmds::beside(at, 1.0), "prompt": editor.prompt.trim(), "model": model});
         let created = self.mask_dispatch("mask.edit", &params);
         if created {
@@ -355,8 +363,13 @@ fn keys(ui: &egui::Ui, typing: bool, commands: &mut Commands) -> bool {
     })
 }
 
+/// The model for the edit, by its id and name: the one that was picked, or the first.
+fn chosen_model<'a>(editor: &MaskEditor, models: &'a [(String, String)]) -> Option<&'a (String, String)> {
+    models.iter().find(|(id, _)| editor.model.as_ref() == Some(id)).or_else(|| models.first())
+}
+
 /// The brush, the mask and its canvas, and the edit it is for. Whether that is to be made.
-fn settings(ui: &mut egui::Ui, editor: &mut MaskEditor, target: &Target, models: &[String], t: &Tokens, commands: &mut Commands) -> bool {
+fn settings(ui: &mut egui::Ui, editor: &mut MaskEditor, target: &Target, models: &[(String, String)], t: &Tokens, commands: &mut Commands) -> bool {
     let (canvas, id) = (editor.canvas, editor.mask);
     part_head(ui, t, "Stroke", &[]);
     setting_row(ui, t, "Size", Setting::Slider { value: &mut editor.size, range: BRUSH, step: 0.005 }, None);
@@ -374,17 +387,21 @@ fn settings(ui: &mut egui::Ui, editor: &mut MaskEditor, target: &Target, models:
     }
     section_head(ui, t, "Change", "");
     ui.add_field(egui::TextEdit::multiline(&mut editor.prompt).hint_text("Describe the change").desired_rows(3).desired_width(f32::INFINITY));
-    let chosen = editor.model.clone().filter(|m| models.contains(m)).or_else(|| models.first().cloned());
-    choice(ui, t, "Model", chosen.as_deref().unwrap_or("No model takes a mask"), |ui| {
+    let chosen = chosen_model(editor, models).cloned();
+    let row = choice(ui, t, "Model", chosen.as_ref().map_or("No model takes a mask", |(_, name)| name), |ui| {
         if models.is_empty() {
             ui.menu_note("None of the models can redraw a masked area");
         }
         for model in models {
-            if (MenuRow { name: model, chosen: Some(chosen.as_ref() == Some(model)), ..Default::default() }).show(ui, t).clicked() {
-                editor.model = Some(model.clone());
+            let (id, name) = model;
+            if (MenuRow { name, chosen: Some(chosen.as_ref() == Some(model)), ..Default::default() }).show(ui, t).on_hover_text(id).clicked() {
+                editor.model = Some(id.clone());
             }
         }
     });
+    if let Some((id, _)) = &chosen {
+        row.on_hover_text(id);
+    }
     let why_not = (editor.prompt.trim().is_empty() || chosen.is_none()).then_some("Describe the edit and choose a model first");
     let wide = ui.available_width();
     ui.add_space(t.space_xs);
@@ -418,41 +435,54 @@ fn margins(ui: &mut egui::Ui, editor: &mut MaskEditor, target: &Target, expand: 
 /// the strokes as they are or (when its shape changed) fit them onto the new image: one
 /// `mask.refit` either way.
 fn drift_banner(ui: &mut egui::Ui, target: &Target, canvas: CanvasId, id: NodeId, t: &Tokens, commands: &mut Commands) {
-    let (text, icon, colour, fit) = match target.binding {
+    let (text, short, icon, colour, fit) = match target.binding {
         Binding::Unbound | Binding::Current => return,
-        Binding::Changed => ("The image changed since this mask was painted. Check the strokes still cover the right area.", Icon::Warning, t.stale, false),
+        Binding::Changed => {
+            let text = "The image changed since this mask was painted. Check the strokes still cover the right area.";
+            (text, "The image has changed.", Icon::Warning, t.stale, false)
+        }
         Binding::Reshaped => (
             "The image changed shape since this mask was painted, so the strokes would stretch. Runs that use this mask wait until you keep or fit them; choose before painting more, since fitting moves every stroke.",
+            "The image has a new shape.",
             Icon::Error,
             t.danger,
             true,
         ),
     };
-    // In a low window the words are one line, said in full on hover: the picture needs the room.
+    // In a low window it is one row with short words, said in full on hover: the picture needs the room.
     let low = ui.ctx().content_rect().height() < t.app_form_width / 2.0;
+    let mut offer = |ui: &mut egui::Ui, name: &str, brief: &str, about: &str, fit: bool| {
+        let button = if low { controls::button(brief).name(name) } else { controls::button(name) };
+        if button.size(Size::Card).show(ui, t).on_hover_text(about).clicked() {
+            commands.push(("mask.refit", json!({"canvas": canvas, "id": id, "fit": fit})));
+        }
+    };
+    let mut offers = |ui: &mut egui::Ui| {
+        offer(ui, "Keep strokes", "Keep", "Use the strokes as they are on the new image", false);
+        if fit {
+            offer(ui, "Fit to new image", "Fit", "Scale the strokes so the old image fits inside the new one, centred", true);
+        }
+    };
+    if low {
+        editor_frame::say_briefly(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_xs;
+                controls::mark(ui, t, icon, colour, t.card_row_height);
+                let said = ui.add(egui::Label::new(Role::Hint.text(short, t.text)).truncate()).on_hover_text(text);
+                ui.ctx().accesskit_node_builder(said.id, |node| node.set_description(text));
+                ui.add_space(t.space_xs);
+                offers(ui);
+            });
+        });
+        return;
+    }
     editor_frame::say(ui, t, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = t.space_xs;
-            if low {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = t.space_xs;
-                    controls::mark(ui, t, icon, colour, Role::Hint.line_height());
-                    ui.add(egui::Label::new(Role::Hint.text(text, t.text)).truncate()).on_hover_text(text);
-                });
-            } else {
-                controls::standing(ui, t, icon, colour, text);
-            }
+            controls::standing(ui, t, icon, colour, text);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = t.space_s;
-                let mut offer = |ui: &mut egui::Ui, name: &str, about: &str, fit: bool| {
-                    if controls::button(name).size(Size::Card).show(ui, t).on_hover_text(about).clicked() {
-                        commands.push(("mask.refit", json!({"canvas": canvas, "id": id, "fit": fit})));
-                    }
-                };
-                offer(ui, "Keep strokes", "Use the strokes as they are on the new image", false);
-                if fit {
-                    offer(ui, "Fit to new image", "Scale the strokes so the old image fits inside the new one, centred", true);
-                }
+                offers(ui);
             });
         });
     });

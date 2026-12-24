@@ -135,6 +135,12 @@ pub(super) fn say(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)
     line(ui, t);
 }
 
+/// [`say`] in one row, in a window where every point of height counts.
+pub(super) fn say_briefly(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    band(ui, Vec2::new(t.space_m, t.space_xs), add);
+    line(ui, t);
+}
+
 /// Draws the row and the line under it. Returns what was asked for.
 pub(super) fn head<K: Copy>(ui: &mut egui::Ui, t: &Tokens, head: &Head<'_, K>) -> Option<Asked<K>> {
     let (_, pad) = margins(ui.ctx().content_rect().size(), t);
