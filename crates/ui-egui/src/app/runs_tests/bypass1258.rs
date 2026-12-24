@@ -406,6 +406,23 @@ fn the_minimap_shows_a_bypassed_card_as_an_outline() {
     assert_eq!(cards(&h), (2, 1));
 }
 
+/// What went wrong on a card is no longer told once that card is left out; what went wrong on another one is.
+#[test]
+fn a_failure_is_no_longer_told_once_its_card_is_bypassed() {
+    use crate::app::notices::{NoticeKind, Work};
+    let (mut h, _) = made();
+    let app = h.state_mut();
+    for (text, card) in [("Grade went wrong.", GRADE), ("Poster went wrong.", POSTER)] {
+        app.notice = app.notices.failure(NoticeKind::Error, text, [((C, card), Work::Run)], None);
+    }
+    let told = |h: &Harness<'static, NodeCraftApp>| ["Grade went wrong.", "Poster went wrong."].map(|text| h.state().notices.kind_of(text).is_some());
+    choose(&mut h, &[GRADE]);
+    keys(&mut h, egui::Modifiers::COMMAND, egui::Key::B);
+    assert_eq!((bypassed(&h), told(&h)), (vec![GRADE], [false, true]));
+    keys(&mut h, egui::Modifiers::COMMAND, egui::Key::B);
+    assert_eq!((bypassed(&h), told(&h)), (vec![], [false, true]));
+}
+
 /// `NODECRAFT_SHOTS=<folder> cargo nextest run … pictures_of_bypass --run-ignored only`.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]

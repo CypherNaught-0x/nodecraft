@@ -506,6 +506,26 @@ fn a_batch_that_feeds_nothing_yet_is_named_and_not_to_be_connected_again() {
     assert_eq!(told(&h), "2 texts go on into “Lines to read”. No card is connected behind that yet.");
 }
 
+/// Into a bypassed card that nothing goes on from: that it is bypassed is said, and shown with one press.
+#[test]
+fn a_bypassed_card_that_leads_nowhere_is_named_as_such() {
+    let (mut h, _) = window();
+    let through = NodeId::from_bytes([0xa7; 16]);
+    let make = json!({"canvas": C, "id": through, "kind": "text.replace", "pos": {"x": 900, "y": 900}});
+    h.state_mut().session.dispatch("node.create", &make).unwrap();
+    let from = Endpoint { node: WORDS, port: canvas(&h).nodes()[&WORDS].outputs[0].name.clone() };
+    let edge = Edge { id: EdgeId::from_bytes([9; 16]), from, to: Endpoint { node: through, port: "text".into() }, order: 0 };
+    h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [through], "bypassed": true})).unwrap();
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(WORDS, g(8)), (WORDS, g(9))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    assert_eq!(told(&h), "2 texts go on into “Replace text”. No card takes them now, as “Replace text” is bypassed.");
+    press(&mut h, Access::Button, "Show card");
+    assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [through]);
+}
+
 /// A Layer Editor behind the snow, with a layer placed for its result in use.
 fn poster(h: &mut Window) -> NodeId {
     let editor = NodeId::from_bytes([0xa8; 16]);

@@ -165,9 +165,12 @@ impl NodeCraftApp {
     }
 
     pub(super) fn set_bypass(&mut self, nodes: Vec<NodeId>, bypassed: bool) -> bool {
+        // What went wrong on a card that is left out now is over.
+        let over: Vec<_> = nodes.iter().filter(|_| bypassed).map(|node| (self.canvas, *node)).collect();
         match self.session.dispatch(SET, &self.switch_params(nodes, bypassed)) {
             Ok(_) => {
                 self.notice = None;
+                self.notices.settled(&over, &mut self.notice);
                 true
             }
             Err(error) => {

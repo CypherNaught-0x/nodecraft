@@ -275,10 +275,19 @@ impl NodeCraftApp {
         // Batches and routers with nothing behind them yet.
         let wired = once(cards(answer, "wired", "node", "port").into_iter().map(|(node, _)| node));
         let (mut kind, mut action) = (NoticeKind::Success, None);
+        let them = if count == 1 { "it" } else { "them" };
         let mut text = if nodes.is_empty() && !wired.is_empty() {
-            format!("{what} {goes} on into {}. No card is connected behind that yet.", names(&wired))
+            let off = |id: &NodeId| canvas.and_then(|canvas| canvas.nodes().get(id)).is_some_and(|node| node.bypass_switch());
+            let off: Vec<NodeId> = wired.iter().copied().filter(off).collect();
+            if off.is_empty() {
+                format!("{what} {goes} on into {}. No card is connected behind that yet.", names(&wired))
+            } else {
+                kind = NoticeKind::Warning;
+                action = off.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
+                let is = if off.len() == 1 { "is" } else { "are" };
+                format!("{what} {goes} on into {}. No card takes {them} now, as {} {is} bypassed.", names(&wired), names(&off))
+            }
         } else if nodes.is_empty() {
-            let them = if count == 1 { "it" } else { "them" };
             let are = if count == 1 { "is on a card of its own" } else { "are in a Batch" };
             format!("{what} {are} now. Connect it to the card that should go on with {them}.")
         } else {
