@@ -366,6 +366,39 @@ fn an_item_of_a_fanned_technique_that_ends_early_is_the_only_one_run_again() {
     assert!(cost.traced && cost.amounts[0].micros >= 30_000 && cost.calls >= 3, "{cost:?}");
 }
 
+/// A provider works on a few calls at a time, so the others of a long batch wait. Those stopped while
+/// they waited were never sent: Details counts the calls that were made, in the partial result and in
+/// the one that completes it (#1232).
+#[test]
+fn calls_stopped_before_they_were_sent_are_none_of_the_results_calls() {
+    let mut slow = MockModel::new(MockOutput::Text);
+    slow.polls = 60;
+    let mut f = fixture_with(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+    batch_into_placed(&mut f, "a fox\nan owl\na hare\na deer\na crow\na wolf\na mole");
+    let request = json!({"canvas": C, "mode": "with_upstream", "nodes": [PLACED]});
+    start_quoted(&mut f, &request);
+    pump_until(&mut f, "the provider is as busy as it gets", |f| f.host.jobs().iter().filter(|view| view.sent).count() >= 4);
+    let waiting: Vec<_> =
+        f.host.jobs().into_iter().filter(|view| view.provider.is_some() && !view.sent && !view.state.is_final()).map(|view| view.key).collect();
+    for job in waiting {
+        f.host.cancel(job).unwrap();
+    }
+    drive(&mut f);
+    let sent = f.mock.requests().len();
+    assert!(sent < 7, "some calls were stopped before they were sent");
+    let partial = node(&f.session, PLACED).history.last().cloned().unwrap();
+    assert_eq!(partial.incomplete.as_ref().unwrap().missing.len(), 7 - sent, "{partial:?}");
+    let cost = details(&f).cost;
+    assert_eq!((cost.sent, cost.calls, cost.says), (sent, sent, format!("0.0{sent} USD, estimated")));
+
+    start_quoted(&mut f, &request);
+    drive(&mut f);
+    assert_eq!(f.mock.requests().len(), 7, "each item was sent once");
+    assert!(!node(&f.session, PLACED).history.last().unwrap().is_partial());
+    let cost = details(&f).cost;
+    assert_eq!((cost.sent, cost.calls, cost.says.as_str()), (7, 7, "0.07 USD, estimated"));
+}
+
 /// A batch inside the technique's own graph (#1073) runs the version's writer once per item: every
 /// item's call is quoted on the technique node before the run, one paid call goes out per item,
 /// and the technique node records one result holding every item, tagged by the inlined batch.

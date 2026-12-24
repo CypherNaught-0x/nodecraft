@@ -172,6 +172,8 @@ struct JobState {
     /// The key it may have been billed under without finishing (#517), kept with its item when
     /// the item fails.
     billed_key: Option<String>,
+    /// It ended before anything was sent for it, so it is none of the calls its result took.
+    unsent: bool,
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
     /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
@@ -625,6 +627,16 @@ impl Run {
         }
     }
 
+    /// Nothing was ever sent for `job`, which ends without a result: stopped while it waited its
+    /// turn, say. Its result then doesn't count it among its model calls
+    /// ([`Generation::job_keys`]). A job under a key kept from an earlier run was sent by that one,
+    /// so it still counts. Call before [`Run::job_failed`] or [`Run::job_cancelled`].
+    pub fn job_not_sent(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| state.key.is_none()) {
+            state.unsent = true;
+        }
+    }
+
     /// Whether `outputs` fit `job`'s node by the rules its step is assembled with (#369): every
     /// port is one of the node's, a list output takes fewer than [`MAX_LIST_ITEMS`] values (the
     /// graph counts the list itself as an item too), and a
@@ -958,6 +970,7 @@ impl Run {
                     execution_ms: None,
                     cut_short: false,
                     billed_key: None,
+                    unsent: false,
                     key,
                     asked: asked.next().flatten(),
                     seeds: seeds.next().unwrap_or_default(),
@@ -1543,7 +1556,8 @@ impl Run {
 impl Run {
     /// The keys of every model call behind `node`'s result ([`Generation::job_keys`]): its own
     /// `jobs`, those of the steps inlined from it when it is a technique node, and those of the
-    /// partial result it completes (`kept`).
+    /// partial result it completes (`kept`). Not those the host said were never sent; a job it
+    /// can't tell about yet, because another of its item failed just now, is among them.
     fn keys_behind(&self, node: NodeId, jobs: &[JobId], kept: Option<&Generation>) -> Option<Vec<String>> {
         let mut keys = match kept {
             // An older partial result doesn't say, and a list without its calls would be taken for all of them.
@@ -1554,7 +1568,7 @@ impl Run {
         let inner: Vec<NodeId> = self.inner.iter().filter(|(_, owner)| **owner == node).map(|(id, _)| *id).collect();
         let inside = inner.iter().filter_map(|id| self.steps.get(id)).flat_map(|state| &state.jobs);
         for job in jobs.iter().chain(inside) {
-            if matches!(self.jobs.get(job), Some(JobState { work: JobSpec::Generate { .. }, .. })) {
+            if matches!(self.jobs.get(job), Some(JobState { work: JobSpec::Generate { .. }, unsent: false, .. })) {
                 let key = self.key(*job);
                 if seen.insert(key.clone()) {
                     keys.push(key);

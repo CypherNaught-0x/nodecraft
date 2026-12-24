@@ -44,8 +44,9 @@ Restoring is refused wherever the same edit by hand is.
 every call behind a result, so its charges are found exactly in this computer's usage log, which stays
 outside the project. The list takes in what the settings can't show: the calls of the cards inside a
 Technique, whose charges are logged under ids that are on no canvas, and those of earlier runs, when a
-result completes a partial one or a lost job was sent again under its old key. A Technique that called no
-model has an empty list. A copy of another card's result has none, because that charge isn't its own. The
+result completes a partial one or a lost job was sent again under its old key. A call that was stopped
+before anything was sent for it isn't in the list; when that isn't certain yet, it is. A Technique that
+called no model has an empty list. A copy of another card's result has none, because that charge isn't its own. The
 keys say nothing about an account or a provider, and files without them load and are written as before.
 
 **Cost is for the whole result, and unknown isn't free.** With its keys a result is certain: one without a

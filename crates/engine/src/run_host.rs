@@ -1893,6 +1893,7 @@ fn advance(
             .partition(|spec| active.cancelled || active.run.work(spec.id).is_some_and(|work| active.run.is_stopped(active.run.owner(node_of(work)))));
         for spec in unsent {
             active.run.job_unanswered(spec.id);
+            active.run.job_not_sent(spec.id);
             pending.push_back(active.run.job_cancelled(session.kinds(), spec.id, CANCELLED));
         }
         let Some(handle) = active.handle.as_ref() else { continue };
@@ -1908,7 +1909,7 @@ fn advance(
                     let recalled = active.recalled.remove(&spec.id);
                     unfinished::never_asked(active, spec.id, recalled);
                     active.live.remove(&spec.id);
-                    active.jobs.end(spec.id, JobState::Failed { reason: reason.clone(), cause: None });
+                    end_without_result(active, spec.id, JobState::Failed { reason: reason.clone(), cause: None });
                     pending.push_back(active.run.job_failed(session.kinds(), spec.id, &reason));
                 }
             }
@@ -2056,7 +2057,7 @@ fn absorb(
     active.jobs.absorb_reports(&mut reports);
     let mut settled = false;
     for (job, reason) in rejected {
-        active.jobs.end(job, JobState::Failed { reason: reason.clone(), cause: None });
+        end_without_result(active, job, JobState::Failed { reason: reason.clone(), cause: None });
         unfinished::let_go(active, job);
         settled |= finish(active, job);
         let progress = active.run.job_failed(session.kinds(), job, &reason);
@@ -2116,7 +2117,7 @@ fn absorb(
                     hold_completed(active, job, held, "its result worker ended before recording");
                     let left = unfinished::let_go(active, job);
                     settled |= finish(active, job);
-                    active.jobs.end(job, JobState::Failed { reason: error.clone(), cause: None });
+                    end_without_result(active, job, JobState::Failed { reason: error.clone(), cause: None });
                     let reason = match left {
                         Some(left) => format!("{error}; {}", left.note(active.headless)),
                         None => error,
@@ -2128,7 +2129,7 @@ fn absorb(
                 hold_completed(active, job, held, CANCELLED_HELD);
                 unfinished::let_go(active, job);
                 settled |= finish(active, job);
-                active.jobs.end(job, JobState::Cancelled);
+                end_without_result(active, job, JobState::Cancelled);
                 active.run.job_cancelled(session.kinds(), job, CANCELLED)
             }
             Event::Skipped { job, .. } => {
@@ -2136,11 +2137,11 @@ fn absorb(
                 settled |= finish(active, job);
                 if active.cancelled {
                     // Stopped by the run's own cancel, not by a failure.
-                    active.jobs.end(job, JobState::Cancelled);
+                    end_without_result(active, job, JobState::Cancelled);
                     active.run.job_cancelled(session.kinds(), job, CANCELLED)
                 } else {
                     let reason = format!("{} because an earlier job failed", nodecraft_exec::run::SKIPPED);
-                    active.jobs.end(job, JobState::Failed { reason: reason.clone(), cause: None });
+                    end_without_result(active, job, JobState::Failed { reason: reason.clone(), cause: None });
                     active.run.job_failed(session.kinds(), job, &reason)
                 }
             }
@@ -2180,6 +2181,15 @@ fn absorb(
         active.handle = None;
     }
     settled
+}
+
+/// Ends `job` for the panel, and tells the run when nothing was sent for it: then it is none of the
+/// calls its card's result took.
+fn end_without_result(active: &mut Active, job: JobId, state: JobState) {
+    active.jobs.end(job, state);
+    if active.jobs.ended.iter().rev().find(|view| view.key.job == job).is_some_and(|view| !view.sent) {
+        active.run.job_not_sent(job);
+    }
 }
 
 /// Moves the handles the provider issued into the run's journal.
