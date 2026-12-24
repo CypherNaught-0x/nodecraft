@@ -66,7 +66,8 @@ launch of `nodecraft-cli`. `--max-cost` and `--max-total` can only tighten them.
 `--ignore-budgets` runs without the saved caps. It is never the default, it is an option of the
 command line only (no command, HTTP request or MCP tool has it), and what is spent is still recorded.
 Without it, a run that costs money is refused when the caps can't be read, for example because
-`config.toml` is damaged or from a newer version; the error names the file. Under a total or project
+`config.toml` is damaged or from a newer version; the error names the file. Work that costs nothing runs
+all the same. Under a total or project
 cap it is also refused while the shared record in the settings folder can't be read or written.
 
 What `nodecraft-cli` spends appears in the app's Spending once the program has ended; until then the

@@ -12,6 +12,13 @@
   down while an operating-system lock on the folder is held, then sent. Two programs can't both take
   the last of a budget. A killed program's lock is freed by the system; its reservations keep counting
   and arrive in the app as charges to look into, since they may have been billed.
+- **Every window follows the saved caps.** A window of the app reads them again for every job too, and
+  every two seconds for the prices it shows. What changed in the file since it last looked counts, and
+  what was changed here and isn't saved yet; where both changed one cap, the lower does. Budgets saves
+  at once instead of with the next save. A settings file that can no longer be read refuses paid jobs
+  until the caps are saved again there, which writes the file anew.
+- **Free work goes on.** A job that costs nothing, or one already written down, runs whether or not the
+  caps and the record can be read.
 - **Unknown is never zero.** A settings file that can't be read, is damaged, empty or from a newer
   version refuses paid runs and says which file. Under a total or project cap so does a shared record
   that can't be read, written or locked within 15 seconds. Without such a cap the run goes on with a
