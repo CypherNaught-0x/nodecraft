@@ -192,6 +192,8 @@ impl NodeCraftApp {
             }
         };
         self.run_confirm = None;
+        // A check that these settings cut short starts again with them.
+        let check = check || (providers.checking && settings.default_comfy().is_some());
         self.forget_option_lists();
         if let Some(runs) = &mut self.runs
             && let Err(error) = runs.settings_changed(&mut self.session, &settings)
@@ -225,14 +227,19 @@ impl NodeCraftApp {
         }
     }
 
-    /// Says what came of a check of the ComfyUI server in the panel it was asked for in, or in a notice
-    /// once that is closed.
+    /// Says what came of a check of the ComfyUI server in the panel it was asked for in, and in a notice
+    /// too once that is closed.
     fn tell_browser_comfy(&mut self, kind: NoticeKind, says: String) {
-        match self.browser_providers.as_mut().filter(|providers| providers.open) {
-            Some(providers) => providers.answer = Some((kind, says)),
-            None if kind == NoticeKind::Error => self.notice = self.notices.with_target(kind, says, "Open providers", Target::Comfy),
-            None => self.notice = self.notices.notify(kind, says),
+        if let Some(providers) = &mut self.browser_providers {
+            providers.answer = Some((kind, says.clone()));
+            if providers.open {
+                return;
+            }
         }
+        self.notice = match kind {
+            NoticeKind::Error => self.notices.with_target(kind, says, "Open providers", Target::Comfy),
+            _ => self.notices.notify(kind, says),
+        };
     }
 
     /// The lists that were asked for are here, or not: `says` tells which.
@@ -250,15 +257,13 @@ impl NodeCraftApp {
     }
 
     /// Drops the option lists read from the providers, and a read still under way: the providers are
-    /// reached another way now.
+    /// reached another way now. Whoever asked for that read is told.
     pub(super) fn forget_option_lists(&mut self) {
         nodecraft_engine::option_fetch::invalidate(&mut self.session);
-        let checking = self.stops_checking();
         if let Some(fetcher) = &mut self.option_fetch
             && let Some((kind, notice)) = fetcher.invalidate(&mut self.session)
-            && !checking
         {
-            self.notice = self.notices.notify(kind, notice);
+            self.lists_answered(kind, notice);
         }
         self.session.swap_resource::<nodecraft_types::OptionLists>(None);
         self.schemas.forget_listed();
