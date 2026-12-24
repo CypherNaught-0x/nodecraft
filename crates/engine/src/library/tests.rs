@@ -42,7 +42,7 @@ fn the_library_file_round_trips_and_hostile_files_are_refused() {
     let bytes = library.to_bytes().unwrap();
     assert_eq!(Library::from_bytes(&bytes).unwrap(), library);
     assert!(Library::from_bytes(b"{").is_err());
-    assert!(Library::from_bytes(br#"{"version":2,"techniques":[]}"#).is_err());
+    assert!(Library::from_bytes(br#"{"version":3,"techniques":[]}"#).is_err());
     assert!(Library::from_bytes(br#"{"version":1,"techniques":[],"extra":1}"#).is_err());
     assert!(Library::from_bytes(&vec![b' '; MAX_LIBRARY_BYTES + 1]).is_err());
     let twice = json!({"version": 1, "techniques": [version(1, 1), version(1, 1)]});
@@ -51,6 +51,47 @@ fn the_library_file_round_trips_and_hostile_files_are_refused() {
     assert!(Library::from_bytes(&serde_json::to_vec(&plain).unwrap()).is_err());
     let retired = json!({"version": 1, "techniques": [version(1, 1).retired_technique().unwrap()]});
     assert!(Library::from_bytes(&serde_json::to_vec(&retired).unwrap()).is_err());
+}
+
+/// NodeCraft 0.6.0 refuses any number but 1. It would run, and bill, a card that is bypassed in a version
+/// (#1258), so only a library holding one gets another number.
+#[test]
+fn only_a_library_with_a_bypassed_card_needs_a_newer_build() {
+    let declared = |bytes: &[u8]| serde_json::from_slice::<Json>(bytes).unwrap()["version"].as_u64().unwrap();
+    let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+    let holding = |switch: Option<nodecraft_types::Value>| {
+        // The version's text, a card between, and one that makes its output.
+        let plain = version(1, 1);
+        let text = plain.nodes().keys().copied().next().unwrap();
+        let replace =
+            |n: u8| kinds.get("text.replace").unwrap().instantiate_instance(NodeId::from_bytes([n; 16]), Default::default(), &Default::default()).unwrap();
+        let (mut between, last) = (replace(8), replace(9));
+        between.config.extend(switch.map(|value| (nodecraft_graph::BYPASS_CONFIG.to_owned(), value)));
+        let edges = [(1, text, between.id), (2, between.id, last.id)].map(|(n, from, to)| nodecraft_graph::Edge {
+            id: nodecraft_types::EdgeId::from_bytes([n; 16]),
+            from: nodecraft_graph::Endpoint { node: from, port: "out".into() },
+            to: nodecraft_graph::Endpoint { node: to, port: "text".into() },
+            order: 0,
+        });
+        let mut info = plain.technique_info().unwrap().clone();
+        info.outputs[0].node = last.id;
+        let nodes = plain.nodes().values().cloned().chain([between, last]).collect();
+        let mut library = Library::default();
+        assert!(library.insert(version(2, 1)));
+        assert!(library.insert(Canvas::technique(plain.id(), "Say v1", info, nodes, edges.to_vec()).unwrap()));
+        library
+    };
+    for (switch, number) in [(None, 1), (Some(nodecraft_types::Value::Bool(false)), 1), (Some(nodecraft_types::Value::Bool(true)), 2)] {
+        let library = holding(switch);
+        let bytes = library.to_bytes().unwrap();
+        assert_eq!(declared(&bytes), number);
+        assert_eq!(Library::from_bytes(&bytes).unwrap(), library, "read back whole");
+    }
+    // A bypassed card under the earlier number is no damage.
+    let library = holding(Some(nodecraft_types::Value::Bool(true)));
+    let mut low: Json = serde_json::from_slice(&library.to_bytes().unwrap()).unwrap();
+    low["version"] = json!(1);
+    assert_eq!(Library::from_bytes(&serde_json::to_vec(&low).unwrap()).unwrap(), library);
 }
 
 #[test]
