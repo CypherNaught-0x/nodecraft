@@ -23,7 +23,7 @@ fn shown(window: Vec2) -> Vec2 {
 fn words(room: Room) -> Words {
     let storage = if room == Room::Wide { "83% full" } else { "83%" };
     let name = "The long way home, second cut with the new ending and the harbour scenes".to_owned();
-    Words { name, state: Some("Not saved"), unsaved: true, storage: Some(storage.to_owned()) }
+    Words { name, state: Some("Not saved"), unsaved: true, read_only: false, storage: Some(storage.to_owned()) }
 }
 
 /// One card is running, one has a paid result nobody has kept, one has not run yet.

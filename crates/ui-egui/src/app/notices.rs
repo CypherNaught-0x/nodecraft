@@ -139,6 +139,8 @@ pub(crate) struct Notice {
     failed: Vec<(Card, Work)>,
     /// What it says goes on where. It goes when that is taken back or has run.
     sent: Option<Sent>,
+    /// It says that the project is read-only, and goes when it no longer is.
+    read_only: bool,
     /// Stays until dismissed (errors).
     pub sticky: bool,
     id: u64,
@@ -159,6 +161,7 @@ impl Notice {
             action,
             failed: Vec::new(),
             sent: None,
+            read_only: false,
             sticky: kind == NoticeKind::Error,
             id: 0,
             legacy: false,
@@ -292,6 +295,16 @@ impl Notices {
     /// Queue `text` with a button for something the person asked for before, until they take it or dismiss it.
     pub(crate) fn offer(&mut self, text: impl Into<String>, label: &'static str, target: Target) -> Option<String> {
         self.push(Notice { sticky: true, ..Notice::new(NoticeKind::Info, text.into(), Some(NoticeAction { label, target })) })
+    }
+
+    /// Queue `text`, which says that the project is read-only; until it is dismissed if it is to `stay`.
+    pub(crate) fn read_only(&mut self, kind: NoticeKind, text: impl Into<String>, stay: bool) -> Option<String> {
+        self.push(Notice { read_only: true, sticky: stay, ..Notice::new(kind, text.into(), None) })
+    }
+
+    /// Take back that the project is read-only.
+    pub(crate) fn withdraw_read_only(&mut self, slot: &mut Option<String>) {
+        self.take_back(&|entry| entry.read_only, slot);
     }
 
     /// Take back the notices whose button goes to `target`.
