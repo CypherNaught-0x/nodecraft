@@ -624,7 +624,7 @@ impl NodeCraftApp {
                         return Ok(());
                     }
                     super::runs::Route::NotReady(unready) => {
-                        self.run_waits(nodes, kind, &unready);
+                        self.run_waits((nodes, later), kind, &unready);
                         return Ok(());
                     }
                 }
@@ -1020,7 +1020,7 @@ impl NodeCraftApp {
             close = true;
         }
         if let Some(way) = set_up {
-            self.set_up_for(confirm.nodes.clone(), confirm.kind, way);
+            self.set_up_for((confirm.nodes.clone(), confirm.later.clone()), confirm.kind, way);
             close = true;
         }
         close |= modal.should_close();

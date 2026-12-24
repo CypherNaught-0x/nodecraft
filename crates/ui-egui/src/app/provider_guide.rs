@@ -16,6 +16,8 @@ struct Waiting {
     session: Arc<()>,
     canvas: CanvasId,
     nodes: Vec<NodeId>,
+    /// Those it leaves for the run after it, behind a batch that it feeds.
+    later: Vec<NodeId>,
     kind: RunKind,
     /// The accounts whose keys it needs.
     keys: BTreeSet<String>,
@@ -113,14 +115,15 @@ impl NodeCraftApp {
         unknown.then_some(Lack::Any)
     }
 
-    /// Follows a button of the question about `nodes`: the run waits for what is set up there.
-    pub(super) fn set_up_for(&mut self, nodes: Vec<NodeId>, kind: RunKind, way: Way) {
+    /// Follows a button of the question about `cards`, as [`Self::run_waits`] takes them: the run waits
+    /// for what is set up there.
+    pub(super) fn set_up_for(&mut self, cards: (Vec<NodeId>, Vec<NodeId>), kind: RunKind, way: Way) {
         let keys = match &way {
             Way::Keys(Some(account)) => BTreeSet::from([account.clone()]),
             _ => BTreeSet::new(),
         };
         let comfy = matches!(way, Way::Comfy);
-        self.guide.waiting = Some(Waiting { any: keys.is_empty(), keys, comfy, ..self.waits(nodes, kind) });
+        self.guide.waiting = Some(Waiting { any: keys.is_empty(), keys, comfy, ..self.waits(cards, kind) });
         self.open_way(way);
     }
 
@@ -132,13 +135,14 @@ impl NodeCraftApp {
         }
     }
 
-    fn waits(&self, nodes: Vec<NodeId>, kind: RunKind) -> Waiting {
-        Waiting { session: self.session.view_identity(), canvas: self.canvas, nodes, kind, keys: BTreeSet::new(), comfy: false, any: false }
+    fn waits(&self, (nodes, later): (Vec<NodeId>, Vec<NodeId>), kind: RunKind) -> Waiting {
+        Waiting { session: self.session.view_identity(), canvas: self.canvas, nodes, later, kind, keys: BTreeSet::new(), comfy: false, any: false }
     }
 
-    /// A run of `nodes` can't start because `unready` providers aren't set up: it waits until they are.
-    pub(super) fn run_waits(&mut self, nodes: Vec<NodeId>, kind: RunKind, unready: &[(String, Readiness)]) {
-        let mut waiting = self.waits(nodes, kind);
+    /// A run of `cards` can't start because `unready` providers aren't set up: it waits until they are.
+    /// With its cards come those it leaves for the run after it.
+    pub(super) fn run_waits(&mut self, cards: (Vec<NodeId>, Vec<NodeId>), kind: RunKind, unready: &[(String, Readiness)]) {
+        let mut waiting = self.waits(cards, kind);
         for (slot, ready) in unready {
             match ready {
                 Readiness::NeedsKey { account } => {
@@ -225,7 +229,8 @@ impl NodeCraftApp {
     pub(super) fn ask_run_again(&mut self) {
         let Some(waiting) = &self.guide.waiting else { return };
         let canvas = self.session.document().canvases().get(&waiting.canvas).filter(|_| Arc::ptr_eq(&waiting.session, &self.session.view_identity()));
-        let there = canvas.is_some_and(|canvas| waiting.kind.whole() || waiting.nodes.iter().all(|node| canvas.nodes().contains_key(node)));
+        let there =
+            canvas.is_some_and(|canvas| waiting.kind.whole() || waiting.nodes.iter().chain(&waiting.later).all(|node| canvas.nodes().contains_key(node)));
         if !there {
             self.guide = Guide::default();
             return;
@@ -235,7 +240,7 @@ impl NodeCraftApp {
             self.notice = self.notices.offer("The provider is set up. The run that waited for it can be asked for again.", "Show price", Target::AskAgain);
             return;
         }
-        let (nodes, kind) = (waiting.nodes.clone(), waiting.kind);
+        let (nodes, kind) = (waiting.nodes.iter().chain(&waiting.later).copied().collect(), waiting.kind);
         self.guide.again = true;
         if let Err(error) = self.request_runs(nodes, kind) {
             self.guide = Guide::default();

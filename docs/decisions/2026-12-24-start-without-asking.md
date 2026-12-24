@@ -20,7 +20,9 @@ once when its price is known and at most **Amount per run**. It is off, and at 0
 - **What asks as before:** a price that is unknown, usual, estimated or quoted by a provider; one in another currency than US dollars; a run
   with **Stop at**; continue, repeat and further variations; anything that may have been charged already, is held or still
   runs; a card whose last run failed or was stopped, if that may have been charged or this one costs something (a free
-  card on a ComfyUI of one's own starts again); an outdated result that the run would use as it is; drafts and text that
+  card on a ComfyUI of one's own starts again; so does one whose result live recompute made since, unless that run may have
+  been charged); a run that goes on after a failure or a limit, with the
+  [cards between](2026-12-24-cards-between-go-on-too.md); an outdated result that the run would use as it is; drafts and text that
   isn't saved to the card; a missing input, key or server; and whatever else the question warns about. When in doubt it asks.
 - **Near a cap it asks.** At least a fifth of every cap that adds up (this session, this project, in total) must be
   left once the run is counted at its highest price, with what is still running.

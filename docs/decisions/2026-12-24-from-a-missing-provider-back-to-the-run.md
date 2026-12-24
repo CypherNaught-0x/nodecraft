@@ -3,7 +3,7 @@
 A first run ended at "no provider is set up", with two panels to choose from and no way back to the run.
 
 - **The question names what the card's model needs** and leads there: API keys with that provider chosen, or the ComfyUI servers
-  panel. The run waits, and both panels say so.
+  panel. The run waits, and both panels say so. One that goes on after a failure is asked for again with the cards it leaves behind a batch.
 - **Saving a key starts nothing.** The run is asked for again, with a new quote and the same question as any other, also with
   [Start without asking](2026-12-24-start-without-asking.md) on. Only a key saved in this window's panel does that, not one another window or the
   command line saved. AWS access keys count for a run that waits for Bedrock's key; the second one is asked for next.

@@ -244,6 +244,27 @@ fn a_paid_card_that_was_stopped_asks_and_says_why() {
     super::super::runs::LATER_MS.set(0);
 }
 
+/// Live recompute made what a run of the card didn't, so its failure is no reason to ask any more; a charge
+/// that may stand is, whatever the card has by now.
+#[test]
+fn a_failure_that_live_recompute_settled_is_no_reason_to_ask_unless_it_may_be_billed() {
+    let last_run = "You are asked because the last run of “Fox in the snow” failed or was stopped.";
+    for (reason, asked) in [("it needed a picture", false), ("the connection broke; the job may have been charged", true)] {
+        for settled in [false, true] {
+            let mut h = ready(Some(5), LONG);
+            let runs = h.state_mut().runs.as_mut().unwrap();
+            runs.test_failed(C, N, reason);
+            if settled {
+                assert_eq!(runs.made_live(C, N), !asked, "whether its notice goes as well");
+                assert!(runs.failure(C, N).is_none());
+            }
+            run(&mut h, vec![N], RunKind::Generate);
+            assert_eq!(asks(&h), asked || !settled, "{reason}, settled: {settled}");
+            assert_eq!(says(&h, last_run), asks(&h));
+        }
+    }
+}
+
 /// The form of a Technique hides what runs, and may be someone else's; its own run button always asks.
 #[test]
 fn a_form_and_a_canvas_being_published_ask_although_the_same_run_would_start() {

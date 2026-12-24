@@ -8,6 +8,7 @@
 use super::super::notices::Target;
 use super::*;
 use nodecraft_engine::run_cmds::is_far_from_caps;
+use nodecraft_engine::run_jobs::{JobState, JobView};
 use nodecraft_engine::settings::RunSettings;
 use nodecraft_types::{Currency, Money};
 
@@ -319,8 +320,9 @@ impl NodeCraftApp {
 /// something now. What was free and is free, as on a ComfyUI of one's own, has no charge to be unsure about.
 fn unfinished(runs: &super::super::runs::Runs, confirm: &RunConfirm, card: NodeId) -> bool {
     let canvas = confirm.canvas;
-    let charged = runs.card(canvas, card).maybe_charged || runs.possibly_charged().contains(&(canvas, card));
-    let paid = || runs.jobs().iter().any(|job| job.canvas == canvas && job.node == card && job.priced && job.may_have_been_charged());
+    let charged = runs.may_be_charged(canvas, card);
+    let billed = |job: &JobView| job.may_have_been_charged() || runs.said_to_be_billed(canvas, card) && matches!(job.state, JobState::Failed { .. });
+    let paid = || runs.jobs().iter().any(|job| job.canvas == canvas && job.node == card && job.priced && billed(job));
     let costs = || confirm.quote.cards.iter().any(|cost| cost.node == card && cost.totals.values().any(|micros| *micros > 0));
     let ended = || runs.failure(canvas, card).is_some() || runs.stopped(canvas, card).is_some();
     charged && paid() || (charged || ended()) && costs()
@@ -336,7 +338,8 @@ impl RunConfirm {
     /// Whether the question has nothing to say but the cards and their price.
     fn is_plain(&self) -> bool {
         let new = matches!(self.kind, RunKind::Generate | RunKind::Refresh | RunKind::Changed | RunKind::Workflow);
-        let nothing_said = self.left.is_empty() && self.makes.is_empty() && !self.drafts && self.error.is_none() && self.estimate_note.is_none();
+        let alone = self.between.is_empty() && self.later.is_empty();
+        let nothing_said = alone && self.left.is_empty() && self.makes.is_empty() && !self.drafts && self.error.is_none() && self.estimate_note.is_none();
         new && nothing_said && self.estimating.is_none() && !self.stop_at.is_given() && self.stop_at.problem().is_none() && self.quote.is_plain()
     }
 }
