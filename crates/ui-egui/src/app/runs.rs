@@ -371,6 +371,9 @@ pub(super) struct Runs {
     key_settings: Arc<Mutex<ProviderSettings>>,
     /// Why the run journal couldn't be opened, told on the first frame.
     journal_problem: Option<String>,
+    /// The run journal wasn't there, or couldn't be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    journal_lost: bool,
     /// The plugin providers the provider thread may build brokers for (#174).
     plugins: Board,
     plugin_grants: Grants,
@@ -519,6 +522,8 @@ impl Runs {
             #[cfg(not(target_arch = "wasm32"))]
             key_settings: Arc::default(),
             journal_problem: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            journal_lost: false,
             plugins: Board::default(),
             plugin_grants: Grants::new(Mutex::new(GrantCheck::this_window())),
             plugins_known: false,
@@ -585,7 +590,9 @@ impl Runs {
     pub(super) fn open_journal(&mut self, path: std::path::PathBuf) {
         let held = path.with_file_name("held");
         let mut problems = Vec::new();
+        self.journal_lost = !path.exists();
         if let Err(error) = self.host.open_journal(Box::new(FileJournal::at(path))) {
+            self.journal_lost = true;
             log::warn!("run journal: {}", error.message);
             problems.push(format!("Runs from the last session couldn't be restored: {}", error.message));
         }
@@ -598,6 +605,27 @@ impl Runs {
         if !problems.is_empty() {
             self.journal_problem = Some(problems.join("\n"));
         }
+    }
+
+    /// Counts what this computer's other NodeCraft programs spend (`nodecraft-cli`, further windows)
+    /// against the caps, and tells them what is spent here (#1239), in the settings folder `settings`.
+    /// `journal` is the run journal, in the window that keeps it. Call after [`Self::open_journal`]
+    /// and before [`Self::install`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn share_spending(&mut self, settings: &std::path::Path, journal: Option<&std::path::Path>) {
+        let shared = match journal {
+            Some(journal) => self.host.share_app_spending(settings, journal, self.journal_lost),
+            None => nodecraft_engine::spending::record::SpendingRecord::guest(settings, false).map(|record| self.host.share_spending(Arc::new(record))),
+        };
+        if let Err(error) = shared {
+            log::warn!("spending record: {}", error.message);
+        }
+    }
+
+    /// What other NodeCraft programs that still run spent: it counts in the caps, and isn't in this
+    /// window's usage log yet.
+    pub(super) fn spent_elsewhere(&self) -> nodecraft_engine::spending::Outside {
+        self.host.spent_elsewhere()
     }
 
     /// Follows jobs restored from the journal whose provider is ready, and asks for the

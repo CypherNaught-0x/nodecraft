@@ -102,6 +102,10 @@ fn admission_spent(c: &Context<'_>, budget: &BudgetState) -> Spent {
     if let Some(usage) = c.resources.get::<UsageSnapshot>() {
         spent.this_project = usage.0.reported_spent_in("", Some(c.document.id())).this_project;
     }
+    // What the computer's other programs spent counts too (#1239).
+    if let Some(outside) = c.resources.get::<crate::spending::Outside>() {
+        outside.count_in(&mut spent, Some(c.document.id()));
+    }
     spent
 }
 

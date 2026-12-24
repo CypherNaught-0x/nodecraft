@@ -18,7 +18,12 @@ impl NodeCraftApp {
     /// Draws the Budgets panel and keeps what it saves; the browser keeps it for the page only.
     pub(super) fn budgets_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
         let spent = self.runs.as_ref().map(|runs| runs.spent(&self.session));
-        let Some(caps) = self.budgets.show(ctx, &self.budget_caps, spent.as_ref(), t) else { return };
+        let elsewhere = self.runs.as_ref().map(|runs| runs.spent_elsewhere()).filter(|spent| !spent.is_nothing());
+        if self.budgets.open && elsewhere.is_some() {
+            // Those programs go on spending while nothing happens here.
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+        let Some(caps) = self.budgets.show(ctx, &self.budget_caps, spent.as_ref(), elsewhere.as_ref().map(|spent| &spent.total), t) else { return };
         #[cfg(not(target_arch = "wasm32"))]
         let kept = if let Some(store) = &mut self.store {
             store.update(|settings| settings.budgets = caps.clone());

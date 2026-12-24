@@ -362,8 +362,10 @@ earlier prices; estimate affected cards again. Provider server settings are read
 restart MCP after changing them. Successful `keys.set` / `keys.remove` commands make the next
 estimate rebuild its adapters. If optional estimate support cannot start, MCP warns on stderr
 and keeps ordinary commands available; `run.estimate` then returns Unsupported.
-The standalone host still does not offer paid execution; the desktop
-bridge retains its asynchronous `{accepted, request}` result.
+The standalone host still does not offer paid execution, so it spends nothing against the caps saved
+in Budgets; the desktop
+bridge retains its asynchronous `{accepted, request}` result. No tool or command raises a cap or
+goes past one; `--ignore-budgets` is an option of `nodecraft-cli run`, `batch` and `serve` only.
 
 The file CLI offers the same request with `nodecraft-cli quote project.ncraft --estimate`
 and `nodecraft-cli run project.ncraft --estimate --yes`. The flag explicitly allows sending job

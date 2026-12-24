@@ -1,5 +1,8 @@
 ## 2026-10-23 · Spending caps are the person's settings, not a command (#201)
 
+Amended by [One spending record for every program](2026-12-22-one-spending-record-for-every-program.md): the caps hold for
+`nodecraft-cli` too.
+
 - **Where they live.** The per-call, session and total caps are the `[budgets]` section of
   `config.toml` (`per_call_usd_cents`, `session_usd_cents`, `total_usd_cents`), each unset by
   default and read with a ceiling of 100,000 USD. A cap the file holds that isn't a whole number

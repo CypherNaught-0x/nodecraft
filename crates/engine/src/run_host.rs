@@ -70,6 +70,7 @@ mod local_output_tests;
 mod news;
 mod partial;
 mod resume;
+mod share;
 mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
@@ -451,6 +452,9 @@ pub struct RunHost {
     news: Vec<RunNews>,
     /// What the restored jobs being followed came to so far.
     followed: news::Story,
+    /// What the computer's other NodeCraft programs spend (#1239).
+    shared: Option<Arc<dyn crate::spending::SharedSpending>>,
+    shown: Mutex<share::Shown>,
 }
 
 /// The journal's store and the submitted jobs as last saved, for the write-ahead: a runner saves
@@ -573,6 +577,8 @@ impl RunHost {
             estimates: estimates::Estimates::default(),
             news: Vec::new(),
             followed: news::Story::followed(resume::RESUMED_RUN),
+            shared: None,
+            shown: Mutex::default(),
         }
     }
 
@@ -819,6 +825,7 @@ impl RunHost {
             held::flush(&self.results);
             held::save_rest(&self.results, true);
         }
+        self.share_last();
     }
 
     /// Saves the journal if it changed (or `force`), no more often than [`SAVE_RETRY_MS`] after a
@@ -1121,7 +1128,7 @@ impl RunHost {
     /// Refreshes the budget resources after an ownership decision changed the usage log.
     pub fn sync_usage(&self, session: &mut Session) {
         if std::mem::take(&mut lock(&self.journal).reconciled) {
-            refresh(session, &self.budget);
+            self.refresh_budget(session);
         }
     }
 
@@ -1131,14 +1138,15 @@ impl RunHost {
         *lock(&self.mapping_running) = self.running();
         session.swap_resource(Some(MappingEditGuard { inbox: self.inbox.clone(), running: self.mapping_running.clone() }));
         self.publish_following();
-        refresh(session, &self.budget);
+        self.hear();
+        self.refresh_budget(session);
     }
 
     /// Caps later quotes and jobs with `budgets` (the person's settings, #201). Jobs running now
     /// are checked against them too before they charge again.
     pub fn set_budgets(&self, session: &mut Session, budgets: Budgets) {
         *lock(&self.budget.budgets) = budgets;
-        refresh(session, &self.budget);
+        self.refresh_budget(session);
     }
 
     /// Holds every run, those under way too, to the jobs at once `settings` gives each ComfyUI
@@ -1155,7 +1163,9 @@ impl RunHost {
     /// What this session, everything and `project` have spent so far, as reported (not the
     /// admission bound).
     pub fn spent(&self, project: Option<nodecraft_types::ProjectId>) -> Spent {
-        lock(&self.budget.log).reported_spent_in(&self.budget.session, project)
+        let mut spent = lock(&self.budget.log).reported_spent_in(&self.budget.session, project);
+        self.spent_elsewhere().count_in(&mut spent, project);
+        spent
     }
 
     /// Whether any run is waiting or running.
@@ -1497,9 +1507,11 @@ impl RunHost {
         }
         held::save_rest(&self.results, false);
         self.estimates.pump(session, &self.runtime, &mut notices);
+        let decided = lock(&self.journal).reconciled;
+        settled |= self.share(settled || any_ended || decided);
         if settled {
             lock(&self.journal).reconciled = false;
-            refresh(session, &self.budget);
+            self.refresh_budget(session);
         } else {
             self.sync_usage(session);
         }
@@ -1597,6 +1609,7 @@ impl RunHost {
             }),
         )
         .with_budget(self.budget.clone())
+        .with_shared_spending(self.shared.clone())
         .with_write_ahead(self.write_ahead());
         let seq = self.next_run;
         self.next_run = self.next_run.saturating_add(1);

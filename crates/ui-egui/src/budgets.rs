@@ -5,6 +5,8 @@
 
 use nodecraft_engine::settings::BudgetSettings;
 use nodecraft_exec::cost::{Spent, format_money};
+use nodecraft_types::{Currency, Money};
+use std::collections::BTreeMap;
 
 use crate::controls::{self, Look};
 use crate::theme::Tokens;
@@ -43,7 +45,15 @@ impl BudgetsPanel {
 
     /// Draws the panel when open, as a floating panel (`crate::floating`); returns the caps to
     /// save when the person saves them.
-    pub fn show(&mut self, ctx: &egui::Context, settings: &BudgetSettings, spent: Option<&Spent>, t: &Tokens) -> Option<BudgetSettings> {
+    /// `elsewhere` is what of `spent` other NodeCraft programs spent that still run.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &BudgetSettings,
+        spent: Option<&Spent>,
+        elsewhere: Option<&BTreeMap<Currency, Money>>,
+        t: &Tokens,
+    ) -> Option<BudgetSettings> {
         if !self.open {
             self.fields = None;
             return None;
@@ -61,7 +71,10 @@ impl BudgetsPanel {
         let wrong = self.wrong.filter(|_| notice.is_some());
         let (mut edited, mut pressed) = (false, false);
         let body = |ui: &mut egui::Ui| {
-            ui.label(Role::Hint.text("Runs that would go past a cap don't start. Leave a field empty for no cap. Amounts are in US dollars.", t.text_muted));
+            ui.label(Role::Hint.text(
+                "Runs that would go past a cap don't start, here or in nodecraft-cli. Leave a field empty for no cap. Amounts are in US dollars.",
+                t.text_muted,
+            ));
             ui.add_space(t.space_xs);
             ui.spacing_mut().item_spacing.y = t.space_m;
             for (at, ((label, hint), value)) in CAPS.iter().zip(fields.iter_mut()).enumerate() {
@@ -89,6 +102,11 @@ impl BudgetsPanel {
                     ),
                     t.text_muted,
                 ));
+            }
+            if let Some(elsewhere) = elsewhere {
+                ui.label(
+                    Role::Hint.text(format!("Of the total, {} was spent by other NodeCraft programs that are still running.", listed(elsewhere)), t.text_muted),
+                );
             }
         };
         let status = self.status.clone();
@@ -119,7 +137,7 @@ impl BudgetsPanel {
 }
 
 /// Amounts in each currency, or "nothing".
-fn listed(amounts: &std::collections::BTreeMap<nodecraft_types::Currency, nodecraft_types::Money>) -> String {
+fn listed(amounts: &BTreeMap<Currency, Money>) -> String {
     let listed: Vec<String> = amounts.values().copied().map(format_money).collect();
     if listed.is_empty() { "nothing".to_owned() } else { listed.join(", ") }
 }
