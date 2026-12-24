@@ -274,6 +274,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "sheet.reference_wire",
         "sheet.reference_unwire",
         "sheet.expand",
+        "sheet.rows_import",
         "sheet.place",
         "sheet.rename",
         "technique.draft",

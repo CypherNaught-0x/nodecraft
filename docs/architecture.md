@@ -811,6 +811,12 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
   editing; a real expansion is one changeset, adds at most 100 rows, and records each row's
   values under node config `nodecraft.sheet_expansion`, which the recipe hash leaves out. See
   [the template decision](decisions/2026-10-28-sheet-templates.md).
+- `sheet.rows_import` turns the rows of a table into sheet rows: each column goes to the prompt,
+  the model, a setting, or a `{{variable}}` of one template. Up to 1000 rows are one changeset. A
+  cell that can't be used is reported with its row and column. `dry_run` returns the counts, the
+  problems and the first rows. The table is read by `nodecraft_engine::table`, the one reader of
+  CSV, TSV and pasted cells, which `nodecraft-cli batch` uses too. See
+  [the decision](decisions/2026-12-24-rows-from-a-table.md).
 - `sheet.place` puts rows' active results on a plain canvas as source cards (as
   `history.extract` makes them), four across in row order, each recording its sheet, row, result,
   output, item and asset under node config `nodecraft.sheet_result`; one changeset. A row's
@@ -830,7 +836,8 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
 Commands that add nodes or wires take one `seed` and derive every new id from it with blake3, so
 replays are deterministic. Cells are card parameters, so bulk edits use
 `node.params_set_bulk`, and a run of rows uses `run.quote` and `run.start`. The row commands
-refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
+refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and, except for `sheet.rows_import`, add at most
+100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
 In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's

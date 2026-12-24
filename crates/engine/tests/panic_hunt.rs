@@ -384,6 +384,14 @@ fn template(id: &str) -> (Session, Value) {
         let mut session = Session::with_storage(snapshot, Box::new(storage)).unwrap();
         session.dispatch("file.save_as", &json!({"location":"template.ncraft"})).unwrap();
         session
+    } else if id == "sheet.rows_import" {
+        // Its cells are read by the model's settings, which come with the catalog.
+        let (kinds, catalog) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+        let mut resources = nodecraft_engine::commands::Resources::default();
+        resources.insert(catalog.run_catalog());
+        resources.insert(catalog);
+        let commands = nodecraft_engine::commands::Registry::builtins().unwrap();
+        Session::with_registries(document, commands, kinds).unwrap().with_resources(resources)
     } else {
         Session::new(document).unwrap()
     };
@@ -700,6 +708,9 @@ fn template(id: &str) -> (Session, Value) {
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
         "sheet.rows_add" => json!({"canvas":sheet,"seed":node_id(0x54),"prompts":["three"],"after":sheet_rows[0]}),
+        "sheet.rows_import" => json!({"canvas":sheet,"seed":node_id(0x58),"after":sheet_rows[0],"template":"a {{colour}} fox","skip_unusable":true,
+            "columns":[{"to":"variable","name":"colour"},{"to":"model"},{"to":"setting","name":"seed"}],
+            "rows":[["red","",""],["blue","no such model",7],[null,true,"1,500"]]}),
         "sheet.rows_duplicate" => json!({"canvas":sheet,"seed":node_id(0x54),"rows":[sheet_rows[0]]}),
         "sheet.rows_remove" => json!({"canvas":sheet,"rows":[sheet_rows[0], sheet_rows[1]]}),
         "sheet.row_move" => json!({"canvas":sheet,"row":sheet_rows[1],"index":0}),
@@ -1137,6 +1148,11 @@ fn typed_template_panic_hunt() {
             "/tags/0",
             "/rows/0",
             "/rows/1",
+            "/rows/0/0",
+            "/rows/0/1",
+            "/rows/0/2",
+            "/columns/0/to",
+            "/columns/2",
             "/prompts/0",
         ] {
             if valid.pointer(path).is_some() {
@@ -1182,6 +1198,9 @@ fn typed_template_panic_hunt() {
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
             if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the clip code: {result:?}");
+            }
+            if id == "sheet.rows_import" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the cells: {result:?}");
             }
             match result {
                 Err(error) => {
