@@ -15,6 +15,7 @@ use nodecraft_types::{Currency, EdgeId, ItemId, Money, ProviderTarget, Unsigned}
 const C: CanvasId = CanvasId::from_bytes([0xb1; 16]);
 const FOX: NodeId = NodeId::from_bytes([0xb2; 16]);
 const PHOTO: NodeId = NodeId::from_bytes([0xb3; 16]);
+const SCENE: NodeId = NodeId::from_bytes([0xc5; 16]);
 const CROP: NodeId = NodeId::from_bytes([0xb4; 16]);
 const RUN: [u8; 16] = [0xb5; 16];
 const OLD: GenerationId = GenerationId::from_bytes([0xb6; 16]);
@@ -156,6 +157,23 @@ pub(in crate::app) fn app() -> NodeCraftApp {
     app
 }
 
+/// [`app`] with a Technique made of the image card, whose result cost what the card inside it did.
+fn with_technique() -> NodeCraftApp {
+    let mut app = app();
+    let id = |n: u8| NodeId::from_bytes([n; 16]);
+    let publish = json!({"canvas": C, "published": CanvasId::from_bytes([0xc1; 16]), "seed": id(0xc2), "technique": nodecraft_types::TechniqueId::from_bytes([0xc3; 16]),
+        "name": "Winter scene", "inputs": [{"node": PHOTO, "name": "Photo"}], "outputs": [{"node": FOX, "name": "Picture"}]});
+    app.session.dispatch("technique.publish", &publish).unwrap();
+    let place = json!({"canvas": C, "version": CanvasId::from_bytes([0xc1; 16]), "id": SCENE, "pos": {"x": 80.0, "y": 60.0}});
+    app.session.dispatch("technique.place", &place).unwrap();
+    let node = app.session.document().canvases()[&C].nodes()[&SCENE].clone();
+    let output = if node.outputs[0].port_type.many { Value::List(vec![Value::Media(asset(1))]) } else { Value::Media(asset(1)) };
+    let key = format!("nodecraft:{}:0", RUN.map(|byte| format!("{byte:02x}")).concat());
+    let made = Generation { job_keys: Some(vec![key]), ..Generation::new(GenerationId::from_bytes([0xc4; 16]), vec![output]) };
+    app.session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": SCENE, "generation": made}]})).unwrap();
+    app
+}
+
 type Window = Harness<'static, NodeCraftApp>;
 
 /// Frames until no picture is being read, and then until nothing moves.
@@ -265,7 +283,7 @@ fn old_batch_and_local_results_say_what_is_known() {
 
     press(&mut h, "Previous result in details");
     assert_eq!(at(&h), (OLD, 0));
-    assert!(says(&h, "No settings were recorded with this result"));
+    assert!(says(&h, "No settings were recorded with this result") && says(&h, "Not known: no charge here can be tied to this result."));
     assert!(h.query_by_label("Use these settings").is_none() && h.query_by_label("Reuse this seed").is_none(), "there is nothing to put back");
     assert_eq!(card(&h, FOX).active, Some(newest()), "looking changes nothing");
 
@@ -275,6 +293,24 @@ fn old_batch_and_local_results_say_what_is_known() {
     assert!(says(&h, "without a model") && !says(&h, "No charge recorded"));
     select(&mut h, PHOTO);
     assert_eq!(at(&h).0, CROPPED);
+}
+
+/// A Technique's result has no settings of its own, and says that rather than that it is old. What
+/// the cards inside it were charged is its cost.
+#[test]
+fn a_techniques_result_says_who_made_it_and_what_that_cost() {
+    let mut h = Harness::builder()
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(160)
+        .with_size(Vec2::new(1400.0, 1000.0))
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), with_technique());
+    settle(&mut h);
+    open(&mut h, SCENE);
+    for words in ["Made by the cards inside this Technique.", "Time and cost", "0.075 USD"] {
+        assert!(says(&h, words), "{words}");
+    }
+    assert!(!says(&h, "older") && !says(&h, "No charge recorded") && h.query_by_label("Use these settings").is_none());
+    crate::app::panel_check::check_open_panels(&h, "Result details of a Technique's result");
 }
 
 #[test]
@@ -434,6 +470,10 @@ fn pictures_of_result_details() {
     open(&mut h, FOX);
     press(&mut h, "New card with these settings");
     save(&mut h, "after-new-card");
+    let mut h = shell(with_technique(), big, crate::theme::ThemeKind::Dark);
+    settle(&mut h);
+    open(&mut h, SCENE);
+    save(&mut h, "details-of-a-technique");
     let mut h = scene(big);
     open_entry(&mut h, "Techniques");
     settle(&mut h);

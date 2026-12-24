@@ -189,7 +189,7 @@ pub(super) fn details(c: &Context<'_>, at: Recorded) -> Result<Details, Error> {
         inputs,
         execution_ms: job.and_then(|job| job.execution_ms),
         billed_units: job.and_then(|job| job.billable_units.as_ref()).map(ToString::to_string),
-        cost: cost::of(c, node.id, generation),
+        cost: cost::of(c, node, generation),
     })
 }
 
@@ -201,12 +201,24 @@ fn title(c: &Context<'_>, node: &Node) -> String {
     c.kinds.get(&node.kind).map_or_else(|_| node.kind.clone(), |kind| kind.descriptor().label.clone())
 }
 
+/// Whether results of `node` can come from a model.
+pub(super) fn calls_models(c: &Context<'_>, node: &Node) -> bool {
+    node.kind == nodecraft_nodes::technique::ID || c.kinds.get(&node.kind).is_ok_and(|kind| kind.descriptor().category == Category::Generation)
+}
+
 /// Says why a result has no settings, as far as that is known.
 fn unrecorded(c: &Context<'_>, canvas: CanvasId, node: &Node, generation: &Generation, says: &mut Vec<String>) {
     let kind = c.kinds.get(&node.kind).ok();
-    let category = kind.map(|kind| kind.descriptor().category);
-    let calls_models = category == Some(Category::Generation) || node.kind == nodecraft_nodes::technique::ID;
-    if calls_models {
+    if node.kind == nodecraft_nodes::technique::ID {
+        // A run records only what the Technique gives back, never what the cards inside it were sent.
+        says.push(
+            match &generation.job_keys {
+                Some(keys) if keys.is_empty() => "Made on this computer by the cards inside this Technique, without a model: there is no prompt or seed, and it cost nothing.",
+                _ => "Made by the cards inside this Technique. Their models, prompts and seeds aren\u{2019}t kept with its result. Open the Technique to see its cards.",
+            }
+            .into(),
+        );
+    } else if calls_models(c, node) {
         says.push("No settings were recorded with this result, so its model, prompt and seed aren\u{2019}t known.".into());
         says.push("NodeCraft keeps them for the results it makes now. This one is older, came from elsewhere, or was too large to store with them.".into());
     } else {

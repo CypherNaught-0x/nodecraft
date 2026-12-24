@@ -19,6 +19,7 @@ fn record_fresh(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, n: u8) {
         settings: Vec::new(),
         incomplete: None,
         source_versions: Vec::new(),
+        job_keys: None,
     };
     h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": id, "generation": generation}]})).unwrap();
     h.run();

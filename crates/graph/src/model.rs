@@ -62,6 +62,13 @@ pub struct Generation {
     /// Empty on older results and kinds that do not record source provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_versions: Vec<SourceVersion>,
+    /// The idempotency keys of every model call made for it, in job order, so that its charges are
+    /// found in the usage log: also the calls inside a Technique, and those of the earlier runs
+    /// whose items or lost jobs it completes. Empty for a Technique that called no model. Absent
+    /// when that isn't known (an older result, a copy of another card's, too many to keep) and for
+    /// a result of a local card, which calls none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_keys: Option<Vec<String>>,
     /// A fanned result some of whose items have no value (#480): which, and why each is
     /// missing. `None` for a complete result. A partial result never stands in for a
     /// complete one: it is stale, and nothing downstream reads it.
@@ -79,13 +86,16 @@ pub struct SourceVersion {
     pub item: Option<u32>,
 }
 
+/// Most keys kept in [`Generation::job_keys`].
+pub const MAX_JOB_KEYS: usize = 4096;
+
 /// Bounds source provenance independently of serialized node bytes (which also apply).
 pub const MAX_SOURCE_VERSIONS: usize = 65_536;
 
 impl Generation {
     /// A result with no recorded input hash.
     pub fn new(id: GenerationId, outputs: Vec<Value>) -> Self {
-        Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), incomplete: None }
+        Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), job_keys: None, incomplete: None }
     }
 
     /// Whether some of its items have no value.
@@ -142,6 +152,11 @@ pub const MAX_SENT_SEEDS: usize = 256;
 
 /// The longest idempotency key a job is sent under.
 pub const MAX_SENT_KEY: usize = 64;
+
+/// Whether `key` is one NodeCraft sends jobs under: short visible ASCII, `nodecraft:…`.
+pub fn is_sent_key(key: &str) -> bool {
+    key.len() <= MAX_SENT_KEY && key.starts_with("nodecraft:") && key.bytes().all(|b| b.is_ascii_graphic())
+}
 
 /// Why an item of a partial result has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

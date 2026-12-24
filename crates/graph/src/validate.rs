@@ -93,6 +93,9 @@ fn generation_values(generation: &Generation) -> Result<(), Error> {
         value(output)?;
     }
     settings(generation)?;
+    if generation.job_keys.as_ref().is_some_and(|keys| keys.len() > crate::MAX_JOB_KEYS || !keys.iter().all(|key| crate::is_sent_key(key))) {
+        return Err(invalid("a result's job keys are short ASCII keys of NodeCraft's own, in a bounded number"));
+    }
     if generation.source_versions.len() > crate::MAX_SOURCE_VERSIONS {
         return Err(invalid("generation exceeds source version limit; render fewer batch items or Timeline clips"));
     }
@@ -144,10 +147,7 @@ fn sent_keys(missing: &crate::MissingItem) -> Result<(), Error> {
         return Ok(());
     }
     let ascending = missing.keys.windows(2).all(|pair| matches!(pair, [a, b] if a.job < b.job));
-    let well_formed = missing
-        .keys
-        .iter()
-        .all(|k| !k.key.is_empty() && k.key.len() <= crate::MAX_SENT_KEY && k.key.bytes().all(|b| b.is_ascii_graphic()) && k.key.starts_with("nodecraft:"));
+    let well_formed = missing.keys.iter().all(|k| crate::is_sent_key(&k.key));
     if missing.why != crate::Missing::Failed || missing.keys.len() > MAX_JOBS_PER_ITEM || !ascending || !well_formed {
         return Err(invalid("a missing item's sent keys are short ASCII keys of a failed item's jobs, once each, in order"));
     }

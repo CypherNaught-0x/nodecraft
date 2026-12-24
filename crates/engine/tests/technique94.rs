@@ -179,6 +179,12 @@ fn node(s: &Session, id: NodeId) -> nodecraft_graph::Node {
     s.document().canvases().get(&C).unwrap().nodes().get(&id).unwrap().clone()
 }
 
+/// What `history.settings` says about the technique node's last result (#1232).
+fn details(f: &Fixture) -> nodecraft_engine::result_settings::Details {
+    let generation = node(&f.session, PLACED).history.last().unwrap().id;
+    f.session.result_settings(nodecraft_engine::result_settings::Recorded { canvas: C, id: PLACED, generation, call: 0 }).unwrap()
+}
+
 #[test]
 fn a_draft_is_priced_before_it_is_published_and_nothing_is_sent() {
     let mut f = fixture();
@@ -226,6 +232,11 @@ fn a_placed_technique_runs_its_version_and_records_only_its_own_result() {
     let again = f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "all_stale"})).unwrap();
     let stale: Vec<NodeId> = again["steps"].as_array().unwrap().iter().map(|step| serde_json::from_value(step["node"].clone()).unwrap()).collect();
     assert!(!stale.contains(&PLACED), "{again}");
+    // Its charge is the inlined writer's, and is found all the same (#1232).
+    let said = details(&f);
+    assert!(!said.recorded && said.says[0].starts_with("Made by the cards inside this Technique."), "{:?}", said.says);
+    assert!(!said.says.iter().any(|said| said.contains("older") || said.contains("No settings were recorded")), "{:?}", said.says);
+    assert_eq!((said.cost.sent, said.cost.calls, said.cost.says.as_str()), (1, 1, "0.01 USD, estimated"));
 }
 
 #[test]
@@ -350,6 +361,9 @@ fn an_item_of_a_fanned_technique_that_ends_early_is_the_only_one_run_again() {
     for (text, subject) in texts.iter().zip(["a fox", "an owl", "a hare"]) {
         assert!(text.starts_with(&format!("mock-text: {subject} #")), "{texts:?}");
     }
+    // The two answers of the first run and the one of this run were each paid for (#1232).
+    let cost = details(&f).cost;
+    assert!(cost.traced && cost.amounts[0].micros >= 30_000 && cost.calls >= 3, "{cost:?}");
 }
 
 /// A batch inside the technique's own graph (#1073) runs the version's writer once per item: every

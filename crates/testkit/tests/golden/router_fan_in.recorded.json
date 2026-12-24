@@ -146,6 +146,9 @@
             {
               "id": "e8a1679c-b0be-1fbd-f4be-6b090a87160e",
               "input_hash": "6461a8995f9e72461ff83114d346c4dd30f6690460141898990b0c1e384dfb3c",
+              "job_keys": [
+                "nodecraft:60606060606060606060606060606060:1"
+              ],
               "outputs": [
                 {
                   "type": "text",

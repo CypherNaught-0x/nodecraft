@@ -90,8 +90,15 @@ impl ResumeRecipe {
     }
 
     /// The generation to record from the job's `outputs` (`(output port, value)`), like the run
-    /// assembles a single-job step, with provider-reported units and execution time (#339).
-    pub fn assemble(&self, outputs: Vec<(String, Value)>, billable_units: Option<BillableUnits>, execution_ms: Option<u64>) -> Result<Generation, String> {
+    /// assembles a single-job step, with provider-reported units and execution time (#339). `sent`
+    /// are the keys the job was sent under.
+    pub fn assemble(
+        &self,
+        outputs: Vec<(String, Value)>,
+        sent: &[String],
+        billable_units: Option<BillableUnits>,
+        execution_ms: Option<u64>,
+    ) -> Result<Generation, String> {
         let mut per_port: Vec<Vec<Value>> = vec![Vec::new(); self.ports.len()];
         for (port, value) in outputs {
             let index = self.ports.iter().position(|p| p.name == port).ok_or_else(|| format!("a job produced an unknown output {port}"))?;
@@ -121,6 +128,7 @@ impl ResumeRecipe {
             items: Vec::new(),
             settings: self.settings.iter().cloned().map(|settings| JobSettings { billable_units, execution_ms, ..settings }).collect(),
             source_versions: Vec::new(),
+            job_keys: Some(sent.to_vec()).filter(|keys| !keys.is_empty() && keys.iter().all(|key| nodecraft_graph::is_sent_key(key))),
             incomplete: None,
         };
         recordable(generation)

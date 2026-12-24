@@ -126,6 +126,7 @@ fn through_an_action(stale_head: bool) -> (Session, Started) {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);

@@ -363,6 +363,8 @@ fn template(id: &str) -> (Session, Value) {
                 cut_short: true,
                 drawn: Some(vec!["seed".into()]),
             });
+            // Keys come from the file too: no run, a number past any job, and nothing after the prefix.
+            result.job_keys = Some(["nodecraft:", "nodecraft:zz:1", "nodecraft:07070707070707070707070707070707:99999999999"].map(str::to_owned).into());
             card.active = Some(result.id);
             card.history.push(result);
             nodecraft_graph::Change::AddNode { canvas: canvas(), node: card }.apply(&mut document).unwrap();

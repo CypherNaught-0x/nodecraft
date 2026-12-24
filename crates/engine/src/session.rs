@@ -2191,6 +2191,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2203,6 +2204,7 @@ mod tests {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![Change::AddGeneration { canvas, id, index: 3, generation }]);
@@ -2260,6 +2262,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2292,6 +2295,7 @@ mod tests {
                 meta: Default::default(),
             })])],
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![

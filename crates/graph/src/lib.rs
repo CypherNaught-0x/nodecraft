@@ -17,8 +17,8 @@ mod version;
 pub use changes::{Change, Changeset, NodeFieldAssignment, NodePosition, NodeTagAssignment, Replay, StagedChanges};
 pub use model::{
     Canvas, CanvasKind, CardLayout, CatalogEntry, Comment, CommentPin, CommentReply, Edge, Endpoint, Field, FieldRect, Generation, Incomplete, ItemKey,
-    ItemTag, JobInput, JobSettings, MAX_CATALOG_VERSION, MAX_SENT_KEY, MAX_SENT_SEEDS, MAX_SOURCE_VERSIONS, Missing, MissingItem, Node, Port, Position,
-    Project, SentKey, SourceVersion, Tag,
+    ItemTag, JobInput, JobSettings, MAX_CATALOG_VERSION, MAX_JOB_KEYS, MAX_SENT_KEY, MAX_SENT_SEEDS, MAX_SOURCE_VERSIONS, Missing, MissingItem, Node, Port,
+    Position, Project, SentKey, SourceVersion, Tag, is_sent_key,
 };
 pub use skill::{
     MAX_SKILL_DESCRIPTION_BYTES, MAX_SKILL_INSTRUCTIONS_BYTES, MAX_SKILL_NAME_BYTES, MAX_SKILL_ORIGIN_BYTES, MAX_SKILL_REQUIREMENTS, MAX_SKILLS, Requires,

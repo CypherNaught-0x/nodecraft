@@ -2485,7 +2485,9 @@ fn act_on_held(
         };
         let outcome = match (action, &result.recipe) {
             _ if session.document().id() != result.project => Err("its project isn't open".to_owned()),
-            (HeldAction::Retry, Some(recipe)) => resume::record_prepared(session, canvas, node, &result.routes, recipe, &result.completed, prepared),
+            (HeldAction::Retry, Some(recipe)) => {
+                resume::record_prepared(session, canvas, node, &result.routes, recipe, &result.sent, &result.completed, prepared)
+            }
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
             (HeldAction::Place, _) => held::place_prepared(session, &result, prepared),
         };

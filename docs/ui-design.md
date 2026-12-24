@@ -1634,10 +1634,10 @@ History tab) stays.
 - **What it shows**, from `history.settings`: the prompt, at most 10 lines until **Show all of it**, with
   **Copy prompt**; the model, the settings in the order the card has them, the seed and who chose it; the
   inputs, with a picture and the card they came from; and the time, units and cost. The cost is for the
-  whole result, from the charges recorded on this computer, and says when it is estimated, not settled or
-  known for a part only.
+  whole result, the cards inside a Technique included, from the charges recorded on this computer, and says
+  when it is estimated, not settled, known for a part only or not known.
 - **What isn't known is said.** A result from before settings were recorded, one that came from elsewhere, and
-  one made without a model have a sentence instead of the lists, and no buttons. A setting its model no longer has
+  one made without a model or by a Technique have a sentence instead of the lists, and no buttons. A setting its model no longer has
   is a warning at that setting; a model that is gone or switched off is one at the model.
 - **A batch, or a result of several model calls,** has a second row of arrows: each item has settings of
   its own.

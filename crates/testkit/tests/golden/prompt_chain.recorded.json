@@ -67,6 +67,9 @@
             {
               "id": "47f83ab3-d1da-b99a-deec-603c5fe1986a",
               "input_hash": "d76f5804a44b003135ca0586afd7762baf291902837fc59d846e43a03f501c75",
+              "job_keys": [
+                "nodecraft:60606060606060606060606060606060:1"
+              ],
               "outputs": [
                 {
                   "type": "text",
@@ -146,6 +149,9 @@
             {
               "id": "13d314c3-4491-78a7-3385-6d9b02e55bea",
               "input_hash": "69dec7de657e1eee900850418524181fdccebbe345f6da7d3ba8cc33b01daa0f",
+              "job_keys": [
+                "nodecraft:60606060606060606060606060606060:2"
+              ],
               "outputs": [
                 {
                   "type": "media",

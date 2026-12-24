@@ -234,6 +234,8 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     let billed: Vec<_> = history[0].settings.iter().map(|s| s.billable_units.map(|u| u.to_string())).collect();
     assert_eq!(billed, [Some("3".to_owned())], "a result recorded after a restart keeps its billed units (#437)");
     assert_eq!(history[0].settings[0].execution_ms, Some(3456));
+    let charged = second.budget.log.lock().unwrap().entries().next().unwrap().idempotency_key.clone();
+    assert_eq!(history[0].job_keys, Some(vec![charged]), "and the key its charge is found by (#1232)");
     let log = second.budget.log.lock().unwrap().clone();
     let rows: Vec<(u64, Charge)> = log.entries().map(|e| (e.cost.micros, e.status)).collect();
     assert_eq!(rows, [(10_000, Charge::Actual)], "charged once, at the estimate the mock didn't replace");

@@ -106,6 +106,23 @@ fn malformed_settings_are_rejected() {
     }
 }
 
+/// A result keeps the keys its model calls were charged under (#1232); older ones have none.
+#[test]
+fn the_keys_of_a_results_calls_are_optional_and_bounded() {
+    let of = |keys: Vec<String>| Generation { job_keys: Some(keys), ..with(vec![job(None)]) };
+    let key = |n: usize| format!("nodecraft:{:032x}:{n}", 7);
+    for good in [vec![], vec![key(0), key(1)], (0..nodecraft_graph::MAX_JOB_KEYS).map(key).collect()] {
+        let made = of(good);
+        assert_eq!(serde_json::from_value::<Generation>(serde_json::to_value(&made).unwrap()).unwrap(), made);
+        assert!(record(made).is_ok());
+    }
+    assert!(serde_json::to_value(with(vec![job(None)])).unwrap().get("job_keys").is_none(), "a result without them is written as before");
+    for bad in [vec!["sk-not-ours".into()], vec![String::new()], vec![format!("nodecraft:{}", "9".repeat(60))], vec!["nodecraft:a b".into()]] {
+        assert!(record(of(bad)).is_err());
+    }
+    assert!(record(of((0..=nodecraft_graph::MAX_JOB_KEYS).map(key).collect())).is_err());
+}
+
 #[test]
 fn the_catalog_entry_is_optional_and_bounded() {
     // Results recorded before it was kept read as unknown and write back unchanged.

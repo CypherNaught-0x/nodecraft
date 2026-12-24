@@ -402,8 +402,8 @@ impl View<'_> {
                 self.input(ui, input);
             }
         }
-        let charged = !details.cost.amounts.is_empty() || details.cost.unpriced > 0;
-        if details.recorded || charged {
+        // What a local card made cost nothing, and is said to above.
+        if details.cost.sent > 0 || !details.cost.traced {
             controls::section_head(ui, t, "Time and cost", "");
             if let Some(ms) = details.execution_ms {
                 pair(ui, t, "Provider run time", &took(ms));

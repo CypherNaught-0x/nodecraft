@@ -584,10 +584,11 @@ fn a_result_that_fits_beside_the_active_one_only_without_its_settings_is_recorde
         cut_short: false,
         drawn: None,
     };
-    let result = Generation { settings: (0..3).map(job).collect(), ..Generation::new(GenerationId::from_bytes([2; 16]), vec![text(9)]) };
+    let job_keys = Some(vec![format!("nodecraft:{}:1", "07".repeat(16))]);
+    let result = Generation { settings: (0..3).map(job).collect(), job_keys, ..Generation::new(GenerationId::from_bytes([2; 16]), vec![text(9)]) };
     let changes = record_changes(C, &node, result.clone()).unwrap();
     let recorded = changes.iter().find_map(|c| if let Change::AddGeneration { generation, .. } = c { Some(generation) } else { None }).unwrap();
-    assert!(recorded.settings.is_empty() && recorded.outputs == result.outputs, "the paid result is kept, its settings dropped");
+    assert!(recorded.settings.is_empty() && recorded.job_keys.is_none() && recorded.outputs == result.outputs, "the paid result is kept, its settings dropped");
     // A result that doesn't fit even without them still fails.
     let outputs = (0..4).map(text).collect();
     assert!(record_changes(C, &node, Generation { outputs, ..result }).is_err());

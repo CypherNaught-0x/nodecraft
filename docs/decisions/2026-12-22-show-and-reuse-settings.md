@@ -22,7 +22,8 @@ and the card keeps what it has there. A changed catalog version is only a remark
 when NodeCraft describes a model in more detail.
 
 **A setting that wasn't sent** goes back to its default only when every mode of the model would
-have sent it. Otherwise nobody knows what the card had, so it stays.
+have sent it and the recorded settings didn't switch it off. Otherwise nobody knows what the card had, so
+it stays.
 
 **The result says which seeds were drawn.** `JobSettings.drawn` lists the settings whose seed the
 run chose. An empty list means the person had set them; no list at all is a result from before
@@ -39,10 +40,23 @@ came from while that still holds the same thing, and to a new source card otherw
 **A running card** can be changed, as by hand: a run works on the settings it was admitted with.
 Restoring is refused wherever the same edit by hand is.
 
-**Cost is for the whole result.** Charges are kept per run on this computer, outside the project,
-so they are matched to the result by the run that made it, and are absent on another computer. "No
-charge recorded on this computer" is never shown as free. An estimate, an open charge and a call
-whose price isn't known are each said.
+**A result keeps the keys of its model calls.** `Generation.job_keys` lists the idempotency keys of
+every call behind a result, so its charges are found exactly in this computer's usage log, which stays
+outside the project. The list takes in what the settings can't show: the calls of the cards inside a
+Technique, whose charges are logged under ids that are on no canvas, and those of earlier runs, when a
+result completes a partial one or a lost job was sent again under its old key. A Technique that called no
+model has an empty list. A copy of another card's result has none, because that charge isn't its own. The
+keys say nothing about an account or a provider, and files without them load and are written as before.
+
+**Cost is for the whole result, and unknown isn't free.** With its keys a result is certain: one without a
+charge says "No charge recorded on this computer". An older result is matched by the run that made its
+id, which misses what a run before it was charged; it then says that the cost isn't known, or that the
+other calls may have been charged earlier. A failed job that may have been charged counts for the result
+it was sent for. An estimate, an open charge and a call whose price isn't known are each said.
+
+**A Technique's result has no settings.** A run records what the Technique gives back, not what the cards
+inside it were sent, so Details says that, and what they cost together. Keeping the inner settings would
+store a whole version's worth of prompts and inputs with every result.
 
 **One panel, many ways in.** Result details is a panel in the dock, not a window per place. It
 shows one result; comparing two is a separate task. `result_settings::differences` already lists

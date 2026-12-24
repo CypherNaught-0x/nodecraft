@@ -544,6 +544,9 @@ fn a_lost_reply_is_sent_again_under_its_old_key_and_not_charged_twice() {
     assert_eq!(f.keeper.sent().last(), Some(key), "sent again under its old key");
     assert_eq!(f.keeper.sent().len(), 3, "the fox isn't sent again");
     assert_eq!(charges_under(&f, key), 1, "one charge in the usage log");
+    // Both were charged in the first run, and the result the second one completed says so (#1232).
+    let cost = details(&mut f, 0).cost;
+    assert_eq!((cost.sent, cost.calls, cost.traced, cost.says.as_str()), (2, 2, true, "0.02 USD, estimated"));
 }
 
 #[test]
@@ -621,11 +624,11 @@ fn a_result_knows_its_drawn_seeds_and_what_it_cost() {
     let now = details(&mut f, 0);
     assert_eq!((now.settings[0].seed, now.cost.says.as_str()), (Some(Chosen::Card), "0.02 USD, estimated"));
 
-    // Two variations share what their run was charged, and it says so.
+    // Each of two variations has its own charge.
     let mut f = fixture_on(&Keeper::default(), "a fox");
     f.session.dispatch("node.variations_set", &json!({"canvas": C, "id": PAINTER, "count": 2})).unwrap();
     run(&mut f);
-    assert_eq!(details(&mut f, 0).cost.says, "0.02 USD, estimated, for all 2 model calls of its run");
+    assert_eq!(details(&mut f, 0).cost.says, "0.01 USD, estimated");
 
     // A charge nobody has settled is said to be open: the owl's reply was lost.
     let mut f = fixture();
@@ -696,6 +699,8 @@ fn a_provider_that_ignores_keys_runs_a_lost_item_under_a_fresh_key() {
     assert_ne!(f.keeper.sent().last(), Some(&lost));
     assert_eq!(f.keeper.billed(), 3);
     assert_eq!(f.budget.log.lock().unwrap().entries().count(), 3, "each job the provider billed has its charge");
+    let cost = details(&mut f, 0).cost.says;
+    assert!(cost.starts_with("0.03 USD") && cost.ends_with("for all 3 model calls made for it"), "the lost one was paid for too: {cost}");
 }
 
 #[test]

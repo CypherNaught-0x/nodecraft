@@ -404,7 +404,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
-        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
+        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
     // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
@@ -452,11 +452,12 @@ pub(super) fn record_prepared(
     node: NodeId,
     routes: &[GenerateOutput],
     recipe: &ResumeRecipe,
+    sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
 ) -> Result<(), String> {
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
-    let generation = recipe.assemble(outputs, completed.usage.billable_units, completed.usage.execution_ms)?;
+    let generation = recipe.assemble(outputs, sent, completed.usage.billable_units, completed.usage.execution_ms)?;
     // A variation that isn't the last goes on its own card on a canvas that lays them out so (#808).
     let as_cards = session.document().canvases().get(&canvas).is_some_and(nodecraft_graph::Canvas::variation_cards);
     let entry = match as_cards && !recipe.later.is_empty() {

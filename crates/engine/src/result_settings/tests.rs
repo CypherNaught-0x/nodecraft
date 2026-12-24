@@ -17,6 +17,7 @@ const PHOTO: NodeId = NodeId::from_bytes([6; 16]);
 const NEW: NodeId = NodeId::from_bytes([9; 16]);
 const OLD: GenerationId = GenerationId::from_bytes([3; 16]);
 const LATE: GenerationId = GenerationId::from_bytes([4; 16]);
+const KEY: &str = "nodecraft:07070707070707070707070707070707:1";
 
 /// The recipe tests' painter, a second model with other settings, and one switched off long ago.
 fn catalog(steps_max: u32) -> GenerationCatalog {
@@ -147,7 +148,9 @@ fn details_name_everything_that_was_recorded() {
         ],
         ..made("", false)
     };
-    let mut s = session("fixture.painter", &[], vec![result(OLD, vec![settings]), result(LATE, vec![])], &catalog(50));
+    let mut traced = result(OLD, vec![settings]);
+    traced.job_keys = Some(vec![KEY.into()]);
+    let mut s = session("fixture.painter", &[], vec![traced, result(LATE, vec![])], &catalog(50));
     let photo = import(&mut s, 20);
     add(&mut s, PHOTO, "source.image", ("asset", Value::Media(photo.clone())));
     s.dispatch("node.title", &json!({"canvas": C, "id": PHOTO, "title": "Winter photo"})).unwrap();
@@ -236,6 +239,36 @@ fn a_result_without_settings_says_what_is_known() {
     .unwrap();
     let said: Details = serde_json::from_value(s.dispatch("history.settings", &json!({"canvas": C, "id": NEW, "generation": OLD})).unwrap()).unwrap();
     assert!(!said.recorded && said.says[0].contains("without a model") && said.says[0].contains("Crop"), "{:?}", said.says);
+}
+
+/// A result with recorded calls and no charge that can be tied to it never claims there is none.
+#[test]
+fn a_cost_that_cant_be_traced_is_not_known() {
+    let run = [7u8; 16];
+    let id = nodecraft_exec::run::result_id(&run, CARD, 0);
+    let mut log = nodecraft_exec::cost::UsageLog::default();
+    let entry = json!({"at_ms": 1, "session": "s", "node": CARD, "provider": "mock", "model": "m", "cost": {"currency": "USD", "micros": "10000"}, "idempotency_key": KEY});
+    assert!(log.record(serde_json::from_value(entry).unwrap()).unwrap());
+    let log = std::sync::Arc::new(log);
+    let cost = |result: Generation| {
+        let id = result.id;
+        let mut s = session("fixture.painter", &[], vec![result], &catalog(50));
+        s.swap_resource(Some(crate::run_cmds::UsageSnapshot(log.clone())));
+        read(&mut s, id, 0).cost
+    };
+    // An older result: only its own run's charge is found, by its id.
+    let two = || vec![made("a", false), made("b", false)];
+    let part = cost(result(id, two()));
+    assert!(!part.traced && part.says == "0.01 USD, estimated, for 1 of its 2 model calls; the others may have been charged in an earlier run", "{part:?}");
+    for unknown in [result(OLD, two()), result(OLD, vec![])] {
+        let cost = cost(unknown);
+        assert!(!cost.traced && cost.says.starts_with("Not known:") && cost.says.contains("may have been charged in an earlier run"), "{cost:?}");
+    }
+    // One that keeps its keys is certain, whatever run it is from.
+    let traced = |key: &str| cost(Generation { job_keys: Some(vec![key.into()]), ..result(OLD, vec![made("a", false)]) });
+    assert_eq!((traced(KEY).says.as_str(), traced(KEY).calls), ("0.01 USD, estimated", 1));
+    let other = traced("nodecraft:08080808080808080808080808080808:1");
+    assert_eq!((other.traced, other.says.as_str()), (true, "No charge recorded on this computer"));
 }
 
 #[test]
@@ -471,8 +504,9 @@ fn a_new_card_takes_the_settings_and_leaves_the_card_alone() {
     assert_eq!(restore(&mut s, json!({"node": PHOTO, "pos": {"x": 0.0, "y": 0.0}})).unwrap_err().kind, ErrorKind::Conflict);
 }
 
+/// No run records settings with a Technique's result, but a file can hold some.
 #[test]
-fn a_result_of_a_technique_gives_a_new_card() {
+fn settings_stored_with_a_technique_give_a_new_card() {
     let mut node = Node::new(NodeId::from_bytes([8; 16]), nodecraft_nodes::technique::ID);
     node.history.push(result(OLD, vec![made("a red fox", false)]));
     let mut s = session_with("fixture.painter", &[], vec![], Some(node), &catalog(50));
