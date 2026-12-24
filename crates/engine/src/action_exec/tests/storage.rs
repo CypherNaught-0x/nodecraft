@@ -183,9 +183,14 @@ fn a_waiting_step_ends_when_it_is_stopped() {
     }
 }
 
+/// Held by a test that takes every turn there is. Tests that share a process share the turns too, and
+/// two that had one each would wait for each other.
+static ALL_TURNS: Mutex<()> = Mutex::new(());
+
 /// Every step has a thread of its own, so its turn is what bounds the memory decoded photos take.
 #[test]
 fn only_so_many_steps_work_at_once_in_the_whole_app() {
+    let _alone = ALL_TURNS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut disk = Disk::new();
     let mut steps = steps(&mut disk);
     // These have a turn of their own.
@@ -217,6 +222,7 @@ fn only_so_many_steps_work_at_once_in_the_whole_app() {
 /// So a large import keeps no step from working that has what it needs.
 #[test]
 fn a_step_that_waits_for_storage_has_not_taken_its_turn() {
+    let _alone = ALL_TURNS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut disk = Disk::new();
     let mut steps = steps(&mut disk);
     let font = disk.add(&big_lato(), "font/ttf");
