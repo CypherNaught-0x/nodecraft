@@ -332,7 +332,7 @@ fn a_by_usage_card_is_priced_by_its_providers_quote_before_it_runs() {
     // The dialog grew with the provider's price: let it settle where it is shown.
     h.run();
     h.run();
-    h.get_by_label_contains("priced by their provider's quote");
+    h.get_by_label_contains("1 step is priced by its provider's quote");
     let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
     assert!(label.ends_with("for 0.30 USD"), "the quoted price is the whole price: {label}");
     accept(&mut h);

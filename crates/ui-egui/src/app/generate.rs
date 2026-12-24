@@ -324,6 +324,29 @@ impl CostRow {
 pub(super) const ALIKE: &str =
     "A card asks for several variations with a fixed seed: a model that follows its seed returns the same result each time, and each is charged.";
 
+fn priced_by_quote(steps: usize) -> String {
+    if steps == 1 { "1 step is priced by its provider's quote.".into() } else { format!("{steps} steps are priced by their provider's quote.") }
+}
+
+fn priced_while_running(jobs: u64) -> String {
+    if jobs == 1 { "1 job is priced only while it runs.".into() } else { format!("{jobs} jobs are priced only while they run.") }
+}
+
+fn wait_for_batch(cards: usize, shortcut: &str) -> String {
+    let who = if cards == 1 { "1 card after a batch waits".to_owned() } else { format!("{cards} cards after a batch wait") };
+    format!("{who} for this run's results: press {shortcut} (Run changed) again once it finishes.")
+}
+
+fn still_running(cards: usize) -> String {
+    if cards == 1 {
+        "1 card in this run is still running from an earlier run. Wait for it to finish, then quote again, so it isn't generated and charged twice.".into()
+    } else {
+        format!(
+            "{cards} cards in this run are still running from an earlier run. Wait for them to finish, then quote again, so they aren't generated and charged twice."
+        )
+    }
+}
+
 fn line(text: &str) -> String {
     let mut chars = text.chars();
     let mut out: String = chars.by_ref().take(MAX_LINE_CHARS).collect();
@@ -749,43 +772,32 @@ impl NodeCraftApp {
                         ui.label(format!("{} reused, free", quote.reused));
                     }
                     if quote.quoted > 0 {
-                        ui.label(format!("{} step(s) are priced by their provider's quote.", quote.quoted));
+                        ui.label(priced_by_quote(quote.quoted));
                     }
                 });
                 for line in &confirm.makes {
                     ui.label(line);
                 }
                 if quote.waiting > 0 {
-                    ui.label(format!(
-                        "{} card(s) after a batch wait for this run's results: press {} (Run changed) again once it finishes.",
-                        quote.waiting,
-                        crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter")
-                    ));
+                    ui.label(wait_for_batch(quote.waiting, &crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter")));
                 }
                 if busy > 0 {
-                    remark(
-                        ui,
-                        &t,
-                        Tone::Error,
-                        format!(
-                            "{busy} card(s) in this run are still running from an earlier run. Wait for them to finish, then quote again, so they aren't generated and charged twice."
-                        ),
-                    );
+                    remark(ui, &t, Tone::Error, still_running(busy));
                 }
                 if quote.cached_only {
                     ui.label("Uses cached results where needed; results already active stay in place. No generation runs.");
                 }
                 if !quote.complete {
                     if quote.unpriced_jobs > 0 {
-                        ui.label(format!("{} job(s) are priced only while they run.", quote.unpriced_jobs));
+                        ui.label(priced_while_running(quote.unpriced_jobs));
                     }
                     ui.label("Part of the price is unknown or estimated.");
                     confirm.stop_at.show(ui, &t);
                     if !confirm.stop_at.is_given() && confirm.stop_at.problem().is_none() {
-                        ui.label(if quote.unpriced_jobs > 0 {
-                            "Without an amount, the jobs above run whatever they turn out to cost."
-                        } else {
-                            "Without an amount, the run stops at the price shown above."
+                        ui.label(match quote.unpriced_jobs {
+                            0 => "Without an amount, the run stops at the price shown above.",
+                            1 => "Without an amount, that job runs whatever it turns out to cost.",
+                            _ => "Without an amount, those jobs run whatever they turn out to cost.",
                         });
                     }
                     controls::checkbox(ui, &t, "Accept the unknown part of the price", &mut confirm.partial);
@@ -1120,6 +1132,21 @@ mod tests {
             (7, "Unknown price"),
         ];
         assert_eq!(read, expected.map(|(n, price)| (node(n), price.to_owned())));
+    }
+
+    #[test]
+    fn what_the_dialog_counts_is_said_as_a_person_would() {
+        assert_eq!(priced_while_running(1), "1 job is priced only while it runs.");
+        assert_eq!(priced_while_running(2), "2 jobs are priced only while they run.");
+        assert_eq!(priced_by_quote(1), "1 step is priced by its provider's quote.");
+        assert_eq!(priced_by_quote(3), "3 steps are priced by their provider's quote.");
+        assert_eq!(
+            wait_for_batch(1, "Ctrl+Enter"),
+            "1 card after a batch waits for this run's results: press Ctrl+Enter (Run changed) again once it finishes."
+        );
+        assert!(wait_for_batch(2, "Ctrl+Enter").starts_with("2 cards after a batch wait for this run's results"));
+        assert!(still_running(1).starts_with("1 card in this run is still running") && still_running(1).contains("so it isn't generated"));
+        assert!(still_running(2).starts_with("2 cards in this run are still running") && still_running(2).contains("so they aren't generated"));
     }
 
     #[test]
