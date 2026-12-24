@@ -1077,9 +1077,10 @@ stands beside the project bar, named "Tag filter (3 matches)"; its cross clears 
 available on Share's tooltip. While a project is shared, its panel has, in this order: **People**, **Links**, **What
 others see** and **Your other devices** (the join link), with Stop sharing in the footer; a window that joined has
 only what its role may do, and **Leave**. The first link's form is open from the start, since inviting someone is what the
-panel is for; it offers to edit, for 7 days. Rows are `controls::Entry`, six of each until **Show all**. Revoking a link, removing someone,
-stopping while links exist and showing others a private canvas (also by undo or redo) are asked first in a question that Enter doesn't
-answer. See the [decision](decisions/2026-12-24-share-links-in-the-panel.md). For a project that was
+panel is for; it offers to edit, for 7 days. Rows are `controls::Entry`, six of each until **Show all**. A question
+that Enter doesn't answer comes before revoking a link, removing someone, stopping while links exist, showing others a private canvas (also
+by undo or redo), and keeping one private in a window that joined. The editors that fill the window can't ask over themselves, so such an
+undo isn't taken there, and a notice says to take it on the canvas. See the [decision](decisions/2026-12-24-share-links-in-the-panel.md). For a project that was
 shared before, the panel offers Resume sharing beside New room, or says why this isn't the file to
 go back with. The end of a joined session, and
 closing its window, ask in a centred question whether to keep a copy. See the

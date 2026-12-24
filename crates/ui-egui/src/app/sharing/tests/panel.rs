@@ -432,6 +432,34 @@ fn someone_is_removed_only_where_their_link_was_made() {
     assert_eq!(peers.lock().unwrap().0.links().count(), 1, "the other link still lets someone in");
 }
 
+/// Whoever joined by the join link has full control, and still isn't where the project is: keeping a
+/// canvas private there takes it out of the project, so it is asked first.
+#[test]
+fn a_canvas_is_taken_out_of_a_project_joined_by_its_join_link_only_after_being_asked() {
+    let mut first = with_draft(owner_on(&relay()));
+    let mut h = window(guest(&link(&first)), Vec2::new(1000.0, 1100.0));
+    wait(&mut h, &mut [&mut first], "the draft here", |joined, _| has_draft(joined) && chip(joined) == "Live" && role(joined) == Some(Role::Owner));
+    h.state_mut().sharing.as_mut().unwrap().panel.open = true;
+    h.run_steps(6);
+    for takes in [false, true] {
+        let keep = seen(&mut h, Is::CheckBox, "Keep “Draft” private").center();
+        click_at(&mut h, keep);
+        assert!(is_there(&h, "Take “Draft” from the others?"));
+        h.get_by_label_contains("even if that is yours on another device");
+        assert!(!h.state().session.document().canvases()[&DRAFT].is_private(), "not before the answer");
+        if takes {
+            answer(&mut h, Is::Button, "Keep it private");
+        } else {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+            assert!(!h.state().session.document().canvases()[&DRAFT].is_private());
+        }
+    }
+    assert!(h.state().session.document().canvases()[&DRAFT].is_private());
+    assert!(notice(&h).contains("only in this window. Save a copy to keep it."), "{}", notice(&h));
+    wait(&mut h, &mut [&mut first], "the draft gone", |_, others| !has_draft(others[0]));
+}
+
 /// The editors that fill the window can't ask over themselves: there a step that would show others a
 /// private canvas isn't taken, and it says where it is asked.
 #[test]
@@ -798,6 +826,11 @@ fn pictures_of_links_people_and_private_canvases() {
     let at = h.get_by_role_and_label(Is::Button, "Stop sharing").rect().center();
     click_at(&mut h, at);
     save_both(&mut h, &dir, "share-6-stop");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.state_mut().sharing.as_mut().unwrap().question = Some(Question::Take(canvas));
+    h.run_steps(6);
+    save_both(&mut h, &dir, "share-10-take-out");
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     let mut h = open(h.into_state(), Vec2::new(320.0, 240.0), 2.0);

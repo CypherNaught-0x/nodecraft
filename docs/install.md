@@ -140,7 +140,9 @@ out, stop sharing and share the project in a **New room**.
 **What others see** lists every canvas, sheet and Technique, before you share and while you do. Turn on
 **Private** there, or **Keep private** in a canvas's menu in the Canvases panel, and the canvas, its
 Techniques and the media only it uses stay with you. Making a canvas private while people are here takes it
-from their projects, but they may have kept what they received. A card on a shared canvas that uses a
+from their projects, but they may have kept what they received. In a window that joined the project, that
+takes it from the project it is shared from too, so NodeCraft asks first; save a copy there to keep it. A
+canvas that a restored version brings back while you share is private until you turn that off. A card on a shared canvas that uses a
 private Technique is still seen, with the Technique's name and settings, but others can't open or run it.
 
 Stopping doesn't revoke links: on a relay that keeps the room they go on working. If there are any,

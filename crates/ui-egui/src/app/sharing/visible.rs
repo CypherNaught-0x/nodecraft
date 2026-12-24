@@ -145,11 +145,11 @@ impl NodeCraftApp {
 
     /// Keeps canvas `id` private, or shares it again, as the person asked. While the project is shared
     /// live, what can't be taken back is asked about first: showing it to everyone here, and in a project
-    /// that is someone else's, taking it from them.
+    /// that was joined, taking it out of the one it is shared from. Whoever joined by the join link is
+    /// asked too: full control doesn't make this window the one that has the project.
     pub(in crate::app) fn keep_private(&mut self, id: CanvasId, private: bool) {
-        let mine = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_none_or(|live| live.role == Some(Role::Owner));
         if self.is_shared_live()
-            && (!private || !mine)
+            && (!private || self.shared_from_here() == Some(false))
             && let Some(sharing) = &mut self.sharing
         {
             sharing.question = Some(if private { Question::Take(id) } else { Question::Show(id) });
@@ -189,6 +189,12 @@ impl NodeCraftApp {
         let name = self.canvas_name(id);
         if let Err(error) = self.session.dispatch("canvas.set_private", &json!({"canvas": id, "private": private})) {
             self.notice = self.notices.error(crate::palette::sentence(&error.message));
+            return;
+        }
+        let joined = self.is_shared_live() && self.shared_from_here() == Some(false);
+        if private && joined {
+            // The only copy there is now.
+            self.notice = self.notices.warning(format!("“{name}” is private now, and only in this window. Save a copy to keep it."));
             return;
         }
         let said = match (private, self.is_shared_live()) {

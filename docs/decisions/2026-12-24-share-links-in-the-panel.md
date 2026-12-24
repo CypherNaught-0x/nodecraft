@@ -43,10 +43,12 @@ A shared card that uses a private version still shows its interface (name, ports
 or run by others; the panel counts such cards.
 
 **Nothing shares a private canvas as a side effect.** Restoring a version leaves canvases as private as they
-are. In a live session an undo or redo that would show one is refused, for programs too; the app asks the
-person, and then lets that one step through (`private_cmds::MayShare`). Showing one asks as well, since it
-can't be taken back. Making one private doesn't ask in one's own project; in someone else's it does, because it takes
-the canvas from them.
+are. While the project is shared live, a canvas that isn't in the project any more comes back private, whatever the version
+says, as it may have been private when it was removed; the notice says so, and one switch shares it. In a live session an undo or redo that would show one is refused, for programs too; the app asks the
+person, and then lets that one step through (`private_cmds::MayShare`); an editor that fills the window says to
+do it on the canvas, where the question is. Showing one asks as well, since it can't be taken back. Making one
+private doesn't ask in the window that shares the project. In one that joined it does, also by the join link:
+it takes the canvas from the project it is shared from, and leaves the only copy in that window.
 
 **Stopping asks while there are links.** Links outlive the session on a relay that keeps rooms, so the
 question offers to revoke them first. The `share.stop` command itself still stops at once, for agents and

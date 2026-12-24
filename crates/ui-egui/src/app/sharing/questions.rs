@@ -11,7 +11,7 @@ pub(super) enum Question {
     Stop,
     /// Shows a private canvas to everyone here.
     Show(CanvasId),
-    /// Takes a canvas from everyone else, in a project someone else shares.
+    /// Takes a canvas out of a project shared from elsewhere, by someone else or from another device.
     Take(CanvasId),
     /// A step through the history that shows these to everyone here.
     Step { redo: bool, shows: Vec<CanvasId> },
@@ -163,7 +163,10 @@ impl NodeCraftApp {
             }
             Question::Take(id) => {
                 there(id, false).then_some(())?;
-                let words = vec!["It is taken out of the shared project: only you have it then, and who shares the project loses it too.".into()];
+                let words = vec![
+                    "It is taken out of the shared project, and stays only in this window. Everyone else loses it, and so does the project it is shared from, even if that is yours on another device.".into(),
+                    "Save a copy here to keep it.".into(),
+                ];
                 Put { title: format!("Take “{}” from the others?", self.canvas_name(*id)), words, yes: ("Keep it private", Look::DangerFinal), also: None }
             }
             Question::Step { redo, shows } => {
