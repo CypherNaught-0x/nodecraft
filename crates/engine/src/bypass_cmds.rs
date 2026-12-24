@@ -9,6 +9,7 @@
 //! shown instead, as it would be without the switch.
 use crate::cache::{Shown, note};
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
+use nodecraft_exec::planner::Links;
 use nodecraft_graph::{Canvas, CanvasKind, Change, Changeset, Node};
 use nodecraft_nodes::{Registry, bypass};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value as Wire};
@@ -115,8 +116,13 @@ fn set(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let canvas = c.document.canvases().get(&id).filter(|_| c.phase != Phase::Preview && !changing.is_empty());
     let Some(canvas) = canvas else { return Ok(Effect::None { result: done(&changed, &reselected) }) };
     changed.extend(changing.iter().map(|node| node.id));
-    // A canvas too large to compare switches all the same; what follows is then out of date.
-    let mut after = nodecraft_exec::routing::after(canvas, c.kinds, &changed).unwrap_or_default();
+    // What follows them before the switch or after it. A canvas too large to compare switches all the
+    // same; what follows is then out of date.
+    let follows = |canvas: &Canvas| Links::of(canvas, c.kinds).map(|links| links.after(&changed)).unwrap_or_default();
+    let mut switched = c.document.clone();
+    Changeset::new(changing.iter().map(|node| Change::SetNode { canvas: id, node: node.clone() }).collect()).apply(&mut switched)?;
+    let mut after = follows(canvas);
+    after.extend(switched.canvases().get(&id).map(follows).unwrap_or_default());
     // A card that is back may have an earlier result for what it reads now, too.
     after.extend(changed.iter().copied());
     let mut shown = remembered(canvas);

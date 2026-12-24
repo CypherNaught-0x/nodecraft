@@ -1279,13 +1279,19 @@ impl Runs {
     /// [`LeftWaiting::with`]. Whether a notice of that failure is over as well: not when it may have been
     /// charged, which the new result doesn't settle.
     pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) -> bool {
-        let charged = self.card(canvas, node).maybe_charged || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed);
+        let over = !self.failed_charged(canvas, node);
         self.failed.remove(&(canvas, node));
         self.stopped.remove(&(canvas, node));
         self.put_right.retain(|key| self.jobs.iter().any(|view| view.key == *key));
         let failed = self.jobs.iter().filter(|view| view.canvas == canvas && view.node == node && matches!(view.state, JobState::Failed { .. }));
         self.put_right.extend(failed.filter(|view| !view.may_have_been_charged()).map(|view| view.key));
-        !charged
+        over
+    }
+
+    /// Whether what failed on a card may have been charged all the same: that is said until the person has
+    /// dealt with it.
+    pub(super) fn failed_charged(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.card(canvas, node).maybe_charged || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed)
     }
 
     /// Whether live recompute made what this failed job didn't.
@@ -1327,9 +1333,11 @@ impl Runs {
     /// that one has run, so what it has is no part of that.
     pub(super) fn variations_left(&self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Vec<(NodeId, VariationsLeft)> {
         let Some(on) = session.document().canvases().get(&canvas) else { return Vec::new() };
+        // One whose wires can't be read has no price either.
+        let Ok(links) = Links::of(on, session.kinds()) else { return Vec::new() };
         let ended = |node: &&NodeId| self.fell_out(canvas, **node);
         let alone = |node: &&NodeId| {
-            let before = nodecraft_graph::upstream_of(on, std::iter::once(**node));
+            let before = links.before(&[**node].into());
             !nodes.iter().any(|other| other != *node && before.contains(other))
         };
         nodes.iter().filter(ended).filter(alone).map(|node| (*node, self.host.variations_left(session, canvas, *node))).collect()
@@ -1462,33 +1470,10 @@ pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, s
         .filter(|node| has_work(node) && ((workflow && generative(node)) || stale.contains(&node.id) || !has_result(node)))
         .map(|node| node.id)
         .collect();
-    let mut up: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    let mut down: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in on.edges().values() {
-        up.entry(edge.to.node).or_default().push(edge.from.node);
-        down.entry(edge.from.node).or_default().push(edge.to.node);
-    }
-    // The graph may have cycles: seen-sets end each walk.
-    let reach = |from: &BTreeSet<NodeId>, next: &BTreeMap<NodeId, Vec<NodeId>>| {
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<NodeId> = from.iter().copied().collect();
-        while let Some(id) = stack.pop() {
-            for to in next.get(&id).into_iter().flatten() {
-                if seen.insert(*to) {
-                    stack.push(*to);
-                }
-            }
-        }
-        seen
-    };
     let mut run = with_upstream(session, canvas, &roots, stale);
-    loop {
-        let after = reach(&run, &down);
-        let between: Vec<NodeId> =
-            reach(&run, &up).into_iter().filter(|id| after.contains(id) && !run.contains(id) && on.nodes().get(id).is_some_and(has_work)).collect();
-        if between.is_empty() {
-            break;
-        }
+    // One that can't be read has nothing between; its quote says what is wrong with it.
+    let links = Links::of(on, session.kinds()).ok();
+    while let Some(between) = links.as_ref().map(|links| links.between(&run)).filter(|between| !between.is_empty()) {
         run.extend(between);
         let ids: Vec<NodeId> = run.iter().copied().collect();
         run = with_upstream(session, canvas, &ids, stale);

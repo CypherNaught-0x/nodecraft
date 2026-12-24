@@ -123,6 +123,12 @@ window shows the card as on, and a run there names and prices it before anything
 2. every card after them that this puts out of date, or that already was or never ran.
 
 A chosen card without work of its own (a source, a router, a batch, a bypassed card) stands for what follows it.
+**What follows a card** is what reads something of it, by a wire or a mention, past routers and bypassed cards. What
+comes into an input that a bypassed card doesn't pass on goes nowhere, so a card that mentions the bypassed one doesn't
+follow from there. This run, a run of the whole canvas, one that
+[goes on after a failure](2026-12-24-cards-between-go-on-too.md) and the switch itself all ask
+`nodecraft_exec::planner::Links`, which is built from the inputs the plan reads.
+
 **Nothing before the chosen cards runs.** Their results are used as they are. The quote lists in `reads` which of
 these are out of date, and the price dialog and the CLI name them; one that is missing blocks the run and is named
 too. That also holds for a card beside the chosen ones that feeds something later in the run.

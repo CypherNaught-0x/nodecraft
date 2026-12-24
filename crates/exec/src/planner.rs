@@ -400,7 +400,8 @@ pub fn plan_waiting(
             let run = match mode {
                 RunMode::Selected => requested.clone(),
                 RunMode::FromHere => {
-                    let (run, after) = graph.onward_from(requested, settled, stale);
+                    let needs = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| graph.needs_run(node, stale));
+                    let (run, after) = graph.links().from_here(requested, settled, needs);
                     waiting = after;
                     run
                 }
@@ -770,33 +771,6 @@ impl<'a> Graph<'a> {
     /// later run: see [`Links::run_of`].
     fn whole(&self, generative: bool, stale: &BTreeSet<NodeId>) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
         self.links().run_of(self.work(generative, stale), |wanted| self.with_upstream(wanted, stale))
-    }
-
-    /// A [`RunMode::FromHere`] run (#1258) and the nodes it leaves for a later run: the requested
-    /// nodes with work, what follows them and is out of date or has no result, and everything with
-    /// work after any of those, whose inputs the run changes. A requested node that already holds
-    /// its result (`settled`) doesn't run, so it puts nothing after it out of date either. What
-    /// comes before never joins, and what follows a batch the run feeds waits, as in [`Self::whole`].
-    fn onward_from(&self, requested: &BTreeSet<NodeId>, settled: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
-        let links = self.links();
-        let works = |id: &NodeId| self.canvas.nodes().get(id).is_some_and(|node| !settled.contains(id) && self.has_work(node));
-        // What a router or a bypassed card gives is read from its own sources, so what it feeds is
-        // found along the wires.
-        let past = crate::routing::consumers_past(self.canvas, self.kinds, &self.routing, requested);
-        let mut from = requested.clone();
-        from.extend(&past);
-        let mut starts = links.after(&from);
-        starts.extend(past);
-        starts.retain(|id| self.canvas.nodes().get(id).is_some_and(|node| self.needs_run(node, stale)));
-        starts.extend(requested);
-        starts.retain(works);
-        let mut run = links.after(&starts);
-        run.extend(starts);
-        run.retain(works);
-        let mut waiting = links.after_batches(&run);
-        waiting.retain(works);
-        run.retain(|id| !waiting.contains(id));
-        (run, waiting)
     }
 
     /// The requested nodes plus ancestors that need a run, walking through ancestors that have

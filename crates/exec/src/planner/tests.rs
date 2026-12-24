@@ -98,8 +98,10 @@ fn kinds() -> Registry {
     kinds.register(Box::new(Relay(pair))).unwrap();
     kinds
 }
+/// Made once: random graphs ask for it at every card.
+static KINDS: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(kinds);
 fn of_kind(n: u8, kind: &str, result: Option<Value>) -> Node {
-    let mut node = kinds().get(kind).unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
+    let mut node = KINDS.get(kind).unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
     if let Some(result) = result {
         let generation = GenerationId::from_bytes([n; 16]);
         node.history.push(Generation {
@@ -139,12 +141,12 @@ fn ids(ns: &[u8]) -> BTreeSet<NodeId> {
 fn text(n: u8, content: &str) -> Node {
     let mut values = BTreeMap::new();
     values.insert("text".to_owned(), Value::Text(content.into()));
-    let mut node = kinds().get("source.text").unwrap().descriptor().instantiate(id(n), &values).unwrap();
+    let mut node = KINDS.get("source.text").unwrap().descriptor().instantiate(id(n), &values).unwrap();
     node.pos = Position { x: f32::from(n) * 400.0, y: 0.0 };
     node
 }
 fn relay(n: u8, result: Option<&str>) -> Node {
-    let mut node = kinds().get("test.relay").unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
+    let mut node = KINDS.get("test.relay").unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
     // Message tests use a named node; descriptors now leave automatic titles empty (#57).
     node.title = "Relay".into();
     if let Some(result) = result {

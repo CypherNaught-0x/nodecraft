@@ -60,7 +60,7 @@ pub fn from_here_steps(
     let total = quote.get("steps_total").and_then(Value::as_u64);
     if total.is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|listed| listed < total)) {
         runs.extend(nodes);
-        runs.extend(nodecraft_exec::routing::after(run_canvas(session.document(), canvas)?, session.kinds(), &runs)?);
+        runs.extend(nodecraft_exec::planner::Links::of(run_canvas(session.document(), canvas)?, session.kinds())?.after(&runs));
     }
     Ok(runs)
 }

@@ -13,6 +13,7 @@
 //!   edit's own step when live recompute applies it), and costs nothing.
 //! - **Where.** Live recompute reuses before it computes, `run.reuse` when asked, and
 //!   `run.quote`/`run.start` before they price or start a run (see `run_cmds::reuse`).
+use nodecraft_exec::planner::Links;
 use nodecraft_exec::staleness::{CACHE_CONFIG, InputHasher, MAX_QUERY_BYTES};
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, JobSettings, Node, Project};
 use nodecraft_nodes::{Category, Registry};
@@ -279,7 +280,7 @@ pub fn own_again(
         // What follows another of these reads something else once that one is back.
         let mut first = BTreeSet::new();
         first.extend(round.iter().map(|(id, _)| *id));
-        let after = nodecraft_exec::routing::after(canvas, kinds, &first)?;
+        let after = Links::of(canvas, kinds)?.after(&first);
         round.retain(|(id, _)| !after.contains(id));
         if round.is_empty() {
             break;

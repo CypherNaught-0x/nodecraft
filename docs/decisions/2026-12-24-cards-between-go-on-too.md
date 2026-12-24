@@ -11,6 +11,8 @@ B made from the old A.
   of the run belongs to it, however it came by its result.
 - **"Between" has one meaning.** It is the rule a run of the whole canvas already had, now
   `nodecraft_exec::planner::Links`: routers, prompt mentions and techniques count as a plan reads them.
+  A [bypassed card](2026-12-24-bypassed-cards-and-run-from-here.md) runs nowhere and lies between no
+  others; the cards that read something past it are linked as if it weren't there.
 - **A card that is there only because it lies between isn't bought again without need.** The window
   names it in `if_outdated` of `run.quote`, `run.estimate` and `run.start`. The engine's reuse rule
   (`run_cmds/reuse.rs`) then decides, whether or not the card has caching on: it keeps its result when

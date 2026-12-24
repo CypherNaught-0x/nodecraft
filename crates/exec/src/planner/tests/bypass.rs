@@ -179,6 +179,28 @@ fn running_from_a_card_takes_what_follows_and_nothing_before() {
     assert_eq!(order(&ready(settled(&[4]).0)), [id(4)]);
 }
 
+/// A chosen card that only reaches an input which a bypassed card doesn't pass on has nothing to do with
+/// what mentions that card, or reads it by a wire.
+#[test]
+fn a_run_from_here_leaves_out_what_a_bypassed_card_doesnt_pass_on() {
+    let p = wired(
+        vec![text(1, "a"), text(2, "b"), off(of_kind(3, "test.pair", None)), writer(4, mentioned(3), false), relay(5, None), relay(6, None)],
+        &[((1, "out"), (3, "a")), ((2, "out"), (3, "b")), ((3, "out"), (5, "in")), ((4, "out"), (6, "in"))],
+    );
+    let run = |from: u8| order(&ready(planned(&p, &RunMode::FromHere, &[from], &[])));
+    assert_eq!(run(2), [], "the second text goes nowhere");
+    for from in [1, 3] {
+        assert_eq!(run(from).into_iter().collect::<BTreeSet<_>>(), ids(&[4, 5, 6]), "from {from}: what it passes on, and what passes it on");
+    }
+    // The same past a router, which is where a wire is followed from.
+    let router = kinds().get(router::ID).unwrap().instantiate_instance(id(7), router::config(Modality::Text), &BTreeMap::new()).unwrap();
+    let p = wired(
+        vec![text(1, "a"), text(2, "b"), off(of_kind(3, "test.pair", None)), writer(4, mentioned(3), false), router],
+        &[((1, "out"), (3, "a")), ((2, "out"), (7, "in")), ((7, "out"), (3, "b"))],
+    );
+    assert_eq!(order(&ready(planned(&p, &RunMode::FromHere, &[7], &[]))), []);
+}
+
 #[test]
 fn running_from_a_card_names_a_missing_result_before_it() {
     let p = wired(vec![text(1, "a"), titled(relay(2, None), "Sketch"), relay(3, None)], &[((1, "out"), (2, "in")), ((2, "out"), (3, "in"))]);
@@ -233,52 +255,151 @@ fn read(canvas: &Canvas, node: NodeId, port: &str) -> Option<Vec<(NodeId, NodeId
     }
     Some(all)
 }
-fn descendants(canvas: &Canvas, from: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
-    let mut seen = from.clone();
-    loop {
-        let next: BTreeSet<NodeId> = canvas.edges().values().filter(|e| seen.contains(&e.from.node)).map(|e| e.to.node).collect();
-        if next.is_subset(&seen) {
-            return seen;
-        }
-        seen.extend(next);
+/// Whether a run leaves `node` out, by its switch and its kind.
+fn is_off(node: &Node) -> bool {
+    node.bypass_switch() && !["source.text", router::ID, batch::ID].contains(&node.kind.as_str())
+}
+/// Every card that has a hand in what a wire or a mention from `from` gives: `from` itself, and where it
+/// only passes values on, those behind it, for a bypassed card along the one input it passes on.
+fn heard(canvas: &Canvas, from: NodeId, all: &mut BTreeSet<NodeId>) {
+    all.insert(from);
+    let node = canvas.nodes().get(&from).unwrap();
+    let wired = |port: &str| canvas.edges().values().any(|e| e.to.node == from && e.to.port == port);
+    let first = node.inputs.iter().find(|input| wired(&input.name)).map(|input| input.name.as_str());
+    let takes = |port: &str| node.kind == router::ID || (is_off(node) && first == Some(port));
+    for edge in canvas.edges().values().filter(|e| e.to.node == from && takes(&e.to.port)) {
+        heard(canvas, edge.from.node, all);
     }
+}
+/// The cards made from one of `from` or from what one of them passes on, directly or not, by definition. A
+/// router and a bypassed card make nothing.
+fn descendants(canvas: &Canvas, from: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let reads = |node: &Node| {
+        let mut all = BTreeSet::new();
+        canvas.edges().values().filter(|e| e.to.node == node.id).for_each(|e| heard(canvas, e.from.node, &mut all));
+        if let Some(Value::Text(prompt)) = node.params.get("prompt") {
+            nodecraft_nodes::mention::ids(prompt).into_iter().for_each(|id| heard(canvas, id, &mut all));
+        }
+        all
+    };
+    let made: Vec<(NodeId, BTreeSet<NodeId>)> =
+        canvas.nodes().values().filter(|node| node.kind != router::ID && !is_off(node)).map(|node| (node.id, reads(node))).collect();
+    let mut found = BTreeSet::new();
+    loop {
+        let next: BTreeSet<NodeId> = made.iter().filter(|(_, reads)| !reads.is_disjoint(from) || !reads.is_disjoint(&found)).map(|(id, _)| *id).collect();
+        if next == found {
+            return found;
+        }
+        found = next;
+    }
+}
+
+/// A text card that writes from its typed prompt alone, and can mention others in it.
+const WRITER: &str = nodecraft_nodes::generation::TEXT_KIND;
+/// A pair that needs neither of its inputs.
+const TWO: &str = "test.two";
+
+/// Runs whatever is wired into it, also nothing.
+struct Undemanding(Relay);
+impl NodeKind for Undemanding {
+    fn descriptor(&self) -> &NodeDescriptor {
+        self.0.descriptor()
+    }
+    fn mode(&self, _inputs: &[PortType]) -> Option<ModeId> {
+        ModeId::new("write").ok()
+    }
+    fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
+        self.0.plan(ctx)
+    }
+}
+/// The kinds of the other tests, and these two.
+fn kinds() -> Registry {
+    let mut kinds = super::kinds();
+    for (id, like) in [(WRITER, "test.prompted"), (TWO, "test.pair")] {
+        let like = kinds.get(like).unwrap().descriptor().clone();
+        kinds.register(Box::new(Undemanding(Relay(NodeDescriptor { id: id.into(), label: "Writer".into(), ..like })))).unwrap();
+    }
+    kinds
+}
+static ALL: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(kinds);
+fn passing(n: u8, kind: &str, config: BTreeMap<String, Value>) -> Node {
+    ALL.get(kind).unwrap().instantiate_instance(id(n), config, &BTreeMap::new()).unwrap()
+}
+/// A card, with a result of its own or without.
+fn made_by(n: u8, kind: &str, result: bool) -> Node {
+    let mut node = ALL.get(kind).unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
+    if result {
+        node.history.push(Generation::new(GenerationId::from_bytes([n; 16]), vec![Value::Text("r".into())]));
+        node.active = Some(GenerationId::from_bytes([n; 16]));
+    }
+    node
+}
+fn writer(n: u8, prompt: String, result: bool) -> Node {
+    let mut node = made_by(n, WRITER, result);
+    node.params.insert("prompt".into(), Value::Text(prompt));
+    node
+}
+fn mentioned(n: u8) -> String {
+    nodecraft_nodes::mention::token("Card", id(n))
 }
 
 /// Random acyclic graphs of texts, relays and pairs, some bypassed; what is out of date and what is
 /// asked for.
 fn bypassed_graph() -> impl Strategy<Value = (Project, BTreeSet<NodeId>, BTreeSet<NodeId>)> {
+    graph(&["source.text", "test.relay", "test.relay", "test.pair", "test.pair"], 5, 24)
+}
+/// The same with routers, batches and writers that mention cards before them. Its cards run without an input,
+/// so that few of these runs are blocked.
+fn passing_graph() -> impl Strategy<Value = (Project, BTreeSet<NodeId>, BTreeSet<NodeId>)> {
+    graph(&["source.text", "source.text", TWO, TWO, TWO, router::ID, router::ID, batch::ID, WRITER, WRITER, WRITER], 3, 10)
+}
+fn graph(shapes: &'static [&'static str], ask: usize, wires: usize) -> impl Strategy<Value = (Project, BTreeSet<NodeId>, BTreeSet<NodeId>)> {
     (3u8..10)
-        .prop_flat_map(|n| {
-            let nodes = proptest::collection::vec((0u8..5, any::<bool>(), 0u8..3), usize::from(n));
-            let links = proptest::collection::vec((0..n, 0..n, any::<bool>()), 0..24);
-            (nodes, links, proptest::collection::btree_set(0..n, 0..5), proptest::collection::btree_set(0..n, 1..5))
+        .prop_flat_map(move |n| {
+            let nodes = proptest::collection::vec((proptest::sample::select(shapes), any::<bool>(), 0u8..3, any::<[u8; 2]>()), usize::from(n));
+            let links = proptest::collection::vec((0..n, 0..n, any::<bool>()), 0..wires);
+            (nodes, links, proptest::collection::btree_set(0..n, 0..5), proptest::collection::btree_set(0..n, 1..ask))
         })
         .prop_map(|(nodes, links, stale, requested)| {
-            let mut kinds = Vec::new();
-            let made: Vec<Node> = (0u8..)
+            let kind = |n: u8| nodes.get(usize::from(n)).map_or("", |(kind, ..)| *kind);
+            let two = |kind: &str| kind == TWO || kind == "test.pair";
+            // On a source the switch means nothing.
+            let off_at = |n: u8| nodes.get(usize::from(n)).is_some_and(|(kind, _, switch, _)| *switch == 0 || (*kind == TWO && *switch == 1));
+            // A mention is of a card with two inputs that is off, where there is one: of those it reads one side.
+            let mention = |n: u8, m: u8| {
+                let one_sided: Vec<u8> = (0..n).filter(|k| two(kind(*k)) && off_at(*k)).collect();
+                one_sided.get(usize::from(m).checked_rem(one_sided.len()).unwrap_or(0)).copied().or_else(|| m.checked_rem(n))
+            };
+            let made = (0u8..)
                 .zip(&nodes)
-                .map(|(n, (shape, result, switch))| {
-                    let node = match shape {
-                        0 => text(n, "t"),
-                        1 | 2 => relay(n, result.then_some("r")),
-                        _ => of_kind(n, "test.pair", result.then(|| Value::Text("p".into()))),
+                .map(|(n, (kind, result, _, mentions))| {
+                    let node = match *kind {
+                        "source.text" => text(n, "t"),
+                        router::ID => passing(n, kind, router::config(Modality::Text)),
+                        batch::ID => passing(n, kind, batch::config(Modality::Text)),
+                        WRITER => writer(n, mentions.iter().filter_map(|m| mention(n, *m)).map(mentioned).collect(), *result),
+                        _ => made_by(n, kind, *result),
                     };
-                    kinds.push(node.kind.clone());
-                    // On a source the switch means nothing.
-                    if *switch == 0 { off(node) } else { node }
+                    if off_at(n) { off(node) } else { node }
                 })
                 .collect();
             let mut taken = BTreeSet::new();
-            let wires: Vec<Wire> = links
-                .iter()
+            // Both inputs of the undemanding pairs are wired first.
+            let both = (0u8..)
+                .zip(&nodes)
+                .filter(|(n, (kind, ..))| *n > 0 && *kind == TWO)
+                .flat_map(|(n, (.., from))| [(from[0] % n, n, false), (from[1] % n, n, true)]);
+            let wires: Vec<Wire> = both
+                .chain(links)
                 .filter_map(|(a, b, second)| {
-                    let (from, to) = (*a.min(b), *a.max(b));
-                    let port = match kinds.get(usize::from(to))?.as_str() {
-                        "test.relay" => "in",
-                        "test.pair" => ["a", "b"][usize::from(*second)],
-                        _ => return None,
+                    let (from, to) = (a.min(b), a.max(b));
+                    let port = match kind(to) {
+                        "source.text" => return None,
+                        kind if two(kind) => ["a", "b"][usize::from(second)],
+                        _ => "in",
                     };
-                    (from != to && (port == "in" || taken.insert((to, port)))).then_some(((from, "out"), (to, port)))
+                    let output = if kind(from) == batch::ID { "item" } else { "out" };
+                    (from != to && (port == "in" || taken.insert((to, port)))).then_some(((from, output), (to, port)))
                 })
                 .collect();
             let ids = |set: BTreeSet<u8>| set.into_iter().map(id).collect::<BTreeSet<_>>();
@@ -370,19 +491,6 @@ proptest! {
     }
 
     #[test]
-    fn a_run_from_here_never_goes_before_or_beside((p, stale, requested) in bypassed_graph()) {
-        let (canvas, kinds) = (canvas(&p), kinds());
-        if let Planned::Ready(plan) = plan_run(canvas, &kinds, &RunMode::FromHere, &requested, &stale).unwrap() {
-            let after = descendants(canvas, &requested);
-            let run: BTreeSet<NodeId> = plan.steps.iter().map(|step| step.node).collect();
-            prop_assert!(run.is_subset(&after), "{:?} outside {:?}", run, after);
-            for node in canvas.nodes().values().filter(|node| requested.contains(&node.id) && node.kind != "source.text") {
-                prop_assert_eq!(run.contains(&node.id), !node.bypass_switch(), "each chosen card runs");
-            }
-        }
-    }
-
-    #[test]
     fn switching_twice_leaves_every_hash_as_it_was((p, _stale, requested) in bypassed_graph()) {
         let kinds = kinds();
         let hashes = |p: &Project| canvas(p).nodes().keys().map(|id| crate::staleness::input_hash(canvas(p), &kinds, *id).ok()).collect::<Vec<_>>();
@@ -408,5 +516,63 @@ proptest! {
             Change::SetNode { canvas: C, node }.apply(&mut other).unwrap();
         }
         prop_assert_eq!(hashes(&other), before);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    #[test]
+    fn a_run_from_here_never_goes_before_or_beside((p, stale, requested) in passing_graph()) {
+        let (canvas, kinds) = (canvas(&p), &*ALL);
+        let expanded = Expanded::plain(canvas);
+        let (targets, options, none) = (&nodecraft_types::EMPTY_TARGET_SELECTION, &nodecraft_types::NoOptions, BTreeSet::new());
+        let (planned, waiting) = plan_waiting(&expanded, kinds, &RunMode::FromHere, &requested, &none, &stale, targets, options).unwrap();
+        let mut after = descendants(canvas, &requested);
+        after.extend(&requested);
+        prop_assert!(waiting.is_subset(&after), "{:?} outside {:?}", waiting, after);
+        let run: BTreeSet<NodeId> = match planned {
+            Planned::Ready(plan) => plan.steps.iter().map(|step| step.node).collect(),
+            Planned::Blocked(blockers) => {
+                prop_assert!(blockers.iter().all(|blocker| after.contains(&blocker.node)), "{:?} outside {:?}", blockers, after);
+                return Ok(());
+            }
+        };
+        prop_assert!(run.is_subset(&after), "{:?} outside {:?}", run, after);
+        let works = |node: &&Node| !["source.text", router::ID, batch::ID].contains(&node.kind.as_str());
+        for node in canvas.nodes().values().filter(works).filter(|node| requested.contains(&node.id)) {
+            prop_assert_eq!(run.contains(&node.id), !is_off(node) && !waiting.contains(&node.id), "each chosen card runs");
+        }
+    }
+
+    /// What the plan reads, Run from here, a run that goes on after a failure and the switch itself all ask
+    /// the same links what follows a card and what lies between two.
+    #[test]
+    fn what_follows_and_what_lies_between_is_what_reads_it((p, _stale, requested) in passing_graph()) {
+        let (canvas, kinds) = (canvas(&p), &*ALL);
+        let links = Links::of(canvas, kinds).unwrap();
+        let after = links.after(&requested);
+        let truth = descendants(canvas, &requested);
+        prop_assert!(after.is_subset(&truth), "{:?} outside {:?}", after, truth);
+        let incoming = crate::routing::incoming(canvas, kinds).unwrap();
+        // Where an input or a mention can't be read, a card reads nothing there.
+        if !incoming.invalid.is_empty() || !incoming.mention_problems.is_empty() {
+            return Ok(());
+        }
+        prop_assert_eq!(&after, &truth);
+        let works = |node: &&Node| !is_off(node) && !["source.text", router::ID, batch::ID].contains(&node.kind.as_str());
+        let feeds_one = |node: &&Node| !descendants(canvas, &[node.id].into()).is_disjoint(&requested);
+        let candidates = canvas.nodes().values().filter(|node| truth.contains(&node.id) && !requested.contains(&node.id));
+        let between: BTreeSet<NodeId> = candidates.filter(works).filter(feeds_one).map(|node| node.id).collect();
+        // A card is made for one that runs: what is asked of a router or a bypassed card has nothing before it.
+        if requested.iter().all(|id| canvas.nodes().get(id).is_some_and(|node| node.kind != router::ID && !is_off(node))) {
+            prop_assert_eq!(links.between(&requested), between);
+        }
+        // Continue follows the wires by port, and finds no card that doesn't follow.
+        for id in &requested {
+            let wires: Vec<_> = canvas.edges().values().filter(|e| e.from.node == *id).map(|e| (e.to.node, e.to.port.as_str())).collect();
+            let reads: BTreeSet<NodeId> = crate::routing::onward(canvas, kinds, wires, false).inputs.into_iter().map(|(node, _)| node).collect();
+            prop_assert!(reads.is_subset(&links.after(&[*id].into())), "{:?} of {}", reads, id);
+        }
     }
 }
