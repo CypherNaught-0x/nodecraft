@@ -267,9 +267,12 @@ impl NodeCraftApp {
         let params = json!({"canvas": self.canvas, "id": video, "convert": convert, "edge": edge, "pos": {"x": pos.x, "y": pos.y}});
         let done = self.session.dispatch("video.convert", &params)?;
         let convert = done.get("id").and_then(|id| serde_json::from_value(id.clone()).ok()).unwrap_or(convert);
-        // What was said of the cards that are given the converted one now goes, unless there is more to convert.
+        // What was said of the cards that are given the converted one now goes, unless there is more to convert
+        // or a card failed for a reason that this doesn't put right.
         let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(missing)?;
-        let put_right = |card: &NodeId| Given::to(canvas, &self.videos, *card).to_convert().is_empty();
+        let run = |card: NodeId| self.runs.as_ref().and_then(|runs| runs.failure(self.canvas, card));
+        let another = |card: NodeId| [run(card), self.live.failure(self.canvas, card)].into_iter().flatten().any(|why| !action_exec::needs_conversion(why));
+        let put_right = |card: &NodeId| Given::to(canvas, &self.videos, *card).to_convert().is_empty() && !another(*card);
         let right: Vec<_> = takers(canvas, convert).into_iter().filter(put_right).map(|card| (self.canvas, card)).collect();
         self.notices.settled(&right, &mut self.notice);
         // Both, and where there isn't room for both, the one that was added.

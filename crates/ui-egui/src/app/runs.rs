@@ -1323,6 +1323,12 @@ impl Runs {
         edit(&mut self.jobs);
     }
 
+    /// As if the last run of `node` failed for `reason`.
+    #[cfg(test)]
+    pub(super) fn test_failed(&mut self, canvas: CanvasId, node: NodeId, reason: &str) {
+        self.failed.insert((canvas, node), Failure { reason: reason.to_owned(), unsent: false });
+    }
+
     /// As if a run that `node` waited in was stopped before anything of it was sent.
     #[cfg(test)]
     pub(super) fn test_never_started(&mut self, canvas: CanvasId, node: NodeId) {

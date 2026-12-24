@@ -103,6 +103,25 @@ fn converting_a_video_takes_back_what_was_said_about_it() {
     assert!(h.state().notices.kind_of(SEPARATOR).is_some());
 }
 
+/// A card that gets the converted video too, and failed for a reason of its own, keeps being told.
+#[test]
+fn converting_a_video_leaves_what_was_said_about_another_failure() {
+    let mut clip = b"\x1A\x45\xDF\xA3\x9f\x42\x82\x84webm".to_vec();
+    clip.resize(64, 0);
+    for (why, stays) in [(SEPARATOR, true), (WHY, false)] {
+        let mut h = app_with(&clip);
+        let hash = crate::video::video_of(&canvas(&h).nodes()[&id(VIDEO)]).unwrap().hash;
+        h.state_mut().videos.test_foreign(hash, "AV1");
+        let app = h.state_mut();
+        let canvas_id = app.canvas;
+        app.runs.as_mut().unwrap().test_failed(canvas_id, id(TRIM), why);
+        app.notice = app.notices.failure(super::notices::NoticeKind::Error, why, [((canvas_id, id(TRIM)), super::notices::Work::Run)], None);
+        app.convert_video(id(VIDEO));
+        assert!(conversion(&h).is_some());
+        assert_eq!(h.state().notices.kind_of(why).is_some(), stays, "{why}");
+    }
+}
+
 /// Where there isn't room for the video and the card that converts it, that card is the one shown.
 #[test]
 fn the_card_convert_adds_is_in_view_and_stays_so() {
