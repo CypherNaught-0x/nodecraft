@@ -624,6 +624,23 @@ fn the_shader_editor_keeps_its_fields_in_a_small_window() {
     }
 }
 
+/// What is wrong stands in sight under the code, also in a low window, and above the buttons.
+#[test]
+fn what_is_wrong_is_in_sight_in_a_low_window() {
+    for size in [Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0)] {
+        let (mut h, _runs) = open(scene_sized(None, size));
+        let editor = h.state_mut().shader_editor.as_mut().unwrap();
+        editor.draft.source.push_str("oops");
+        editor.recheck();
+        let message = editor.message().unwrap();
+        h.run_steps(6);
+        let (code, said) = (h.get_by_label("WGSL source").rect(), h.get_by_label(&message).rect());
+        let (apply, window) = (h.get_by_role_and_label(Role::Button, "Apply").rect(), h.ctx.content_rect());
+        let first_line = said.top() + crate::type_roles::Role::Hint.line_height();
+        assert!(window.contains_rect(apply) && code.top() < said.top() && first_line <= apply.top(), "{size:?}: {said:?} above {apply:?}");
+    }
+}
+
 /// Pictures of the editor: `NODECRAFT_SHOTS=/abs/folder … nextest run --run-ignored only -E 'test(pictures_of_the_shader_editor)'`.
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]

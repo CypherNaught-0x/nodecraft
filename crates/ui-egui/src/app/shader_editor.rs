@@ -125,7 +125,7 @@ impl ShaderEditor {
 
     /// What a fix request carries: the compiler's message for the draft, else why the model's
     /// last answer was refused. Cut to the request's limit.
-    fn message(&self) -> Option<String> {
+    pub(super) fn message(&self) -> Option<String> {
         match &self.check {
             Some(Err(message)) => Some(clip(message, MAX_ERROR_BYTES)),
             _ => self.refusal.as_ref().map(|message| clip(message, MAX_ERROR_BYTES)),
@@ -304,12 +304,14 @@ impl NodeCraftApp {
         let valid = matches!(editor.check, Some(Ok(())));
         let mut decided = None;
         // Opens at the right, below the toolbar, leaving the canvas and its card in view.
-        let panel = crate::floating::panel(ctx, "Custom shader", egui::Id::new("nodecraft.shader_editor"), crate::floating::Home::Beside, t);
+        let id = egui::Id::new("nodecraft.shader_editor");
+        let high = source_height(crate::floating::body_room(ctx, id, t), t);
+        let panel = crate::floating::panel(ctx, "Custom shader", id, crate::floating::Home::Beside, t);
         panel.hint(title).open(&mut open).default_width(t.shader_editor_width).show_with_footer(
             ctx,
             |ui| {
                 ui.spacing_mut().item_spacing.y = t.space_xs;
-                let mut changed = source(ui, &mut editor.draft.source, t);
+                let mut changed = source(ui, &mut editor.draft.source, high, t);
                 match &editor.check {
                     Some(Err(message)) => wrong(ui, "shader-check", message, true, t),
                     Some(Ok(())) => {
@@ -548,8 +550,16 @@ impl NodeCraftApp {
     }
 }
 
-/// The shader's code, in a field that scrolls by itself; whether it changed.
-fn source(ui: &mut egui::Ui, code: &mut String, t: &Tokens) -> bool {
+/// How high the code is in a panel with `room` for its body: in a low window it leaves what is said about it in
+/// sight, under it and above the buttons.
+fn source_height(room: f32, t: &Tokens) -> f32 {
+    let around = Role::Name.line_height() + t.space_xs * 4.0 + t.bar_height;
+    let answer = Role::Hint.line_height() * 2.0;
+    (room - around - answer).max(t.control_height * 2.0).min(t.shader_editor_height)
+}
+
+/// The shader's code, in a field `high` at most that scrolls by itself; whether it changed.
+fn source(ui: &mut egui::Ui, code: &mut String, high: f32, t: &Tokens) -> bool {
     let name = controls::first_head(ui, t, "WGSL source");
     let id = ui.make_persistent_id("shader-wgsl");
     let edge = if ui.memory(|memory| memory.has_focus(id)) {
@@ -559,13 +569,16 @@ fn source(ui: &mut egui::Ui, code: &mut String, t: &Tokens) -> bool {
     };
     let ground = egui::Frame::NONE.fill(t.prompt_fill).corner_radius(t.control_radius).inner_margin(t.stroke_strong);
     let shown = ground.show(ui, |ui| {
-        egui::ScrollArea::vertical().id_salt("shader-source").max_height(t.shader_editor_height).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("shader-source").max_height(high).show(ui, |ui| {
+            // No more empty lines than are in sight: they alone would make it scroll.
+            let line = ui.text_style_height(&egui::TextStyle::Monospace).max(1.0);
+            let rows = ((high - t.space_s * 2.0) / line).floor().clamp(1.0, 12.0) as usize;
             let source = egui::TextEdit::multiline(code)
                 .id(id)
                 .code_editor()
                 .frame(egui::Frame::NONE.inner_margin(t.space_s))
                 .char_limit(MAX_SOURCE)
-                .desired_rows(12)
+                .desired_rows(rows)
                 .desired_width(f32::INFINITY)
                 .hint_text("WGSL");
             ui.add(source).labelled_by(name.id).changed()

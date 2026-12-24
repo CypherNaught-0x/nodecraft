@@ -1684,7 +1684,7 @@ the keyboard. Tab stays focus navigation and never opens it.
 The shader editor is a panel beside its card, not a full-window editor: applying a shader shows on the card, and a model that writes one is a card to run.
 Its parts are the code in a field that scrolls by itself, and right below it whether it compiles; the parameters, a table that becomes two rows for
 each in a narrow window; the library; and **Ask a model**. The footer stays in sight: **Apply** (`Primary`) and **Revert**, and at the left
-**Not applied yet** while the draft differs from the card. The code and the compiler's message are in Geist Mono, so that the message points at the right letter.
+**Not applied yet** while the draft differs from the card. In a low window the code gets lower, so that what is wrong with it stays in sight. The code and the compiler's message are in Geist Mono, so that the message points at the right letter.
 
 ## Custom shader drafts
 
