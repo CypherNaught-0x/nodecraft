@@ -240,6 +240,26 @@ fn what_nobody_looks_at_any_more_is_stopped() {
     assert!(matches!(shown(&mut loupe, &ctx, &store, look, all(64.0, 64.0), 1.0).whole, Ok(Some(_))));
 }
 
+/// Two of about as many pixels, one lying and one standing: neither is made smaller to fit the other.
+#[test]
+fn two_pictures_of_another_shape_both_keep_their_own_pixels() {
+    let mut store = AssetStore::default();
+    let sizes = [[301, 172], [186, 272]];
+    let frame = frame_of(sizes).unwrap();
+    assert_eq!((frame, frame_of([])), ([301, 272], None));
+    for size @ [w, h] in sizes {
+        let hash = store.insert(&png(w, h, place)).unwrap();
+        let (pixels, _) = made(&store, Look { first: hash, second: None, frame, drawn: false }, whole(plain(frame), 2048));
+        let stands = placed(size, frame);
+        assert_eq!(stands.size(), Vec2::new(w as f32, h as f32));
+        let (left, top) = (stands.left() as u32, stands.top() as u32);
+        for (x, y) in [(0, 0), (1, 0), (90, 101), (w - 1, h - 1)] {
+            let [r, g, b, _] = place(x, y);
+            assert_eq!(pixels[((top + y) * frame[0] + left + x) as usize], Color32::from_rgb(r, g, b), "{size:?} at {x}, {y}");
+        }
+    }
+}
+
 #[test]
 fn how_large_a_picture_is_comes_from_the_picture() {
     let mut store = AssetStore::default();

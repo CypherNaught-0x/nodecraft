@@ -1749,8 +1749,9 @@ may not edit isn't offered that button.
   selected cards, theirs. **Wipe** has one over the other, **Side by side** shows the same part of both, next to
   or above each other, whichever is larger, and **Difference** is black where they are the same. Left and
   Right then change B, and both have arrows of their own.
-- **Different sizes** are fitted into the size of the larger one, in the middle, and the viewer says so. A size
-  that isn't recorded is read from the picture first; until then the viewer says that it loads.
+- **Different sizes** share a place as wide as the wider and as high as the higher one, each as large as fits in
+  the middle. Neither loses pixels to the other, and the viewer says so. A size that isn't recorded is read from
+  the picture first; until then the viewer says that it loads.
 - **Settings that differ** come from `result_settings::differences`. Without a record for both it says that
   nothing can be compared.
 - **What isn't a picture** (a video, sound, 3D, a text) is named in place of it, with the zoom and Compare

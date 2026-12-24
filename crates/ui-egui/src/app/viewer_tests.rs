@@ -742,6 +742,20 @@ fn a_picture_whose_size_cannot_be_read_says_why_and_the_other_is_still_shown() {
     }
 }
 
+/// Neither is made smaller for the other: the place they share is as wide and as high as either.
+#[test]
+fn a_standing_picture_beside_a_lying_one_keeps_its_own_size() {
+    let mut h = window();
+    let bytes = scene([700, 1000], 3, false);
+    h.state_mut().session.import_asset(&bytes).unwrap();
+    let made = Generation::new(GenerationId::from_bytes([0xe9; 16]), vec![Value::Media(asset(&bytes, "image/png", [700, 1000]))]);
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": LAKE, "generation": made}]})).unwrap();
+    settle(&mut h);
+    tick(&mut h);
+    assert_eq!(h.state().viewing.frame, Some([1200, 1000]));
+    assert!(says(&h, "They differ in shape"));
+}
+
 #[test]
 fn a_video_is_refused_where_two_cards_are_compared() {
     let mut h = sized(Vec2::new(1280.0, 860.0));

@@ -11,9 +11,10 @@ closes: it isn't worth a setting.
 one or two of them. Choosing several results to go on with is for a selection of spots beside these, not for a
 third picture.
 
-**One frame for both.** Two pictures are shown in a frame of the larger one's size, each as large as fits in
-the middle. One zoom and one place then hold for both, and the wipe and the difference compare the same
-part, whatever the sizes. Nothing is stretched to another shape.
+**One frame for both.** Two pictures are shown in a frame as wide as the wider and as high as the higher of the two,
+each as large as fits in the middle. One zoom and one place then hold for both, and the wipe and the difference
+compare the same part, whatever the sizes. Nothing is stretched to another shape, and neither is made smaller for
+the other: a standing picture beside a lying one of as many pixels is as sharp.
 
 **The size comes from the picture.** What a model makes has no size recorded, and a small copy, which tells it, may
 come late or, for a larger file in a browser, never. The thread that decodes the pictures then reads it first. Until

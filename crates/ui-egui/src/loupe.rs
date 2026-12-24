@@ -94,16 +94,18 @@ pub struct Shown {
     pub most: Option<u8>,
 }
 
-/// The frame pictures of `sizes` are shown in together: that of the largest.
+/// The frame pictures of `sizes` are shown in together: as wide as the widest and as high as the highest,
+/// so that none is made smaller for the other and loses what it shows.
 pub fn frame_of(sizes: impl IntoIterator<Item = [u32; 2]>) -> Option<[u32; 2]> {
-    sizes.into_iter().max_by_key(|[w, h]| u64::from(*w).saturating_mul(u64::from(*h)))
+    sizes.into_iter().reduce(|[w, h], [wide, high]| [w.max(wide), h.max(high)])
 }
 
-/// Where a picture of `size` stands in `frame`: as large as fits, in the middle.
+/// Where a picture of `size` stands in `frame`: as large as fits, in the middle, its corner on a whole
+/// pixel, so that one in its own size keeps its own pixels.
 pub fn placed(size: [u32; 2], frame: [u32; 2]) -> Rect {
     let [size, frame] = [size, frame].map(|[w, h]| Vec2::new(w.max(1) as f32, h.max(1) as f32));
-    let scale = (frame.x / size.x).min(frame.y / size.y);
-    Rect::from_center_size((frame / 2.0).to_pos2(), size * scale)
+    let size = size * (frame.x / size.x).min(frame.y / size.y);
+    Rect::from_min_size(((frame - size) / 2.0).floor().max(Vec2::ZERO).to_pos2(), size)
 }
 
 struct Fault {
