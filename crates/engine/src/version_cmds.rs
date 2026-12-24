@@ -15,8 +15,8 @@
 use crate::commands::{CommandSpec, Context, Effect, Phase, invalid, params};
 use crate::impact::Since;
 use nodecraft_format::versions;
-use nodecraft_graph::{Change, Changeset, MAX_CHANGES, MAX_VERSION_NAME_BYTES, MAX_VERSION_NOTE_BYTES, MAX_VERSIONS, Project, Version};
-use nodecraft_types::{Error, ErrorKind, VersionId};
+use nodecraft_graph::{Canvas, Change, Changeset, MAX_CHANGES, MAX_VERSION_NAME_BYTES, MAX_VERSION_NOTE_BYTES, MAX_VERSIONS, Project, Version};
+use nodecraft_types::{CanvasId, Error, ErrorKind, VersionId};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
@@ -57,16 +57,20 @@ pub(crate) fn keep(project: &Project, id: VersionId, name: String, note: String,
 
 /// The edit that turns `current` into the state `target` holds, its versions left alone, after
 /// keeping `current` as `kept`. A canvas there is now stays as private as it is: who may see it
-/// is decided today, not when the version was kept.
-pub(crate) fn restoring(current: &Project, target: Project, kept: Option<&Version>) -> Result<Changeset, Error> {
+/// is decided today, not when the version was kept. While the project is shared live (`live`), one
+/// that isn't there now comes back private, since it may have been when it was removed; so does a
+/// Technique version whose canvas is private. The canvases the version kept as shared that come
+/// back private are named beside the edit.
+pub(crate) fn restoring(current: &Project, target: Project, kept: Option<&Version>, live: bool) -> Result<(Changeset, Vec<CanvasId>), Error> {
     let mut changes: Vec<Change> = kept.map(|version| Change::PutVersion { version: version.clone() }).into_iter().collect();
     let mut target = target.with_versions_of(current);
-    let flags: Vec<Change> = target
-        .canvases()
-        .values()
-        .filter_map(|canvas| current.canvases().get(&canvas.id()).filter(|now| now.is_private() != canvas.is_private()))
-        .map(|now| Change::SetCanvasPrivate { canvas: now.id(), private: now.is_private() })
-        .collect();
+    let now = |id: &CanvasId| current.canvases().get(id).map(Canvas::is_private);
+    let from_private = |canvas: &Canvas| canvas.technique_info().and_then(|info| info.source).as_ref().and_then(now).unwrap_or(false);
+    let private = |canvas: &Canvas| now(&canvas.id()).unwrap_or_else(|| live || canvas.is_private() || from_private(canvas));
+    let differ = target.canvases().values().map(|canvas| (canvas, private(canvas))).filter(|(canvas, private)| canvas.is_private() != *private);
+    let flags: Vec<Change> = differ.map(|(canvas, private)| Change::SetCanvasPrivate { canvas: canvas.id(), private }).collect();
+    let hidden = flags.iter().filter_map(|change| if let Change::SetCanvasPrivate { canvas, private: true } = change { Some(*canvas) } else { None });
+    let hidden: Vec<CanvasId> = hidden.filter(|id| !current.canvases().contains_key(id)).collect();
     if !flags.is_empty() {
         Changeset::new(flags).apply(&mut target)?;
     }
@@ -83,7 +87,7 @@ pub(crate) fn restoring(current: &Project, target: Project, kept: Option<&Versio
     if changes.len() > MAX_CHANGES {
         return Err(too_different());
     }
-    Ok(Changeset::new(changes))
+    Ok((Changeset::new(changes), hidden))
 }
 
 pub(crate) fn too_different() -> Error {
@@ -355,7 +359,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "version.restore",
             "Restore a version",
             schema(&["id"], json!({"id": uuid(), "keep_current": flag(true), "at_ms": at()})),
-            "{id, keep_current?: true, at_ms?} -> {restored: id, kept: VersionId | null}; puts every canvas, card and skill back as the version kept them, in one undoable edit. The project as it is now is first kept as a version of its own (`kept`) unless keep_current is false or a version already holds it. The versions themselves stay. Refused when nothing differs, or when too much does for one edit (open it as a copy then).",
+            "{id, keep_current?: true, at_ms?} -> {restored: id, kept: VersionId | null, private: [CanvasId]}; puts every canvas, card and skill back as the version kept them, in one undoable edit. The project as it is now is first kept as a version of its own (`kept`) unless keep_current is false or a version already holds it. The versions themselves stay. A canvas stays as private as it is now; while the project is shared live, one that isn't in it now comes back private (`private` names those), and a person can share it in the app. Refused when nothing differs, or when too much does for one edit (open it as a copy then).",
             restore
         ),
         spec!(

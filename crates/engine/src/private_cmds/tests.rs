@@ -88,6 +88,43 @@ fn a_restored_version_shares_nothing_that_is_private_now() {
     assert!(!private(&s, D));
 }
 
+/// A canvas may have been made private after a version was kept, and then removed: nobody can tell
+/// from the version, so in a live session what comes back is private until a person shares it.
+#[test]
+fn while_shared_live_what_a_restore_brings_back_is_private() {
+    let mut s = session();
+    let published = publish(&mut s, 1);
+    let version = VersionId::from_bytes([9; 16]);
+    s.dispatch("version.save", &json!({"id": version, "name": "Open", "at_ms": 1})).unwrap();
+    let removed = |s: &mut Session| {
+        s.dispatch("canvas.rename", &json!({"canvas": C, "title": "Changed"})).unwrap();
+        s.dispatch("canvas.remove", &json!({"canvas": D})).unwrap();
+    };
+    let restore = |s: &mut Session, at: u64| s.dispatch("version.restore", &json!({"id": version, "at_ms": at})).unwrap();
+    set(&mut s, D, true);
+    removed(&mut s);
+    s.swap_resource(Some(SharedLive));
+    assert_eq!(restore(&mut s, 2)["private"], json!([D]));
+    assert!(private(&s, D) && private(&s, published) && !private(&s, C), "what is here stays as it is");
+    assert_eq!(s.document().canvases()[&C].title(), "Main");
+    // One step back and forth, and neither shares it.
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert!(!s.document().canvases().contains_key(&D));
+    s.dispatch("edit.redo", &json!({})).unwrap();
+    assert!(private(&s, D));
+    // The person can still share it, with its Technique, once asked.
+    s.swap_resource(Some(MayShare));
+    set(&mut s, D, false);
+    s.swap_resource::<MayShare>(None);
+    assert!(!private(&s, D) && !private(&s, published));
+
+    // Not shared live, it comes back as it was kept: the person sees what is shared before it is.
+    s.swap_resource::<SharedLive>(None);
+    removed(&mut s);
+    assert_eq!(restore(&mut s, 3)["private"], json!([]));
+    assert!(!private(&s, D));
+}
+
 #[test]
 fn while_shared_live_an_undo_or_redo_never_shares_a_private_canvas_unasked() {
     let mut s = session();

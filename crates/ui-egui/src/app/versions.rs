@@ -280,7 +280,13 @@ impl NodeCraftApp {
                 let name = self.session.document().versions().get(&id).map(|version| version.name.clone()).unwrap_or_default();
                 let kept = done.get("kept").is_some_and(|kept| !kept.is_null());
                 let safe = if kept { " What was here before is kept as a version too." } else { "" };
-                self.notify(NoticeKind::Success, format!("The project is back as “{name}” kept it.{safe}"));
+                let private = done.get("private").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+                let private = match private {
+                    0 => "",
+                    1 => " The canvas that came back is private. Turn that off under Share if the others should see it.",
+                    _ => " The canvases that came back are private. Turn that off under Share for those the others should see.",
+                };
+                self.notify(NoticeKind::Success, format!("The project is back as “{name}” kept it.{safe}{private}"));
             }),
             Asked::Rename(id, name, note) => self.session.dispatch("version.rename", &json!({"id": id, "name": name, "note": note})).map(|_| {
                 self.versions.renaming = None;

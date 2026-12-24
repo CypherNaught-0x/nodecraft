@@ -50,6 +50,8 @@ pub fn would_share(project: &Project, changes: &Changeset) -> Vec<CanvasId> {
         match change {
             Change::SetCanvasPrivate { canvas, private } => after.insert(*canvas, *private),
             Change::AddCanvas { canvas } => after.insert(canvas.id(), canvas.is_private()),
+            // What is gone is shown to nobody, whatever it was before.
+            Change::RemoveCanvas { id } => after.remove(id),
             _ => None,
         };
     }
