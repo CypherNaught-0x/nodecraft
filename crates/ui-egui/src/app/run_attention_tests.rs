@@ -178,10 +178,13 @@ impl nodecraft_engine::save_runner::SaveRunner for Disk {
 fn a_save_that_ends_out_of_sight_does_not_keep_the_runs_end_from_being_heard() {
     let (mut h, provider) = running();
     let disk = Arc::new(Disk::default());
+    // Only a full path is remembered, and Windows' has a drive.
+    let file = std::env::temp_dir().join("away.ncraft");
+    let file = file.to_str().unwrap();
     let session = &mut h.state_mut().session;
     session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
     session.set_save_runner(disk.clone());
-    assert_eq!(session.dispatch("file.save_as", &json!({"location": "/projects/away.ncraft", "background": true})).unwrap()["saving"], true);
+    assert_eq!(session.dispatch("file.save_as", &json!({"location": file, "background": true})).unwrap()["saving"], true);
     let mut away = Away::from(&h);
     let _clock = Later::by(LONG_MS);
     provider.go.store(true, Ordering::SeqCst);
@@ -193,7 +196,7 @@ fn a_save_that_ends_out_of_sight_does_not_keep_the_runs_end_from_being_heard() {
     away.until(&mut h, |_, app| idle(app));
     assert_eq!(node(h.state()).history.len(), 1, "recorded out of sight");
     assert_eq!(away.asked, [CALL]);
-    assert_eq!(h.state().files.projects.recent(), ["/projects/away.ncraft"], "the save was taken in for what it was");
+    assert_eq!(h.state().files.projects.recent(), [file], "the save was taken in for what it was");
 }
 
 /// The running scene over storage of its own, whose disk work waits in `disk`. The file picker
