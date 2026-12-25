@@ -4399,6 +4399,8 @@ mod reverse_wiring_tests;
 #[cfg(test)]
 mod scroll413_tests;
 #[cfg(test)]
+mod short_wires_tests;
+#[cfg(test)]
 mod turn_into_tests;
 
 #[cfg(test)]

@@ -497,6 +497,10 @@ Further out it is a poster. See the decisions on
   `+` under the pointer, with the focus, while it is dragged and while its card is selected. Nothing but the
   order of the ports decides where they are (`noodle::anchor`). A card without ports, such as a note, has no
   row for them: what it holds begins under its title.
+- **How a wire bends.** It leaves and arrives sideways, by half the sideways distance between its ends and at
+  least 60 canvas points, but never by more than half the way between them (`noodle::bezier`). So a wire just
+  pulled out, or between cards side by side, is as short as the way it goes and has no hook. A wire being
+  dragged, a finished one and what a click hits all go by that one curve.
 - **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
   others stand back to `wire_rest` of it. With nothing selected all are alike.
 - **The current.** While a card's job runs, a short light runs along the wires into it: three lines of 46, 30
