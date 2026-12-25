@@ -41,7 +41,7 @@ pub(crate) const SWEEP_WAIT: Duration = Duration::from_millis(60);
 const POLL: Duration = Duration::from_millis(5);
 /// How long an open or a save goes on trying lock files that are refused in passing, all of them
 /// together. The lock of a file that a save has just made is taken after that, with as long again.
-const PASSING: Duration = Duration::from_secs(1);
+pub(crate) const PASSING: Duration = Duration::from_secs(1);
 
 /// The lock folder all of this user's NodeCraft windows share, whichever settings folder they
 /// use. The app passes it to [`crate::NativeStorage::with_locks`]; nothing else reaches it, so a

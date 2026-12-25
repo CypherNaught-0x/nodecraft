@@ -78,6 +78,11 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
+        // Runs that go on, and requests that wait for an answer, as after a key saved in this window.
+        let changed = now.keys.changed_since(&before.keys);
+        if !changed.is_empty() {
+            self.forget_key_adapters(&changed);
+        }
     }
 
     /// Forgets what was read from the ComfyUI servers that changed or went, and shows the new ones.

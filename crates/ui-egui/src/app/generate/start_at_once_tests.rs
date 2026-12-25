@@ -200,7 +200,7 @@ fn start_and_stop(h: &mut Harness<'static, NodeCraftApp>) {
     h.state_mut().stop_started(C, vec![N]);
     until(h, idle);
     let last = h.state().runs.as_ref().unwrap().jobs().last().cloned().unwrap();
-    assert!(last.may_have_been_charged(), "it goes by what was sent, not by the price: {last:?}");
+    assert!(last.sent && last.may_have_been_charged() == last.priced, "{last:?}");
 }
 
 /// On a ComfyUI of one's own nothing can have been charged, so a stop is no reason to ask (#1261).
@@ -237,7 +237,9 @@ fn a_paid_card_that_was_stopped_asks_and_says_why() {
         super::super::runs::LATER_MS.set(20_000);
         h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
         until(&mut h, |app| app.run_confirm.is_some());
-        assert!(says(&h, "You are asked because the last run of “By moonlight” failed or was stopped."), "cleared: {clear}");
+        // What it would buy again is said once, and nothing else about the last run.
+        let warned = "1 request of the last run may already have been charged, without bringing a result.";
+        assert_eq!((h.query_all_by_label_contains(warned).count(), says(&h, "You are asked because")), (1, false), "cleared: {clear}");
     }
     super::super::runs::LATER_MS.set(0);
 }

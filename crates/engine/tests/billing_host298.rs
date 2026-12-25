@@ -52,6 +52,20 @@ pricing = {{ type = "per_call", price = "0.01 USD" }}
 id = "text-to-text"
 output = "text"
 inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+[[model]]
+id = "fixture.chat"
+provider = "mock"
+provider_model = "mock-chat"
+label = "Fixture chat"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = {{ type = "per_unit", unit = "thousand_tokens", price = "0.02 USD", default_count = 1000 }}
+usage = {{ input = "0.004 USD", output = "0.02 USD" }}
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
 "#
     ))
     .unwrap()
@@ -432,3 +446,6 @@ fn a_charged_project_keeps_its_file_name_in_the_usage_log() {
     host.install(&mut session);
     assert_eq!(name(&mut session), json!("Harbour at dawn"), "never its folder");
 }
+
+#[path = "billing_host298/agent_chat.rs"]
+mod agent_chat;

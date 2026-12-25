@@ -37,6 +37,13 @@ impl RunHost {
         self.decisions = decided;
         let live = self.resumes.jobs.live.values().chain(self.runs.iter().flat_map(|active| active.jobs.live.values()));
         self.charges_open = charge(&log, &mut self.recent, live);
+        let generations = |base: &str| (0..=GENERATIONS).map(|generation| crate::jobs::sent_key(base, generation)).collect();
+        for view in self.recent.iter_mut().filter(|view| view.charge.is_some_and(|charge| charge.released)) {
+            if let JobState::Failed { reason, .. } = &mut view.state {
+                *reason = crate::run_jobs::without_doubt(reason);
+            }
+        }
+        self.charged.settle(&log, self.recent.iter(), generations);
     }
 }
 

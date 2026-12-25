@@ -53,7 +53,10 @@ pub struct RunImpact {
     pub partial: bool,
     /// How many jobs of unknown price the run may admit.
     pub unpriced_jobs: u64,
-    /// The cards it runs.
+    /// How many requests it buys again that an earlier run may have been charged for without getting a
+    /// result, and that can't be asked for any more.
+    pub pays_again: u64,
+    /// The cards it runs, and what it may pay for a second time.
     pub effects: Effects,
 }
 
@@ -202,10 +205,23 @@ impl Impact {
                 if !cards.is_empty() {
                     said.line(format!("Runs {}: {}", count(cards.len(), "card"), list(&cards)), false);
                 }
+                let pays_again = prepared.pays_again();
+                if pays_again > 0 {
+                    let (they, were) = if pays_again == 1 { ("It", "was") } else { ("They", "were") };
+                    let requests = count(usize::try_from(pays_again).unwrap_or(usize::MAX), "request");
+                    said.line(
+                        format!("Buys {requests} again that may already have been charged. {they} {were} sent in the last run and brought no result"),
+                        false,
+                    );
+                    if prepared.account_unknown() > 0 {
+                        said.line("It isn't known whether that was with the account whose key is in use now".to_owned(), false);
+                    }
+                }
                 Self::Run(RunImpact {
                     ceiling: prepared.ceiling()?,
                     partial: prepared.partial(),
                     unpriced_jobs: prepared.unpriced_jobs(),
+                    pays_again,
                     effects: said.done(),
                 })
             }

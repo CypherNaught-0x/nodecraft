@@ -10,6 +10,7 @@
 //! provider answers with the request it may already have accepted. One that was stopped is not
 //! sent again.
 use crate::jobs::sent_key;
+use crate::key_marks::{KeyMark, Whose};
 use crate::run_times::RunTimes;
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_exec::cost::UsageEntry;
@@ -95,6 +96,16 @@ pub struct Submitted {
     /// launch that doesn't follow it says nothing more about it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// The mark of the key it was sent with, while no handle is known: whoever asks for it again compares
+    /// it with the key in use then ([`crate::key_marks`]). `None` in entries of earlier versions, and where
+    /// the key couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_with: Option<KeyMark>,
+    /// Whether that was another key than the one in use when it was last looked at, or nobody could tell:
+    /// a launch then doesn't wait for its provider and its project to look again, only its card's next run
+    /// does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.
@@ -123,6 +134,19 @@ impl Submitted {
     /// Whether it costs something, or may: what may be said to be paid for.
     pub(crate) fn is_paid(&self) -> bool {
         self.priced && crate::run_jobs::costs(self.estimate)
+    }
+
+    /// Whether the reply to it was lost, or it may not have been sent yet: there is no handle to ask by.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.handle.remote_id.is_empty()
+    }
+
+    /// Whether it can be asked for with the key `now`. Sent again under its idempotency key to another
+    /// account it would be a new job there, bought under the entry of the usage log that stands for this
+    /// one: so it isn't, neither by a launch nor by its card's next run. One with a handle is only
+    /// followed, whichever key works.
+    pub(crate) fn whose(&self, now: Option<KeyMark>) -> Whose {
+        if self.is_lost() { Whose::of(self.sent_with, now) } else { Whose::Same }
     }
 }
 

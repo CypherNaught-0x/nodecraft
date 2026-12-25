@@ -7,6 +7,7 @@
 use super::generate::{Quote, RunKind};
 use super::notices::{NoticeAction, NoticeKind, Sent, Target};
 use super::*;
+use crate::controls;
 use crate::history::Choosing;
 use nodecraft_engine::continue_cmds::{Chosen, holds, origin, output_of, value_of, values_of, values_of_item};
 use nodecraft_engine::library_attach_cmds::MAX_ITEMS;
@@ -304,9 +305,9 @@ impl NodeCraftApp {
                 Some(quote) if quote.runs() => {
                     let jobs = quote.jobs().map(|jobs| if jobs == 1 { "1 job, ".into() } else { format!("{jobs} jobs, ") }).unwrap_or_default();
                     let price = quote.price();
-                    let free = price == "Free";
+                    let free = price == controls::FREE;
                     let price = match price.as_str() {
-                        "Free" => "no charge".into(),
+                        controls::FREE => controls::FREE.to_lowercase(),
                         "Unknown price" => "price unknown".into(),
                         price => price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}")),
                     };

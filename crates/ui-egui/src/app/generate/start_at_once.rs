@@ -8,7 +8,6 @@
 use super::super::notices::Target;
 use super::*;
 use nodecraft_engine::run_cmds::is_far_from_caps;
-use nodecraft_engine::run_jobs::{JobState, JobView};
 use nodecraft_engine::settings::RunSettings;
 use nodecraft_types::{Currency, Money};
 
@@ -286,7 +285,9 @@ impl NodeCraftApp {
         if let Some(card) = cards.iter().find(|card| waits(**card)) {
             return Some(Asks::Waits(*card));
         }
-        if let Some(card) = cards.iter().find(|card| unfinished(runs, confirm, **card)) {
+        // What was asked for in an earlier session is known from the account of charges alone.
+        let open = |card: NodeId| confirm.quote.asked_again.contains(&card) || unfinished(runs, confirm, card);
+        if let Some(card) = cards.iter().find(|card| open(**card)) {
             return Some(Asks::Unfinished(*card));
         }
         // It would take an outdated result that the run leaves as it is.
@@ -320,16 +321,16 @@ impl NodeCraftApp {
     }
 }
 
-/// Whether the last run of `card` gave no result and may have been charged, or did so on a card that costs
-/// something now. What was free and is free, as on a ComfyUI of one's own, has no charge to be unsure about.
+/// Whether the last run of `card` gave no result, or not every one, and was charged or may have been: what
+/// [`nodecraft_engine::run_jobs::JobView::billed`] says of its jobs. A charge that turned out never to have
+/// been billed is no reason to ask, nor is work that was free or never sent. Where none of its jobs is left
+/// to tell, it asks if the card costs something now.
 fn unfinished(runs: &super::super::runs::Runs, confirm: &RunConfirm, card: NodeId) -> bool {
     let canvas = confirm.canvas;
-    let charged = runs.may_be_charged(canvas, card);
-    let billed = |job: &JobView| job.may_have_been_charged() || runs.said_to_be_billed(canvas, card) && matches!(job.state, JobState::Failed { .. });
-    let paid = || runs.jobs().iter().any(|job| job.canvas == canvas && job.node == card && job.priced && billed(job));
-    let costs = || confirm.quote.cards.iter().any(|cost| cost.node == card && cost.totals.values().any(|micros| *micros > 0));
     let ended = || runs.failure(canvas, card).is_some() || runs.stopped(canvas, card).is_some();
-    charged && paid() || (charged || ended()) && costs()
+    let sent = || !runs.failed_unsent(canvas, card) && runs.stopped(canvas, card) != Some(true);
+    let costs = || sent() && confirm.quote.cards.iter().any(|cost| cost.node == card && cost.totals.values().any(|micros| *micros > 0));
+    runs.may_be_charged(canvas, card) || ended() && runs.last_run_billed(canvas, card).unwrap_or_else(costs)
 }
 
 /// The cards a quoted run runs.
@@ -353,7 +354,7 @@ impl Quote {
     /// Whether it lists a run that nothing stands in the way of, at a price that nothing can change.
     fn is_plain(&self) -> bool {
         let open = self.loose || self.unpriced_jobs > 0 || self.resumable || self.quoted > 0 || self.cards.iter().any(|card| card.unknown);
-        let warns = self.alike > 0 || self.waiting > 0 || !self.reasons.is_empty() || self.no_room || self.capped;
+        let warns = self.pay_again > 0 || self.alike > 0 || self.waiting > 0 || !self.reasons.is_empty() || self.no_room || self.capped;
         self.planned && self.allowed && self.listed && self.complete && !open && !warns && !self.nothing()
     }
 

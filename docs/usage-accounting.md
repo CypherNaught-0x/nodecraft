@@ -200,9 +200,10 @@ A settled charge notes what its amount is based on (`UsageEntry::basis`): `repor
 provider's records. No basis means an estimate. The estimate it was reserved at stays beside it as
 `quoted`. Neither changes what a budget counts.
 
-A job whose price isn't known has no amount at all. Once it was sent it is noted in the log's
-`unpriced` list, `unknown` until it finishes and `finished` when it ended without a cost, and it is
-only ever counted. The log also keeps the file name of each charged project, never its folder.
+A job whose price isn't known has no amount at all. It is noted in the log's `unpriced` list just before it
+is sent, so that a crash leaves the note: `unknown` until it finishes and `finished` when it ended without a
+cost. If it is proven that the provider took nothing, the note is taken back. It is only ever counted. Free work
+is never noted. The log also keeps the file name of each charged project, never its folder.
 
 ## What was spent
 
@@ -226,6 +227,22 @@ adds the log up by `day`, `provider`, `model` or `project`, for the last `days` 
 - `price_drift` names models whose provider repeatedly charged more than 10 % more or less than
   quoted. Their catalog price is probably out of date.
 
+## The agent's own chat model
+
+The in-canvas agent asks its model outside of any run, so the host that sends the request says what came
+of it (`RunHost::charge_agent_chat`, #1264). It goes into the same log, as a kind of its own:
+
+- Its model is written as `agent-chat/<model>` and it belongs to no card. What a card's jobs of the same
+  model usually cost isn't mixed up with a conversation. `usage.summary` gives the part of `total` that
+  is the chat's as `agent_chat`.
+- The amount is what the provider reports, else the tokens it counted at the catalog's rates. Without
+  either it is a job without a known price, and the sidebar says before anything is asked that what the
+  chat costs isn't in Spending.
+- A request that got no answer, was cancelled on its way or was still out when the window closed is noted as
+  one that may have been billed. One that was refused, or provably never left, isn't.
+- It counts in the session, project and total caps. Nothing more is asked once one of them is used up.
+- A server on this computer (Ollama, LM Studio) costs nothing and isn't written down.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,
@@ -247,9 +264,9 @@ keep its settings drops them, units included. Duplicating a node copies its hist
 A paid result the run can't keep on its card is held by the run host, not dropped (#369; see
 `docs/decisions/2026-10-21-held-results.md`). Its charge is settled as for any finished job: it
 is in the usage log once. Retrying, placing or discarding it never calls the provider and never
-charges again. The run host's write-ahead refuses every new job, before it is sent, while
-`MAX_HELD` results wait. The write-ahead runs for every job that has no provider handle yet,
-priced or not. A fanned step's jobs are held together as one result when the step can't be
+charges again. The run host's write-ahead refuses every new job that costs something, before it is sent, while
+`MAX_HELD` results wait, and a free one while that many free results do. It runs for every job that
+has no provider handle yet, priced or not. `run.held` says of each result whether it was paid for. A fanned step's jobs are held together as one result when the step can't be
 recorded (#611).
 
 A finished job whose step is still going has its result saved too, unlisted, until the step is
@@ -259,3 +276,19 @@ card that asks for the same, or the next launch, follows it and settles that sam
 provider has answered five times without giving the result (an expired link, a refused key; not a
 rate limit or an overload, which say nothing about the job), the job is let go and its charge stays
 unresolved for a person to decide.
+
+A request whose reply was lost has no handle. A provider that answers a key it knows with the job it
+has is asked under that key by the card's next run, after a restart too. At any other provider the
+next run buys it again, under a key and a charge of its own, and so it does once the provider's API key or address
+is another one than the request was sent with, for it may be at another account. The journal keeps a mark of that
+key with each request, from which the key can't be told, and every launch and quote compares it with the one in
+use, so it doesn't matter who changed the key and when. A batch item of a saved project whose job another program's log has
+is bought under a key and a charge of its own too, as nothing says which key it was sent with; one that no log on this
+computer knows is asked for under the key its partial result kept. A request saved by an earlier version has none: it isn't
+known which account has it, and the question says so. A request of another key doesn't wait
+for its provider or its project any more: its charge can be decided at once, and it is kept only for the warning.
+`run.quote` lists such cards in `may_pay_again` (with `account_unknown` where nobody can tell), and in `asked_again` those whose requests are asked for under the
+key they had, which buys nothing twice. The price question says so before anything is sent, and so do
+`nodecraft-cli quote`, `run` and `batch`, which read it from the common spending record. The in-canvas agent waits
+for a person's yes, in auto mode too
+(`docs/decisions/2026-12-24-one-verdict-on-what-a-job-cost.md`).

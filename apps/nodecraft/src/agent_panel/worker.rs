@@ -16,13 +16,28 @@ use std::time::Duration;
 
 /// Sends one request with the given settings, giving up once `wanted` says no; the app's reads the
 /// keychain and the network, tests pass a fixture.
-pub type SendFn = Box<dyn FnMut(&AgentSettings, &ChatRequest, &dyn Fn() -> bool) -> Result<ChatResponse, ProviderError> + Send>;
+pub type SendFn = Box<dyn FnMut(&AgentSettings, &ChatRequest, &dyn Fn() -> bool) -> Result<ChatResponse, Failure> + Send>;
 
 /// How often a request being sent checks whether it is still wanted.
 const WANTED_POLL: Duration = Duration::from_millis(100);
 
+/// Why no answer came.
+#[derive(Debug)]
+pub struct Failure {
+    pub error: ProviderError,
+    /// It is proven that the provider took nothing.
+    pub unsent: bool,
+}
+
+impl From<ProviderError> for Failure {
+    fn from(error: ProviderError) -> Self {
+        Self { error, unsent: false }
+    }
+}
+
 type Ask = (Ticket, AgentSettings, ChatRequest);
-pub type Done = (Ticket, Result<ChatResponse, ProviderError>);
+/// `None`: it wasn't wanted any more before it was sent.
+pub type Done = (Ticket, Option<Result<ChatResponse, Failure>>);
 
 /// Requests waiting behind the one being sent. The agent sends one at a time; a cancelled
 /// request can still be in flight when the next is asked.
@@ -54,12 +69,16 @@ impl Worker {
                 for (ticket, settings, request) in inbox {
                     let still = || is_wanted(&watched, ticket);
                     if !still() {
+                        if outbox.send((ticket, None)).is_err() {
+                            break;
+                        }
+                        wake();
                         continue;
                     }
                     // A keychain backend or reply that panics fails this request, not the thread.
                     let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send(&settings, &request, &still)))
-                        .unwrap_or_else(|_| Err(ProviderError::new(nodecraft_providers::ErrorKind::Server, "asking the model failed unexpectedly")));
-                    if outbox.send((ticket, reply)).is_err() {
+                        .unwrap_or_else(|_| Err(ProviderError::new(nodecraft_providers::ErrorKind::Server, "asking the model failed unexpectedly").into()));
+                    if outbox.send((ticket, Some(reply))).is_err() {
                         break;
                     }
                     wake();
@@ -86,20 +105,22 @@ impl Worker {
                 // never lowers protection below what was loaded (#960).
                 let providers = [loaded.clone(), nodecraft_engine::settings::peek().providers];
                 // A custom base URL gets the custom-endpoint client: no spend header, no resend.
-                let client = match routed(settings, &providers, &keys)? {
+                let client = match routed(settings, &providers, &keys).map_err(|error| Failure { error, unsent: true })? {
                     (endpoint, Some(base)) => LlmClient::with_base_url(endpoint, &base, http.clone()),
                     (endpoint, None) => LlmClient::new(endpoint, http.clone()),
                 };
                 runtime.block_on(async {
-                    let chat = std::pin::pin!(client.chat(request));
+                    let chat = std::pin::pin!(client.chat_tracked(request));
                     let abandoned = std::pin::pin!(async {
                         while still() {
                             tokio::time::sleep(WANTED_POLL).await;
                         }
                     });
                     match futures::future::select(chat, abandoned).await {
-                        futures::future::Either::Left((reply, _)) => reply,
-                        futures::future::Either::Right(_) => Err(ProviderError::new(nodecraft_providers::ErrorKind::Cancelled, "the request was cancelled")),
+                        futures::future::Either::Left((reply, _)) => reply.map_err(|(error, unsent)| Failure { error, unsent }),
+                        futures::future::Either::Right(_) => {
+                            Err(ProviderError::new(nodecraft_providers::ErrorKind::Cancelled, "the request was cancelled").into())
+                        }
                     }
                 })
             }),

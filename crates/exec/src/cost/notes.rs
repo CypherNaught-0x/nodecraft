@@ -81,7 +81,7 @@ pub(super) struct Notes {
 }
 
 impl Notes {
-    /// An amount was recorded for this job after all. Frees memory, never allocates.
+    /// An amount was recorded for this job after all, or it was never sent. Frees memory, never allocates.
     pub(super) fn priced(&mut self, provider: &str, instance: Option<ProviderInstanceId>, key: &str) {
         if let Some(index) = self.unpriced.iter().rposition(|job| job.is(provider, instance, key)) {
             self.unpriced.remove(index);
@@ -133,10 +133,43 @@ impl UsageLog {
     /// replaces the note. Returns whether it is noted; a permit of another log, or one already
     /// used, notes nothing.
     pub fn note_unpriced(&mut self, permit: &MetadataPermit, outcome: UnpricedOutcome) -> bool {
-        let Some(job) = self.held_job(permit, outcome) else { return false };
+        self.held_job(permit, outcome).is_some_and(|job| self.note_job(job))
+    }
+
+    /// [`Self::note_unpriced`] for a job that is about to be sent: from then on it may be billed, whatever
+    /// becomes of this program. Returns whether that is new, so that [`Self::take_back`] takes nothing from an
+    /// earlier attempt or run that was sent under the same key.
+    pub fn note_out(&mut self, permit: &MetadataPermit) -> bool {
+        let Some(job) = self.held_job(permit, UnpricedOutcome::Unknown) else { return false };
+        !self.notes.unpriced.iter().any(|known| known.is(&job.provider, job.instance, &job.idempotency_key)) && self.note_job(job)
+    }
+
+    /// Takes back what [`Self::note_out`] noted anew: it is proven that the provider didn't take the job.
+    pub fn take_back(&mut self, permit: &MetadataPermit) {
+        if let Some(job) = self.held_job(permit, UnpricedOutcome::Unknown) {
+            self.notes.priced(&job.provider, job.instance, &job.idempotency_key);
+        }
+    }
+
+    /// Notes a job whose price isn't known and that nobody follows any more, of a session that ended while it
+    /// was being sent: it may have been billed. Returns whether it is noted: it isn't if an amount or a
+    /// person's decision about it is there, or its texts can't be kept.
+    pub fn note_lost(&mut self, target: &nodecraft_types::ProviderTarget, job: UnpricedJob) -> bool {
+        let refused = ownership::check_key(&job.provider, &job.idempotency_key).is_err()
+            || (job.provider.as_str(), job.instance) != (target.adapter(), target.instance())
+            || job.session.is_empty()
+            || job.session.len() > MAX_TEXT
+            || job.model.len() > MAX_TEXT;
+        if refused || self.charge_target(target, &job.idempotency_key).is_some() || self.is_decided(target, &job.idempotency_key) {
+            return false;
+        }
+        self.note_job(UnpricedJob { outcome: UnpricedOutcome::Unknown, ..job })
+    }
+
+    fn note_job(&mut self, job: UnpricedJob) -> bool {
         if let Some(known) = self.notes.unpriced.iter_mut().rev().find(|known| known.is(&job.provider, job.instance, &job.idempotency_key)) {
             // When it was first sent stays.
-            known.outcome = outcome;
+            known.outcome = job.outcome;
             return true;
         }
         if self.notes.unpriced.try_reserve(1).is_err() {

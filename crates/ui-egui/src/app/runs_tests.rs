@@ -114,14 +114,13 @@ fn scene_on(
     make: Make,
     edit: impl FnOnce(&mut Project, &nodecraft_nodes::Registry),
 ) -> Harness<'static, NodeCraftApp> {
-    scene_on_with_keys(catalog, model, build, make, edit, |_| (None, None))
+    scene_on_with_keys(catalog, model, |services| build(services, make), edit, |_| (None, None))
 }
 
 fn scene_on_with_keys(
     catalog: &str,
     model: &str,
-    build: fn(&mut Services, Make) -> Result<Runs, nodecraft_types::Error>,
-    make: Make,
+    build: impl FnOnce(&mut Services) -> Result<Runs, nodecraft_types::Error>,
     edit: impl FnOnce(&mut Project, &nodecraft_nodes::Registry),
     keys: impl FnOnce(&mut Services) -> (Option<nodecraft_engine::secrets::KeyResults>, Option<Arc<key_changes::KeyChanges>>),
 ) -> Harness<'static, NodeCraftApp> {
@@ -146,7 +145,7 @@ fn scene_on_with_keys(
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
     let mut services = Services::default();
-    let runs = build(&mut services, make).unwrap();
+    let runs = build(&mut services).unwrap();
     let (key_results, key_changes) = keys(&mut services);
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     runs.install(&mut session);
@@ -1048,14 +1047,33 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
         assert!(h.ctx.content_rect().contains_rect(*rect), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
+    // It is the result that says so, not another job of its card that happens to be listed.
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = false));
+    h.run();
+    h.get_by_label("Paid for, not on its card yet");
     // A free one isn't said to be paid for.
     let paid = |h: &mut Harness<'static, NodeCraftApp>, paid| {
-        h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = paid));
+        h.state_mut().runs.as_mut().unwrap().test_edit_held(|held| held.iter_mut().for_each(|view| view.paid = paid));
         h.run();
     };
     paid(&mut h, false);
     h.get_by_label("Made, not on its card yet");
-    paid(&mut h, true);
+    assert!(h.query_by_label("Paid for, not on its card yet").is_none());
+    // So many that nothing more runs: said of what is really held back, and only paid ones are called that.
+    for (free, heading) in [
+        (0, "16 paid results need a decision before anything else that costs something runs"),
+        (1, "16 results need a decision before anything else that costs something runs"),
+        (16, "16 results need a decision before anything else runs"),
+    ] {
+        h.state_mut().runs.as_mut().unwrap().test_edit_held(|held| {
+            let one = held[0].clone();
+            *held = (0..16).map(|at| nodecraft_engine::run_host::HeldView { id: u64::MAX - at, paid: at >= free, ..one.clone() }).collect();
+        });
+        h.run();
+        h.get_by_label(heading);
+    }
+    h.state_mut().runs.as_mut().unwrap().refresh_held();
+    h.run();
     // The result still knows that it cost something once its job has left the list.
     press(&mut h, Role::Button, "Clear finished");
     h.get_by_label("Paid for, not on its card yet");
@@ -1164,8 +1182,7 @@ fn key_scene_with_store(reject: bool) -> ((Harness<'static, NodeCraftApp>, KeyRe
     let h = scene_on_with_keys(
         MOCK_IMAGE,
         "mock-square",
-        Runs::with_maker,
-        make,
+        |services| Runs::with_maker(services, make),
         |_, _| {},
         move |services| {
             let (worker, results) = KeyWorker::spawn(worker_store).unwrap();
@@ -1259,8 +1276,7 @@ fn browser_key_scene(reject: bool) -> ((Harness<'static, NodeCraftApp>, KeyReads
     let h = scene_on_with_keys(
         MOCK_IMAGE,
         "mock-square",
-        Runs::with_inline_maker,
-        make,
+        |services| Runs::with_inline_maker(services, make),
         |_, _| {},
         move |services| {
             register_key_service(services, Arc::new(key_changes::ObservedStore::new(service_store, Arc::clone(&observed_changes)))).unwrap();
@@ -2209,12 +2225,17 @@ mod bypass1258;
 mod bypass_and_setup;
 mod bypass_at_once;
 mod card_says;
+mod charge_pictures;
 mod going_on;
 mod known_media795;
+mod new_key;
+mod pays_again;
 mod pictures;
 mod put_back;
 mod queue_costs;
 mod stop_at;
+mod switched;
+mod what_it_cost;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,

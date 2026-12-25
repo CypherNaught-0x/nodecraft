@@ -495,6 +495,7 @@ impl NodeCraftApp {
         let mut choice = keys.escape.then_some(false);
         let modal = crate::floating::ask(ctx, egui::Id::new("nodecraft.web_files.confirm"), "Unsaved changes", &t, |ui| {
             ui.label(egui::RichText::new(format!("Open {name}? This project's unsaved changes will be lost.")).color(t.text));
+            self.remark_waiting(ui, &t);
             crate::floating::answers(ui, &t, |ui| {
                 if controls::button("Discard and open").look(Look::DangerFinal).show(ui, &t).clicked() {
                     choice = Some(true);
@@ -547,6 +548,7 @@ impl NodeCraftApp {
 
     fn web_open(&mut self, picked: Picked, discard: bool) {
         let location = self.web_files.location(&picked.name);
+        let leaving = self.leaving();
         if let Ok(mut staged) = self.web_files.staged.try_borrow_mut() {
             staged.incoming = Some((location.clone(), picked.bytes));
         }
@@ -560,6 +562,9 @@ impl NodeCraftApp {
                 self.web_files.targets.insert(location, picked.target);
                 self.web_files.unwritten = false;
                 self.after_file_open();
+                if let Some(waiting) = self.waits_for(leaving) {
+                    self.notify(super::NoticeKind::Info, waiting);
+                }
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }

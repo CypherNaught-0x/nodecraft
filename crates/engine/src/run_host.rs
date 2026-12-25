@@ -61,9 +61,13 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+mod agent_chat;
 mod assets;
+mod bought_again;
 mod charges;
+mod doubtful;
 mod estimates;
+mod give_up;
 mod held;
 mod land;
 mod left;
@@ -73,11 +77,15 @@ mod made;
 mod news;
 mod partial;
 mod resume;
+mod run_files;
 pub use resume::RESUMED_RUN;
 mod share;
 mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
+pub use agent_chat::{AgentChat, ChatEnd, agent_chat_has_price};
+pub use bought_again::LastRuns;
+pub(crate) use bought_again::{Again, MayPayAgain};
 pub use held::{HeldAction, HeldOutputs, HeldView};
 pub use left::{VariationsLeft, made_as_it_is};
 pub use news::{NewsKind, RunNews};
@@ -343,6 +351,7 @@ struct Active {
     plugins: Option<Arc<crate::plugin_runtime::PluginSnapshot>>,
     mailbox: Arc<Mutex<Mailbox>>,
     asset_source: Arc<nodecraft_format::AssetStore>,
+    files: run_files::RunFiles,
     preparation: assets::Scope,
     handle: Option<Handle>,
     /// Model jobs, which settle when they end without a result.
@@ -431,16 +440,20 @@ pub struct RunHost {
     /// log held when they were last looked up.
     charges_open: bool,
     decisions: (usize, u64),
-    /// Cards whose latest job ended possibly charged with no result kept
+    /// Cards with a job that was or may have been charged with no result kept
     /// ([`JobView::may_have_been_charged`]), until the card runs again (#163). Kept apart from
     /// `recent`, which forgets old views, so "retry failed" never loses track of one.
-    charged: BTreeSet<(CanvasId, NodeId)>,
+    charged: doubtful::Doubtful,
     /// See [`Self::made`].
     made: made::Made,
     /// Where the journal is saved, shared with the runners' write-ahead.
     journal: Arc<Mutex<Shared>>,
     /// Restored jobs waiting for their provider, or for their project to be open.
     parked: Vec<Submitted>,
+    /// How many requests of the agent's own were written down.
+    agent_chats: u64,
+    /// Those that can't be followed any more, and why, until the next pump tells it.
+    given_up: Vec<give_up::GivenUp>,
     /// Finished jobs of steps that aren't done, whose results aren't on disk (yet): still
     /// journaled, so a restart asks the provider for them again.
     finished: BTreeMap<held::SpareKey, Submitted>,
@@ -506,6 +519,10 @@ struct Shared {
     reconciled: bool,
     /// What may still settle a charge, as of the last pump (#298).
     following: Following,
+    /// The requests other programs sent that may have been charged, or whose charge a person decided: see
+    /// [`unfinished::leave_decided`]. `elsewhere_unread`: their logs couldn't be read.
+    left_elsewhere: BTreeSet<bought_again::Named>,
+    elsewhere_unread: bool,
 }
 
 /// What may still settle a charge on its own, so a person's decision for an unresolved charge
@@ -586,10 +603,12 @@ impl RunHost {
             held: Vec::new(),
             next_run: 1,
             recent: VecDeque::new(),
-            charged: BTreeSet::new(),
+            charged: doubtful::Doubtful::default(),
             made: made::Made::default(),
             journal: Arc::default(),
             parked: Vec::new(),
+            agent_chats: 0,
+            given_up: Vec::new(),
             finished: BTreeMap::new(),
             resumes: resume::Resumes::default(),
             saved_log: None,
@@ -667,8 +686,14 @@ impl RunHost {
             let _ = settled;
         }
         *lock(&self.budget.log) = log;
+        let mut given_up = Vec::new();
+        let mut elsewhere = Vec::new();
         for mut entry in journal.submitted {
             self.makings.restored((entry.project, entry.canvas), &entry.key, entry.recipe.as_ref());
+            if entry.elsewhere && entry.is_lost() {
+                elsewhere.push(entry);
+                continue;
+            }
             entry.launches = entry.launches.saturating_add(1);
             if entry.launches <= MAX_PARKED_LAUNCHES {
                 if entry.project == crate::session::project_identity::LEGACY {
@@ -683,19 +708,20 @@ impl RunHost {
                 continue;
             }
             // Its project hasn't been open for many launches: stop holding its estimate open.
-            settle_unresolved(&self.budget, &entry);
-            self.held.push(RunNotice::Failed {
-                canvas: entry.canvas,
-                node: entry.node,
-                reason: format!(
-                    "it was given up on after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached; it may have been charged"
-                ),
-                unsent: false,
-            });
+            given_up.push(entry);
         }
         // What the journal follows until the next save: a decision kept before then saves these
         // runs again rather than dropping them.
-        lock(&self.journal).submitted = self.parked.clone();
+        lock(&self.journal).submitted = self.parked.iter().chain(&elsewhere).cloned().collect();
+        for entry in given_up {
+            self.give_up(
+                entry,
+                &format!("NodeCraft gave up after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached"),
+            );
+        }
+        for entry in elsewhere {
+            self.give_up_unasked(entry, give_up::ANOTHER_KEY);
+        }
         self.journal_changed = true;
         self.publish_following();
         Ok(())
@@ -720,52 +746,59 @@ impl RunHost {
     }
 
     /// Follows the restored jobs of the open project that ran on `binding`'s endpoint. A job that
-    /// can't be followed is reported and its charge settled as unresolved.
+    /// can't be followed is reported, as possibly charged if it costs something, and its charge settled
+    /// as unresolved.
     pub fn resume(&mut self, session: &Session, binding: &RegisteredProvider) {
         #[cfg(test)]
         self.resumes.preparation_hook(self.preparation_hook.clone());
+        self.leave_elsewhere(binding.target(), give_up::KeyNow::Holds(binding.keys().mark()));
         let project = session.document().id();
         let (ready, waiting): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.parked).into_iter().partition(|entry| entry.project == project && entry.target == *binding.target());
         self.parked = waiting;
         let source = Arc::new(session.assets().clone());
         for entry in ready {
-            let up_to = bounded(session, entry.target.adapter(), &entry.model);
             // Stopped before it is known to have been sent: sending it now would be a new job.
-            if entry.stopped && entry.handle.remote_id.is_empty() {
-                self.give_up_stopped(entry, up_to);
+            // Nor is anything left to send of one whose reply was lost: only its key, for its card's next run.
+            if entry.is_lost() && (entry.stopped || entry.staged.is_none()) {
+                self.give_up_unasked(entry, "");
                 continue;
             }
+            let up_to = bounded(session, entry.target.adapter(), &entry.model);
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
-                settle_unresolved(&self.budget, &entry);
-                self.followed.lose(&entry);
-                self.held.push(RunNotice::Failed {
-                    canvas: entry.canvas,
-                    node: entry.node,
-                    reason: format!("it couldn't be followed after a restart: {reason}"),
-                    unsent: false,
-                });
-                self.journal_changed = true;
+                self.give_up(entry, &reason);
             }
         }
         self.publish_following();
     }
 
-    /// Ends a restored job that was stopped before the provider was known to have it, without
-    /// sending it again. It may have been sent before the restart, so its charge stays unresolved,
-    /// and it is kept until a person decides that charge, whether or not its price is known: running
-    /// its card again asks for it under its old key instead of buying another. It is shown once. It
-    /// was looked at and kept on purpose, so the launches it has waited start over.
-    fn give_up_stopped(&mut self, mut entry: Submitted, up_to: bool) {
+    /// `target` has no key any more, or not yet again: no launch waits for a request to it whose reply was
+    /// lost. Its card's next run looks which key there is then.
+    pub fn without_key(&mut self, target: &nodecraft_types::ProviderTarget) {
+        self.leave_elsewhere(target, give_up::KeyNow::Removed);
+        self.publish_following();
+    }
+
+    /// The endpoints that requests whose reply was lost wait for, in whichever project.
+    pub fn waiting_for_replies(&self) -> BTreeSet<nodecraft_types::ProviderTarget> {
+        self.parked.iter().filter(|entry| entry.is_lost()).map(|entry| entry.target.clone()).collect()
+    }
+
+    /// Ends a restored job that nobody asks for by itself: one that was stopped before the provider was
+    /// known to have it, or that wasn't sent with the key in use now, `why` telling so. It may have been sent before the
+    /// restart, so its charge stays unresolved, and it is kept until a person decides that charge, whether
+    /// or not its price is known: running its card again asks for it under its old key instead of buying
+    /// another, or says that it buys another. It is shown once. It was looked at and kept on purpose, so the
+    /// launches it has waited start over.
+    fn give_up_unasked(&mut self, mut entry: Submitted, why: &str) {
         entry.launches = 0;
         self.journal_changed = true;
-        settle_unresolved(&self.budget, &entry);
-        if !entry.ended {
-            let view = self.resumes.never_followed(&entry, up_to);
-            keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
-            self.charges_open = true;
-            self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
+        leave_open(&self.budget, &entry);
+        if !entry.ended && entry.elsewhere && !entry.stopped {
+            self.give_up(entry.clone(), why);
+        } else if !entry.ended {
+            self.given_up.push(give_up::GivenUp { entry: entry.clone(), why: give_up::Why::Stopped });
         }
         let decided = lock(&self.budget.log).is_decided(&entry.target, &entry.sent_key());
         if entry.priced && !decided {
@@ -775,21 +808,13 @@ impl RunHost {
 
     /// Gives up on the restored jobs of `project` that ran on `adapter`, which can't be followed
     /// any more (its plugin's grant is gone, #174): each is reported with `reason`, and as possibly
-    /// charged, and its charge settled as unresolved, since it may have been billed.
+    /// charged if it costs something, and its charge settled as unresolved, since it may have been billed.
     pub fn abandon(&mut self, project: ProjectId, adapter: &str, reason: &str) {
         let (gone, waiting): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.parked).into_iter().partition(|entry| entry.project == project && entry.target.adapter() == adapter);
         self.parked = waiting;
         for entry in gone {
-            settle_unresolved(&self.budget, &entry);
-            self.followed.lose(&entry);
-            self.held.push(RunNotice::Failed {
-                canvas: entry.canvas,
-                node: entry.node,
-                reason: format!("it couldn't be followed after a restart: {reason}; it may have been charged"),
-                unsent: false,
-            });
-            self.journal_changed = true;
+            self.give_up(entry, reason);
         }
         self.publish_following();
     }
@@ -804,19 +829,11 @@ impl RunHost {
             .partition(|entry| entry.project == project && entry.target.adapter() == adapter && entry.plugin.as_ref() != Some(current));
         self.parked = waiting;
         for entry in gone {
-            settle_unresolved(&self.budget, &entry);
-            self.followed.lose(&entry);
             let why = match entry.plugin {
-                Some(_) => "its plugin was updated or granted again since it was sent; it may have been charged",
-                None => "it was saved without the grant its plugin ran under, so it isn't followed under today's; it may have been charged",
+                Some(_) => "its plugin was updated or granted again since it was sent",
+                None => "it was saved without the grant its plugin ran under, so it isn't followed under today's",
             };
-            self.held.push(RunNotice::Failed {
-                canvas: entry.canvas,
-                node: entry.node,
-                reason: format!("it couldn't be followed after a restart: {why}"),
-                unsent: false,
-            });
-            self.journal_changed = true;
+            self.give_up(entry, why);
         }
         self.publish_following();
     }
@@ -978,7 +995,7 @@ impl RunHost {
             let Some(template) = lock(&templates).get(&job).cloned() else {
                 return Err("it wasn't sent, because NodeCraft couldn't save it first".into());
             };
-            let entry = Submitted { key: sent.base.to_owned(), generation: sent.generation, staged: Some(staged.clone()), ..template };
+            let entry = Submitted { key: sent.base.to_owned(), generation: sent.generation, sent_with: sent.with, staged: Some(staged.clone()), ..template };
             shared.staging.insert((seq, job), entry);
             let Some(store) = shared.store() else { return Ok(()) };
             let journal = Journal { version: JOURNAL_VERSION, usage: lock(&log).clone(), submitted: shared.saved() };
@@ -1193,6 +1210,7 @@ impl RunHost {
         session.swap_resource(Some(MappingEditGuard { inbox: self.inbox.clone(), running: self.mapping_running.clone() }));
         self.publish_following();
         self.hear();
+        self.hear_last_runs();
         self.refresh_budget(session);
     }
 
@@ -1372,11 +1390,24 @@ impl RunHost {
         self.recent.clear();
     }
 
-    /// The cards whose latest job ended possibly charged with no result kept, until each runs
-    /// again (#163); unlike [`Self::jobs`], never forgotten by "clear finished" or by older views
-    /// giving way to newer ones.
+    /// The cards with a job that was or may have been charged and kept no result, until each runs
+    /// again (#163) or a person found that none of it was billed; unlike [`Self::jobs`], never forgotten
+    /// by "clear finished" or by older views giving way to newer ones.
     pub fn possibly_charged(&self) -> &BTreeSet<(CanvasId, NodeId)> {
-        &self.charged
+        self.charged.cards()
+    }
+
+    /// The cards with a job nobody knows about yet, until each runs again: a person has to settle what it
+    /// cost. Not only [`Self::possibly_charged`] ones: a provider may have refused a job without proving
+    /// that it took nothing.
+    pub fn open_charges(&self) -> &BTreeSet<(CanvasId, NodeId)> {
+        self.charged.open()
+    }
+
+    /// The cards that had such charges until it turned out that nothing of it was billed:
+    /// what the failure of their last run says about a charge is past. Until each runs again.
+    pub fn found_uncharged(&self) -> &BTreeSet<(CanvasId, NodeId)> {
+        self.charged.cleared()
     }
 
     /// The results the run that last told how `node` fared put on it, and that run's number. A run
@@ -1425,6 +1456,7 @@ impl RunHost {
     }
     fn pump_with(&mut self, session: &mut Session, start: bool) -> Vec<RunNotice> {
         let mut notices = std::mem::take(&mut self.held);
+        self.tell_given_up(session, &mut notices);
         self.news.clear();
         // Cancels asked through `run.cancel` (#167), as the queue panel's would be. One that ended
         // meanwhile has nothing left to stop.
@@ -1468,7 +1500,7 @@ impl RunHost {
         // or held for it. What touches no document still goes on: a submitted job's handle is
         // journalled (so a crash meanwhile follows it instead of sending it again) and progress
         // reports reach the queue panel.
-        let deferred = session.file_status().saving;
+        let deferred = session.file_status().operation.is_some();
         let recent = &mut self.recent;
         let mut any_ended = false;
         let charged = &mut self.charged;
@@ -1481,7 +1513,7 @@ impl RunHost {
         let project = session.document().id();
         self.runs.retain_mut(|active| {
             if deferred {
-                journal_changed |= unfinished::stop_kept(active, project);
+                journal_changed |= unfinished::stop_kept(active);
                 note_submitted(active);
                 let mut mailbox = lock(&active.mailbox);
                 // Absorbing again later is harmless: streamed text is taken as it is absorbed.
@@ -1496,7 +1528,7 @@ impl RunHost {
             let (told, held) = (notices.len(), lock(&self.results).last());
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
             keep_made(made, active);
-            journal_changed |= unfinished::stop_kept(active, project);
+            journal_changed |= unfinished::stop_kept(active);
             journal_changed |= std::mem::take(&mut active.journal_changed);
             for view in &active.jobs.ended {
                 if let (Some(provider), Some(model), Some(ms)) = (&view.provider, &view.model, view.took_ms(clock)) {
@@ -1592,7 +1624,8 @@ impl RunHost {
         }
         *lock(&self.mapping_running) = self.running();
         self.publish_following();
-        let parked = self.parked.iter().filter(|entry| entry.project == project && !entry.stopped).map(|entry| (entry.canvas, entry.node)).collect();
+        let waiting = self.parked.iter().filter(|entry| entry.project == project && !entry.stopped);
+        let parked = waiting.map(|entry| ((entry.canvas, entry.node), entry.is_paid())).collect();
         let runs = self.runs.iter().map(|active| crate::run_job_cmds::Order {
             canvas: active.canvas,
             after: Arc::clone(&active.order),
@@ -1717,6 +1750,7 @@ impl RunHost {
             plugins,
             mailbox,
             asset_source,
+            files: run_files::RunFiles::of(session),
             preparation,
             handle: Some(handle),
             provider_jobs: BTreeSet::new(),
@@ -1755,7 +1789,7 @@ impl RunHost {
         }
         // A card that runs again starts afresh: what its earlier job may have cost is past.
         for node in active.live.values() {
-            self.charged.remove(&(canvas, *node));
+            self.charged.starts((canvas, *node));
         }
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
         keep_made(&mut self.made, &mut active);
@@ -1784,6 +1818,26 @@ fn settle_unresolved(budget: &JobBudget, entry: &Submitted) {
     let mut log = lock(&budget.log);
     let Some(cost) = log.charge_target(&entry.target, &key).filter(|charge| charge.status == Charge::Estimate).map(|charge| charge.cost) else { return };
     let _ = log.settle_target(&entry.target, &key, cost, Charge::Unresolved);
+}
+
+/// [`settle_unresolved`] for one nobody asks for any more. Without a known price it had nothing in the log if
+/// NodeCraft stopped while it was sent: it is noted now, or its card's next run would buy it again unwarned.
+fn leave_open(budget: &JobBudget, entry: &Submitted) {
+    settle_unresolved(budget, entry);
+    if entry.is_lost() && entry.is_paid() && entry.estimate.is_none() {
+        let job = nodecraft_exec::cost::UnpricedJob {
+            at_ms: (budget.wall_clock_ms)(),
+            session: budget.session.clone(),
+            node: entry.node,
+            provider: entry.target.adapter().to_owned(),
+            instance: entry.target.instance(),
+            project: Some(entry.project),
+            model: entry.model.clone(),
+            idempotency_key: entry.sent_key(),
+            outcome: nodecraft_exec::cost::UnpricedOutcome::Unknown,
+        };
+        lock(&budget.log).note_lost(&entry.target, job);
+    }
 }
 
 /// Whether the catalog's price for `provider`'s `model` is the most it can cost.
@@ -1829,14 +1883,10 @@ const MAX_KEPT_PARTIALS: usize = 4 * nodecraft_providers::MAX_STREAMED_TEXT;
 /// Adds jobs that ended to `recent`, dropping the oldest past [`MAX_RECENT`]. A card shows only
 /// its newest job's stopped answer, so older ones of that node are dropped, and the oldest go
 /// once they add up to more than [`MAX_KEPT_PARTIALS`].
-fn keep_recent(recent: &mut VecDeque<JobView>, charged: &mut BTreeSet<(CanvasId, NodeId)>, ended: impl Iterator<Item = JobView>) {
+fn keep_recent(recent: &mut VecDeque<JobView>, charged: &mut doubtful::Doubtful, ended: impl Iterator<Item = JobView>) {
     for view in ended {
         // Every ended view passes here before `recent` can drop it.
-        if view.may_have_been_charged() {
-            charged.insert((view.canvas, view.node));
-        } else if view.state == JobState::Done {
-            charged.remove(&(view.canvas, view.node));
-        }
+        charged.ended(&view);
         if recent.len() >= MAX_RECENT {
             // Cards that were never sent give way first: they say nothing about money.
             recent.remove(recent.iter().position(|old| old.skipped).unwrap_or(0));
@@ -2014,7 +2064,7 @@ fn advance(
             };
             let unused = run.unused_jobs(node, &result.generation);
             let id = result.generation.id;
-            let notice = record(session, canvas, result, card);
+            let notice = record(session, &active.files, canvas, result, card);
             let made = active.made.entry(node).or_default();
             if card.is_none() && matches!(notice, RunNotice::Recorded { .. }) {
                 made.push(id);
@@ -2148,6 +2198,8 @@ fn prepare(
             if recalled.is_none() {
                 unfinished::leave_decided(active, budget, spec);
             }
+            // The key it was sent with, where its reply was lost: it is asked for with that one alone.
+            let asked_before = recalled.as_ref().filter(|job| job.entry.is_lost()).map(|job| job.entry.sent_with);
             let (launches, answered) = recalled.as_ref().map_or((0, 0), |job| (job.entry.launches, job.entry.answered));
             let (handle, staged) = recalled
                 .as_ref()
@@ -2161,7 +2213,7 @@ fn prepare(
             {
                 (view.sent, view.reported_sent) = (true, true);
             }
-            let queued = active.run.queued_job_with_media(spec.id, &spec.idempotency_key, session.assets()).map_err(|e| e.message)?;
+            let queued = active.run.queued_job_with_media(spec.id, &spec.idempotency_key, active.files.store()).map_err(|e| e.message)?;
             let price = queued.charged_price();
             let estimate = price.and_then(|price| price.estimate);
             if let Some(view) = active.jobs.live.get_mut(&spec.id) {
@@ -2172,7 +2224,7 @@ fn prepare(
                 view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {
-                project: session.document().id(),
+                project: active.project,
                 canvas,
                 node,
                 target: queued.provider.target().clone(),
@@ -2189,6 +2241,8 @@ fn prepare(
                 staged: None,
                 stopped: false,
                 ended: false,
+                sent_with: asked_before.flatten(),
+                elsewhere: false,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
                 technique: (node != step).then(|| crate::run_journal::InTechnique { item: active.run.item_of(spec.id) }),
@@ -2209,6 +2263,12 @@ fn prepare(
             lock(&active.templates).insert(spec.id, template);
             active.preparation.register(spec.id, Arc::clone(&active.asset_source), outputs.clone());
             active.runner.provider.register(spec.id, queued);
+            if let Some(sent_with) = asked_before
+                && !active.runner.provider.sent_earlier(spec.id, &spec.idempotency_key, 0, sent_with)
+            {
+                active.runner.provider.forget(spec.id);
+                return Err(give_up::ANOTHER_KEY.into());
+            }
             active.provider_jobs.insert(spec.id);
         }
         JobSpec::Source { node, .. } | JobSpec::Action { node, .. } => {
@@ -2217,7 +2277,7 @@ fn prepare(
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
             active.jobs.queue(spec.id, &spec.lane);
-            active.actions.see_inputs(work, session.assets());
+            active.actions.see_inputs(work, active.files.store());
             active.runner.sources.register(spec.id, work.clone());
             lock(&active.runner.local).insert(spec.id);
         }
@@ -2239,7 +2299,7 @@ fn take_up(
     let Ok(target) = active.run.binding(spec.id).map(|binding| binding.target().clone()) else { return false };
     let Some(asks) = active.run.job_asks(spec.id).cloned() else { return false };
     let wanted = held::Wanted {
-        project: session.document().id(),
+        project: active.project,
         canvas: active.canvas,
         node,
         plugin: session.plugins().provider(target.adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
@@ -2354,7 +2414,7 @@ fn absorb(
                     settled |= finish(active, job);
                     end_without_result(active, job, JobState::Failed { reason: error.clone(), cause: None });
                     let reason = match left {
-                        Some(left) => format!("{error}; {}", left.note(active.headless)),
+                        Some(left) => crate::run_jobs::with_note(&error, left.note(active.headless)),
                         None => error,
                     };
                     active.run.job_failed(session.kinds(), job, &reason)
@@ -2440,7 +2500,7 @@ fn note_submitted(active: &mut Active) {
         let Some(template) = lock(&active.templates).get(&job).cloned() else { continue };
         // Followed by its handle from here on, not sent again; its staged copy goes once the
         // handle is saved.
-        active.journal.insert(job, Submitted { key, generation, handle, ..template });
+        active.journal.insert(job, Submitted { key, generation, handle, sent_with: None, ..template });
         active.journal_changed = true;
     }
 }
@@ -2484,6 +2544,9 @@ fn finish(active: &mut Active, job: JobId) -> bool {
     lock(&active.runner.local).remove(&job);
     let provider = active.provider_jobs.contains(&job);
     if provider {
+        if !active.runner.provider.was_called(job) {
+            active.jobs.never_sent(job);
+        }
         active.runner.provider.forget(job);
     }
     provider
@@ -2505,53 +2568,22 @@ fn local_outputs(
     Ok(outputs)
 }
 
-/// Imports what a local job staged (images and rendered videos), and checks its plugin's grant.
-fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<(), String> {
-    // Staged images stay staged: a later action in the run may read them (chains).
-    let staged = active.actions.staged();
-    let seals = &active.runner.seals;
-    for (hash, bytes) in staged.iter() {
-        if session.assets().contains(hash) || seals.adopt(session, hash) {
-            continue;
-        }
-        let imported = session.import_asset(bytes).map_err(|e| e.message)?;
-        if imported != *hash {
-            return Err("an action's image changed while it was imported".into());
-        }
-    }
-    // Rendered videos may be over the resident limit: they stream in.
-    for (hash, bytes) in active.actions.staged_videos() {
-        if session.assets().contains(&hash) || seals.adopt(session, &hash) {
-            continue;
-        }
-        let length = bytes.len() as u64;
-        let range = nodecraft_format::asset_source::AssetRange::new(Arc::new(nodecraft_format::asset_source::MemorySource::new(bytes)), 0, length)
-            .map_err(|e| e.message)?;
-        let imported = session.import_asset_from(&range, &Default::default(), &Default::default()).map_err(|e| e.message)?;
-        if imported != hash {
-            return Err("a rendered video changed while it was imported".into());
-        }
-    }
-    // A plugin's result is recorded only while the grant it ran under stands (#173).
-    if let Some(JobSpec::Action { action, .. }) = active.run.work(job)
-        && crate::plugin_runtime::is_plugin(action)
-        && !active.plugins.as_ref().and_then(|p| p.get(action)).is_some_and(|a| !a.is_revoked())
-    {
-        return Err("this plugin's grant was revoked; its result was dropped".into());
-    }
-    Ok(())
-}
-
 /// A finished job's outputs, with any assets it made imported into the project. A model job's
 /// result that can't be converted, imported or fitted to its node's ports is held (#369); one
 /// that converts waits in `awaiting` until its step is recorded. One its provider cut short is
 /// held too, unless the host records those.
 fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<held::Held>) -> Result<Finished, String> {
     if !active.provider_jobs.contains(&job) {
-        let outputs = local_outputs(&active.runner.sources.outputs, job, || import_local(session, active, job))?;
+        let runner = Arc::clone(&active.runner);
+        let outputs = local_outputs(&runner.sources.outputs, job, || {
+            active.files.keep_staged(&runner.actions, &runner.seals)?;
+            run_files::check_grant(active, job)
+        })?;
+        active.files.share(session, outputs.iter().map(|(_, value)| value))?;
         return Ok((outputs, nodecraft_providers::Usage::default()));
     }
     let assets::Delivery { completion: mut delivery, prepared, .. } = lock(&active.mailbox).deliveries.remove(&job).ok_or("the model's result went missing")?;
+    active.jobs.arrived(job);
     let Some(JobSpec::Generate { node: step, outputs: routes, .. }) = active.run.work(job) else { return Err("the job is not a model call".into()) };
     let step = *step;
     let cut_short = delivery.completed.cut_short.take();
@@ -2560,7 +2592,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     let (converted, notice) = match cut_short {
         Some(reason) if !active.record_cut_short => (Err(reason), None),
         cut_short => {
-            let converted = convert(session, &active.run, job, routes, &delivery.completed, prepared);
+            let converted = convert(session, &active.run, &mut active.files, job, routes, &delivery.completed, prepared);
             let notice = cut_short.clone().map(|reason| RunNotice::CutShort { canvas: active.canvas, node: active.run.owner(step), reason });
             // Kept with the result: if that ends up held after all, it still says so.
             delivery.completed.cut_short = cut_short;
@@ -2600,7 +2632,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             let usage = delivery.completed.usage;
             // A result with nothing in it is nothing to hold.
             if !outputs.is_empty() {
-                active.awaiting.insert(job, Awaiting { step, result: Some(kept(String::new(), delivery.completed)), paid: template.priced });
+                active.awaiting.insert(job, Awaiting { step, result: Some(kept(String::new(), delivery.completed)), paid: template.is_paid() });
             }
             Ok((outputs, usage))
         }
@@ -2622,6 +2654,7 @@ fn sent_key(active: &Active, job: JobId, template: &Submitted) -> String {
 
 fn hold_completed(active: &mut Active, job: JobId, held: &Mutex<held::Held>, reason: &str) {
     let Some(delivery) = lock(&active.mailbox).deliveries.remove(&job) else { return };
+    active.jobs.arrived(job);
     if lock(held).give_back((active.seq, job), None) {
         return;
     }
@@ -2682,7 +2715,7 @@ fn spare_delivered(active: &Active, held: &Mutex<held::Held>) {
             continue;
         }
         let sent = sent_key(active, job, &entry);
-        let room = held::Room::of_spare(entry.priced, active.journal.contains_key(&job));
+        let room = held::Room::of_spare(entry.is_paid(), active.journal.contains_key(&job));
         held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed)), room);
     }
 }
@@ -2804,6 +2837,7 @@ fn let_go_of_ended(active: &mut Active, held: &Mutex<held::Held>) {
 fn convert(
     session: &mut Session,
     run: &AuthorizedRun,
+    files: &mut run_files::RunFiles,
     job: JobId,
     routes: &[GenerateOutput],
     completed: &Completed,
@@ -2811,7 +2845,7 @@ fn convert(
 ) -> Result<Vec<(String, nodecraft_types::Value)>, String> {
     let prepared = assets::ready(routes, completed, prepared)?;
     run.admit_outputs(job, prepared.outputs())?;
-    prepared.adopt(session)
+    files.keep(session, prepared)
 }
 
 /// Whether one of `runs` still works on `node`. Such a card gets nothing else meanwhile: the run
@@ -2901,8 +2935,11 @@ fn beside(session: &Session, canvas: CanvasId, node: NodeId, made: &nodecraft_gr
 }
 
 /// Records one finished step on its card.
-fn record(session: &mut Session, canvas: CanvasId, result: StepResult, card: Option<NodeId>) -> RunNotice {
+fn record(session: &mut Session, files: &run_files::RunFiles, canvas: CanvasId, result: StepResult, card: Option<NodeId>) -> RunNotice {
     let node = result.node;
+    if let Err(reason) = files.admit(session, &result.generation) {
+        return RunNotice::Failed { canvas, node, reason, unsent: false };
+    }
     let mut entry = match card {
         Some(card) => json!({"node": node, "card": card}),
         None => json!({"node": node, "keep": beside(session, canvas, node, &result.generation)}),

@@ -89,6 +89,8 @@ struct Canned {
     stopped: Arc<Mutex<Vec<String>>>,
     /// Say of every result that a file named after its prompt stayed behind.
     leaves_files: Arc<AtomicBool>,
+    /// Every answer says that a file of the same name stayed behind.
+    leaves_same_file: Arc<AtomicBool>,
 }
 
 impl Canned {
@@ -104,7 +106,9 @@ impl Canned {
     fn result(&self, prompt: &str) -> Completed {
         let answers = self.answers.lock().unwrap();
         let made = Completed::new(answers.iter().find(|(p, _)| p == prompt).map(|(_, outputs)| outputs.clone()).unwrap_or_default());
-        Completed { notice: self.leaves_files.load(Ordering::SeqCst).then(|| format!("{prompt}.mp4 was too large")), ..made }
+        let own = self.leaves_files.load(Ordering::SeqCst).then(|| format!("{prompt}.mp4 was too large"));
+        let same = self.leaves_same_file.load(Ordering::SeqCst).then(|| "1 file was left in the server's output folder: clip.mp4".to_owned());
+        Completed { notice: own.or(same), ..made }
     }
 }
 
@@ -339,6 +343,19 @@ fn a_held_fanned_result_says_which_files_each_item_left_behind() {
     let held = f.host.held_results();
     let [held] = held.as_slice() else { panic!("{held:?}") };
     assert!(held.reason.ends_with("; a fox.mp4 was too large. an owl.mp4 was too large"), "{}", held.reason);
+}
+
+/// A server names the files of every job alike, so what two jobs left behind can read the same.
+#[test]
+fn files_of_the_same_name_that_two_items_left_behind_are_both_told() {
+    let mut f = fixture();
+    f.canned.answer("a fox", vec![image()]);
+    f.canned.answer("an owl", vec![image()]);
+    f.canned.leaves_same_file.store(true, Ordering::SeqCst);
+    run_then_remove_the_card(&mut f);
+    let held = f.host.held_results();
+    let [held] = held.as_slice() else { panic!("{held:?}") };
+    assert!(held.reason.ends_with("; 1 file was left in the server's output folder: clip.mp4 (2 times)"), "{}", held.reason);
 }
 
 #[test]

@@ -512,7 +512,8 @@ fn a_saved_project_opened_without_its_provider_keeps_its_styles_and_runs_nothing
     // The engine's own refusal names only the missing route; the app routes cards through its
     // provider setup, whose refusal says what to set up.
     let mut setup = nodecraft_engine::provider_setup::ProviderSetup::default();
-    setup.ensure("mock", |_| Err(nodecraft_engine::provider_setup::Readiness::NeedsKey { account: "mock".into() }));
+    setup
+        .ensure("mock", |_| Err::<Arc<dyn nodecraft_providers::Provider>, _>(nodecraft_engine::provider_setup::Readiness::NeedsKey { account: "mock".into() }));
     let why = setup.routing([(PAINT, "mock")]).err().expect("an unready provider routes nothing").message;
     assert!(why.contains("mock") && why.contains("API key"), "{why}");
     assert_eq!(configuration(&session), saved, "a refused run changes nothing");

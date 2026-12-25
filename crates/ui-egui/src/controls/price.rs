@@ -6,6 +6,9 @@ use crate::icons::Icon;
 use crate::theme::{State, Tokens};
 use crate::type_roles::Role;
 
+/// What everything that costs nothing is called, on a card, in a question and in the queue.
+pub const FREE: &str = "Free";
+
 /// What a run may cost, as far as it is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Price<'a> {
@@ -25,7 +28,7 @@ impl Price<'_> {
         match self {
             Self::UpTo(amount) => Some(format!("up to {amount}")),
             Self::Said(words) => Some(words.to_owned()),
-            Self::Free => Some("Free".to_owned()),
+            Self::Free => Some(FREE.to_owned()),
             Self::Unknown => Some("Price not known".to_owned()),
             Self::Pending => None,
         }

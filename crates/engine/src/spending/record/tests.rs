@@ -224,3 +224,50 @@ fn a_window_is_held_to_what_another_one_saved() {
     std::fs::write(dir.path().join("config.toml"), "schema_version = 999\n").unwrap();
     assert_eq!(SpendingRecord::window(dir.path()).unwrap().caps(&total(0)).unwrap(), total(0));
 }
+
+/// What the others may have been charged for is read without changing anything, and is never taken for
+/// nothing when it can't be.
+#[test]
+fn what_others_sent_last_is_read_from_their_logs_and_the_apps_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mine = SpendingRecord::guest(dir.path(), false).unwrap();
+    assert_eq!(mine.last_runs().unwrap(), LastRuns::default());
+    assert!(!dir.path().join(FOLDER).exists(), "nothing is made by looking");
+
+    std::fs::create_dir_all(dir.path().join("recovery")).unwrap();
+    save_journal(dir.path(), &[("app:1", 10)]);
+    let app = LastRuns::of(&log_of(&[("app:1", 10)]), true);
+    assert_eq!(mine.last_runs().unwrap(), app);
+    assert_eq!(mine.last_runs().unwrap(), app, "read once");
+
+    let theirs = SpendingRecord::guest(dir.path(), false).unwrap();
+    publish(&theirs, &[("cli:1", 10), ("cli:2", 10)]);
+    let with = |ended| {
+        let mut all = app.clone();
+        all.add(LastRuns::of(&log_of(&[("cli:1", 10), ("cli:2", 10)]), ended));
+        all
+    };
+    assert_eq!(mine.last_runs().unwrap(), with(false), "it still runs, so what it has out isn't lost");
+    let journal = app_journal(dir.path());
+    let running = SpendingRecord::app(dir.path(), &journal, &Outside::default(), false).unwrap();
+    let log = LastRuns::of(&log_of(&[("cli:1", 10), ("cli:2", 10)]), false);
+    assert_eq!(running.last_runs().unwrap(), log, "the app has its own at hand, and needs those of the others");
+    drop(running);
+    drop(theirs);
+    assert_eq!(mine.last_runs().unwrap(), with(true));
+    assert_eq!(SpendingRecord::look_back(dir.path()).unwrap(), with(true));
+
+    let log = std::fs::read_dir(dir.path().join(FOLDER)).unwrap().map(|entry| entry.unwrap().path());
+    let log = log.into_iter().find(|path| path.to_str().unwrap().ends_with(LOG)).unwrap();
+    std::fs::write(&log, "{").unwrap();
+    assert!(mine.last_runs().unwrap_err().message.contains("is damaged"));
+    // The app passes over it and has what the others say.
+    let running = SpendingRecord::app(dir.path(), &journal, &Outside::default(), false).unwrap();
+    let another = SpendingRecord::guest(dir.path(), false).unwrap();
+    publish(&another, &[("cli:3", 10)]);
+    assert_eq!(running.last_runs().unwrap(), LastRuns::of(&log_of(&[("cli:3", 10)]), false));
+    drop((another, running));
+    std::fs::remove_file(&log).unwrap();
+    std::fs::write(app_journal(dir.path()), "{").unwrap();
+    assert!(mine.last_runs().unwrap_err().message.contains("Open the app to repair it"));
+}

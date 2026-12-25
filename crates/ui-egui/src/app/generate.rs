@@ -167,6 +167,8 @@ pub(super) struct RunConfirm {
     estimate_note: Option<String>,
     /// Which providers it needs aren't set up.
     lacks: Option<Missing>,
+    /// A provider's key was saved or removed since: the price was asked for with the keys before that.
+    rekeyed: bool,
 }
 
 impl RunConfirm {
@@ -178,6 +180,11 @@ impl RunConfirm {
     /// What its button and its window are called: a run that leaves finished variations alone goes on.
     fn title(&self) -> &'static str {
         if self.left.is_empty() { self.kind.title() } else { RunKind::Further.title() }
+    }
+
+    /// A key was saved or removed: what the open question says goes for the one before.
+    pub(super) fn keys_changed(&mut self) {
+        self.rekeyed = true;
     }
 
     /// Whether it waits for the person alone, and not for its providers' prices too.
@@ -239,6 +246,12 @@ pub(super) struct Quote {
     listed: bool,
     /// Some batch is priced for every item but may run only those its partial result lacks.
     resumable: bool,
+    /// Requests of the cards' last runs that may have been charged, brought no result and are bought anew.
+    pay_again: u64,
+    /// For how many of them nobody knows whether they were sent from the account in use now.
+    account_unknown: u64,
+    /// Cards whose last run's requests may have been charged and are asked for again, not bought again.
+    asked_again: Vec<NodeId>,
     /// Steps priced by their provider before running (#663).
     quoted: usize,
     /// Some step's price is the most it can cost.
@@ -369,7 +382,7 @@ pub(super) fn amounts(totals: impl Iterator<Item = nodecraft_types::Money>, comp
 /// What amounts come to: all of the price when it is `complete`, and at most that when it is `up_to`.
 pub(super) fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
     match (totals.is_empty(), complete) {
-        (true, true) => "Free".into(),
+        (true, true) => controls::FREE.into(),
         (true, false) => "Unknown price".into(),
         (false, true) if up_to => format!("Up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),
@@ -424,6 +437,20 @@ fn paid_waits(held: usize, reuse: bool) -> String {
         }
         (_, false) => format!("{held} paid results wait in the queue panel. This run doesn't use them, so they may be charged again."),
     }
+}
+
+/// What is said before a run buys what may already have been paid for: its provider can't be asked for it.
+fn pays_again(requests: u64, account_unknown: u64) -> String {
+    let (what, it, is) = if requests == 1 { ("1 request".to_owned(), "it", "is") } else { (format!("{requests} requests"), "them", "are") };
+    let they = if requests == 1 { "It" } else { "They" };
+    let whose = match (requests, account_unknown) {
+        (_, 0) => String::new(),
+        (1, _) => " NodeCraft can't tell whether it was sent from the account whose key you use now.".to_owned(),
+        _ => " NodeCraft can't tell whether they were all sent from the account whose key you use now.".to_owned(),
+    };
+    format!(
+        "{what} of the last run may already have been charged, without bringing a result.{whose} {they} {is} sent anew here, and charged again. Look for {it} in your account at the provider first."
+    )
 }
 
 fn priced_by_quote(steps: usize) -> String {
@@ -498,6 +525,11 @@ impl Quote {
             unpriced_jobs = unpriced_jobs.checked_add(step.get("jobs").and_then(Json::as_u64).unwrap_or(1))?;
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
+        let again = |key: &str| {
+            let cards = value.get("may_pay_again").and_then(Json::as_array).into_iter().flatten();
+            cards.filter_map(|card| card.get(key)?.as_u64()).fold(0, u64::saturating_add)
+        };
+        let (pay_again, account_unknown) = (again("requests"), again("account_unknown"));
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
         let nodes = |key: &str| -> Vec<NodeId> {
             value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect()
@@ -524,6 +556,9 @@ impl Quote {
             unpriced_jobs,
             listed,
             resumable,
+            pay_again,
+            account_unknown,
+            asked_again: nodes("asked_again"),
             quoted,
             up_to,
             alike,
@@ -662,9 +697,7 @@ impl NodeCraftApp {
         if self.runs.is_some() {
             // A synchronous browser key command can finish later in this same UI frame.
             #[cfg(any(test, target_arch = "wasm32"))]
-            if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-                self.forget_key_adapters();
-            }
+            self.take_key_changes();
             if kind == RunKind::Refresh {
                 self.refresh_stale_badges();
             }
@@ -754,6 +787,7 @@ impl NodeCraftApp {
             estimating,
             estimate_note: None,
             lacks,
+            rekeyed: false,
         });
         Ok(())
     }
@@ -772,7 +806,7 @@ impl NodeCraftApp {
         };
         // What was paid for but isn't on its card is no part of what the card has: a run makes it anew.
         for node in nodes.iter().filter_map(|id| canvas.nodes().get(id)) {
-            let of_it = runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && runs.held_paid(held));
+            let of_it = runs.held().iter().filter(|held| held.canvas == self.canvas && held.node == node.id && held.paid);
             let (used, unused): (Vec<_>, Vec<_>) = of_it.partition(|held| held.reuse);
             for (held, reuse) in [(used.len(), true), (unused.len(), false)] {
                 if held > 0 {
@@ -922,7 +956,7 @@ impl NodeCraftApp {
         let setup = confirm.asks_for_setup();
         let stale = !Arc::ptr_eq(&confirm.session, &self.session.view_identity())
             || confirm.canvas != self.canvas
-            || !setup && confirm.revision != self.session.revision();
+            || !setup && (confirm.rekeyed || confirm.revision != self.session.revision());
         let mut close = false;
         let mut start = false;
         let mut requote = false;
@@ -958,7 +992,8 @@ impl NodeCraftApp {
             }
             let quote = &confirm.quote;
             if stale {
-                ui.label("The canvas changed after this price was quoted. Nothing was started.");
+                let what = if confirm.rekeyed { "A provider's key" } else { "The canvas" };
+                ui.label(format!("{what} changed after this price was quoted. Nothing was started."));
             } else if setup || !quote.allowed {
                 // What it lacks is said above, with the way there; this is the rest.
                 let rest: Vec<&String> = reads.iter().chain(&blocks).filter(|_| !quote.allowed).collect();
@@ -1037,6 +1072,9 @@ impl NodeCraftApp {
                 }
                 if quote.alike > 0 {
                     remark(ui, &t, Tone::Warning, ALIKE);
+                }
+                if quote.pay_again > 0 {
+                    remark(ui, &t, Tone::Warning, pays_again(quote.pay_again, quote.account_unknown));
                 }
                 if quote.resumable {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");

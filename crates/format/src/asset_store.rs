@@ -287,6 +287,27 @@ impl AssetStore {
             }
         }
     }
+    /// Takes the asset `hash` over from another store, without reading it where both keep their
+    /// media in the same place: what they hold is shared. Whether `from` had it.
+    pub fn take_over(&mut self, from: &Self, hash: &Blake3) -> Result<bool, Error> {
+        let Some(entry) = from.assets.get(hash) else { return Ok(false) };
+        if self.assets.contains_key(hash) {
+            return Ok(true);
+        }
+        if !self.context.same(&from.context) {
+            let Some(bytes) = &entry.memory else {
+                return Err(Error::new(ErrorKind::Conflict, "the asset is kept in another project's storage"));
+            };
+            return self.insert(bytes).map(|_| true);
+        }
+        let total = self.bytes.checked_add(entry.identity.bytes).ok_or_else(|| invalid("asset extent overflow"))?;
+        if !self.context.supports_large_assets() && total > crate::MAX_TOTAL_ASSET_BYTES as u64 {
+            return Err(invalid("there is no room for more media: at most 48 MiB is kept in memory"));
+        }
+        self.assets.insert(*hash, Arc::clone(entry));
+        self.bytes = total;
+        Ok(true)
+    }
     pub fn retain(&mut self, roots: &BTreeSet<Blake3>) {
         self.assets.retain(|hash, _| roots.contains(hash));
         self.bytes = self.assets.values().fold(0u64, |n, e| n.saturating_add(e.identity.bytes));

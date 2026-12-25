@@ -351,6 +351,7 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
 }
 pub(crate) mod admission;
 
+mod agent_chat;
 mod app_mode;
 mod appearance;
 mod arrivals;
@@ -814,6 +815,15 @@ pub struct NodeCraftApp {
     library: library_view::LibraryView,
     element_library: element_library_view::ElementLibraryView,
 }
+/// The time now, for [`nodecraft_engine::settings::KeySettings::note_changed`].
+fn now_ms() -> u64 {
+    // The browser has no clock here, and no second window that shares its settings.
+    #[cfg(target_arch = "wasm32")]
+    return 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
 impl NodeCraftApp {
     /// Cancel one owner at a time: noodle, input order, marquee, then selection.
     fn cancel_canvas_gesture(&mut self) {
@@ -3343,11 +3353,23 @@ impl NodeCraftApp {
         ui.ctx().request_repaint();
     }
 
-    /// Stops new quotes and runs using an adapter that captured the previous key.
-    fn forget_key_adapters(&mut self) {
-        if let Some(runs) = &mut self.runs
-            && let Err(error) = runs.forget_adapters(&mut self.session)
-        {
+    /// Stops new quotes and runs using an adapter that captured the previous key, and gives runs that
+    /// go on one with the new key. `accounts` are those whose key changed. A run that was pressed for and
+    /// still waits for its provider asks now, whoever changed the key.
+    fn forget_key_adapters(&mut self, accounts: &[String]) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if let Some(changed) = &self.key_changes {
+            changed.done(accounts);
+        }
+        self.start_at_once.forget_press();
+        if let Some(confirm) = &mut self.run_confirm {
+            confirm.keys_changed();
+        }
+        let settings = self.provider_settings();
+        let Some(runs) = &mut self.runs else { return };
+        let forgotten = runs.forget_adapters(&mut self.session);
+        runs.keys_changed(accounts, &settings);
+        if let Err(error) = forgotten {
             self.notice = self.notices.error(error.message);
         }
     }
@@ -3361,15 +3383,26 @@ impl NodeCraftApp {
         if let Some(results) = &self.key_results {
             self.keys.tick(ctx.input(|i| i.time));
             let (changes, others) = self.keys.receive(results.drain());
-            let changed_elsewhere = others.iter().any(|outcome| {
-                use nodecraft_engine::secrets::KeyOperation;
-                outcome.result.is_ok() && matches!(outcome.operation, KeyOperation::Set | KeyOperation::Remove)
-            });
+            let changed_elsewhere: Vec<String> = others
+                .iter()
+                .filter(|outcome| {
+                    use nodecraft_engine::secrets::KeyOperation;
+                    outcome.result.is_ok() && matches!(outcome.operation, KeyOperation::Set | KeyOperation::Remove)
+                })
+                .map(|outcome| outcome.account.clone())
+                .collect();
             // The panel owns its rows, but a command from another caller also changes the
             // keychain. Never inspect or log a key, only the success and operation kind.
             self.save_accounts(changes);
-            if changed_elsewhere {
-                self.forget_key_adapters();
+            if !changed_elsewhere.is_empty() {
+                self.forget_key_adapters(&changed_elsewhere);
+                let (now, note) = (now_ms(), |keys: &mut nodecraft_engine::settings::KeySettings, now| {
+                    changed_elsewhere.iter().for_each(|account| keys.note_changed(account, now));
+                });
+                note(&mut self.key_accounts, now);
+                if let Some(store) = &mut self.store {
+                    store.update(|settings| note(&mut settings.keys, now));
+                }
             }
             if self.keys.is_waiting() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -3380,8 +3413,15 @@ impl NodeCraftApp {
             }
         }
         #[cfg(any(test, target_arch = "wasm32"))]
-        if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-            self.forget_key_adapters();
+        self.take_key_changes();
+    }
+
+    /// Deals with keys that a browser command stored or removed, which the keys panel said nothing of.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn take_key_changes(&mut self) {
+        let accounts = self.key_changes.as_ref().map(|changed| changed.take()).unwrap_or_default();
+        if !accounts.is_empty() {
+            self.forget_key_adapters(&accounts);
         }
     }
 
@@ -3396,11 +3436,19 @@ impl NodeCraftApp {
         if changes.is_empty() {
             return;
         }
-        if changes.iter().any(|change| !matches!(change, AccountChange::Found(_))) {
-            self.forget_key_adapters();
+        let replaced: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                AccountChange::Remember(account) | AccountChange::Forget(account) => Some(account.as_str().to_owned()),
+                AccountChange::Found(_) => None,
+            })
+            .collect();
+        if !replaced.is_empty() {
+            self.forget_key_adapters(&replaced);
         }
         // A key found by a check may not take a place held for a new account still being saved.
         let reserved = self.keys.reserved();
+        let now = now_ms();
         let apply = |keys: &mut nodecraft_engine::settings::KeySettings| {
             let mut refused: Vec<String> = Vec::new();
             for change in &changes {
@@ -3418,6 +3466,8 @@ impl NodeCraftApp {
                     AccountChange::Forget(account) => keys.forget(account),
                 }
             }
+            // The other windows read these keys again.
+            replaced.iter().for_each(|account| keys.note_changed(account, now));
             refused
         };
         let before = self.key_accounts.clone();

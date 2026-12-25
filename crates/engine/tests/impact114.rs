@@ -200,7 +200,7 @@ fn reads_edits_and_runs_are_told_apart_and_nothing_is_applied() {
     let mut start = run();
     start["accept"] = json!({"token": quote["token"], "amounts": {"USD": 10_000}});
     let impact = session.impact("run.start", &start).unwrap();
-    let Impact::Run(RunImpact { ceiling, partial: false, unpriced_jobs: 0, effects }) = impact else { panic!("{impact:?}") };
+    let Impact::Run(RunImpact { ceiling, partial: false, unpriced_jobs: 0, pays_again: 0, effects }) = impact else { panic!("{impact:?}") };
     assert_eq!(ceiling, BTreeMap::from([(Currency::USD, 10_000)]));
     assert_eq!(text(&effects), ["Runs 1 card: Generate text"]);
     // The amount to stop at is what the run may cost where it is higher, in any currency.

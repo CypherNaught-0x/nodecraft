@@ -147,10 +147,13 @@ impl Spend {
             .map_err(|error| Error::new(error.kind, format!("{}; repair that file, or pass `--ignore-budgets` to run without them", error.message)))
     }
 
-    /// Says on stderr, once, that spending couldn't be written down.
+    /// Says on stderr, once, that spending couldn't be written down, or what others did couldn't be read.
     fn tell_trouble(&self) {
         if let Some(problem) = self.record.as_ref().and_then(|record| record.take_trouble()) {
-            let _ = writeln!(std::io::stderr(), "warning: other NodeCraft programs may not count what this one spent: {problem}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: {problem}. NodeCraft's programs on this computer may not count what each other spent, or say what may be charged again"
+            );
         }
     }
 }
@@ -162,13 +165,22 @@ fn costs(quote: &Value) -> bool {
 }
 
 /// Checks what `session` quotes against the saved caps and what every program spent, changing
-/// nothing: for `quote`, which runs nothing. Says on stderr why it can't, if so.
+/// nothing: for `quote`, which runs nothing. What earlier runs may have been charged for without a result is
+/// told in the quote too. Says on stderr why it can't, if so.
 pub fn show_caps(session: &mut Session) {
     show_caps_in(session, settings_folder());
 }
 
 /// [`show_caps`] with the settings folder given.
 pub fn show_caps_in(session: &mut Session, folder: Result<PathBuf, Error>) {
+    match folder.as_ref().map(|dir| SpendingRecord::look_back(dir)) {
+        Ok(Ok(last_runs)) => last_runs.show(session),
+        Ok(Err(error)) => {
+            let _ = writeln!(std::io::stderr(), "warning: it isn't known whether an earlier run may already have been charged: {}", error.message);
+        }
+        // Said below.
+        Err(_) => {}
+    }
     let caps = folder.and_then(|dir| Ok((nodecraft_engine::settings::budgets_at(&dir)?.budgets(), SpendingRecord::look(&dir))));
     match caps {
         Ok((budgets, spent)) => {
@@ -313,6 +325,15 @@ impl Runner {
             host.share_spending(Arc::<SpendingRecord>::clone(record));
         }
         Ok(Self { host, spend, tokio: Some(tokio), progress: None, grace: CANCEL_GRACE })
+    }
+
+    /// Says on stderr, before anything is sent, what a run at `quote` pays for a second time, and what isn't
+    /// known of that. A report comes only when it is over.
+    pub fn warn(&self, quote: &Value) {
+        self.spend.tell_trouble();
+        if let Some(again) = crate::quote::pays_again(quote) {
+            let _ = writeln!(std::io::stderr(), "warning: {again}");
+        }
     }
 
     /// Dispatches the shared estimate command and waits for its own terminal host notice.

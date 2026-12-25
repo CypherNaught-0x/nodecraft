@@ -11,7 +11,7 @@
 //!   Without the app the next program puts many such logs together in one.
 //!
 //! What can't be read is an error, never nothing.
-use super::{HeldRecord, Outside, SharedSpending, Told, Wait};
+use super::{HeldRecord, LastRuns, Outside, SharedSpending, Told, Wait};
 use crate::run_journal::{FileJournal, JournalStore};
 use nodecraft_exec::cost::{Budgets, MAX_PROJECTS, MAX_TOTAL_MICROS, UsageLog};
 use nodecraft_types::{Error, ErrorKind, Money};
@@ -66,6 +66,9 @@ enum Role {
     Guest { caps: bool },
 }
 
+/// Whether the app ran when its journal was read, and that file's size and time.
+type JournalStamp = (bool, u64, Option<SystemTime>);
+
 /// See the module docs.
 pub struct SpendingRecord {
     /// The settings folder.
@@ -79,6 +82,8 @@ pub struct SpendingRecord {
     alive: Mutex<Option<File>>,
     /// What the app's journal came to when it was last read, with its size and time.
     read: Mutex<Option<(u64, Option<SystemTime>, Outside)>>,
+    /// The last runs in the app's journal when it was last read.
+    app_runs: Mutex<Option<(JournalStamp, LastRuns)>>,
     /// Ended programs whose log can't be taken over: their totals count, and the logs aren't read again.
     kept: Mutex<BTreeSet<String>>,
     /// The caps as a window last read them in the settings, `None` until it could.
@@ -226,6 +231,7 @@ impl SpendingRecord {
             id,
             alive: Mutex::default(),
             read: Mutex::default(),
+            app_runs: Mutex::default(),
             kept: Mutex::default(),
             seen: Mutex::default(),
             trouble: Mutex::default(),
@@ -309,11 +315,60 @@ impl SpendingRecord {
     /// shows prices.
     pub fn look(settings: &Path) -> Result<Outside, Error> {
         let this = Self::with(settings, Role::Guest { caps: false }, String::new());
-        let file = match File::open(this.dir.join(LOCK)) {
+        this.peek()?.others()
+    }
+
+    /// What was sent last for each card, for a program that only shows prices, as [`Self::look`].
+    pub fn look_back(settings: &Path) -> Result<LastRuns, Error> {
+        Self::with(settings, Role::Guest { caps: false }, String::new()).last_runs()
+    }
+
+    /// The folder for reading alone: nothing is made where nothing was spent yet.
+    fn peek(&self) -> Result<Held<'_>, Error> {
+        let file = match File::open(self.dir.join(LOCK)) {
             Ok(file) => take(file, Wait::Short.time())?,
             Err(_) => None,
         };
-        Held { record: &this, _folder: file }.others()
+        Ok(Held { record: self, _folder: file })
+    }
+
+    /// The last runs in the app's journal, which it keeps up to date while it runs.
+    fn app_last_runs(&self) -> Result<LastRuns, Error> {
+        let running = runs(&self.file(APP, ALIVE)).map_err(|why| unreadable(&format!("{APP}{ALIVE}"), why))?;
+        let unknown = |why: String| failed(format!("what the NodeCraft app may have been charged for isn't known: {why}"));
+        let about = match std::fs::metadata(&self.journal) {
+            Ok(about) => about,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(LastRuns::default()),
+            Err(error) => return Err(unknown(format!("its run journal couldn't be read ({error})"))),
+        };
+        let stamp = (running, about.len(), about.modified().ok());
+        let mut read = lock(&self.app_runs);
+        if let Some((at, last)) = read.as_ref()
+            && *at == stamp
+            && stamp.2.is_some()
+        {
+            return Ok(last.clone());
+        }
+        let journal = FileJournal::at(self.journal.clone()).load().map_err(|error| unknown(format!("{}. Open the app to repair it", error.message)))?;
+        let last = journal.map(|journal| LastRuns::of(&journal.usage, !running)).unwrap_or_default();
+        *read = Some((stamp, last.clone()));
+        Ok(last)
+    }
+
+    /// Those of the programs beside the app, for the app. It takes over the logs of programs that ended, but not
+    /// of those that run. One that can't be read stays in the folder for good, so it is passed over: taken for
+    /// a reason to know nothing, it would have the app buy every batch begun on another computer again.
+    fn running_last_runs(&self) -> LastRuns {
+        let _held = self.peek();
+        let mut all = LastRuns::default();
+        for id in self.programs().unwrap_or_default() {
+            match (runs(&self.file(&id, ALIVE)), read_log(&self.file(&id, LOG))) {
+                (Ok(running), Ok(Some(log))) => all.add(LastRuns::of(&log, !running)),
+                (Ok(_), Ok(None)) => {}
+                (Err(why), _) | (_, Err(why)) => log::warn!("spending record: what {id} was charged for isn't known: a file of it {why}"),
+            }
+        }
+        all
     }
 
     fn file(&self, id: &str, kind: &str) -> PathBuf {
@@ -424,6 +479,10 @@ impl SharedSpending for SpendingRecord {
     fn keeps_log(&self) -> bool {
         !matches!(self.role, Role::App)
     }
+    /// Every write takes the program's own lock first.
+    fn wrote(&self) -> bool {
+        lock(&self.alive).is_some()
+    }
     fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
         match self.role {
             Role::Guest { caps: true } => crate::settings::budgets_at(&self.settings).map(|caps| Budgets { launch: now.launch, ..caps.budgets() }),
@@ -431,6 +490,20 @@ impl SharedSpending for SpendingRecord {
             Role::Guest { caps: false } => Ok(now.clone()),
             Role::App | Role::Window => self.window_caps(now),
         }
+    }
+    fn last_runs(&self) -> Result<LastRuns, Error> {
+        if matches!(self.role, Role::App) {
+            return Ok(self.running_last_runs());
+        }
+        let _held = self.peek()?;
+        let mut all = self.app_last_runs()?;
+        for id in self.programs()? {
+            let unknown = |name: String, why: String| unreadable(&name, why);
+            let running = runs(&self.file(&id, ALIVE)).map_err(|why| unknown(format!("{id}{ALIVE}"), why))?;
+            let log = read_log(&self.file(&id, LOG)).map_err(|why| unknown(format!("{id}{LOG}"), why))?;
+            all.add(log.map(|log| LastRuns::of(&log, !running)).unwrap_or_default());
+        }
+        Ok(all)
     }
     fn trouble(&self, problem: &str) {
         let mut trouble = lock(&self.trouble);

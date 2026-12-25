@@ -3,6 +3,7 @@
 //! but NodeCraft stands for is called an estimate. A row says each thing once: the price column how
 //! much, and [`status`] that nobody knows yet whether it was billed.
 use super::is_open;
+use crate::controls;
 use nodecraft_engine::run_jobs::{JobCharge, JobState, JobView};
 use nodecraft_exec::cost::format_money;
 use nodecraft_types::{Currency, Money};
@@ -61,7 +62,7 @@ pub(super) fn price(view: &JobView) -> String {
         return "Paid before".into();
     }
     if view.provider.is_none() {
-        return "Free".into();
+        return controls::FREE.into();
     }
     let estimate = view.estimate.map(|estimate| guess(view, estimate));
     if let Some(charge) = view.charge {
@@ -75,9 +76,9 @@ pub(super) fn price(view: &JobView) -> String {
         }
     }
     match (&view.state, estimate) {
-        (JobState::Cancelled | JobState::Failed { .. }, _) if !is_open(view) && !view.may_have_been_charged() => "Not charged".into(),
         // Its provider asks nothing for it, as a ComfyUI on this computer doesn't.
-        _ if !view.priced => "Free".into(),
+        _ if !view.priced => controls::FREE.into(),
+        (JobState::Cancelled | JobState::Failed { .. }, _) if !is_open(view) && !view.may_have_been_charged() => "Not charged".into(),
         (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
@@ -87,7 +88,7 @@ pub(super) fn price(view: &JobView) -> String {
 /// measured it, and free where the job was admitted at nothing.
 fn guess(view: &JobView, amount: Money) -> String {
     if amount.micros == 0 && view.estimate == Some(amount) {
-        return "Free".into();
+        return controls::FREE.into();
     }
     let amount_words = format_money(amount);
     if view.up_to && view.estimate == Some(amount) { format!("Up to {amount_words}") } else { format!("{amount_words} est.") }
@@ -229,6 +230,7 @@ mod tests {
         assert_eq!(says(&job(JobState::Cancelled, Some(moved))), ("With its newer job".into(), None));
         let free = with(job(JobState::Done, None), |job| (job.priced, job.estimate) = (false, Some(usd(0))));
         assert_eq!(says(&free), ("Free".into(), None));
+        assert_eq!(says(&with(free, |job| job.state = failed())), ("Free".into(), None), "however it ended");
         for charge in [None, settled(0, false)] {
             let nothing = with(job(JobState::Done, charge), |job| job.estimate = Some(usd(0)));
             assert_eq!(says(&nothing), ("Free".into(), None), "a ComfyUI card's price is known, and nothing");

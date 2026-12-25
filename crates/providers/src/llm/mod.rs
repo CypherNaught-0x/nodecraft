@@ -658,6 +658,15 @@ impl LlmClient {
         self.sent(req, None, None).await
     }
 
+    /// [`Self::chat`], and with an error whether it is proven that the provider took nothing: the request
+    /// never left, say.
+    pub async fn chat_tracked(&self, req: &ChatRequest) -> Result<ChatResponse, (ProviderError, bool)> {
+        let context = crate::SubmitContext::new();
+        context.arm();
+        let reply = self.sent(req, None, Some(&context)).await;
+        reply.map_err(|error| (error, context.finish_error().is_some()))
+    }
+
     /// Sends the request and streams the reply: `on_text` gets each piece as it arrives.
     pub async fn chat_stream(&self, req: &ChatRequest, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<ChatResponse, ProviderError> {
         self.sent(req, Some(on_text), None).await

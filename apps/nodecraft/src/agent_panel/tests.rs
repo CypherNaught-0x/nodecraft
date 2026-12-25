@@ -37,7 +37,7 @@ fn panel(settings: AgentSettings) -> (AgentPanel, Script) {
     let log = sent.clone();
     let send: SendFn = Box::new(move |settings, request, _still| {
         log.lock().unwrap().push((settings.clone(), request.clone()));
-        replies.recv().unwrap_or_else(|_| Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "script ended")))
+        replies.recv().unwrap_or_else(|_| Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "script ended"))).map_err(Into::into)
     });
     let worker = Worker::spawn(send, Arc::new(|| {})).unwrap();
     let mut panel = AgentPanel::new(Ok(worker), settings);
@@ -287,14 +287,30 @@ fn costs_show_rounded_up_to_the_cent() {
         ceiling: BTreeMap::from([(Currency::USD, 20_000)]),
         partial: false,
         unpriced_jobs: 1,
+        pays_again: 0,
         effects: Effects::default(),
     });
     assert_eq!(impact_text(&run), "runs, up to $0.02, part of the price unknown");
+    // A run that may pay for something twice says so wherever it waits for a yes.
+    let again = Impact::Run(nodecraft_agent::RunImpact {
+        ceiling: BTreeMap::from([(Currency::USD, 20_000)]),
+        partial: false,
+        unpriced_jobs: 0,
+        pays_again: 2,
+        effects: Effects::default(),
+    });
+    assert_eq!(impact_text(&again), "runs, up to $0.02, may charge a second time");
+    let step = ToolStep { label: "run.start".into(), input: String::new(), status: ToolStatus::Planned, impact: Some(again) };
+    assert_eq!(
+        waiting_text(&[&step]),
+        "A step waits for your approval, and may cost up to $0.02. That buys 2 requests again that may already have been charged. Look for them in your account at the provider first."
+    );
     // Each currency a run may charge is named: the amount to stop at may be in one no price is in.
     let run = Impact::Run(nodecraft_agent::RunImpact {
         ceiling: BTreeMap::from([(Currency::USD, 20_000), (Currency::EUR, 50_000_000)]),
         partial: false,
         unpriced_jobs: 0,
+        pays_again: 0,
         effects: Effects::default(),
     });
     assert_eq!(impact_text(&run), "runs, up to 50.00 EUR and $0.02");
@@ -977,3 +993,8 @@ fn pictures_of_the_agent() {
         }
     }
 }
+
+#[path = "tests/spending.rs"]
+mod spending;
+#[path = "tests/spending_pictures.rs"]
+mod spending_pictures;

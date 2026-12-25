@@ -25,6 +25,7 @@ fn the_keys_are_those_of_the_file() {
     let mut settings = NodeCraftSettings::default();
     // Left out of the file while it is empty.
     settings.providers.base_urls.insert("openai".into(), "http://127.0.0.1:1".into());
+    settings.keys.note_changed("openai", 1);
     let written = serde_json::to_value(settings).unwrap();
     let keys: BTreeSet<String> =
         written.as_object().unwrap().iter().flat_map(|(section, keys)| keys.as_object().unwrap().keys().map(move |key| format!("{section}.{key}"))).collect();

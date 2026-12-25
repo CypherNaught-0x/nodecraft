@@ -176,6 +176,8 @@ pub(super) struct FileDialogs {
     progress_since: Option<f64>,
     /// The project to open at startup, started by the first frame (#367).
     pub(super) startup: Option<PathBuf>,
+    /// The project that was open when the open that is running began.
+    leaving: Option<super::new_project::Leaving>,
 }
 impl Default for FileDialogs {
     fn default() -> Self {
@@ -195,6 +197,7 @@ impl Default for FileDialogs {
             storage_problem: None,
             progress_since: None,
             startup: None,
+            leaving: None,
         }
     }
 }
@@ -441,6 +444,7 @@ impl NodeCraftApp {
         // The window's own open goes ahead while the recovery question waits (the project named at
         // startup does); once it runs, the session refuses everything else itself.
         self.session.hold_for_recovery(false);
+        self.files.leaving = Some(self.leaving());
         let result = admitted(&path, false).and_then(|location| {
             self.session.dispatch("file.open", &json!({"location":location,"discard_dirty":discard,"background":true})).map_err(|e| e.message)
         });
@@ -504,6 +508,12 @@ impl NodeCraftApp {
     fn file_opened(&mut self, path: PathBuf) {
         self.after_file_open();
         self.remember_project(&path);
+        if let Some(waiting) = self.waits_for_the_one_before() {
+            self.notify(NoticeKind::Info, waiting);
+        }
+    }
+    fn waits_for_the_one_before(&mut self) -> Option<String> {
+        self.files.leaving.take().and_then(|left| self.waits_for(left))
     }
     /// Opens the project at `path`, one opened before or one a backup held, as choosing its file would.
     pub(super) fn open_another(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -577,6 +587,7 @@ impl NodeCraftApp {
     }
     /// Opens the copy on the save runner, as [`Self::start_background_open`] opens a file.
     fn start_copy(&mut self, kept: super::versions::Kept, discard: bool) {
+        self.files.leaving = Some(self.leaving());
         let mut params = kept.params.clone();
         if let Some(params) = params.as_object_mut() {
             params.insert("discard_dirty".into(), discard.into());
@@ -597,7 +608,8 @@ impl NodeCraftApp {
         match outcome {
             Ok(()) => {
                 self.kept_opened();
-                self.notify(NoticeKind::Success, format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.", sentence(name)));
+                let waiting = self.waits_for_the_one_before().map(|waiting| format!(" {waiting}")).unwrap_or_default();
+                self.notify(NoticeKind::Success, format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.{waiting}", sentence(name)));
             }
             Err(OpenFailed::Cancelled) => self.notify(NoticeKind::Info, format!("Opening {name} was cancelled; the current project is unchanged.")),
             Err(failed) => {
@@ -923,6 +935,7 @@ impl NodeCraftApp {
                             Next::Copy(kept) => format!("{} as a copy", kept.name),
                         };
                         ui.label(format!("Save keeps the current project. Discard opens {opens} without saving these changes."));
+                        self.remark_waiting(ui, &t);
                         crate::floating::answers(ui, &t, |ui| {
                             if controls::button("Save").look(Look::Primary).show(ui, &t).clicked() {
                                 choice = Some(0);

@@ -2,11 +2,11 @@
 //!
 //! - `run.jobs` (read-only): the host's jobs as of its last frame, newest last, at most
 //!   [`MAX_LISTED`]: each one's state, queue position and progress where the provider says, and
-//!   whether it may have been charged.
+//!   whether it was or may have been charged ([`JobView::billed`]).
 //! - `run.cancel {run, job, accept_loss?}`: asks the host to stop a job that hasn't ended, as the
-//!   queue panel's cancel does. A job not yet sent is never sent. A job already sent is asked to
-//!   stop at its provider only with `accept_loss: true`: that is no refund, it may still be
-//!   billed and its result lost, and a provider that refuses or can't cancel is followed to its
+//!   queue panel's cancel does. A job not yet sent is never sent. A job already sent
+//!   that costs something is asked to stop at its provider only with `accept_loss: true`: that is no
+//!   refund, it may still be billed and its result lost, and a provider that refuses or can't cancel is followed to its
 //!   end and says so in `run.jobs`. The host carries it out on its next
 //!   frame; nothing opens a dialog.
 //! - `run.cancel_all {accept_loss, canvas?, node?}`: the same for everything still to do, or for one
@@ -22,7 +22,7 @@
 
 use crate::commands::{CommandSpec, Context, Effect, params};
 use crate::ownership_cmds::money;
-use crate::run_jobs::{JobKey, JobState, JobView};
+use crate::run_jobs::{Billed, JobKey, JobState, JobView};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -135,8 +135,8 @@ pub(crate) struct Board {
 /// A job a cancel may stop.
 struct Live {
     card: (CanvasId, NodeId),
-    /// It may be billed: it was sent, now or by an earlier run.
-    sent: bool,
+    /// It may be billed: it costs something and was sent, now or by an earlier run.
+    billable: bool,
     /// It still has a request to send, so it is stopped with a card before it too.
     to_send: bool,
 }
@@ -177,13 +177,13 @@ pub(crate) trait Accepted {
 impl Board {
     /// Replaces the listed jobs with `jobs`, at most [`MAX_LISTED`]. Past that, the oldest
     /// ended jobs go first, so every live job stays listed and cancellable. `parked` are the cards
-    /// of jobs sent before a restart that aren't followed yet; they aren't listed, but a cancel
-    /// covers them. `runs` are the runs that have started.
-    pub(crate) fn publish(&mut self, mut jobs: Vec<JobView>, parked: Vec<(CanvasId, NodeId)>, runs: Vec<Order>) {
+    /// of jobs sent before a restart that aren't followed yet, and whether each may be billed; they
+    /// aren't listed, but a cancel covers them. `runs` are the runs that have started.
+    pub(crate) fn publish(&mut self, mut jobs: Vec<JobView>, parked: Vec<((CanvasId, NodeId), bool)>, runs: Vec<Order>) {
         let live = jobs.iter().filter(|v| !v.state.is_final() && !v.cancel_requested);
         let to_send = |key: &JobKey| runs.iter().any(|run| run.to_send.contains(key));
-        self.live = live.map(|v| Live { card: (v.canvas, v.node), sent: v.sent, to_send: to_send(&v.key) }).collect();
-        self.live.extend(parked.into_iter().map(|card| Live { card, sent: true, to_send: false }));
+        self.live = live.map(|v| Live { card: (v.canvas, v.node), billable: v.may_still_be_billed(), to_send: to_send(&v.key) }).collect();
+        self.live.extend(parked.into_iter().map(|(card, billable)| Live { card, billable, to_send: false }));
         self.runs = runs;
         let mut extra = jobs.len().saturating_sub(MAX_LISTED);
         if extra > 0 {
@@ -225,8 +225,8 @@ impl Board {
                 if job.state.is_final() {
                     return Err(Error::new(ErrorKind::Conflict, "this job has already ended"));
                 }
-                let sent = job.sent;
-                if sent && request.get("accept_loss").and_then(Value::as_bool) != Some(true) {
+                let billable = job.may_still_be_billed();
+                if billable && request.get("accept_loss").and_then(Value::as_bool) != Some(true) {
                     return Err(Error::new(
                         ErrorKind::InvalidInput,
                         "this job was already sent: cancelling it may lose a result that is billed anyway, and getting it again means paying again. Pass accept_loss: true to cancel it",
@@ -239,7 +239,7 @@ impl Board {
                     self.cancels.push(key);
                 }
                 // A sent job may already be billed: a cancel only asks the provider to stop.
-                Ok(json!({"run": key.run, "job": key.job.0, "cancelling": true, "may_be_billed": sent}))
+                Ok(json!({"run": key.run, "job": key.job.0, "cancelling": true, "may_be_billed": billable}))
             }
             Some("cancel_all") => {
                 let id = |name: &str| request.get(name).filter(|v| !v.is_null()).cloned();
@@ -253,19 +253,19 @@ impl Board {
                     None => (self.runs.iter().map(|run| run.waiting.len()).fold(0, usize::saturating_add), BTreeSet::new()),
                 };
                 let mut live = 0u64;
-                let mut sent = 0u64;
+                let mut billable = 0u64;
                 // A card behind the stopped one may have a job in the queue, not sent yet.
                 let covered =
                     |job: &&Live| scope.is_none_or(|scope| scope == job.card || (scope.0 == job.card.0 && job.to_send && after.contains(&job.card.1)));
                 for job in self.live.iter().filter(covered) {
                     live = live.saturating_add(1);
-                    sent = sent.saturating_add(u64::from(job.sent));
+                    billable = billable.saturating_add(u64::from(job.billable));
                 }
-                if sent > 0 && request.get("accept_loss").and_then(Value::as_bool) != Some(true) {
+                if billable > 0 && request.get("accept_loss").and_then(Value::as_bool) != Some(true) {
                     return Err(Error::new(
                         ErrorKind::InvalidInput,
                         format!(
-                            "{sent} of these {live} jobs were already sent: cancelling them may lose results that are billed anyway, and getting them again means paying again. Pass accept_loss: true to cancel all of them"
+                            "{billable} of these {live} jobs were already sent: cancelling them may lose results that are billed anyway, and getting them again means paying again. Pass accept_loss: true to cancel all of them"
                         ),
                     ));
                 }
@@ -283,7 +283,7 @@ impl Board {
                         dropped
                     }
                 };
-                Ok(json!({"cancelling": live, "may_be_billed": sent, "waiting": waiting, "not_started": not_started}))
+                Ok(json!({"cancelling": live, "may_be_billed": billable, "waiting": waiting, "not_started": not_started}))
             }
             _ => Err(Error::new(ErrorKind::InvalidInput, "unknown jobs request")),
         }
@@ -338,17 +338,9 @@ fn view(v: &JobView) -> Value {
         "cancel_requested": v.cancel_requested,
         "cancel_refused": v.cancel_refused,
         "note": v.note,
-        "may_be_billed": may_be_billed(v),
+        "may_be_billed": v.billed() != Billed::No,
         "may_have_been_charged": v.may_have_been_charged(),
     })
-}
-
-/// Whether the job may be billed: it reached the provider and wasn't proven refused.
-fn may_be_billed(v: &JobView) -> bool {
-    match v.state {
-        JobState::Failed { .. } => v.may_have_been_charged(),
-        _ => v.sent,
-    }
 }
 
 fn list_schema() -> Value {
@@ -374,7 +366,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, up_to, charge, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, waiting_for_another_run, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, skipped, paid_before, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `up_to`: `estimate` is the most the job can cost, and it may cost less. `charge`: what the usage log has for an ended job, else null: {settled, reported (`settled` is what the provider said or a person confirmed, else an estimate), unresolved (may have been billed besides), released (a person found it was never billed), moved (a newer job has its charge)}. `waiting_for_another_run`: queued because other runs have all the jobs its provider or server takes at once. `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `paid_before`: nothing was sent or charged for it, because it uses a held result that an earlier run paid for. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
+            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, up_to, charge, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, waiting_for_another_run, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, skipped, paid_before, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `up_to`: `estimate` is the most the job can cost, and it may cost less. `charge`: what the usage log has for an ended job, else null: {settled, reported (`settled` is what the provider said or a person confirmed, else an estimate), unresolved (may have been billed besides), released (a person found it was never billed), moved (a newer job has its charge)}. `waiting_for_another_run`: queued because other runs have all the jobs its provider or server takes at once. `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `paid_before`: nothing was sent or charged for it, because it uses a held result that an earlier run paid for. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it was charged, or may be: it costs something, reached the provider and wasn't proven refused, finished or not, and nobody found that it was never billed; count these when tallying spend. Free work never is. `may_have_been_charged`: the same of a job that ended without a kept result (failed or cancelled), so running it again may pay twice; false for one that was refused outright, although `may_be_billed` stays true until its provider proves that or a person settles its charge. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -384,7 +376,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: cancel_schema,
-            params_doc: "{run, job (from run.jobs), accept_loss?: bool} -> {run, job, cancelling: true, may_be_billed}. Asks the host to stop a job that hasn't ended, on its next frame. A job not yet sent is never sent and needs nothing more. A sent one is refused unless `accept_loss` is true: it is asked to stop at its provider, which is no refund, it may still be billed and its result lost, and getting it again means paying again; a provider that refuses, can't cancel or doesn't answer is followed to its end (`cancel_refused` in run.jobs). One that took the cancel may need a while to stop: until then the job stays `running` with `cancel_requested`, and its `status` says so. Ended jobs are refused. Never spends money or opens a dialog.",
+            params_doc: "{run, job (from run.jobs), accept_loss?: bool} -> {run, job, cancelling: true, may_be_billed}. Asks the host to stop a job that hasn't ended, on its next frame. A job not yet sent is never sent and needs nothing more. A sent one that costs something is refused unless `accept_loss` is true: it is asked to stop at its provider, which is no refund, it may still be billed and its result lost, and getting it again means paying again; a provider that refuses, can't cancel or doesn't answer is followed to its end (`cancel_refused` in run.jobs). One that took the cancel may need a while to stop: until then the job stays `running` with `cancel_requested`, and its `status` says so. Ended jobs are refused. Never spends money or opens a dialog.",
             enabled: enabled_cancel,
             run: run_cancel,
         },
@@ -394,7 +386,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: cancel_all_schema,
-            params_doc: "{accept_loss: bool, canvas?: CanvasId, node?: NodeId} -> {cancelling: count, may_be_billed: count, waiting: count, not_started: count}. Asks the host to stop everything still to do, or with `canvas` and `node` one card, on its next frame. A stopped card stays stopped for that run: its jobs not yet sent, its later steps, items and variations, and every card that waits on it are never sent, even when the provider finishes the job it already has; cards that don't wait on it carry on, and results already made are kept. When some jobs were already sent all of it is refused unless `accept_loss` is true: they are asked to stop at their provider, which is no refund, and `may_be_billed` counts them. A provider that refuses is followed to its end (`cancel_refused` in run.jobs). `waiting` counts the cards that had no job yet and won't get one; run.jobs lists them as `skipped`. A run accepted since the last frame has no jobs yet: without a card it is dropped, never sent; with one, the card is stopped in it before anything is sent; `not_started` counts those runs. Running a stopped card again works as usual. Never spends money or opens a dialog.",
+            params_doc: "{accept_loss: bool, canvas?: CanvasId, node?: NodeId} -> {cancelling: count, may_be_billed: count, waiting: count, not_started: count}. Asks the host to stop everything still to do, or with `canvas` and `node` one card, on its next frame. A stopped card stays stopped for that run: its jobs not yet sent, its later steps, items and variations, and every card that waits on it are never sent, even when the provider finishes the job it already has; cards that don't wait on it carry on, and results already made are kept. When some jobs that cost something were already sent all of it is refused unless `accept_loss` is true: they are asked to stop at their provider, which is no refund, and `may_be_billed` counts them. Free work, such as on a ComfyUI of one's own, isn't counted and needs no acceptance. A provider that refuses is followed to its end (`cancel_refused` in run.jobs). `waiting` counts the cards that had no job yet and won't get one; run.jobs lists them as `skipped`. A run accepted since the last frame has no jobs yet: without a card it is dropped, never sent; with one, the card is stopped in it before anything is sent; `not_started` counts those runs. Running a stopped card again works as usual. Never spends money or opens a dialog.",
             enabled: enabled_cancel_all,
             run: run_cancel_all,
         },
@@ -452,6 +444,7 @@ mod tests {
             detail: None,
             timing: Default::default(),
             charge: None,
+            arrived: false,
             paid_before: false,
             charged_as: None,
         }
@@ -558,6 +551,25 @@ mod tests {
         assert!(ask(&mut board, json!({"accept_loss": true, "canvas": 4, "node": other})).is_err());
     }
 
+    /// Work that costs nothing is stopped without a word about money, before a restart or after it.
+    #[test]
+    fn cancelling_free_work_needs_no_loss_accepted() {
+        let mut board = Board::default();
+        let free = |n| JobView { priced: false, ..job(n, running(), true) };
+        let canvas = CanvasId::from_bytes([1; 16]);
+        let jobs = vec![free(1), free(2)];
+        board.publish(jobs.clone(), vec![((canvas, NodeId::from_bytes([9; 16])), false)], Vec::new());
+        let listed = board.serve(&json!({"op": "list"}), &Waiting::default()).unwrap();
+        assert!(listed["jobs"].as_array().unwrap().iter().all(|job| job["sent"] == true && job["may_be_billed"] == false), "{listed}");
+        assert_eq!(cancel(&mut board, 1, false).unwrap()["may_be_billed"], false);
+        let all = json!({"op": "cancel_all", "accept_loss": false});
+        assert_eq!(board.serve(&all, &Waiting::default()).unwrap(), json!({"cancelling": 3, "may_be_billed": 0, "waiting": 0, "not_started": 0}));
+        // One that costs something beside them still needs it.
+        publish(&mut board, vec![free(1), job(2, running(), true)]);
+        let refused = board.serve(&all, &Waiting::default()).unwrap_err();
+        assert!(refused.message.contains("1 of these 2 jobs"), "{refused:?}");
+    }
+
     /// A run the host hasn't started has no jobs to count, but what is stopped in it stays unsent.
     #[test]
     fn cancelling_covers_runs_that_were_accepted_but_not_started() {
@@ -594,7 +606,7 @@ mod tests {
         let order = |to_send| Order { canvas, after: Arc::clone(&after), waiting: [node(5), node(6)].into(), to_send };
         let mut ask = |card: Option<u8>, sent: bool| {
             let jobs = vec![job(1, running(), true), JobView { sent, ..queued.clone() }];
-            board.publish(jobs, vec![(canvas, node(9))], vec![order([queued.key].into())]);
+            board.publish(jobs, vec![((canvas, node(9)), true)], vec![order([queued.key].into())]);
             let mut request = json!({"op": "cancel_all", "accept_loss": true});
             if let Some(card) = card {
                 request["canvas"] = json!(canvas);

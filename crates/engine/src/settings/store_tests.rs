@@ -67,6 +67,29 @@ fn what_both_changed_is_the_later_windows_and_lists_keep_both() {
     assert_eq!(saved.keys.accounts, ["fal", "openai"]);
 }
 
+/// Each may have saved a key, and an older window's file has no such times: the other hears of both.
+#[test]
+fn when_a_key_was_changed_is_kept_from_both_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, mut b) = (window(dir.path()), window(dir.path()));
+    let listed = || vec!["openai".to_owned(), "fal".into(), "runway".into()];
+    a.update(|s| {
+        s.keys.accounts = listed();
+        s.keys.note_changed("openai", 5);
+        s.keys.note_changed("fal", 9);
+    });
+    a.flush().unwrap();
+    b.update(|s| {
+        s.keys.accounts = listed();
+        s.keys.note_changed("runway", 6);
+        s.keys.note_changed("fal", 7);
+    });
+    b.flush().unwrap();
+    let both = [("fal".to_owned(), 9), ("openai".into(), 5), ("runway".into(), 6)];
+    assert_eq!(peek_at(dir.path()).keys.changed, both.into());
+    assert!(!text(dir.path()).contains("sk-"), "when, and nothing of the key");
+}
+
 /// Upstream writes what there is and leaves the rest of the file alone, so a cleared address or path
 /// was back at the next start.
 #[test]

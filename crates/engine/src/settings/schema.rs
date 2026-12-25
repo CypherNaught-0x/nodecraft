@@ -95,6 +95,7 @@ pub const PERSON_ONLY: &[(&str, &str)] = &[
 pub const ELSEWHERE: &[(&str, &str)] = &[
     ("canvas.minimap", "the map's own button"),
     ("keys.accounts", "the API keys panel"),
+    ("keys.changed", "noted by NodeCraft"),
     ("providers.comfyui", "the ComfyUI panel"),
     ("providers.comfyui_default", "the ComfyUI panel"),
     ("providers.litellm_url", "the settings file"),

@@ -78,6 +78,39 @@ fn join(said: &mut Option<String>, more: Option<String>, between: &str) {
     };
 }
 
+/// [`join`] for what each result lacks. Two that say the same lack something each (a file that stayed with
+/// the provider, the end of a speech), so how many said it is told beside it.
+fn join_lacks(said: &mut Option<String>, more: Option<String>, between: &str) {
+    let (Some(text), Some(more)) = (said.as_mut(), more.as_deref()) else { return join(said, more, between) };
+    let (more, times) = counted(more);
+    let Some(at) = text.find(more) else { return join(said, Some(times_said(more, times)), between) };
+    let (before, rest) = text.split_at(at);
+    let rest = rest.strip_prefix(more).unwrap_or_default();
+    // Not the start of a longer one, which says something else.
+    if !(before.is_empty() || before.ends_with(between)) || !(rest.is_empty() || rest.starts_with(between) || rest.starts_with(" (")) {
+        if text.len() < MAX_JOINED_NOTICES {
+            *text = format!("{text}{between}{}", times_said(more, times));
+        }
+        return;
+    }
+    let (first, rest) =
+        rest.strip_prefix(" (").and_then(|count| count.split_once(TIMES)).and_then(|(count, rest)| Some((count.parse().ok()?, rest))).unwrap_or((1, rest));
+    *text = format!("{before}{}{rest}", times_said(more, u32::saturating_add(first, times)));
+}
+
+/// Follows how many results say the same.
+const TIMES: &str = " times)";
+
+fn times_said(notice: &str, times: u32) -> String {
+    if times > 1 { format!("{notice} ({times}{TIMES}") } else { notice.to_owned() }
+}
+
+/// A notice without how many results say it, and that number.
+fn counted(notice: &str) -> (&str, u32) {
+    let ended = notice.strip_suffix(TIMES).and_then(|notice| notice.rsplit_once(" ("));
+    ended.and_then(|(notice, times)| Some((notice, times.parse().ok()?))).unwrap_or((notice, 1))
+}
+
 /// What a held result is waiting to have done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldAction {
@@ -182,12 +215,18 @@ impl HeldResult {
         self.completed.usage = nodecraft_providers::Usage::default();
         self.completed.outputs.extend(other.completed.outputs);
         // What one job's result lacks is as missing as what another's does.
-        join(&mut self.completed.cut_short, other.completed.cut_short, "; ");
-        join(&mut self.completed.notice, other.completed.notice, ". ");
+        join_lacks(&mut self.completed.cut_short, other.completed.cut_short, "; ");
+        join_lacks(&mut self.completed.notice, other.completed.notice, ". ");
         // A spare's reason says what it lacks after why it is held, which is the same for all.
-        let lacks = other.reason.strip_prefix(INTERRUPTED).unwrap_or(&other.reason).trim_start_matches("; ").to_owned();
+        let spare = other.reason.strip_prefix(INTERRUPTED);
+        let lacks = spare.unwrap_or(&other.reason).trim_start_matches("; ").to_owned();
         let mut reason = Some(std::mem::take(&mut self.reason)).filter(|reason| !reason.is_empty());
-        join(&mut reason, Some(lacks).filter(|lacks| !lacks.is_empty()), "; ");
+        let lacks = Some(lacks).filter(|lacks| !lacks.is_empty());
+        if spare.is_some() {
+            join_lacks(&mut reason, lacks, "; ")
+        } else {
+            join(&mut reason, lacks, "; ")
+        }
         self.reason = reason.unwrap_or_default();
         self.sent.extend(other.sent);
         self.free &= other.free;
@@ -1305,7 +1344,7 @@ mod tests {
     }
 
     /// A step of several jobs, some of whose results lack something: held or put back together at
-    /// the next launch, it says all of it, each once.
+    /// the next launch, it says all of it, and how often where several lack the same.
     #[test]
     fn a_result_of_several_jobs_says_what_each_of_them_lacks() {
         let parts = || {
@@ -1314,9 +1353,11 @@ mod tests {
                 part(2, Some("the speech stops early"), None),
                 part(3, None, Some("1 file was left behind")),
                 part(4, Some("the speech stops early"), None),
+                part(5, None, Some("1 file was left behind")),
+                part(6, None, Some("1 file was left behind")),
             ]
         };
-        let lacks = "; the speech stops early; 1 file was left behind";
+        let lacks = "; the speech stops early (2 times); 1 file was left behind (3 times)";
         let whole = parts().into_iter().map(|part| HeldResult { reason: String::new(), part: None, ..part }).reduce(|mut whole, part| {
             whole.merge(part);
             whole
@@ -1324,7 +1365,7 @@ mod tests {
         let held = new(Arc::new(Inline));
         hold(&held, HeldResult { reason: "its step failed".into(), ..whole.unwrap() });
         let reasons = |held: &Mutex<Held>| lock(held).views().into_iter().map(|view| (view.outputs, view.reason)).collect::<Vec<_>>();
-        assert_eq!(reasons(&held), [(4, format!("its step failed{lacks}"))]);
+        assert_eq!(reasons(&held), [(6, format!("its step failed{lacks}"))]);
 
         // NodeCraft stops before the step is done: the spares are all that is left.
         let store = crate::held_store::MemoryHeld::default();
@@ -1335,7 +1376,28 @@ mod tests {
         }
         let next = new(Arc::new(Inline));
         lock(&next).open(Box::new(store)).unwrap();
-        assert_eq!(reasons(&next), [(4, format!("{INTERRUPTED}{lacks}"))]);
+        assert_eq!(reasons(&next), [(6, format!("{INTERRUPTED}{lacks}"))]);
+    }
+
+    #[test]
+    fn only_the_very_same_words_are_counted() {
+        let mut said = None;
+        for lack in [
+            "1 file was left: clip.mp4",
+            "1 file was left: clip.mp4 and 2 more",
+            "1 file was left: clip.mp4",
+            "1 file was left: clip.mp4 (2 times)",
+            "no sound",
+        ] {
+            join_lacks(&mut said, Some(lack.to_owned()), ". ");
+        }
+        assert_eq!(said.as_deref(), Some("1 file was left: clip.mp4 (4 times). 1 file was left: clip.mp4 and 2 more. no sound"));
+        join_lacks(&mut said, None, ". ");
+        // Not told for ever, however many results there are.
+        for n in 0..500 {
+            join_lacks(&mut said, Some(format!("something else, number {n}")), ". ");
+        }
+        assert!(said.is_some_and(|said| said.len() < 2 * MAX_JOINED_NOTICES));
     }
 
     /// A variation's result that its provider cut short, all that is left after a crash: recorded

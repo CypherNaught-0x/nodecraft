@@ -15,7 +15,7 @@ use nodecraft_format::{
 };
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, Output};
-use nodecraft_types::{Blake3, Value};
+use nodecraft_types::{Blake3, Error, Value};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;
 use std::{
@@ -46,15 +46,39 @@ impl Prepared {
     pub(super) fn take_outputs(&mut self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.made.outputs)
     }
-    pub(super) fn adopt(self, session: &mut Session) -> Result<Vec<(String, Value)>, String> {
+    pub(super) fn adopt(self, keeper: &mut impl Keeper) -> Result<Vec<(String, Value)>, String> {
         #[cfg(not(target_arch = "wasm32"))]
         for sealed in self.sealed {
-            session.adopt_sealed_asset(sealed).map_err(|error| error.message)?;
+            keeper.adopt_sealed(sealed).map_err(|error| error.message)?;
         }
         for (hash, bytes) in self.made.assets {
-            import_small(session, hash, bytes)?;
+            import_small(keeper, hash, bytes)?;
         }
         Ok(self.made.outputs)
+    }
+}
+/// What takes in the media of a result: the open project, or the run that made it.
+pub(super) trait Keeper {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adopt_sealed(&mut self, sealed: SealedAsset) -> Result<Blake3, Error>;
+    fn import(&mut self, bytes: &[u8]) -> Result<Blake3, Error>;
+}
+impl Keeper for Session {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adopt_sealed(&mut self, sealed: SealedAsset) -> Result<Blake3, Error> {
+        self.adopt_sealed_asset(sealed)
+    }
+    fn import(&mut self, bytes: &[u8]) -> Result<Blake3, Error> {
+        self.import_asset(bytes)
+    }
+}
+impl Keeper for AssetStore {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adopt_sealed(&mut self, sealed: SealedAsset) -> Result<Blake3, Error> {
+        Self::adopt_sealed(self, sealed)
+    }
+    fn import(&mut self, bytes: &[u8]) -> Result<Blake3, Error> {
+        self.insert(bytes)
     }
 }
 /// A mailbox that keeps what model jobs delivered.
@@ -180,17 +204,17 @@ impl LocalSeals {
     }
     #[cfg(target_arch = "wasm32")]
     pub(super) fn seal(&self, _: &crate::action_exec::LocalActions, _: &AssetStore) {}
-    /// Adds the sealed asset `hash` to the project; whether there was one that could be added.
-    pub(super) fn adopt(&self, session: &mut Session, hash: &Blake3) -> bool {
+    /// Adds the sealed asset `hash` to `keeper`; whether there was one that could be added.
+    pub(super) fn adopt(&self, keeper: &mut impl Keeper, hash: &Blake3) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sealed) = {
             let mut ready = super::lock(&self.ready);
             ready.remove(hash)
         } {
-            return session.adopt_sealed_asset(sealed).is_ok();
+            return keeper.adopt_sealed(sealed).is_ok();
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (session, hash);
+        let _ = (keeper, hash);
         false
     }
 }
@@ -205,11 +229,11 @@ pub(super) fn ready(routes: &[GenerateOutput], completed: &Completed, prepared: 
         }),
     }
 }
-fn import_small(session: &mut Session, expected: Blake3, bytes: Arc<[u8]>) -> Result<(), String> {
+fn import_small(keeper: &mut impl Keeper, expected: Blake3, bytes: Arc<[u8]>) -> Result<(), String> {
     if bytes.len() > nodecraft_format::MAX_ASSET_BYTES {
         return Err("large generated results need worker preparation".into());
     }
-    if session.import_asset(&bytes).map_err(|error| error.message)? != expected {
+    if keeper.import(&bytes).map_err(|error| error.message)? != expected {
         return Err("a generated asset changed while it was imported".into());
     }
     Ok(())

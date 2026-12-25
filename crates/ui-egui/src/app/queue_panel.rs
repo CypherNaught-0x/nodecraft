@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
-use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop};
+use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop, names_a_charge};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
@@ -201,8 +201,7 @@ impl NodeCraftApp {
     fn held_section(&self, ui: &mut egui::Ui, held: &[HeldView], t: &Tokens, action: &mut Option<Action>) {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
-            let paid = held.iter().all(|view| self.runs.as_ref().is_some_and(|runs| runs.held_paid(view)));
-            format!("{} {}results need a decision before anything else that costs something runs", held.len(), if paid { "paid " } else { "" })
+            full_heading(held)
         } else if held.len() == 1 {
             "1 result isn't on its card".to_owned()
         } else {
@@ -245,10 +244,9 @@ impl NodeCraftApp {
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
-                    let paid = self.runs.as_ref().is_some_and(|runs| runs.held_paid(view));
                     controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
                     ui.label(Role::Hint.text(
-                        match (paid, view.pending) {
+                        match (view.paid, view.pending) {
                             (_, Some(HeldAction::Use)) => "Used by a run now",
                             (true, _) => "Paid for, not on its card yet",
                             (false, _) => "Made, not on its card yet",
@@ -425,7 +423,11 @@ impl NodeCraftApp {
         };
         made_by_label(ui);
         ui.add_space(t.space_xs);
-        let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view)));
+        // The reason stands above it.
+        let said = !view.is_open_charge() || names_a_charge(reason);
+        let hint =
+            cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view), said));
+        let hint = hint.as_deref();
         let id = details_id(view.key);
         let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
@@ -540,6 +542,18 @@ pub(super) fn once_per_card<'a>(rows: Vec<&'a JobView>, goes_on: impl Fn(&JobVie
     placed
 }
 
+/// That no more is run until some of the `held` results are dealt with: none that costs something, and
+/// nothing at all once that many of them were free.
+fn full_heading(held: &[HeldView]) -> String {
+    let free = held.iter().filter(|view| !view.paid).count();
+    let (what, waits) = match free {
+        0 => ("paid results", "anything else that costs something runs"),
+        MAX_HELD.. => ("results", "anything else runs"),
+        _ => ("results", "anything else that costs something runs"),
+    };
+    format!("{} {what} need a decision before {waits}", held.len())
+}
+
 /// Which items of its batch a held result is for, as a person counts them.
 fn for_items(items: &[u32]) -> Option<String> {
     let item = |index: &u32| u64::from(*index).saturating_add(1);
@@ -644,12 +658,16 @@ fn stoppable(jobs: &[JobView]) -> impl Iterator<Item = &JobView> {
 /// sent, then those asked to stop before. Jobs that ended aren't spoken of: their rows say what they
 /// cost.
 pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
-    let billable = |view: &&JobView| view.sent && view.provider.is_some();
+    let billable = |view: &&JobView| view.may_still_be_billed();
     let sent = stoppable(jobs).filter(billable).count();
     let stopping = jobs.iter().filter(|view| !view.state.is_final() && view.cancel_requested).filter(billable).count();
     let billed = match sent {
         // With nothing left to ask, "none" would read as if nothing could be billed.
         0 if stoppable(jobs).next().is_none() => String::new(),
+        0 if stoppable(jobs).any(|view| view.sent) => {
+            // What runs is free. What waits may not be, but isn't sent.
+            if stoppable(jobs).any(|view| view.priced) { "Nothing that costs money has been sent yet" } else { "None of these costs anything" }.to_owned()
+        }
         0 => "None of these has been sent yet".to_owned(),
         1 => "1 is already running and may still be billed".to_owned(),
         more => format!("{more} are already running and may still be billed"),
@@ -796,14 +814,21 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
         let cause = cause_of(why);
         let goes_on = runs.left(canvas, node).is_known() && !runs.is_technique(canvas, node);
         let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on)));
+        let open = runs.card(canvas, node).open_charge;
+        let hint = |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on, !open || names_a_charge(why)));
+        let mut why = cause.map_or_else(|| why.to_owned(), hint);
+        if open && !names_a_charge(&why) {
+            why = format!("{} {}", super::card_states::sentence(&why), super::card_states::MAYBE);
+        }
         return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
     }
     let unsent = runs.stopped(canvas, node)?;
     let why = if unsent {
         NEVER_SENT
-    } else if runs.card(canvas, node).maybe_charged {
+    } else if runs.card(canvas, node).open_charge {
         "It was stopped after it was sent, so it may still be billed"
+    } else if runs.card(canvas, node).maybe_charged {
+        "It was stopped after it was sent, and it was billed"
     } else {
         "It was stopped before it finished"
     };

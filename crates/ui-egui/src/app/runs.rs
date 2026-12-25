@@ -16,9 +16,10 @@ use super::notices::{self, NoticeKind};
 use nodecraft_engine::{
     Session,
     jobs::JobBudget,
+    key_marks::{KeyMarks, Made},
     plugin_providers::GrantCheck,
     plugin_runtime::{PluginSnapshot, is_plugin},
-    provider_routing::{ProviderRouting, RegisteredProvider},
+    provider_routing::ProviderRouting,
     provider_setup::{self, HostEnv, ProviderSetup, Readiness},
     run_host::{HeldView, RunHost, RunNotice, VariationsLeft},
     run_jobs::{JobKey, JobState, JobView},
@@ -43,6 +44,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod new_key;
 mod put_back;
 
 /// Adapters the provider thread may be asked for before it answers; more fail as busy.
@@ -56,9 +58,13 @@ pub(super) struct CardJobs {
     pub(super) live: bool,
     /// Its latest job was cancelled.
     pub(super) cancelled: bool,
-    /// Its latest job may have been charged with no result kept (`JobView::may_have_been_charged`).
+    /// A job of it was or may have been charged with no result kept (`JobView::may_have_been_charged`).
     pub(super) maybe_charged: bool,
-    /// A paid result of it is held for a decision (#369).
+    /// Nobody knows whether a job of it was charged: a person has to settle it.
+    pub(super) open_charge: bool,
+    /// Whether it was charged was open once, and it turned out that nothing was.
+    pub(super) uncharged: bool,
+    /// A result of it is held for a decision (#369).
     pub(super) held: bool,
     /// A result made inside it is held, and its next run uses it instead of paying for it again.
     pub(super) kept: bool,
@@ -112,15 +118,31 @@ impl Drop for Timer {
 /// The notice while a card waits for its provider.
 pub(super) const SETTING_UP: &str = "Setting up the provider…";
 
-/// An adapter asked for in one key epoch, and what building it gave.
-type Ask = (u64, String, ProviderSettings);
-type Made = (u64, String, Result<Arc<dyn Provider>, Readiness>);
-/// Builds one adapter; the app's reads the keychain ([`provider_setup::make`]), tests pass mocks.
+/// Who an adapter is built for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// The runs to come, in one key epoch.
+    Next(u64),
+    /// Runs that go on, whose key changed ([`new_key`]).
+    Going(u64),
+}
+
+/// An adapter asked for, and what building it gave.
+type Ask = (For, String, ProviderSettings);
+type Answer = (Ask, Result<Made, Readiness>);
+/// Builds one adapter; the app's reads the keychain ([`provider_setup::make`]).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness> + Send>;
+type MakeMarked = Box<dyn Fn(&str, &ProviderSettings) -> Result<Made, Readiness> + Send>;
 /// In the browser adapters are built on the page's one thread.
 #[cfg(target_arch = "wasm32")]
-pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness>>;
+type MakeMarked = Box<dyn Fn(&str, &ProviderSettings) -> Result<Made, Readiness>>;
+/// Tests pass mocks, which mostly have no key.
+#[cfg(test)]
+pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness> + Send>;
+#[cfg(test)]
+fn without_a_key(make: Make) -> MakeMarked {
+    Box::new(move |adapter, settings| make(adapter, settings).map(Made::from))
+}
 
 /// Builds plugin brokers (#174) on a client that reaches public addresses only, so a template
 /// can't aim a request at the person's own network.
@@ -163,26 +185,27 @@ impl PluginMaker {
 enum Maker {
     /// On a thread: the keychain may show an unlock prompt, which must never block a frame.
     #[cfg(not(target_arch = "wasm32"))]
-    Thread { asks: SyncSender<Ask>, made: Receiver<Made> },
+    Thread { asks: SyncSender<Ask>, made: Receiver<Answer> },
     /// At once, in the browser: its key store answers without a prompt. They are handed over on
     /// the next tick, as the thread's are.
     #[cfg(any(test, target_arch = "wasm32"))]
-    Inline { make: Make, made: Vec<Made> },
+    Inline { make: MakeMarked, made: Vec<Answer> },
 }
 
 impl Maker {
     #[cfg(not(target_arch = "wasm32"))]
-    fn spawn(make: Make) -> Result<Self, Error> {
+    fn spawn(make: MakeMarked) -> Result<Self, Error> {
         let (asks, inbox) = sync_channel::<Ask>(ASKS);
-        let (outbox, made) = sync_channel::<Made>(ASKS);
+        let (outbox, made) = sync_channel::<Answer>(ASKS);
         std::thread::Builder::new()
             .name("nodecraft-providers".into())
             .spawn(move || {
-                for (epoch, adapter, settings) in inbox {
+                for ask in inbox {
+                    let (_, adapter, settings) = &ask;
                     // A keychain backend that panics fails this adapter, not the thread.
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&adapter, &settings)))
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(adapter, settings)))
                         .unwrap_or_else(|_| Err(Readiness::Failed("setting it up failed unexpectedly".into())));
-                    if outbox.send((epoch, adapter, result)).is_err() {
+                    if outbox.send((ask, result)).is_err() {
                         break;
                     }
                 }
@@ -192,12 +215,12 @@ impl Maker {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn spawn(make: Make) -> Result<Self, Error> {
+    fn spawn(make: MakeMarked) -> Result<Self, Error> {
         Ok(Self::inline(make))
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    fn inline(make: Make) -> Self {
+    fn inline(make: MakeMarked) -> Self {
         Self::Inline { make, made: Vec::new() }
     }
 
@@ -211,15 +234,14 @@ impl Maker {
             },
             #[cfg(any(test, target_arch = "wasm32"))]
             Self::Inline { make, made } => {
-                let (epoch, adapter, settings) = ask;
-                let result = make(&adapter, &settings);
-                made.push((epoch, adapter, result));
+                let result = make(&ask.1, &ask.2);
+                made.push((ask, result));
                 Ok(())
             }
         }
     }
 
-    fn made(&mut self) -> Vec<Made> {
+    fn made(&mut self) -> Vec<Answer> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Thread { made, .. } => made.try_iter().collect(),
@@ -363,6 +385,10 @@ pub(super) struct Runs {
     asked: BTreeSet<String>,
     /// Bumped when a key changes: adapters asked for before then are built with the old key.
     epoch: u64,
+    /// The adapters that runs may go on with, for when their key changes.
+    new_keys: new_key::NewKeys,
+    /// What tells later whether a request was sent with the key in use then.
+    marks: KeyMarks,
     /// The run waiting for its adapters.
     waiting: Option<Waiting>,
     /// Why the last run of a card failed, until it runs again.
@@ -390,7 +416,7 @@ pub(super) struct Runs {
     pub(super) converting: Vec<(CanvasId, Vec<NodeId>, NodeId)>,
     /// Every job the host is running or recently ran, for the queue panel.
     jobs: Vec<JobView>,
-    /// Paid results the host couldn't keep, waiting for a decision (#369).
+    /// Results the host couldn't keep, waiting for a decision (#369).
     held: Vec<HeldView>,
     /// What each card's jobs and held results say, rebuilt whenever they are read: a sheet asks
     /// for every row each frame, which must not scan every job per row (#163).
@@ -422,6 +448,20 @@ pub(super) struct Runs {
     plugins_known: bool,
 }
 
+/// Where the adapter for `target` is kept. A ComfyUI job goes back to the server it was sent to (#864); one
+/// sent before servers had names, to the default server. A server since removed leaves its jobs waiting.
+fn slot_of(target: &nodecraft_types::ProviderTarget, settings: &ProviderSettings) -> Option<String> {
+    let adapter = target.adapter();
+    Some(match (adapter, target.instance()) {
+        ("comfyui", Some(instance)) => {
+            let server = settings.comfy_servers().into_iter().find(|server| provider_setup::comfy_instance(&server.name) == Some(instance))?;
+            provider_setup::comfy_slot(&server.name)
+        }
+        ("comfyui", None) => settings.default_comfy().map_or_else(|| adapter.to_owned(), |server| provider_setup::comfy_slot(&server.name)),
+        _ => adapter.to_owned(),
+    })
+}
+
 /// The session's plugins as the provider thread last saw them.
 type Board = Arc<Mutex<Arc<PluginSnapshot>>>;
 /// How brokers recheck their grant, shared with the provider thread.
@@ -444,16 +484,21 @@ impl Runs {
         let board = Board::default();
         let grants = Grants::new(Mutex::new(GrantCheck::this_window()));
         let plugins = PluginMaker::new(Arc::clone(&board), Arc::clone(&grants));
-        let mut runs = Self::with_maker(
+        let marks = KeyMarks::default();
+        let marking = marks.clone();
+        let mut runs = Self::on(
             services,
-            Box::new(move |adapter, settings| {
-                if is_plugin(adapter) {
-                    return plugins.make(adapter, keys.as_ref());
-                }
-                let env = HostEnv { keys: keys.as_ref(), http: http.clone(), settings, now_ms: now_ms.clone(), progress: progress.clone() };
-                provider_setup::make(adapter, &env)
-            }),
+            Maker::spawn(Box::new(move |adapter, settings| {
+                marking.make(adapter, settings, keys.as_ref(), |keys| {
+                    if is_plugin(adapter) {
+                        return plugins.make(adapter, keys);
+                    }
+                    let env = HostEnv { keys, http: http.clone(), settings, now_ms: now_ms.clone(), progress: progress.clone() };
+                    provider_setup::make(adapter, &env)
+                })
+            }))?,
         )?;
+        runs.marks = marks;
         runs.plugins = board;
         runs.plugin_grants = grants;
         #[cfg(not(target_arch = "wasm32"))]
@@ -492,14 +537,31 @@ impl Runs {
     }
 
     /// [`Self::new`] with adapters built by `make`.
+    #[cfg(test)]
     pub(super) fn with_maker(services: &mut nodecraft_engine::commands::Services, make: Make) -> Result<Self, Error> {
-        Self::on(services, Maker::spawn(make)?)
+        Self::on(services, Maker::spawn(without_a_key(make))?)
+    }
+
+    /// The same, reading keys from `keys` as [`Self::new`] does; `inline` as the browser does.
+    #[cfg(test)]
+    pub(super) fn with_keys(
+        services: &mut nodecraft_engine::commands::Services,
+        inline: bool,
+        keys: Arc<dyn SecretStore>,
+        make: impl Fn(&str, &dyn SecretStore) -> Result<Arc<dyn Provider>, Readiness> + Send + 'static,
+    ) -> Result<Self, Error> {
+        let marks = KeyMarks::default();
+        let marking = marks.clone();
+        let make: MakeMarked = Box::new(move |adapter, settings| marking.make(adapter, settings, keys.as_ref(), |keys| make(adapter, keys)));
+        let mut runs = Self::on(services, if inline { Maker::inline(make) } else { Maker::spawn(make)? })?;
+        runs.marks = marks;
+        Ok(runs)
     }
 
     /// [`Self::with_maker`] building adapters at once, as the browser does.
     #[cfg(test)]
     pub(super) fn with_inline_maker(services: &mut nodecraft_engine::commands::Services, make: Make) -> Result<Self, Error> {
-        Self::on(services, Maker::inline(make))
+        Self::on(services, Maker::inline(without_a_key(make)))
     }
 
     /// Gives `keys.test` checks `http`, as [`Self::new`] gives them the runs' client.
@@ -544,6 +606,8 @@ impl Runs {
             maker,
             asked: BTreeSet::new(),
             epoch: 0,
+            new_keys: Default::default(),
+            marks: KeyMarks::default(),
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
@@ -616,9 +680,22 @@ impl Runs {
         self.host.spent(Some(session.document().id()))
     }
 
-    /// What waits for the open project, if another took its place.
-    pub(super) fn left_for(&self, session: &Session) -> nodecraft_engine::run_host::LeftFor {
-        self.host.left_for(session.document().id())
+    pub(super) fn agent_chat_refusal(&self, project: nodecraft_types::ProjectId) -> Option<String> {
+        self.host.agent_chat_refusal(project)
+    }
+
+    pub(super) fn charge_agent_chat(
+        &mut self,
+        session: &mut Session,
+        chat: &nodecraft_engine::run_host::AgentChat,
+        end: nodecraft_engine::run_host::ChatEnd<'_>,
+    ) -> Result<(), Error> {
+        self.host.charge_agent_chat(session, chat, end)
+    }
+
+    /// What waits for `project`, if another took its place.
+    pub(super) fn left_for(&self, project: nodecraft_types::ProjectId) -> nodecraft_engine::run_host::LeftFor {
+        self.host.left_for(project)
     }
 
     /// Checks quotes against the open project's spending, after another project was opened.
@@ -639,6 +716,11 @@ impl Runs {
     pub(super) fn open_journal(&mut self, path: std::path::PathBuf) {
         let held = path.with_file_name("held");
         let mut problems = Vec::new();
+        // Before the first adapter is made. Without it a request whose reply was lost is only never asked for
+        // by itself after a restart.
+        if let Some(Err(error)) = path.parent().map(|dir| self.marks.keep_in(dir)) {
+            log::warn!("run journal: {}", error.message);
+        }
         self.journal_lost = !path.exists();
         if let Err(error) = self.host.open_journal(Box::new(FileJournal::at(path))) {
             self.journal_lost = true;
@@ -647,7 +729,7 @@ impl Runs {
         }
         if let Err(error) = self.host.open_held(Box::new(FileHeld::at(held))) {
             log::warn!("held results: {}", error.message);
-            problems.push(format!("Paid results held from the last session: {}", error.message));
+            problems.push(format!("Results held from the last session: {}", error.message));
         }
         // Restored results show in the queue panel before anything runs.
         self.read_held();
@@ -685,7 +767,11 @@ impl Runs {
             return;
         }
         let project = session.document().id();
-        for target in self.host.waiting_targets(project) {
+        let looked_at = self.host.waiting_for_replies();
+        self.new_keys.look_again.retain(|target| looked_at.contains(target));
+        let mut targets = self.host.waiting_targets(project);
+        targets.extend(self.new_keys.look_again.iter().cloned());
+        for target in targets {
             let adapter = target.adapter().to_owned();
             if is_plugin(&adapter) {
                 // A plugin's broker is built from its grant, which is known once the store is read.
@@ -704,28 +790,19 @@ impl Runs {
                     continue;
                 }
             }
-            // A ComfyUI job goes back to the server it was sent to (#864); one sent before servers
-            // had names, to the default server. A server since removed leaves its jobs waiting.
-            let slot = match (adapter.as_str(), target.instance()) {
-                ("comfyui", Some(instance)) => {
-                    let server = settings.comfy_servers().into_iter().find(|server| provider_setup::comfy_instance(&server.name) == Some(instance));
-                    let Some(server) = server else { continue };
-                    provider_setup::comfy_slot(&server.name)
-                }
-                ("comfyui", None) => settings.default_comfy().map_or_else(|| adapter.clone(), |server| provider_setup::comfy_slot(&server.name)),
-                _ => adapter.clone(),
-            };
+            let Some(slot) = slot_of(&target, settings) else { continue };
             match self.setup.readiness(&slot) {
-                Some(Readiness::Ready) => {
-                    let binding = self.setup.provider(&slot).map(|provider| match target.instance() {
-                        Some(instance) => RegisteredProvider::named(Arc::clone(provider), instance),
-                        None => RegisteredProvider::default_instance(Arc::clone(provider)),
-                    });
-                    match binding {
-                        Some(Ok(binding)) => self.host.resume(session, &binding),
-                        Some(Err(error)) => log::warn!("can't resume jobs on {adapter}: {}", error.message),
-                        None => {}
+                Some(Readiness::Ready) => match self.setup.registered(&slot, target.instance()) {
+                    Some(Ok(binding)) => {
+                        self.host.resume(session, &binding);
+                        self.new_keys.look_again.remove(&target);
                     }
+                    Some(Err(error)) => log::warn!("can't resume jobs on {adapter}: {}", error.message),
+                    None => {}
+                },
+                Some(Readiness::NeedsKey { .. }) => {
+                    self.host.without_key(&target);
+                    self.new_keys.look_again.remove(&target);
                 }
                 Some(_) => {}
                 None => {
@@ -818,7 +895,7 @@ impl Runs {
         if self.asked.contains(adapter) {
             return Ok(());
         }
-        self.maker.ask((self.epoch, adapter.to_owned(), settings.clone()))?;
+        self.maker.ask((For::Next(self.epoch), adapter.to_owned(), settings.clone()))?;
         self.asked.insert(adapter.to_owned());
         Ok(())
     }
@@ -904,13 +981,19 @@ impl Runs {
     pub(super) fn tick(&mut self, session: &mut Session, canvas: CanvasId) -> Tick {
         let mut tick = Tick::default();
         let made = self.maker.made();
-        for (epoch, adapter, result) in made {
-            if epoch != self.epoch {
-                continue;
+        for ((whom, adapter, settings), result) in made {
+            match whom {
+                For::Next(epoch) if epoch == self.epoch => {}
+                For::Next(_) => continue,
+                For::Going(id) => {
+                    self.key_made(id, result);
+                    continue;
+                }
             }
             self.asked.remove(&adapter);
             self.setup.forget(&adapter);
             self.setup.ensure(&adapter, |_| result);
+            self.built(&adapter, settings);
             if let Some(waiting) = &mut self.waiting
                 && waiting.pending.remove(&adapter)
                 && waiting.pending.is_empty()
@@ -923,6 +1006,7 @@ impl Runs {
                 self.waiting = None;
             }
         }
+        self.ask_for_keys();
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
         // The cards that failed, and the first of them with what is said of it.
         let mut failed = Vec::new();
@@ -1029,16 +1113,6 @@ impl Runs {
     /// The results waiting for a decision, oldest first.
     pub(super) fn held(&self) -> &[HeldView] {
         &self.held
-    }
-
-    /// Whether `view` cost something, or may have: as the jobs of its card in the list say, or as was
-    /// noted when it was held once they have left it.
-    pub(super) fn held_paid(&self, view: &HeldView) -> bool {
-        let same = |job: &&JobView| {
-            job.node == view.node && job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str())
-        };
-        let mut jobs = self.jobs.iter().filter(same).peekable();
-        if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
     }
 
     /// Has batch items that a stop left waiting put on their cards (#1239).
@@ -1195,7 +1269,7 @@ impl Runs {
         self.running.contains(&(canvas, node))
     }
 
-    /// The cards whose latest job may have been charged with no result kept, until they run
+    /// The cards with a job that was or may have been charged with no result kept, until they run
     /// again (`RunHost::possibly_charged`).
     pub(super) fn possibly_charged(&self) -> &BTreeSet<(CanvasId, NodeId)> {
         &self.charged
@@ -1228,6 +1302,8 @@ impl Runs {
                 cancelled: view.state == JobState::Cancelled,
                 // Stopped before it was sent: what the job before it may have cost still stands.
                 maybe_charged: if view.skipped { card.maybe_charged } else { view.may_have_been_charged() },
+                open_charge: if view.skipped { card.open_charge } else { view.is_open_charge() },
+                uncharged: false,
                 held,
                 kept,
             };
@@ -1240,6 +1316,16 @@ impl Runs {
         self.charged.clone_from(self.host.possibly_charged());
         for card in &self.charged {
             cards.entry(*card).or_default().maybe_charged = true;
+        }
+        for card in self.host.open_charges() {
+            cards.entry(*card).or_default().open_charge = true;
+        }
+        // What a failure said about a charge is past once a person found that nothing was billed.
+        for card in self.host.found_uncharged() {
+            cards.entry(*card).or_default().uncharged = true;
+            if let Some(failure) = self.failed.get_mut(card) {
+                failure.reason = nodecraft_engine::run_jobs::without_doubt(&failure.reason);
+            }
         }
         self.cards = cards;
     }
@@ -1310,12 +1396,37 @@ impl Runs {
     /// Whether the last run of a card may have been charged without a result: as its job or the account of
     /// charges tells, or as its failure says, also where the card has a result that no run made since.
     pub(super) fn may_be_charged(&self, canvas: CanvasId, node: NodeId) -> bool {
-        self.card(canvas, node).maybe_charged || self.said_to_be_billed(canvas, node)
+        let card = self.card(canvas, node);
+        card.maybe_charged || card.open_charge || self.said_to_be_billed(canvas, node)
     }
 
-    /// Whether the failure of a card's last run said that it may be billed, which its job alone doesn't tell.
-    pub(super) fn said_to_be_billed(&self, canvas: CanvasId, node: NodeId) -> bool {
-        self.unsettled.contains(&(canvas, node)) || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed)
+    /// Whether the failure of a card's last run left open that it was billed, where nothing else tells: its
+    /// words count for less than the account of charges ([`nodecraft_engine::run_jobs::JobView::billed`]).
+    fn said_to_be_billed(&self, canvas: CanvasId, node: NodeId) -> bool {
+        let said = || self.unsettled.contains(&(canvas, node)) || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed);
+        !self.card(canvas, node).uncharged && said() && !self.charge_is_known(canvas, node)
+    }
+
+    /// The listed jobs of a card's last run.
+    fn last_run(&self, canvas: CanvasId, node: NodeId) -> impl Iterator<Item = &JobView> + Clone {
+        let mine = self.jobs.iter().rev().filter(move |job| job.canvas == canvas && job.node == node);
+        let run = mine.clone().find(|job| !job.skipped).map(|job| job.key.run);
+        mine.filter(move |job| Some(job.key.run) == run)
+    }
+
+    /// Whether what the requests of a card's last run cost that brought nothing is known without the words of
+    /// its failure: each is free or in the account of charges.
+    pub(super) fn charge_is_known(&self, canvas: CanvasId, node: NodeId) -> bool {
+        let mut asked = self.last_run(canvas, node).filter(|job| job.sent && job.state != JobState::Done).peekable();
+        asked.peek().is_some() && asked.all(|job| !job.priced || job.charge.is_some())
+    }
+
+    /// Whether anything of a card's last run was charged or may have been; `None` where none of its jobs is
+    /// listed to tell.
+    pub(super) fn last_run_billed(&self, canvas: CanvasId, node: NodeId) -> Option<bool> {
+        let mut mine = self.last_run(canvas, node).peekable();
+        mine.peek()?;
+        Some(mine.any(|job| job.billed() != nodecraft_engine::run_jobs::Billed::No))
     }
 
     /// Whether live recompute made what this failed job didn't.
@@ -1415,6 +1526,12 @@ impl Runs {
     #[cfg(test)]
     pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
         edit(&mut self.jobs);
+    }
+
+    /// Replaces the held results shown until the host's are read again.
+    #[cfg(test)]
+    pub(super) fn test_edit_held(&mut self, edit: impl FnOnce(&mut Vec<HeldView>)) {
+        edit(&mut self.held);
     }
 
     /// As if the last run of `node` failed for `reason`.
@@ -1621,6 +1738,8 @@ mod plugin_maker_tests {
             staged: None,
             stopped: false,
             ended: false,
+            sent_with: None,
+            elsewhere: false,
             plugin: None,
             request: None,
             technique: None,

@@ -354,7 +354,7 @@ fn a_free_card_behind_it_works_for_each_by_itself() {
     assert_eq!(used(&h).items.len(), 2, "one thumbnail of each");
     assert!(runs.lock().unwrap().is_empty());
     let said = told(&h);
-    assert!(said.contains("2 pictures go on into") && said.contains("no charge"), "{said}");
+    assert!(said.contains("2 pictures go on into") && said.contains("free."), "{said}");
     // It is part of the same step.
     run(&mut h, "edit.undo");
     assert_eq!(feeds(&h, SMALL), [SNOW]);

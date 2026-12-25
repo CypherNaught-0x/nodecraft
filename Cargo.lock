@@ -3410,6 +3410,7 @@ dependencies = [
  "nodecraft-agent",
  "nodecraft-automation",
  "nodecraft-engine",
+ "nodecraft-exec",
  "nodecraft-providers",
  "nodecraft-types",
  "nodecraft-ui-egui",
@@ -3442,7 +3443,12 @@ dependencies = [
 name = "nodecraft-agent"
 version = "0.6.0"
 dependencies = [
+ "futures",
+ "nodecraft-catalog",
  "nodecraft-engine",
+ "nodecraft-exec",
+ "nodecraft-graph",
+ "nodecraft-nodes",
  "nodecraft-providers",
  "nodecraft-types",
  "serde_json",

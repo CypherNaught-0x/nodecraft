@@ -4,6 +4,7 @@ use super::*;
 use crate::controls::{Look, MenuRow, Tile};
 use crate::type_roles::Role;
 use egui::{Align2, UiBuilder};
+use nodecraft_engine::run_jobs::names_a_charge;
 
 /// The columns that scroll sideways and how wide each is, in parts of `sheet_column_width`. What is left
 /// goes to the status, up to [`STATUS`], and then to the prompt.
@@ -339,11 +340,20 @@ impl NodeCraftApp {
             return says(Icon::Wallet, t.stale, "Held: place or discard in Queue".to_owned());
         }
         if let Some(reason) = runs.failure(self.canvas, id) {
-            let words = if card.maybe_charged { format!("{} (may already have been charged)", line(reason)) } else { line(reason) };
+            let words = match (card.maybe_charged, card.open_charge) {
+                // What "Retry failed" leaves out says why.
+                (true, true) if !names_a_charge(&line(reason)) => format!("{} (may already have been charged)", line(reason)),
+                (true, false) => format!("{} (it was charged)", line(reason)),
+                _ => line(reason),
+            };
             return says(Icon::Error, t.danger, words);
         }
         if card.cancelled {
-            let words = if card.maybe_charged { "Cancelled after it was sent (cost unresolved)" } else { "Cancelled" };
+            let words = match (card.maybe_charged, card.open_charge) {
+                (true, true) => "Cancelled after it was sent (cost unresolved)",
+                (true, false) => "Cancelled after it was sent (it was charged)",
+                _ => "Cancelled",
+            };
             return says(Icon::Stop, t.text_muted, words.to_owned());
         }
         None

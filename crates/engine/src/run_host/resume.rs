@@ -4,6 +4,7 @@
 //! polled from the handle that brings. When it ends its charge
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
 //! be (see [`super::RunHost::resume`]): a batch's item in a partial result (#1239).
+use super::give_up::{ANOTHER_KEY, with_charge};
 use super::held::{self, Held};
 use super::made::{Came, Made};
 use super::unfinished::GIVEN_UP;
@@ -139,6 +140,10 @@ impl Resumes {
             runner.forget(id);
             return Err(Box::new((entry, error.message)));
         }
+        if entry.is_lost() && !runner.sent_earlier(id, &entry.key, entry.generation, entry.sent_with) {
+            runner.forget(id);
+            return Err(Box::new((entry, ANOTHER_KEY.into())));
+        }
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
         self.preparation.register(id, store, entry.routes.clone());
@@ -178,7 +183,8 @@ impl Resumes {
         Ok(())
     }
 
-    /// The view of a restored job that ends without being followed, because it was stopped.
+    /// The view of a restored job that ends without being followed: because it was stopped, unless the
+    /// caller says otherwise.
     pub(super) fn never_followed(&mut self, entry: &Submitted, up_to: bool) -> JobView {
         let id = JobId(self.next);
         self.next = self.next.saturating_add(1);
@@ -225,7 +231,7 @@ impl Resumes {
         for (id, handle) in submitted {
             if let Some((entry, _)) = self.live.get_mut(&id) {
                 entry.handle = handle;
-                entry.staged = None;
+                (entry.staged, entry.sent_with) = (None, None);
                 handled = true;
             }
         }
@@ -271,6 +277,9 @@ impl Resumes {
                     runner.forget(id);
                 }
             };
+            if delivery.is_some() {
+                self.jobs.arrived(id);
+            }
             match (outcome, delivery) {
                 (Outcome::Done, Some(delivery)) => {
                     forget();
@@ -308,8 +317,9 @@ impl Resumes {
                     }
                     let kept = !matches!(left, Left::Nothing) && entry.answered < MAX_ANSWERS;
                     let reason = match left {
-                        Left::Nothing => error,
-                        Left::There { .. } if !kept => format!("{error}; {GIVEN_UP}"),
+                        Left::Nothing => with_charge(budget, &entry, error),
+                        Left::There { .. } if !kept && entry.is_paid() => format!("{error}; {GIVEN_UP}"),
+                        Left::There { .. } if !kept => format!("{error}; asking for it again didn't bring its result, so NodeCraft stopped asking"),
                         Left::There { .. } => format!(
                             "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
                         ),
@@ -352,7 +362,7 @@ impl Resumes {
                 }
                 (Outcome::Done, None) => {
                     forget();
-                    let reason = "the model's result went missing".to_owned();
+                    let reason = with_charge(budget, &entry, "the model's result went missing".to_owned());
                     tell(None);
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });

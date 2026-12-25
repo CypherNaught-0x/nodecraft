@@ -16,6 +16,8 @@ const PAUSE: u64 = 50;
 #[derive(Default)]
 pub(super) struct Shown {
     outside: Outside,
+    /// The last runs of other programs, whose requests may have been charged without a result.
+    last_runs: super::LastRuns,
     told: Option<Outside>,
     /// The log changed since it was told.
     changed: bool,
@@ -70,6 +72,24 @@ impl RunHost {
         }
     }
 
+    /// Hears what other programs sent last for each card, so that a price says what may already have been
+    /// charged there. For each opened project, and when this program took a log over: it reads whole logs.
+    pub(super) fn hear_last_runs(&self) {
+        let Some(shared) = self.shared() else { return };
+        match shared.last_runs() {
+            Ok(mut last_runs) => {
+                let left = last_runs.take_left();
+                lock(&self.shown).last_runs = last_runs;
+                let mut journal = lock(&self.journal);
+                (journal.left_elsewhere, journal.elsewhere_unread) = (left, false);
+            }
+            Err(error) => {
+                lock(&self.journal).elsewhere_unread = true;
+                shared.trouble(&error.message);
+            }
+        }
+    }
+
     /// Takes over the caps saved elsewhere. Whether that changed any.
     fn hear_caps(&self) -> bool {
         let Some(shared) = self.shared() else { return false };
@@ -80,7 +100,8 @@ impl RunHost {
         true
     }
 
-    /// Tells and hears if there is reason to, without waiting for another program. Returns whether
+    /// Tells and hears if there is reason to, without waiting for another program, unless it took the log of
+    /// one that ended over: then it reads those of the others, which can take a moment. Returns whether
     /// the prices shown may have changed.
     pub(super) fn share(&mut self, changed: bool) -> bool {
         if self.shared().is_none() {
@@ -103,6 +124,11 @@ impl RunHost {
         shown.next_look = after.saturating_add(pause.max(after.saturating_sub(now).saturating_mul(PAUSE)));
         drop(shown);
         news
+    }
+
+    /// The log changed outside a run: the next pump tells the others.
+    pub(super) fn share_changed(&self) {
+        lock(&self.shown).changed = true;
     }
 
     /// Tells the others the last of it, when the host shuts down.
@@ -131,8 +157,9 @@ impl RunHost {
             let changed = shown.changed || taken || shown.told.as_ref().is_none_or(|told| *told != Outside::of(&log));
             (changed.then(|| shared.told(&log)), log.is_empty())
         };
-        // A program that spent nothing leaves no trace.
-        if let Some(told) = told.filter(|_| !(empty && shared.keeps_log() && shown.told.is_none())) {
+        // A program that spent nothing leaves no trace. What a job wrote down before it was sent is one: if it
+        // was refused, the others must hear that nothing is left of it.
+        if let Some(told) = told.filter(|_| !(empty && shared.keeps_log() && !shared.wrote())) {
             match record.publish(&told) {
                 Ok(()) => (shown.told, shown.changed, shown.failed) = (Some(told.spent), false, 0),
                 Err(error) => {
@@ -143,7 +170,7 @@ impl RunHost {
         } else {
             (shown.changed, shown.failed) = (false, 0);
         }
-        match record.others() {
+        let news = match record.others() {
             Ok(outside) if outside != shown.outside => {
                 shown.outside = outside;
                 true
@@ -153,7 +180,14 @@ impl RunHost {
                 shared.trouble(&error.message);
                 taken
             }
+        };
+        drop(shown);
+        drop(record);
+        // What it holds is in this program's own log now, where a person may decide on it.
+        if taken {
+            self.hear_last_runs();
         }
+        news
     }
 
     /// Takes the logs of programs that ended into this one's: saved first, then told, and only then
@@ -189,6 +223,16 @@ impl RunHost {
     pub(super) fn refresh_budget(&self, session: &mut Session) {
         session.swap_resource(Some(self.spent_elsewhere()));
         refresh(session, &self.budget);
+        let elsewhere = lock(&self.shown).last_runs.clone();
+        let again = {
+            let shared = lock(&self.journal);
+            let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
+            let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed);
+            let live = self.runs.iter().flat_map(|active| active.jobs.live.values());
+            let going = live.filter_map(|view| view.charged_as.as_ref()).map(|(_, key)| key.as_str()).collect();
+            MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept, &going, &elsewhere)
+        };
+        session.swap_resource(Some(again));
     }
 }
 

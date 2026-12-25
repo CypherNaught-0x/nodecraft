@@ -163,10 +163,14 @@ fn a_paid_result_that_waits_is_kept_from_its_card_without_paying_again() {
     h.get_by_label("A paid result isn't on its card");
     h.get_by_label("The picture stops half way. Keeping it sends and charges nothing.");
     // A free one isn't said to be paid for, as in the queue.
-    job(&mut h, |job| job.priced = false);
+    let paid = |h: &mut Harness<'static, NodeCraftApp>, paid| {
+        h.state_mut().runs.as_mut().unwrap().test_edit_held(|held| held.iter_mut().for_each(|view| view.paid = paid));
+        h.run();
+    };
+    paid(&mut h, false);
     h.get_by_label("A result isn't on its card");
     assert!(h.query_by_label("A paid result isn't on its card").is_none());
-    job(&mut h, |job| job.priced = true);
+    paid(&mut h, true);
     h.get_by_label("A paid result isn't on its card");
     let sent = mock.requests().len();
     press(&mut h, Role::Button, "Keep result");
@@ -264,7 +268,9 @@ fn a_card_whose_paid_result_was_let_go_never_says_it_was_not_charged() {
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.held().is_empty()));
     ended(&mut h);
     assert!(h.query_by_label_contains("Not charged.").is_none());
-    h.get_by_label_contains("It may still be billed.");
+    // Its charge is settled, so that is known, and nothing is left open.
+    h.get_by_label_contains("It was billed.");
+    assert!(h.query_by_label_contains("may still be billed").is_none(), "{:?}", written(&h));
     // One that finished, and whose result then couldn't be saved, leaves no doubt.
     let mut done = h.state().runs.as_ref().unwrap().jobs().first().unwrap().clone();
     done.state = JobState::Done;
