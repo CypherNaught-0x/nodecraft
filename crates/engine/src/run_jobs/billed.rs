@@ -110,16 +110,17 @@ pub(crate) fn with_note(reason: &str, note: &str) -> String {
 }
 
 /// Whether `text` leaves open that something was or will be paid for, in whatever words its adapter has for
-/// it: "may still run and spend credits", "billing may be uncertain". Wider than [`says_may_be_billed`], as it
+/// it: "may still run and spend credits", "billing remains uncertain". Wider than [`says_may_be_billed`], as it
 /// only takes words back.
 fn leaves_it_open(text: &str) -> bool {
     const TAKEN: [&str; 8] = ["billed", "charged", "spent", "spend", "running", "created", "processed", "unresolved"];
     let soon = |rest: &str| rest.split_whitespace().take(6).any(|word| TAKEN.contains(&word.trim_matches(|c: char| !c.is_alphanumeric())));
-    says_may_be_billed(text) || text.contains("billing may ") || text.match_indices("may ").any(|(at, _)| text.get(at..).is_some_and(soon))
+    let billing = ["billing may ", "billing remains "].iter().any(|words| text.contains(words));
+    says_may_be_billed(text) || billing || text.match_indices("may ").any(|(at, _)| text.get(at..).is_some_and(soon))
 }
 
 /// What a sentence starts with that says what to do about a job whose charge is open.
-const ADVICE: [&str; 4] = ["check ", "look for ", "run this card again", "running this card again"];
+const ADVICE: [&str; 5] = ["check ", "look for ", "refresh option lists ", "run this card again", "running this card again"];
 
 /// `text` without what it says about a charge that is still open and about getting its result, for a job
 /// whose charge was settled since. A text that says nothing else stays as it is.
@@ -292,6 +293,91 @@ mod tests {
             assert_eq!(JobView { priced: false, ..job(state.clone()) }.billed(), Billed::No, "{state:?}");
             assert_eq!(JobView { paid_before: true, ..job(state.clone()) }.billed(), Billed::No, "{state:?}");
             assert_eq!(JobView { skipped: true, ..job(state) }.billed(), Billed::No);
+        }
+    }
+
+    /// The string literals of a Rust source, without its comments and the tests at its end.
+    fn literals(source: &str) -> Vec<String> {
+        let source = source.replace("\r\n", "\n");
+        // A module in a file of its own may be named anywhere.
+        let own_tests = |at: &usize| source[*at..].lines().nth(1).is_some_and(|line| line.starts_with("mod ") && line.ends_with('{'));
+        let end = source.match_indices("#[cfg(test)]\n").map(|(at, _)| at).find(own_tests).unwrap_or(source.len());
+        let mut found = Vec::new();
+        let mut rest = &source[..end];
+        while let Some(at) = rest.find(['"', '/', '\'']) {
+            let (before, from) = rest.split_at(at);
+            if from.starts_with("//") {
+                rest = from.split_once('\n').map_or("", |(_, next)| next);
+            } else if let Some(next) = from.strip_prefix("'\"'").or_else(|| from.strip_prefix("'\\\"'")) {
+                rest = next;
+            } else if !from.starts_with('"') {
+                rest = &from[1..];
+            } else if before.ends_with("r#") {
+                let (raw, next) = from[1..].split_once("\"#").expect("a raw string ends");
+                found.push(raw.to_owned());
+                rest = next;
+            } else {
+                let mut chars = from.char_indices().skip(1);
+                let mut text = String::new();
+                rest = loop {
+                    match chars.next().expect("a string ends") {
+                        (end, '"') => break &from[end + 1..],
+                        (_, '\\') => text.extend(chars.next().map(|(_, escaped)| escaped)),
+                        (_, c) => text.push(c),
+                    }
+                };
+                // A line that ends in a backslash goes on without the break and the indent.
+                found.push(text.split('\n').enumerate().map(|(line, words)| if line == 0 { words } else { words.trim_start() }).collect());
+            }
+        }
+        found
+    }
+
+    /// The adapters each have their own words for a charge that is open. A new one that [`without_doubt`]
+    /// doesn't know would leave a job a person settled saying that it may have been billed.
+    #[test]
+    fn every_doubt_about_a_charge_in_the_adapters_texts_is_known_here() {
+        const MONEY: [&str; 5] = ["bill", "charge", "spend", "spent", "uncertain"];
+        const OPEN: [&str; 5] = ["may", "might", "remain", "remains", "could"];
+        let doubt = |text: &str| {
+            let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect();
+            words.iter().any(|word| MONEY.iter().any(|money| word.contains(money))) && words.iter().any(|word| OPEN.contains(&word.as_str()))
+        };
+        let (mut folders, mut doubts, mut missed) = (vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../providers/src")], 0, Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                if name.ends_with("tests") {
+                    continue;
+                }
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    for text in literals(&std::fs::read_to_string(&path).unwrap()) {
+                        let sentences = || text.split("; ").flat_map(|part| part.split(". "));
+                        if !sentences().any(doubt) {
+                            continue;
+                        }
+                        doubts += 1;
+                        let left = without_doubt(&format!("it failed; {}", text.trim_start_matches("; ")));
+                        if left.split("; ").flat_map(|part| part.split(". ")).any(doubt) {
+                            missed.push(format!("{}: {text}\n    leaves: {left}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(doubts > 40, "only {doubts} found: are the adapters still there?");
+        missed.sort();
+        assert!(missed.is_empty(), "leaves_it_open doesn't know these words:\n{}", missed.join("\n"));
+    }
+
+    #[test]
+    fn a_source_gives_its_texts_whatever_its_line_ends() {
+        let source = "#[cfg(test)]\nmod tests;\n// \"no\"\nlet a = \"it \\\n    said \\\"so\\\"\"; let q = '\"';\nf(r#\"a \"raw\" one\"#, 'x', \"last\");\n#[cfg(test)]\nmod tests {\n\"no\"\n}";
+        for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+            assert_eq!(literals(&source), ["it said \"so\"", "a \"raw\" one", "last"]);
         }
     }
 

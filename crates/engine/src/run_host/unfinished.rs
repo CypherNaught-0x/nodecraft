@@ -418,6 +418,19 @@ mod tests {
                 "OpenAI audio refused or failed (HTTP 500); check the model, input and account",
             ),
             (
+                "Higgsfield's reply to this Soul ID's training was lost and its list doesn't show the Soul ID yet. It may have been billed, so it wasn't sent again. Refresh option lists in a few minutes and look for it in SOUL 2's Soul ID picker, or on Higgsfield, before training again: a new run trains and bills a new one",
+                "Higgsfield's reply to this Soul ID's training was lost and its list doesn't show the Soul ID yet",
+            ),
+            // What became of the request stays.
+            (
+                "fal's reply is unreadable; accepted request r-1; cancel outcome failed_busy; billing remains uncertain",
+                "fal's reply is unreadable; accepted request r-1; cancel outcome failed_busy",
+            ),
+            (
+                "invalid Replicate prediction fields; accepted prediction p-1: cancellation unconfirmed; prior billing remains uncertain",
+                "invalid Replicate prediction fields; accepted prediction p-1: cancellation unconfirmed",
+            ),
+            (
                 "the provider was asked to stop the job, but it hasn't ended, so it may still run and be billed",
                 "the provider was asked to stop the job, but it hasn't ended",
             ),
