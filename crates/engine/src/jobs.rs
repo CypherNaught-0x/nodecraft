@@ -316,6 +316,8 @@ struct SentBy {
     /// The job's registration: under another one it is other work, which may go to another provider.
     registration: Arc<()>,
     provider: Arc<dyn nodecraft_providers::Provider>,
+    /// An earlier run or session sent it, so a refusal now doesn't say that it isn't there.
+    before: bool,
 }
 
 /// What is left of a job that failed here although its provider may have billed it (#517).
@@ -956,6 +958,22 @@ impl ProviderRunner {
         self.lock().called.contains(&id)
     }
 
+    /// `id`, which is registered, was sent under `base` by an earlier run or session, and no handle came back:
+    /// it is asked for with the key that holds now, whichever replaces that one before its turn comes.
+    /// Another account wouldn't know it, and sell it again.
+    pub fn sent_earlier(&self, id: JobId, base: &str, generation: u32) {
+        let mut s = self.lock();
+        let Some((provider, registration)) = s.jobs.get(&id).and_then(|job| Some((job.provider.keys().newest()?, Arc::clone(&job.identity)))) else { return };
+        s.sent_by.insert(id, SentBy { key: sent_key(base, generation), registration, provider, before: true });
+    }
+
+    /// Whether the key `id` was sent with was replaced since. Ask before [`Self::forget`].
+    pub fn sent_with_an_old_key(&self, id: JobId) -> bool {
+        let s = self.lock();
+        let job = s.sent_by.get(&id).zip(s.jobs.get(&id));
+        job.is_some_and(|(sent, job)| !job.provider.keys().holds(&sent.provider))
+    }
+
     /// Keeps `id` from sending another request: an attempt that would send one ends as cancelled
     /// instead. One that is out goes on, and a job its provider has is followed by its handle as
     /// before. Asked by the attempt itself, so it holds however late the host learns that an earlier
@@ -1386,7 +1404,9 @@ impl JobRunner for ProviderRunner {
                 let limits = RunLimits { charged, outlast_outages: limits.outlast_outages && charged, ..limits };
                 let first_call = {
                     let mut s = lock();
-                    let sent = SentBy { key: key.clone(), registration: Arc::clone(&registration), provider: Arc::clone(&provider) };
+                    let earlier_run =
+                        s.sent_by.get(&job_id).is_some_and(|sent| sent.before && sent.key == key && Arc::ptr_eq(&sent.registration, &registration));
+                    let sent = SentBy { key: key.clone(), registration: Arc::clone(&registration), provider: Arc::clone(&provider), before: earlier_run };
                     s.sent_by.insert(job_id, sent);
                     s.called.insert(job_id)
                 };
@@ -1489,7 +1509,7 @@ impl JobRunner for ProviderRunner {
                             // A refused attempt takes nothing back from an earlier one of this job
                             // whose reply was lost.
                             let earlier = refused && s.billed.get(&job_id).is_some_and(|billed| !billed.refused && billed.key == key);
-                            if refused && !earlier {
+                            if refused && !earlier && !s.sent_by.get(&job_id).is_some_and(|sent| sent.before) {
                                 // Nothing of it is there: sent again, it goes out with the key that holds then.
                                 s.sent_by.remove(&job_id);
                             }

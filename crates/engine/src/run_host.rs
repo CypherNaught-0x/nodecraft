@@ -449,8 +449,6 @@ pub struct RunHost {
     journal: Arc<Mutex<Shared>>,
     /// Restored jobs waiting for their provider, or for their project to be open.
     parked: Vec<Submitted>,
-    /// Whose keys were replaced since the start ([`Self::keys_replaced`]).
-    replaced_keys: crate::provider_keys::Replaced,
     /// How many requests of the agent's own were written down.
     agent_chats: u64,
     /// Those that can't be followed any more, and why, until the next pump tells it.
@@ -604,7 +602,6 @@ impl RunHost {
             made: made::Made::default(),
             journal: Arc::default(),
             parked: Vec::new(),
-            replaced_keys: Default::default(),
             agent_chats: 0,
             given_up: Vec::new(),
             finished: BTreeMap::new(),
@@ -688,7 +685,8 @@ impl RunHost {
         for mut entry in journal.submitted {
             self.makings.restored((entry.project, entry.canvas), &entry.key, entry.recipe.as_ref());
             entry.launches = entry.launches.saturating_add(1);
-            if entry.launches <= MAX_PARKED_LAUNCHES {
+            // One that nothing asks for only tells its card's next run so, for as long as its charge is open.
+            if entry.launches <= MAX_PARKED_LAUNCHES || entry.is_elsewhere() {
                 if entry.project == crate::session::project_identity::LEGACY {
                     self.held.push(RunNotice::Failed {
                         canvas: entry.canvas,
@@ -750,7 +748,8 @@ impl RunHost {
             let up_to = bounded(session, entry.target.adapter(), &entry.model);
             // Stopped before it is known to have been sent: sending it now would be a new job.
             // Nor is anything left to send of one whose reply was lost: only its key, for its card's next run.
-            if entry.handle.remote_id.is_empty() && (entry.stopped || entry.staged.is_none()) {
+            // One whose provider's key was replaced isn't sent to what may be another account.
+            if entry.handle.remote_id.is_empty() && (entry.stopped || entry.staged.is_none() || entry.key_replaced) {
                 self.give_up_stopped(entry, up_to);
                 continue;
             }
@@ -771,7 +770,9 @@ impl RunHost {
         entry.launches = 0;
         self.journal_changed = true;
         settle_unresolved(&self.budget, &entry);
-        if !entry.ended {
+        if !entry.ended && entry.is_elsewhere() && !entry.stopped {
+            self.give_up(entry.clone(), "its provider's key was replaced since it was sent");
+        } else if !entry.ended {
             let view = self.resumes.never_followed(&entry, up_to);
             keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
             self.charges_open = true;
@@ -2154,6 +2155,7 @@ fn prepare(
             if recalled.is_none() {
                 unfinished::leave_decided(active, budget, spec);
             }
+            let asked_before = recalled.as_ref().is_some_and(|job| job.entry.handle.remote_id.is_empty());
             let (launches, answered) = recalled.as_ref().map_or((0, 0), |job| (job.entry.launches, job.entry.answered));
             let (handle, staged) = recalled
                 .as_ref()
@@ -2195,6 +2197,7 @@ fn prepare(
                 staged: None,
                 stopped: false,
                 ended: false,
+                key_replaced: false,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
                 technique: (node != step).then(|| crate::run_journal::InTechnique { item: active.run.item_of(spec.id) }),
@@ -2215,6 +2218,9 @@ fn prepare(
             lock(&active.templates).insert(spec.id, template);
             active.preparation.register(spec.id, Arc::clone(&active.asset_source), outputs.clone());
             active.runner.provider.register(spec.id, queued);
+            if asked_before {
+                active.runner.provider.sent_earlier(spec.id, &spec.idempotency_key, 0);
+            }
             active.provider_jobs.insert(spec.id);
         }
         JobSpec::Source { node, .. } | JobSpec::Action { node, .. } => {

@@ -13,7 +13,6 @@ use crate::settings::ProviderSettings;
 use nodecraft_plugin::id::PLUGIN_PREFIX;
 use nodecraft_providers::{CancelSignal, Clock, Completed, ErrorKind, Provider, RunFailure, RunLimits, RunUpdate};
 use std::{
-    collections::BTreeSet,
     future::poll_fn,
     sync::{Arc, Mutex, PoisonError},
     task::{Poll, Waker},
@@ -35,31 +34,13 @@ pub fn uses_account(slot: &str, settings: &ProviderSettings, account: &str) -> b
     })
 }
 
-/// The accounts whose key was replaced or removed in this session.
-#[derive(Debug, Default)]
-pub(crate) struct Replaced {
-    accounts: BTreeSet<String>,
-    /// So was a key, and nobody said whose.
-    any: bool,
-}
-
-impl Replaced {
-    pub(crate) fn add(&mut self, accounts: Option<&[String]>) {
-        match accounts {
-            Some(accounts) => self.accounts.extend(accounts.iter().cloned()),
-            None => self.any = true,
-        }
-    }
-
-    /// Whether what `adapter` was sent before may be at an account it has no key of any more. Where that
-    /// can't be told apart, for a plugin, it may.
-    pub(crate) fn concerns(&self, adapter: &str) -> bool {
-        let settings = ProviderSettings::default();
-        let uses = |account: &String| {
-            if is_plugin(adapter) { account.starts_with(PLUGIN_PREFIX) } else { uses_account(adapter, &settings, account) }
-        };
-        self.any || self.accounts.iter().any(uses)
-    }
+/// Whether what `adapter` was sent so far may be at an account it has no key of any more, now that the keys
+/// of `accounts` were replaced or removed (`None`: some key was, and nobody said whose). Where that can't
+/// be told apart, for a plugin, it may.
+pub(crate) fn concerns(accounts: Option<&[String]>, adapter: &str) -> bool {
+    let settings = ProviderSettings::default();
+    let uses = |account: &String| if is_plugin(adapter) { account.starts_with(PLUGIN_PREFIX) } else { uses_account(adapter, &settings, account) };
+    accounts.is_none_or(|accounts| accounts.iter().any(uses))
 }
 
 /// Most adapters kept to follow jobs with. A job that is being followed holds its own as well.
@@ -104,6 +85,12 @@ impl Keyed {
     /// The adapter with the newest key there is.
     pub fn newest(&self) -> Option<Arc<dyn Provider>> {
         self.lock().adapters.last().cloned()
+    }
+
+    /// Whether `adapter` has the key that holds now.
+    pub(crate) fn holds(&self, adapter: &Arc<dyn Provider>) -> bool {
+        let inner = self.lock();
+        matches!(inner.now, Now::Ready) && inner.adapters.last().is_some_and(|newest| Arc::ptr_eq(newest, adapter))
     }
 
     /// Its key changed: nothing more is sent until [`Self::renewed`] is told the number this returns.

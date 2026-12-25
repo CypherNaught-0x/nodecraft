@@ -2,7 +2,7 @@
 //! answers a key it knows with the job it has, the next run asks under the old keys, after a restart too.
 //! Where it doesn't, the next run buys them again, and says so before anything is sent.
 use super::*;
-use nodecraft_engine::run_journal::MemoryJournal;
+use nodecraft_engine::run_journal::{JournalStore, MemoryJournal};
 
 const BY_USAGE: &str = r#"type = "by_usage", currency = "USD""#;
 
@@ -89,24 +89,137 @@ fn at_a_provider_that_ignores_keys_the_next_run_says_that_it_buys_them_again() {
     }
 }
 
+const OURS: &str = "mock";
+
+/// `provider`'s key is replaced, as by a person who saved another one.
+fn new_key(f: &mut Fixture, provider: &str) {
+    f.host.keys_replaced(&mut f.session, Some(&[provider.to_owned()]));
+}
+
+/// How often each request in the usage log is charged, and how.
+fn charges(f: &Fixture) -> BTreeMap<String, Vec<Charge>> {
+    let mut charges: BTreeMap<String, Vec<Charge>> = BTreeMap::new();
+    for entry in f.budget.log.lock().unwrap().entries() {
+        charges.entry(entry.idempotency_key.clone()).or_default().push(entry.status);
+    }
+    charges
+}
+
 /// The old keys mean something only to the account they were sent to, and the new key may be another's
-/// (#1264). Nobody else's key changes that.
+/// (#1264). So the next run doesn't ask under them: it buys each again under a key and a charge of its own,
+/// and what the first one may have cost stays open. Nobody else's key changes that, and a restart keeps it.
 #[test]
-fn after_the_providers_key_was_replaced_the_next_run_says_that_it_may_buy_them_again() {
-    for restart in [false, true] {
+fn after_the_providers_key_was_replaced_the_next_run_buys_them_again_with_charges_of_their_own() {
+    for restart in ["no", "before the new key", "after the new key"] {
         let journal = MemoryJournal::default();
         let mut f = both_lost(false, PER_CALL, &journal);
-        if restart {
+        let first = f.keeper.sent();
+        if restart == "before the new key" {
             f.host.shut_down();
             f = restarted(&f, PER_CALL, &journal);
         }
-        let theirs = ["openai".to_owned()];
-        f.host.keys_replaced(&mut f.session, Some(&theirs));
-        assert_eq!(again(&mut f), json!([]));
-        let ours = ["mock".to_owned()];
-        f.host.keys_replaced(&mut f.session, Some(&ours));
-        assert_eq!(again(&mut f), json!([{"node": PAINTER, "requests": 2}]), "restart {restart}");
+        new_key(&mut f, "openai");
+        assert_eq!(again(&mut f), json!([]), "restart: {restart}");
+        new_key(&mut f, OURS);
+        if restart == "after the new key" {
+            f.host.pump(&mut f.session);
+            f.host.shut_down();
+            f = restarted(&f, PER_CALL, &journal);
+            let told = drive(&mut f);
+            assert!(told.is_empty(), "how they ended was told before: {told:?}");
+        }
+        assert_eq!(again(&mut f), json!([{"node": PAINTER, "requests": 2}]), "restart: {restart}");
+        run(&mut f);
+        let sent = f.keeper.sent();
+        assert!(sent.len() == 4 && sent[2..].iter().all(|key| !first.contains(key)), "restart: {restart}: {sent:?}");
+        assert_eq!(f.keeper.billed(), 4, "restart: {restart}");
+        let charges = charges(&f);
+        assert_eq!(charges.len(), 4, "restart: {restart}: {charges:?}");
+        for (key, charged) in charges {
+            let expected = if first.contains(&key) { Charge::Unresolved } else { Charge::Actual };
+            assert_eq!(charged, [expected], "restart: {restart}: {key}");
+        }
+        assert!(made(&f) == 1 && active(&f).incomplete.is_none(), "restart: {restart}");
+        assert_eq!(again(&mut f), json!([]), "restart: {restart}: what it made is there now");
     }
+}
+
+/// What is lost with the new key is asked for with it: the replaced one no longer matters.
+#[test]
+fn a_request_lost_with_the_new_key_is_asked_for_under_its_own() {
+    let mut f = both_lost(false, PER_CALL, &MemoryJournal::default());
+    new_key(&mut f, OURS);
+    let keeper = f.keeper.clone();
+    let both = |mode| ["a fox", "an owl"].into_iter().for_each(|prompt| keeper.set(prompt, mode));
+    both(Mode::LoseReply);
+    failure(&run(&mut f));
+    assert_eq!((f.keeper.sent().len(), f.keeper.billed()), (4, 4));
+    both(Mode::Answer);
+    assert_eq!(again(&mut f), json!([]), "nothing is bought again");
+    run(&mut f);
+    let sent = f.keeper.sent();
+    let (mut second, mut third) = (sent[2..4].to_vec(), sent[4..].to_vec());
+    second.sort();
+    third.sort();
+    assert_eq!((&second, f.keeper.billed()), (&third, 4));
+    let mut statuses = statuses(&f);
+    statuses.sort_by_key(|status| *status == Charge::Actual);
+    assert_eq!(statuses, [Charge::Unresolved, Charge::Unresolved, Charge::Actual, Charge::Actual]);
+}
+
+/// A partial result keeps the lost item's key, which the new account doesn't know either.
+#[test]
+fn a_lost_item_of_a_partial_result_is_bought_under_a_key_of_its_own_after_the_providers_key_was_replaced() {
+    for restart in [false, true] {
+        let journal = MemoryJournal::default();
+        let mut f = fixture();
+        f.host.open_journal(Box::new(journal.clone())).unwrap();
+        f.keeper.set("an owl", Mode::LoseReply);
+        run(&mut f);
+        let (_, keys) = missing_owl(&f);
+        assert_eq!(keys.len(), 1, "its key is kept");
+        f.keeper.set("an owl", Mode::Answer);
+        new_key(&mut f, OURS);
+        if restart {
+            f.host.pump(&mut f.session);
+            f.host.shut_down();
+            f = restarted(&f, PER_CALL, &journal);
+            drive(&mut f);
+        }
+        assert_eq!(again(&mut f), json!([{"node": PAINTER, "requests": 1}]), "restart {restart}");
+        run(&mut f);
+        assert!(active(&f).incomplete.is_none(), "restart {restart}");
+        let sent = f.keeper.sent();
+        assert!(sent.len() == 3 && sent[2] != keys[0], "restart {restart}: {sent:?}");
+        let charges = charges(&f);
+        assert_eq!((charges.len(), &charges[&keys[0]]), (3, &vec![Charge::Unresolved]), "restart {restart}: {charges:?}");
+    }
+}
+
+/// A single card, whose request was out when NodeCraft stopped and whose provider's key was replaced after.
+#[test]
+fn a_request_that_was_out_is_not_sent_to_another_account_by_a_launch() {
+    let keeper = Keeper::default();
+    let journal = MemoryJournal::default();
+    let mut f = fixture_on(&keeper, "a fox");
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    keeper.set("a fox", Mode::LoseReply);
+    failure(&run(&mut f));
+    // As it is saved while the request is out: nobody was told yet that it ended.
+    let mut saved = journal.saved().unwrap();
+    saved.submitted[0].ended = false;
+    saved.submitted[0].key_replaced = true;
+    journal.save(&saved).unwrap();
+    keeper.set("a fox", Mode::Answer);
+    let mut f = relaunched(&keeper, &journal, PER_CALL);
+    let reason = failure(&drive(&mut f));
+    assert!(reason.contains("its provider's key was replaced since it was sent") && reason.ends_with("; it may have been charged"), "{reason}");
+    assert_eq!((keeper.sent().len(), statuses(&f)), (1, vec![Charge::Unresolved]), "nothing is sent by itself");
+    assert!(f.host.possibly_charged().contains(&(C, PAINTER)));
+    f.host.install(&mut f.session);
+    assert_eq!(again(&mut f), json!([{"node": PAINTER, "requests": 1}]));
+    run(&mut f);
+    assert_eq!((keeper.billed(), statuses(&f)), (2, vec![Charge::Unresolved, Charge::Actual]));
 }
 
 /// A person who found that they were never billed, or were, knows: there is nothing left to warn of.

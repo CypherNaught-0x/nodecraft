@@ -156,6 +156,21 @@ impl Shared {
         self.unfinished.push(job);
     }
 
+    /// The keys of `accounts` were replaced ([`crate::provider_keys::concerns`]): marks the requests sent before
+    /// with no handle to follow them by, for [`Submitted::is_elsewhere`]. What is sent from now on isn't.
+    /// Whether there was one.
+    pub(super) fn keys_replaced<'a>(&'a mut self, accounts: Option<&[String]>, others: impl Iterator<Item = &'a mut Submitted>) -> bool {
+        let mut any = false;
+        let kept = self.unfinished.iter_mut().map(|job| &mut job.entry).chain(self.staging.values_mut()).chain(&mut self.submitted);
+        for entry in kept.chain(others) {
+            if entry.handle.remote_id.is_empty() && !entry.key_replaced && crate::provider_keys::concerns(accounts, entry.target.adapter()) {
+                entry.key_replaced = true;
+                any = true;
+            }
+        }
+        any
+    }
+
     /// Remembers that a card was stopped with the kept requests `of_card` picks. One that no handle
     /// came back for may never have arrived, so a restart must not send it by itself. Following a job
     /// by its handle sends nothing, so that goes on unless the job itself was stopped. Whether there
@@ -172,11 +187,14 @@ impl Shared {
     }
 }
 
-/// Gives `spec` a key of its own when a partial result kept the key of a job whose charge a person
-/// decided: that job isn't asked for any more, so its item is bought again like a card alone.
+/// Gives `spec` a key of its own when a partial result kept the key of a job that isn't asked for any more,
+/// so its item is bought again like a card alone: one whose charge a person decided, or whose provider's
+/// key was replaced ([`Submitted::is_elsewhere`]).
 pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut Scheduled) {
     let Ok(binding) = active.run.binding(spec.id) else { return };
-    if lock(&budget.log).is_decided(binding.target(), &spec.idempotency_key)
+    let is = |job: &Unfinished| job.entry.is_elsewhere() && job.entry.target == *binding.target() && job.entry.key == spec.idempotency_key;
+    let elsewhere = lock(&active.shared).unfinished.iter().any(is);
+    if (elsewhere || lock(&budget.log).is_decided(binding.target(), &spec.idempotency_key))
         && let Some(key) = active.run.job_afresh(spec.id)
     {
         spec.idempotency_key = key;
@@ -194,7 +212,7 @@ pub(super) fn recall(session: &Session, active: &mut Active, budget: &JobBudget,
     let mut shared = lock(&active.shared);
     shared.unfinished.retain(|job| job.undecided(budget));
     let run = &mut active.run;
-    let same = |job: &Unfinished| job.entry.target == target && job.entry.plugin == plugin && job.entry.project == project;
+    let same = |job: &Unfinished| job.entry.target == target && job.entry.plugin == plugin && job.entry.project == project && !job.entry.is_elsewhere();
     let asked = |job: &Unfinished| job.entry.request.as_ref().filter(|asked| asks.matches(asked)).map(|asked| asked.drawn.clone());
     // The very job a partial result kept the key of, or one that asked for the same for the same
     // card. Free work is simply done again.
@@ -274,7 +292,10 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         active.journal_changed = true;
         return template.is_paid().then_some(Left::GivenUp);
     }
-    if billed.resend {
+    // A ComfyUI server knows its jobs whichever key it was asked with.
+    let elsewhere = billed.handle.is_none()
+        && (recalled.as_ref().is_some_and(|job| job.entry.key_replaced) || !billed.bills_again && active.runner.provider.sent_with_an_old_key(job));
+    if billed.resend && !elsewhere {
         active.run.job_may_be_billed(job, &billed.key);
     }
     if billed.refused || !billed.answered {
@@ -287,6 +308,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         Some(_) if billed.unusable => Left::Unusable,
         Some(_) if recalled.is_some() && template.estimate.is_some() => Left::Again,
         Some(_) => Left::Accepted,
+        None if elsewhere => Left::LostForGood,
         None if billed.bills_again => Left::LostUnlessKnown,
         None => Left::Lost,
     };
@@ -295,7 +317,11 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         return None;
     }
     let handle = billed.handle.unwrap_or_else(|| template.handle.clone());
-    let mut kept = Unfinished { entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, ..template }, saved: false, run: active.seq };
+    let mut kept = Unfinished {
+        entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, key_replaced: elsewhere, ..template },
+        saved: false,
+        run: active.seq,
+    };
     // One with nothing to follow is saved for its key: asked under that, its provider answers with the job it
     // has. A batch none of whose items finished has no result to keep the keys in.
     kept.saved = priced && (kept.followable() || billed.resend);

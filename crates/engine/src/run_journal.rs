@@ -95,6 +95,10 @@ pub struct Submitted {
     /// launch that doesn't follow it says nothing more about it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// Its provider's key was replaced after it was sent, perhaps by another account's: see
+    /// [`Self::is_elsewhere`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_replaced: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.
@@ -123,6 +127,13 @@ impl Submitted {
     /// Whether it costs something, or may: what may be said to be paid for.
     pub(crate) fn is_paid(&self) -> bool {
         self.priced && crate::run_jobs::costs(self.estimate)
+    }
+
+    /// Whether it may be at an account NodeCraft has no key of any more, with no handle to ask by. Sent
+    /// again under its idempotency key it would be a new job there, bought under the entry of the usage
+    /// log that stands for this one: so it isn't, neither by a launch nor by its card's next run.
+    pub(crate) fn is_elsewhere(&self) -> bool {
+        self.key_replaced && self.handle.remote_id.is_empty()
     }
 }
 

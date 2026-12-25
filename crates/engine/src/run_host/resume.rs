@@ -139,6 +139,9 @@ impl Resumes {
             runner.forget(id);
             return Err(Box::new((entry, error.message)));
         }
+        if entry.handle.remote_id.is_empty() {
+            runner.sent_earlier(id, &entry.key, entry.generation);
+        }
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
         self.preparation.register(id, store, entry.routes.clone());

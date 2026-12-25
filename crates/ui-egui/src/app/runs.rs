@@ -1656,6 +1656,7 @@ mod plugin_maker_tests {
             staged: None,
             stopped: false,
             ended: false,
+            key_replaced: false,
             plugin: None,
             request: None,
             technique: None,

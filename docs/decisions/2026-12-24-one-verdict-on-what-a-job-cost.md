@@ -23,7 +23,8 @@ charged" of a charge a person had released while the card still said "It may sti
   the host forget the item before it that may have been billed.
 - **A job of an earlier session ends like any other.** One that can't be followed any more is listed as a
   failed job, keeps its card out of a bulk retry and says that it may have been charged, whichever way it
-  was given up. Before, a refused one said nothing about money, and none was listed. One whose provider
+  was given up: that it can't be used any more, that its plugin may not ask, that thirty launches went by
+  without its project or its provider, or that its provider's key was replaced. Before, a refused one said nothing about money, and none was listed. One whose provider
   reports that it failed says so too, as long as the log has its charge open.
 - **A result that arrived is owed, whatever became of it here.** If it no longer fits its card, or came as the
   job was cancelled, it is held and its job counts as billed, also where its price was never known. It
@@ -75,9 +76,15 @@ charged" of a charge a person had released while the card still said "It may sti
   settles anything: another account answers that it knows no such job, and then the job still may have been
   charged.
 - **A request whose reply was lost goes only to the account it was sent to,** within its run: under another one
-  its idempotency key means nothing, and it would be bought twice. A later run has the new key alone. If the key
-  was replaced in this session, `run.quote` counts such a request in `may_pay_again`, since nobody here knows
-  whether both keys are of one account. After a restart that is no longer known.
+  its idempotency key means nothing, and it would be bought twice. A later run has the new key alone, and nobody
+  here knows whether both are of one account. So it doesn't ask for such a request: it sends a new one under a
+  key of its own, `run.quote` says so before, and the usage log has a charge for each. Under the old key the two
+  would have been one entry. What was sent before the replacement is marked in the journal
+  (`Submitted::key_replaced`), so a restart knows it too, sends nothing by itself and says why. What is sent with
+  the new key is asked for as ever. If both keys are of one account after all, the result of the old request is
+  bought a second time; the warning comes first. A ComfyUI server knows its jobs whatever the key, so nothing changes there.
+- **A job that is cancelled as its key is refused ends as cancelled** if another key stops it. It may have been
+  charged until then, and stays open.
 - **The agent's own chat model is in Spending, as a kind of its own.** It is asked outside of any run, so
   nothing wrote down what it cost. Each answer is now charged as the provider reports it, else by its tokens at
   the catalog's rates, under `agent-chat/<model>`: the log keeps its format, older versions read it, and the
