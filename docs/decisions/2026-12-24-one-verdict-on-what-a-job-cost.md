@@ -61,8 +61,9 @@ charged" of a charge a person had released while the card still said "It may sti
   from the common spending record: the logs of those that ended or still run, and the app's journal. That
   changes nothing there. `run` and `batch` say it on stderr before anything is sent, also when they then stop
   for want of `--yes`. What can't be read is said too, never taken for nothing. The rows of a batch are the parts of one
-  run, so a later row doesn't make up for a lost one. A job that a program still has out isn't counted, and the
-  standalone MCP server, which prices but starts no run, doesn't look.
+  run, so a later row doesn't make up for a lost one. A job with a known price that a program still has out isn't counted;
+  one without is, as nobody can tell it from one that a crash cut off. The standalone MCP server, which prices but
+  starts no run, doesn't look.
 - **A run keeps its own files, so opening another project doesn't break it.** The media of the open project
   go when another takes its place, or the same one is opened again, and the next step of a Technique then
   failed before anything was sent, although it was paid up to there. A run now has the project's media as
@@ -117,11 +118,20 @@ charged" of a charge a person had released while the card still said "It may sti
   key couldn't be read. A launch never sends it by itself; its card's next run buys it anew, and the question
   says that NodeCraft can't tell whether it was sent from the account in use (`account_unknown` in `run.quote`).
   If the secret is lost, no old mark fits any more, and every such request counts as another account's. A batch
-  item whose key only its partial result kept is bought anew as well while the log has its charge open, for
-  nothing says which key it was sent with. Older journals are read as before. 0.6.0 could already not read a
+  item whose key only its partial result kept is bought anew as well while a log has its charge open or decided, for
+  nothing says which key it was sent with. That may be the log of another program on this computer: `nodecraft-cli`
+  and a second window have logs of their own, and all of them are joined later, where one key would be one charge
+  for two bills. If those logs can't be read the item is bought anew too. **Where no log on this computer knows the
+  job, it is asked for under its old key:** that is a batch finished on another computer, which must not pay twice
+  for it. If such a request is turned away, the card says that its next run looks for the job first and may pay for
+  it a second time. Older journals are read as before. 0.6.0 could already not read a
   journal with the requests this version keeps, and moves it aside.
-- **A request without a known price that a crash cut off is noted too.** The launch that gives it up writes into
-  the log that it may have been billed. Before, nothing did, so its card's next run bought it again unwarned.
+- **A request without a known price is noted before it goes out.** No charge is reserved for it, so what is saved
+  before the request is sent says that it may have been billed; a program without a journal writes it into the common
+  record. The note is taken back when the provider provably took nothing or an amount is known, and becomes that of
+  a finished job when it ends well. So a crash leaves the note, and the card's next run warns, whatever its
+  provider does with keys. Before, only a request that its adapter had prepared was noted, and by the launch after
+  the crash; any other was bought again unwarned. Free work is never noted.
 - **A window learns of a key another one saved as soon as it is used again.** The settings say when each account's
   key was last saved or removed (`[keys] changed`; nothing about the key), because a replaced key changed nothing
   there before. Until then the window goes on with the key it has. A key changed by `nodecraft-cli` or in the keychain itself is found
@@ -141,7 +151,10 @@ charged" of a charge a person had released while the card still said "It may sti
   one text, and the note on what is left adds more advice ("run this card again, unchanged, to get its result
   without paying twice"), which is wrong once nothing is kept any more. `run_jobs::without_doubt` drops every
   sentence that leaves a charge open and the advice after it, and keeps the cause, also where that stands beside the
-  doubt in one sentence. A test goes through the adapters' texts with every note.
+  doubt in one sentence. A test goes through the adapters' texts with every note, and another reads the adapters'
+  sources for texts that speak of a charge as open, so a new wording that isn't known fails it. It sees one text at a
+  time and only words such as "may" or "remains" beside "bill", "charge", "spend" or "uncertain"; advice is a
+  list of its own (`ADVICE`).
 - **One verdict, also for starting without a question.** Why a small run asks although it could
   [start](2026-12-24-start-without-asking.md) is read off `JobView::billed` as well. `run.quote` lists in
   `asked_again` the cards whose last run left requests that may have been charged and are asked for again under the
@@ -160,4 +173,17 @@ charged" of a charge a person had released while the card still said "It may sti
   is still paid, and can go past it by what it cost. A model without a known price goes on: a cap can't
   hold what nobody can count, and stopping it would leave the agent without most models; it is said instead. The
   most one job may cost isn't meant for a conversation, and what auto mode may accept stays about runs only.
-- **What is out when NodeCraft crashes isn't noted,** only what is out when it is closed.
+- **An answer of that model that is out when NodeCraft crashes isn't noted,** only one that is out when it is closed.
+
+### Known limits
+
+- A batch item that no log on this computer knows is asked for under its kept key without a warning. If the
+  provider's account is another one here, that buys it a second time.
+- An item whose charge is settled in a log and that an older copy of its project still lists as missing counts once,
+  also if another account sells it again.
+- While another program has a request without a known price out, a quote here counts it as one that may have been
+  charged. That warns too often, never too seldom.
+- A window reads the other programs' logs when it opens a project, not before every run.
+- `may_pay_again` speaks of a card's last run. What an earlier one left open is in Spending only.
+- Two keys of one account can't be told from two accounts. After a key is replaced, a lost request is bought again,
+  with a warning.

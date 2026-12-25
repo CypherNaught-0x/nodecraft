@@ -200,9 +200,10 @@ A settled charge notes what its amount is based on (`UsageEntry::basis`): `repor
 provider's records. No basis means an estimate. The estimate it was reserved at stays beside it as
 `quoted`. Neither changes what a budget counts.
 
-A job whose price isn't known has no amount at all. Once it was sent it is noted in the log's
-`unpriced` list, `unknown` until it finishes and `finished` when it ended without a cost, and it is
-only ever counted. The log also keeps the file name of each charged project, never its folder.
+A job whose price isn't known has no amount at all. It is noted in the log's `unpriced` list just before it
+is sent, so that a crash leaves the note: `unknown` until it finishes and `finished` when it ended without a
+cost. If it is proven that the provider took nothing, the note is taken back. It is only ever counted. Free work
+is never noted. The log also keeps the file name of each charged project, never its folder.
 
 ## What was spent
 
@@ -281,7 +282,9 @@ has is asked under that key by the card's next run, after a restart too. At any 
 next run buys it again, under a key and a charge of its own, and so it does once the provider's API key or address
 is another one than the request was sent with, for it may be at another account. The journal keeps a mark of that
 key with each request, from which the key can't be told, and every launch and quote compares it with the one in
-use, so it doesn't matter who changed the key and when. A request saved by an earlier version has none: it isn't
+use, so it doesn't matter who changed the key and when. A batch item of a saved project whose job another program's log has
+is bought under a key and a charge of its own too, as nothing says which key it was sent with; one that no log on this
+computer knows is asked for under the key its partial result kept. A request saved by an earlier version has none: it isn't
 known which account has it, and the question says so. A request of another key doesn't wait
 for its provider or its project any more: its charge can be decided at once, and it is kept only for the warning.
 `run.quote` lists such cards in `may_pay_again` (with `account_unknown` where nobody can tell), and in `asked_again` those whose requests are asked for under the

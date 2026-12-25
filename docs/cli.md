@@ -117,7 +117,8 @@ A `run` report, and each batch row that started, also has:
   whenever a run costs money.**
 
 Check your account at the provider before running an `unfinished` card, or one that may have been
-charged, again: a new command is a new job. `quote` says how many requests of a card's last run may already
+charged, again: a new command is a new job. Only an item that a saved project lists as missing is asked for under the
+key it had, if no NodeCraft program on this computer knows of its job. `quote` says how many requests of a card's last run may already
 have been charged without a result, whichever NodeCraft program sent them, and lists them in `may_pay_again`.
 `run` and `batch` print the same as a warning on stderr before they send anything.
 
