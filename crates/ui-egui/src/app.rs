@@ -433,6 +433,8 @@ mod mesh_capture;
 mod mesh_saved;
 mod metrics;
 mod models;
+#[cfg(not(target_arch = "wasm32"))]
+mod named_key_menu;
 mod navigation;
 mod new_project;
 mod notice_actions;
@@ -2192,6 +2194,8 @@ impl NodeCraftApp {
         let tidy_ready = self.tidy_available(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         let comfy_choices = comfy_server::ServerChoices::of(&self.provider_settings());
+        #[cfg(not(target_arch = "wasm32"))]
+        let key_choices = named_key_menu::KeyChoices::of(&self.provider_settings());
         let mut act = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
@@ -2592,6 +2596,8 @@ impl NodeCraftApp {
                                 library: &self.element_library,
                                 #[cfg(not(target_arch = "wasm32"))]
                                 servers: &comfy_choices,
+                                #[cfg(not(target_arch = "wasm32"))]
+                                keys: &key_choices,
                                 split: card_menu::Split { size: &mut self.split_size, seen: &mut self.split_seen, shown: self.split_shown },
                                 owner,
                                 allowed: card_menu::Allowed {
@@ -3402,7 +3408,17 @@ impl NodeCraftApp {
         if let Some(results) = &self.key_results {
             self.keys.tick(ctx.input(|i| i.time));
             let (changes, others) = self.keys.receive(results.drain());
+            // A named key that is gone takes its entry with it, whoever removed it. Before
+            // the panel's own answers: a key saved since brings its entry back.
+            for outcome in others.iter().filter(|o| o.result.is_ok() && matches!(o.operation, nodecraft_engine::secrets::KeyOperation::Remove)) {
+                if let Some((provider, name)) = nodecraft_engine::named_keys::split_account(&outcome.account)
+                    && let (Some(_), Err(error)) = self.drop_named(provider, name)
+                {
+                    self.notice = Some(error.message);
+                }
+            }
             self.take_litellm_change();
+            self.take_named_change();
             let changed_elsewhere: Vec<String> = others
                 .iter()
                 .filter(|outcome| {
@@ -3455,6 +3471,16 @@ impl NodeCraftApp {
         use crate::keys::AccountChange;
         if changes.is_empty() {
             return;
+        }
+        // Without its key a named one's entry (#1272) has nothing to say.
+        #[cfg(not(target_arch = "wasm32"))]
+        for change in &changes {
+            if let AccountChange::Forget(account) = change
+                && let Some((provider, name)) = nodecraft_engine::named_keys::split_account(account.as_str())
+                && let Err(error) = self.drop_named(provider, name).1
+            {
+                self.notice = self.notices.error(error.message);
+            }
         }
         let replaced: Vec<String> = changes
             .iter()

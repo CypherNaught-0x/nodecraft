@@ -112,9 +112,14 @@ const fn probe(provider: &'static str, url: &'static str, header: &'static str, 
     Probe { provider, url, header, scheme, extra: &[], success: KeyCheck::Verified }
 }
 
+/// The account of the provider's own key, for one of its named keys (#1272): they are checked alike.
+fn own(account: &Account) -> &str {
+    crate::named_keys::split_account(account.as_str()).map_or(account.as_str(), |(own, _)| own)
+}
+
 /// The check for `account`, or why there is none.
 fn plan(account: &Account) -> Result<Probe, &'static str> {
-    Ok(match account.as_str() {
+    Ok(match own(account) {
         "openai" => probe("OpenAI", "https://api.openai.com/v1/models", "Authorization", "Bearer "),
         "anthropic" => {
             Probe { extra: &[("anthropic-version", "2023-06-01")], ..probe("Anthropic", "https://api.anthropic.com/v1/models?limit=1", "x-api-key", "") }
@@ -139,7 +144,7 @@ fn plan(account: &Account) -> Result<Probe, &'static str> {
 /// OpenAI- or Anthropic-compatible server answers, or the provider's own check, at the address runs
 /// use. Free; `None` where there is no such check below that address.
 fn plan_at(account: &Account, base: &nodecraft_providers::base_url::BaseUrl) -> Option<(Probe, String)> {
-    match account.as_str() {
+    match own(account) {
         "litellm" => Some((probe("the LiteLLM server", "", "Authorization", "Bearer "), base.join("models"))),
         "openai" => Some((probe("the custom server", "", "Authorization", "Bearer "), base.join("models"))),
         "anthropic" => {

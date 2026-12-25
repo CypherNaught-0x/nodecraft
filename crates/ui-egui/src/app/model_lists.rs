@@ -172,4 +172,4 @@ impl NodeCraftApp {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

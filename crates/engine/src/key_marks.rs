@@ -145,7 +145,9 @@ impl KeyMarks {
             part(&mut hash, Some("nodecraft.key-mark.v1"));
             let adapter = slot_adapter(slot);
             part(&mut hash, Some(adapter));
-            part(&mut hash, address(adapter, settings));
+            // With a named key, that key's address. Without it nothing is built.
+            let settings = crate::named_keys::settings_for(slot, settings).unwrap_or(std::borrow::Cow::Borrowed(settings));
+            part(&mut hash, address(adapter, &settings));
             hash
         });
         let read = Reading { keys, hash: Mutex::new(hash) };

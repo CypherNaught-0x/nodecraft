@@ -182,6 +182,11 @@ pub struct ProviderSettings {
     /// ignored. The key stays in the provider's keychain account.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub base_urls: std::collections::BTreeMap<String, crate::custom_endpoints::BaseUrlEntry>,
+    /// Keys beside a provider's own (`[[providers.keys]]`, #1272): their names and addresses, never
+    /// the keys. Read them through [`crate::named_keys::named_keys`], which skips bad and repeated
+    /// entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<crate::named_keys::NamedKey>,
     /// A random value made once per install; it keeps prompt ids of different installs apart on
     /// a shared ComfyUI server. Empty until the host first creates it.
     pub install_salt: String,
@@ -203,6 +208,8 @@ struct ReadProviderSettings {
     google_cloud_location: Option<String>,
     #[serde(deserialize_with = "crate::custom_endpoints::lenient_base_urls")]
     base_urls: std::collections::BTreeMap<String, crate::custom_endpoints::BaseUrlEntry>,
+    #[serde(deserialize_with = "crate::named_keys::lenient")]
+    keys: Vec<crate::named_keys::NamedKey>,
 }
 
 impl From<ReadProviderSettings> for ProviderSettings {
@@ -217,12 +224,13 @@ impl From<ReadProviderSettings> for ProviderSettings {
             bedrock_region,
             google_cloud_location,
             base_urls,
+            keys,
         } = read;
         match comfyui_url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
             Some(url) if comfyui.is_empty() => {
-                Self { litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, ..Self::with_comfyui(url, &install_salt) }
+                Self { litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, keys, ..Self::with_comfyui(url, &install_salt) }
             }
-            _ => Self { comfyui, comfyui_default, litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, install_salt },
+            _ => Self { comfyui, comfyui_default, litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, keys, install_salt },
         }
     }
 }

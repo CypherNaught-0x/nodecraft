@@ -103,6 +103,7 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
     ("providers.bedrock_region", "the settings file"),
     ("providers.google_cloud_location", "the settings file"),
     ("providers.base_urls", "the API keys panel"),
+    ("providers.keys", "the API keys panel"),
     ("providers.install_salt", "made once by NodeCraft"),
     ("projects.recent", "Open recent"),
     ("updates.dismissed", "the update banner"),

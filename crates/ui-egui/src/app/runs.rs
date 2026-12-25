@@ -458,6 +458,8 @@ fn slot_of(target: &nodecraft_types::ProviderTarget, settings: &ProviderSettings
             provider_setup::comfy_slot(&server.name)
         }
         ("comfyui", None) => settings.default_comfy().map_or_else(|| adapter.to_owned(), |server| provider_setup::comfy_slot(&server.name)),
+        // One whose named key was removed leaves its jobs waiting, as a removed server does.
+        (_, Some(instance)) if provider_setup::key_account(adapter).is_some() => nodecraft_engine::named_keys::slot_of_instance(adapter, instance, settings)?,
         _ => adapter.to_owned(),
     })
 }

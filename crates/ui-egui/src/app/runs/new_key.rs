@@ -3,6 +3,7 @@
 //! sent with it ([`Keyed`]); jobs that were sent before are followed all the same.
 use super::{Board, For, Made, PluginGrant, ProviderSettings, Runs, is_plugin, slot_of};
 use nodecraft_engine::key_marks::address;
+use nodecraft_engine::named_keys;
 use nodecraft_engine::provider_keys::{self, Keyed};
 use nodecraft_engine::provider_setup::{Readiness, slot_adapter};
 use nodecraft_types::{ErrorKind, ProviderTarget};
@@ -47,6 +48,12 @@ fn grant_of(plugins: &Board, slot: &str) -> Option<PluginGrant> {
     board.provider(slot).map(|provider| PluginGrant::of(&provider.stamp))
 }
 
+/// Where the adapter in `slot` sends its key; an error for a named key that isn't there.
+fn goes_to(slot: &str, settings: &ProviderSettings) -> Result<Option<String>, ()> {
+    let settings = named_keys::settings_for(slot, settings).map_err(drop)?;
+    Ok(address(slot_adapter(slot), &settings).map(str::to_owned))
+}
+
 impl Runs {
     /// `slot` was built with `settings`.
     pub(super) fn built(&mut self, slot: &str, settings: ProviderSettings) {
@@ -83,8 +90,8 @@ impl Runs {
             // Kept when a run holds it, or the setup does for one to come.
             let Some(keys) = built.keys.upgrade() else { continue };
             if self.has_key_of(&built, accounts) {
-                let (adapter, change) = (slot_adapter(&built.slot), keys.replaced());
-                if address(adapter, &built.settings) == address(adapter, settings) {
+                let change = keys.replaced();
+                if goes_to(&built.slot, &built.settings) == goes_to(&built.slot, settings) {
                     let (slot, settings, grant) = (built.slot.clone(), built.settings.clone(), built.grant.clone());
                     self.new_keys.unasked.push(Renewal { slot, settings, grant, keys: built.keys.clone(), change });
                 } else {

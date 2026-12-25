@@ -17,7 +17,10 @@ impl NodeCraftApp {
         self.keys.waiting = self.waits_for_keys();
         let changes = self.keys.show(ctx, &mut self.session, &self.key_accounts, t);
         #[cfg(not(target_arch = "wasm32"))]
-        self.take_litellm_change();
+        {
+            self.take_litellm_change();
+            self.take_named_change();
+        }
         self.save_accounts(changes);
         #[cfg(not(target_arch = "wasm32"))]
         for change in self.keys.take_endpoint_changes() {
@@ -100,6 +103,63 @@ impl NodeCraftApp {
             self.save_address(|providers| providers.litellm_url = Some(before))?;
         }
         Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Unsupported, "the key couldn't be saved, so the address stays as it was"))
+    }
+
+    /// Saves what the panel says of a named key's entry, under the same rules as LiteLLM's address
+    /// ([`Self::take_litellm_change`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_named_change(&mut self) {
+        use crate::keys::NamedChange;
+        // A key refused at once leaves a second change: the entry before is set again.
+        for _ in 0..2 {
+            let Some(change) = self.keys.take_named_change() else { return };
+            let saved = match change {
+                NamedChange::Put(entry) => self.put_named(entry),
+                NamedChange::Back(before) => before.map_or(Ok(()), |entry| self.put_named(entry)).and_then(|()| {
+                    Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Unsupported, "the key couldn't be saved, so nothing was changed"))
+                }),
+                NamedChange::WithKey(entry, key) => self.save_named(entry, &key),
+            };
+            self.keys.named_notice(saved.err().map(|error| error.message));
+        }
+    }
+
+    /// Sets `entry` in place of the one with its name.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn put_named(&mut self, entry: nodecraft_engine::named_keys::NamedKey) -> Result<(), nodecraft_types::Error> {
+        self.save_address(|providers| {
+            match providers.keys.iter_mut().find(|key| key.provider == entry.provider && key.name == entry.name) {
+                Some(there) => *there = entry,
+                None => providers.keys.push(entry),
+            };
+        })
+    }
+
+    /// Takes a named key's entry out of settings; what it was.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn drop_named(&mut self, provider: &str, name: &str) -> (Option<nodecraft_engine::named_keys::NamedKey>, Result<(), nodecraft_types::Error>) {
+        let before = nodecraft_engine::named_keys::named_key(&self.provider_settings(), provider, name).cloned();
+        (before, self.save_address(|providers| providers.keys.retain(|key| key.provider != provider || key.name != name)))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_named(&mut self, entry: nodecraft_engine::named_keys::NamedKey, key: &nodecraft_engine::secrets::Secret) -> Result<(), nodecraft_types::Error> {
+        let (before, dropped) = self.drop_named(&entry.provider, &entry.name);
+        if let Err(error) = dropped {
+            if let Some(before) = before {
+                let _ = self.put_named(before);
+            }
+            return Err(nodecraft_types::Error::new(error.kind, format!("nothing was saved: {}", error.message)));
+        }
+        let change = self.keys.save_named_key(&mut self.session, &self.key_accounts, entry.clone(), before, key);
+        if let Some(change) = change {
+            // Answered at once: the entry first, as when the answer comes later.
+            let saved = self.put_named(entry);
+            let _ = self.keys.take_named_change();
+            self.save_accounts(vec![change]);
+            return saved;
+        }
+        Ok(())
     }
 
     /// Saves `change` in settings.

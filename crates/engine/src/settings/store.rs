@@ -46,7 +46,7 @@ every_key! {
     canvas: CanvasSettings { scroll, zoom_speed, minimap }
     keys: KeySettings { accounts, changed }
     providers: ProviderSettings {
-        comfyui, comfyui_default, litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, install_salt,
+        comfyui, comfyui_default, litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, keys, install_salt,
     }
     projects: ProjectSettings { recent }
     updates: UpdateSettings { check, channel, dismissed }

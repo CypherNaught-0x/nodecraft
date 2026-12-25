@@ -422,7 +422,8 @@ ComfyUI version, first device with free VRAM, and queue lengths. With several se
 (#864), `comfy.nodes.refresh {server}` checks one by name and `comfy.nodes.status` gives each
 server's last check under `servers`; only the default's node list is used for imports.
 `comfy.server.use {canvas, id, server}` picks the server a ComfyUI card runs on (`null` follows
-the default). As with option lists, only a host with a fetch
+the default). `provider.key.use {canvas, id, key}` picks which of its provider's keys any other card's
+model runs on, by name (`null` is the main key, #1272); the key itself never goes through it. As with option lists, only a host with a fetch
 service reads the list: the bridge to the desktop app does, the standalone CLI reports it
 unavailable.
 

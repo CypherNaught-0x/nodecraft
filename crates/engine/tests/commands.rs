@@ -301,6 +301,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "comfy.workflow.mapping",
         "comfy.workflow.mapping_set",
         "comfy.server.use",
+        "provider.key.use",
         "comfy.models.list",
         "comfy.models.preview",
         "comfy.models.use",

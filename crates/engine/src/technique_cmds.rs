@@ -564,6 +564,8 @@ fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, 
         node.field = None;
         // What the cards after a bypassed one showed is of this canvas only.
         node.config.remove(nodecraft_nodes::bypass::SHOWN_CONFIG);
+        // Whoever uses the version runs it on keys of their own (#1272).
+        node.config.remove(crate::named_keys::KEY_CONFIG);
         // Only the result in use comes along, as the version's example. One a batch fanned out
         // names that batch's items on the source canvas, so it stays behind.
         let example = original.history.iter().find(|generation| Some(generation.id) == original.active && generation.items.is_empty());

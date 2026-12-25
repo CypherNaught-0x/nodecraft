@@ -373,3 +373,22 @@ fn settings_inputs_and_outputs_far_down_a_large_canvas_are_kept() {
     assert!(next.outputs.iter().any(|choice| choice.node == last));
     assert_eq!(check_draft(&mut s, &next)["changes"], json!([]));
 }
+
+/// Its users have keys of their own, and couldn't change it (#1272).
+#[test]
+fn a_version_doesnt_say_which_key_its_cards_ran_on() {
+    let kinds = kinds();
+    let mut write = session_with(vec![]).document().canvases().get(&C).unwrap().nodes().get(&id(2)).unwrap().clone();
+    write.config.insert(crate::named_keys::KEY_CONFIG.into(), Value::Text("openai:studio".into()));
+    let mut s =
+        session_with(vec![Change::SetNode { canvas: C, node: titled(text(&kinds, 1, "a fox"), "Subject") }, Change::SetNode { canvas: C, node: write }]);
+    let suggested = draft(&mut s, json!({"canvas": C, "nodes": [id(2), id(3)]}));
+    publish_draft(&mut s, &suggested, T, V1, 40);
+    let named = |canvas: CanvasId| {
+        s.document().canvases().get(&canvas).unwrap().nodes().values().filter(|n| n.config.contains_key(crate::named_keys::KEY_CONFIG)).count()
+    };
+    assert_eq!((named(C), named(V1)), (1, 0));
+    let again = draft(&mut s, json!({"canvas": C, "nodes": [id(2), id(3)], "technique": T}));
+    let checked = check_draft(&mut s, &again);
+    assert_eq!(checked["changes"], json!([]), "the choice of a key is no edit: {checked}");
+}

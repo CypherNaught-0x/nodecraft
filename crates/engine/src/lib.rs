@@ -88,6 +88,7 @@ pub mod migrate_cmds;
 pub mod model_catalogs;
 pub mod model_cmds;
 pub mod model_swap;
+pub mod named_keys;
 pub mod navigation_cmds;
 pub mod node_cmds;
 pub mod node_export;

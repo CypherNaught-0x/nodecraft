@@ -14,13 +14,13 @@ use nodecraft_providers::http::{Http, HttpRequest, HttpResponse};
 use nodecraft_providers::{BoxFuture, ProviderError};
 use std::sync::Mutex;
 
-type App = Harness<'static, NodeCraftApp>;
-const KEY: &str = "sk-litellm-panel-fixture-not-real";
+pub(in crate::app) type App = Harness<'static, NodeCraftApp>;
+pub(in crate::app) const KEY: &str = "sk-litellm-panel-fixture-not-real";
 const SERVER: &str = "https://litellm.example";
 
 /// A LiteLLM server that takes [`KEY`] only, and notes each address asked and the end of its key.
 #[derive(Default)]
-struct Server {
+pub(in crate::app) struct Server {
     asked: Mutex<Vec<(String, bool)>>,
     models: Mutex<Vec<&'static str>>,
 }
@@ -46,7 +46,7 @@ impl Http for Server {
 
 /// The app with settings in `dir`, `store` as its keychain and a fetch thread over `server`, which
 /// reads `memory` for the key.
-fn app(dir: &std::path::Path, store: Arc<dyn SecretStore>, memory: Arc<MemoryStore>, server: Arc<Server>) -> App {
+pub(in crate::app) fn app(dir: &std::path::Path, store: Arc<dyn SecretStore>, memory: Arc<MemoryStore>, server: Arc<Server>) -> App {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (fetcher, mut service) = ListFetcher::spawn(Box::new(move |settings| {
         let env = HostEnv { keys: memory.as_ref(), http: server.clone(), settings, now_ms: Arc::new(|| 0), progress: None };
@@ -66,14 +66,14 @@ fn app(dir: &std::path::Path, store: Arc<dyn SecretStore>, memory: Arc<MemorySto
     h
 }
 
-fn plain(dir: &std::path::Path) -> (App, Arc<MemoryStore>, Arc<Server>) {
+pub(in crate::app) fn plain(dir: &std::path::Path) -> (App, Arc<MemoryStore>, Arc<Server>) {
     let (memory, server) = (Arc::new(MemoryStore::default()), Arc::new(Server::default()));
     *server.models.lock().unwrap() = vec!["studio-writer", "studio-paint"];
     (app(dir, memory.clone(), memory.clone(), server.clone()), memory, server)
 }
 
 /// Frames as the app runs them: the harness draws only, and what was answered is taken in before.
-fn frames(h: &mut App, count: usize) {
+pub(in crate::app) fn frames(h: &mut App, count: usize) {
     for _ in 0..count {
         let ctx = h.ctx.clone();
         h.state_mut().tick_keys(&ctx);
@@ -82,7 +82,7 @@ fn frames(h: &mut App, count: usize) {
     }
 }
 
-fn until(h: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+pub(in crate::app) fn until(h: &mut App, what: &str, done: impl Fn(&App) -> bool) {
     frames(h, 2);
     for _ in 0..600 {
         frames(h, 1);
@@ -104,7 +104,7 @@ fn offered(h: &App) -> Vec<String> {
     catalog.models(KIND).filter(|model| model.provider == "litellm-images").map(|model| model.id.trim_start_matches("litellm.").to_owned()).collect()
 }
 
-fn type_in(h: &mut App, label: &str, text: &str) {
+pub(in crate::app) fn type_in(h: &mut App, label: &str, text: &str) {
     h.get_by_label(label).scroll_to_me();
     h.run_steps(12);
     h.get_by_label(label).focus();
@@ -114,7 +114,7 @@ fn type_in(h: &mut App, label: &str, text: &str) {
     h.run_steps(3);
 }
 
-fn press(h: &mut App, label: &str) {
+pub(in crate::app) fn press(h: &mut App, label: &str) {
     h.get_by_role_and_label(Role::Button, label).scroll_to_me();
     h.run_steps(12);
     h.get_by_role_and_label(Role::Button, label).click();
