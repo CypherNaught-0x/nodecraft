@@ -98,6 +98,9 @@ pub struct HttpRequest {
     pub idle_timeout_ms: u64,
     /// The reply is refused (`ErrorKind::TooLarge`) once it grows past this.
     pub max_response_bytes: usize,
+    /// Whether a redirect is followed where the transport would. Off, the redirect is the reply, as
+    /// with [`Http::send_no_redirect`], for the ways of sending that have no such variant.
+    pub follow_redirects: bool,
 }
 
 impl std::fmt::Debug for HttpRequest {
@@ -123,6 +126,7 @@ impl HttpRequest {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            follow_redirects: true,
         }
     }
 
@@ -193,6 +197,11 @@ impl HttpRequest {
     pub fn max_response_bytes(mut self, max: usize) -> Self {
         self.max_response_bytes = max;
         self
+    }
+
+    /// Whether the request carries a credential.
+    pub(crate) fn has_secret(&self) -> bool {
+        self.headers.iter().any(|(name, _)| self.is_secret(name))
     }
 
     fn is_secret(&self, header: &str) -> bool {
@@ -437,7 +446,7 @@ mod reqwest_impl {
                     response.headers().iter().filter_map(|(n, v)| Some((n.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned()))).collect();
                 let location = headers.iter().find(|(n, _)| n == "location").map(|(_, v)| v.clone());
                 let next = match (status, location) {
-                    (301 | 302 | 303 | 307 | 308, Some(location)) => request.redirected(status, &location),
+                    (301 | 302 | 303 | 307 | 308, Some(location)) if request.follow_redirects => request.redirected(status, &location),
                     _ => None,
                 };
                 match next {

@@ -357,11 +357,34 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
         return comfy_profile::make(server, env);
     }
     let adapter = slot;
+    let env = &at_address(adapter, env)?;
+    let provider = built(adapter, env)?;
+    if provider.id() != adapter {
+        return Err(Readiness::Failed("the adapter reports a different id".into()));
+    }
+    Ok(match custom_base(adapter, env)? {
+        Some(base) if nodecraft_providers::moved::own_bases(adapter).is_some() => Arc::new(nodecraft_providers::moved::Moved::new(provider, base)),
+        _ => provider,
+    })
+}
+
+/// `env` for whoever sends `adapter`'s requests: where a custom base URL is set for it and it can't
+/// take one itself, its requests go there (#1271). An error when it must not be used at all.
+pub fn at_address<'a>(adapter: &str, env: &HostEnv<'a>) -> Result<HostEnv<'a>, Readiness> {
     // A key set up for a custom endpoint never goes to another adapter's own API (#960).
     if let Some(error) = crate::custom_endpoints::shared_key_conflict(env.settings, adapter) {
         return Err(Readiness::NotSetUp(error.message));
     }
-    let provider: Arc<dyn Provider> = match adapter {
+    let mut http = env.http.clone();
+    if let (Some(bases), Some(base)) = (nodecraft_providers::moved::own_bases(adapter), custom_base(adapter, env)?) {
+        http = Arc::new(nodecraft_providers::moved::MovedHttp::new(http, bases, base));
+    }
+    Ok(HostEnv { keys: env.keys, http, settings: env.settings, now_ms: env.now_ms.clone(), progress: env.progress.clone() })
+}
+
+/// The adapter called `adapter`, over `env` as it is.
+fn built(adapter: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readiness> {
+    Ok(match adapter {
         // Chat models (#503): the LLM client, keyed by its endpoint id.
         "openai" => Arc::new(chat("openai", Endpoint::openai, env)?),
         "anthropic" => Arc::new(chat("anthropic", Endpoint::anthropic, env)?),
@@ -433,7 +456,7 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
                     "its address starts with http://, so its virtual key would cross the network unencrypted; use an https:// address or a private IP address";
                 return Err(Readiness::NotSetUp(why.into()));
             }
-            if slot == "litellm-images" {
+            if adapter == "litellm-images" {
                 let server = nodecraft_providers::base_url::ServerUrl::parse(&url).map_err(adapter_error)?;
                 Arc::new(nodecraft_providers::litellm_images::LiteLlmImages::new(server, key, env.http.clone()).map_err(adapter_error)?)
             } else {
@@ -455,7 +478,14 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
             }
             Arc::new(nodecraft_providers::stability::Stability::new(needs_key(env.keys, "stability")?, env.http.clone()))
         }
-        "openai-audio" => Arc::new(nodecraft_providers::openai_audio::OpenAiAudio::new(needs_key(env.keys, "openai")?, env.http.clone())),
+        "openai-audio" => {
+            let audio = nodecraft_providers::openai_audio::OpenAiAudio::new(needs_key(env.keys, "openai")?, env.http.clone());
+            // Its Realtime socket isn't one of the requests that `env.http` moves.
+            Arc::new(match custom_base(adapter, env)? {
+                Some(base) => audio.at(&base),
+                None => audio,
+            })
+        }
         "replicate" => Arc::new(nodecraft_providers::replicate::Replicate::new(needs_key(env.keys, "replicate")?, env.http.clone())),
         "seedream" => Arc::new(nodecraft_providers::seedream::Seedream::new(needs_key(env.keys, "seedream")?, env.http.clone())),
         "bfl" => Arc::new(nodecraft_providers::bfl::Bfl::new(needs_key(env.keys, "bfl")?, env.http.clone())),
@@ -483,11 +513,7 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
         "comfy-cloud" => Arc::new(nodecraft_providers::comfy_cloud::ComfyCloud::new(needs_key(env.keys, "comfy-cloud")?, env.http.clone(), env.now_ms.clone())),
         "comfyui" => Arc::new(comfyui(env)?),
         _ => return Err(Readiness::NotSetUp("NodeCraft can't run this provider's models yet".into())),
-    };
-    if provider.id() != adapter {
-        return Err(Readiness::Failed("the adapter reports a different id".into()));
-    }
-    Ok(provider)
+    })
 }
 
 /// The adapters built so far, and why the others can't run.

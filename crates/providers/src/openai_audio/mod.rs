@@ -31,6 +31,8 @@ pub struct OpenAiAudio {
     http: Arc<dyn Http>,
     /// Opens Realtime connections; none in a browser.
     sockets: Option<Arc<dyn socket::Sockets>>,
+    /// Where they lead; none at a custom address that can't take one.
+    realtime: Option<String>,
 }
 impl OpenAiAudio {
     pub fn new(key: Secret, http: Arc<dyn Http>) -> Self {
@@ -38,7 +40,13 @@ impl OpenAiAudio {
         let sockets: Option<Arc<dyn socket::Sockets>> = Some(Arc::new(socket::native::NativeSockets));
         #[cfg(target_arch = "wasm32")]
         let sockets = None;
-        Self { key, http, sockets }
+        Self { key, http, sockets, realtime: Some(realtime::URL.to_owned()) }
+    }
+    /// Opens Realtime connections at `base`, set in place of OpenAI's own API (#1271): `http` is moved by
+    /// whoever gave it, and a socket isn't one of its requests.
+    pub fn at(self, base: &crate::base_url::BaseUrl) -> Self {
+        let realtime = base.join(realtime::PATH).strip_prefix("https://").map(|rest| format!("wss://{rest}"));
+        Self { realtime, ..self }
     }
     /// Opens Realtime connections with `sockets` instead.
     pub fn with_sockets(self, sockets: Arc<dyn socket::Sockets>) -> Self {

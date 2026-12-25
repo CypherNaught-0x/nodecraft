@@ -1249,7 +1249,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_config(
             dir.path(),
-            "schema_version = 2\n[providers]\ninstall_salt = \"s\"\nlitellm_url = \"http://127.0.0.1:4000\"\n[providers.base_urls]\nopenai = \"http://127.0.0.1:4000/v1\"\nanthropic = 3\nOpenAI_Images = \"https://x.example/v1\"\nreplicate = \"https://x.example\"\n",
+            "schema_version = 2\n[providers]\ninstall_salt = \"s\"\nlitellm_url = \"http://127.0.0.1:4000\"\n[providers.base_urls]\nopenai = \"http://127.0.0.1:4000/v1\"\nanthropic = 3\nOpenAI_Images = \"https://x.example/v1\"\nbedrock = \"https://x.example\"\n",
         );
         let (mut store, report) = open_in(dir.path());
         assert!(report.section_errors.is_empty(), "{report:?}");
@@ -1268,7 +1268,7 @@ mod tests {
         let saved = &store.get().providers;
         assert_eq!(saved.base_urls.get("openai").and_then(BaseUrlEntry::text), Some("https://proxy.example/v1"));
         assert_eq!(saved.base_urls.get("anthropic"), Some(&BaseUrlEntry::Unreadable(serde_json::json!(3))), "kept as written");
-        assert_eq!(saved.base_urls.get("replicate").and_then(BaseUrlEntry::text), Some("https://x.example"), "unknown keys are kept");
+        assert_eq!(saved.base_urls.get("bedrock").and_then(BaseUrlEntry::text), Some("https://x.example"), "unknown keys are kept");
         // TOML `nan` and `inf` read as unreadable, never as unset, and are saved back readable.
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "schema_version = 2\n[providers]\ninstall_salt = \"s\"\n[providers.base_urls]\nopenai = nan\nanthropic = inf\n");

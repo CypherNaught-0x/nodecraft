@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Wire(AtomicUsize, std::sync::Mutex<Vec<HttpRequest>>);
 impl Http for Wire {
+    fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        self.send(request)
+    }
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         self.1.lock().unwrap().push(request);
@@ -701,6 +704,43 @@ fn magnific38_host_uses_a_separate_key_account_and_construction_sends_nothing() 
     assert_eq!(http.0.load(Ordering::SeqCst), 0, "creating an adapter never validates a key with a paid request");
 }
 
+/// Every listed provider goes to its custom address, with its key, and the voice and preset lists too
+/// (#1271).
+#[test]
+fn every_listed_provider_is_built_at_its_custom_address() {
+    const KEY: &str = "fixture-id-0001:fixture-public-1271";
+    let keys = MemoryStore::default();
+    let mut settings = ProviderSettings::default();
+    for entry in crate::custom_endpoints::PROVIDERS {
+        keys.set(&Account::new(key_account(entry.provider).unwrap()).unwrap(), &Secret::new(KEY).unwrap()).unwrap();
+        settings.base_urls.insert(entry.provider.into(), "https://gateway.example/there".into());
+    }
+    let http = Arc::new(Wire::default());
+    for entry in crate::custom_endpoints::PROVIDERS {
+        let provider = make(entry.provider, &env(&keys, &http, &settings)).unwrap_or_else(|why| panic!("{}: {why:?}", entry.provider));
+        assert_eq!((provider.id(), provider.custom_base_url()), (entry.provider, Some("https://gateway.example/there")));
+        assert!(!provider.retry_ambiguous_submit(), "{}", entry.provider);
+    }
+    assert!(http.1.lock().unwrap().is_empty(), "building asks nothing");
+    for (provider, model) in [("huggingface", "openai/gpt-oss-120b:groq"), ("gemini-llm", "gemini-3.8-flash")] {
+        let job = ProviderJob {
+            model: model.into(),
+            params: Default::default(),
+            inputs: vec![nodecraft_providers::JobInput::Text { role: "prompt".into(), text: "A lake".into() }],
+            idempotency_key: "public-fixture-1271".into(),
+        };
+        assert!(futures::executor::block_on(make(provider, &env(&keys, &http, &settings)).unwrap().submit(&job)).is_err(), "offline");
+        let sent = std::mem::take(&mut *http.1.lock().unwrap());
+        assert!(!sent.is_empty() && sent.iter().all(|request| request.url.starts_with("https://gateway.example/there/")), "{provider}");
+    }
+    let whole = env(&keys, &http, &settings);
+    let _ = futures::executor::block_on(elevenlabs(&at_address("elevenlabs", &whole).unwrap()).unwrap().voices());
+    let _ = futures::executor::block_on(higgsfield(&at_address("higgsfield", &whole).unwrap()).unwrap().soul_ids());
+    let sent = http.1.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|request| request.url.starts_with("https://gateway.example/there/v")), "{:?}", sent.iter().map(|r| &r.url).collect::<Vec<_>>());
+}
+
 #[test]
 fn custom_base_urls_route_catalog_providers_to_the_configured_server_only() {
     const KEY: &str = "sk-openai-public-fixture-960";
@@ -715,6 +755,9 @@ fn custom_base_urls_route_catalog_providers_to_the_configured_server_only() {
         idempotency_key: "public-fixture-960".into(),
     };
     // Nothing set: every listed provider keeps its own API.
+    for entry in crate::custom_endpoints::PROVIDERS.iter().filter(|entry| !matches!(key_account(entry.provider), Some("openai" | "anthropic"))) {
+        keys.set(&Account::new(key_account(entry.provider).unwrap()).unwrap(), &Secret::new("fixture-id-0001:fixture-public-960").unwrap()).unwrap();
+    }
     for entry in crate::custom_endpoints::PROVIDERS {
         let provider = make(entry.provider, &env(&keys, &http, &ProviderSettings::default())).unwrap();
         assert_eq!(provider.custom_base_url(), None, "{}", entry.provider);
@@ -758,7 +801,7 @@ fn a_key_set_up_for_a_custom_base_url_never_reaches_another_adapters_own_api() {
     let http = Arc::new(Wire::default());
     let mut settings = ProviderSettings::default();
     settings.base_urls.insert("openai".into(), "https://gateway.example/v1".into());
-    // openai-images and openai-audio read the same `openai` key and have no base URL of their own.
+    // openai-images and openai-audio read the same `openai` key and have no base URL set.
     for adapter in ["openai-images", "openai-audio"] {
         let Err(Readiness::NotSetUp(why)) = make(adapter, &env(&keys, &http, &settings)) else { panic!("{adapter} must refuse") };
         assert!(why.contains("openai key") && why.contains("custom base URL") && !why.contains(KEY), "{why}");
@@ -770,7 +813,9 @@ fn a_key_set_up_for_a_custom_base_url_never_reaches_another_adapters_own_api() {
     // With its own base URL, it is built and sends there.
     settings.base_urls.insert("openai-images".into(), "https://gateway.example/v1".into());
     assert_eq!(make("openai-images", &env(&keys, &http, &settings)).unwrap().custom_base_url(), Some("https://gateway.example/v1"));
-    assert!(make("openai-audio", &env(&keys, &http, &settings)).is_err(), "openai-audio takes no base URL, so it stays refused");
+    assert!(make("openai-audio", &env(&keys, &http, &settings)).is_err(), "openai-audio has none yet, so it stays refused");
+    settings.base_urls.insert("openai-audio".into(), "https://gateway.example/v1".into());
+    assert_eq!(make("openai-audio", &env(&keys, &http, &settings)).unwrap().custom_base_url(), Some("https://gateway.example/v1"));
     // Unrelated accounts are unaffected.
     keys.set(&Account::new("anthropic").unwrap(), &Secret::new(KEY).unwrap()).unwrap();
     assert!(make("anthropic", &env(&keys, &http, &settings)).is_ok());

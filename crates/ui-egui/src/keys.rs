@@ -554,7 +554,7 @@ impl KeysPanel {
             }
             controls::section_head(ui, t, "Add or replace a key", "");
             changes.extend(self.add_key(ui, session, settings, t));
-            self.endpoints.show(ui, t);
+            self.endpoints.show(ui, self.account.trim(), t);
         });
         if !open {
             // Closing forgets anything typed: the key lives only in the keychain.

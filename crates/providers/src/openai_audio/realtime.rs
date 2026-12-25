@@ -12,7 +12,9 @@ use base64::Engine as _;
 use nodecraft_types::{Currency, Money};
 use serde_json::{Value, json};
 
-const URL: &str = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini";
+pub(super) const URL: &str = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini";
+/// The same, below a base URL.
+pub(super) const PATH: &str = "realtime?model=gpt-realtime-2.1-mini";
 pub(super) const VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"];
 const SAMPLE_RATE: u32 = 24_000;
 /// A session answers with a few dozen kinds of event, most of them deltas; one that sends more
@@ -116,9 +118,12 @@ impl OpenAiAudio {
         let Some(sockets) = &self.sockets else {
             return Err(invalid("OpenAI Realtime speech needs the desktop app or the command line; a browser can't sign in to it"));
         };
+        let Some(url) = self.realtime.clone() else {
+            return Err(invalid("OpenAI Realtime speech needs an encrypted connection: set an https:// address for OpenAI speech and transcription"));
+        };
         let headers = vec![("Authorization".to_owned(), format!("Bearer {}", self.key.expose())), ("User-Agent".to_owned(), crate::USER_AGENT.to_owned())];
         // Nothing is bought until a response is asked for: a connection costs nothing.
-        let mut socket = sockets.open(URL.into(), headers).await?;
+        let mut socket = sockets.open(url, headers).await?;
         self.settle(socket.as_mut(), "session.created").await?;
         socket.send(speech.session().to_string()).await?;
         self.settle(socket.as_mut(), "session.updated").await?;

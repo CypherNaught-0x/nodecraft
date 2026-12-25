@@ -116,6 +116,39 @@ fn a_bad_address_is_refused_before_anything_is_saved() {
     }
 }
 
+/// Any provider's address is set where its key is (#1271): choosing one lists its rows, one that has an
+/// address stays listed, and one that can't have any says why.
+#[test]
+fn the_chosen_provider_can_be_given_an_address_or_says_why_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = app(dir.path());
+    let listed = |h: &Harness<'static, NodeCraftApp>, label: &str| h.query_by_role_and_label(Role::TextInput, label).is_some();
+    assert!(!listed(&h, "Replicate"), "not one of the few always shown");
+    h.state_mut().keys.open_for("replicate");
+    h.run_steps(12);
+    assert!(listed(&h, "Replicate") && listed(&h, "OpenAI chat"));
+    assert!(h.query_by_label("https://api.replicate.com/v1 (default)").is_some());
+    h.get_by_role_and_label(Role::TextInput, "Replicate").scroll_to_me();
+    h.run_steps(12);
+    h.get_by_role_and_label(Role::TextInput, "Replicate").focus();
+    h.run();
+    h.event(egui::Event::Text("https://gateway.example/replicate".into()));
+    h.run();
+    let row = h.get_by_role_and_label(Role::TextInput, "Replicate").rect().center().y;
+    h.get_all_by_role_and_label(Role::Button, "Save address").find(|button| (0.0..48.0).contains(&(button.rect().center().y - row))).unwrap().click();
+    h.run();
+    let (store, _) = open(Location::Dir(dir.path().to_path_buf()));
+    assert_eq!(store.get().providers.base_urls.get("replicate").and_then(|entry| entry.text()), Some("https://gateway.example/replicate"));
+    h.state_mut().keys.open_for("gemini");
+    h.run_steps(12);
+    for label in ["Gemini text", "Gemini images", "Gemini video", "Replicate"] {
+        assert!(listed(&h, label), "{label}");
+    }
+    h.state_mut().keys.open_for("bedrock");
+    h.run_steps(12);
+    assert!(h.query_by_label_contains("Amazon Bedrock's address follows from its AWS Region").is_some());
+}
+
 /// Without settings to save in, the rows aren't offered, and a change is refused.
 #[test]
 fn without_settings_the_rows_are_not_offered() {

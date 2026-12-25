@@ -98,7 +98,7 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
     ("keys.changed", "noted by NodeCraft"),
     ("providers.comfyui", "the ComfyUI panel"),
     ("providers.comfyui_default", "the ComfyUI panel"),
-    ("providers.litellm_url", "the settings file"),
+    ("providers.litellm_url", "the API keys panel"),
     ("providers.azure_openai_url", "the settings file"),
     ("providers.bedrock_region", "the settings file"),
     ("providers.google_cloud_location", "the settings file"),

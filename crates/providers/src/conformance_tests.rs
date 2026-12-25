@@ -847,3 +847,62 @@ fn providers_with_a_documented_limit_say_so() {
     assert_eq!(crate::tripo::Tripo::new(key(), http.clone()).max_jobs_at_once(), Some(5));
     assert_eq!(crate::fal::Fal::new(key(), http).max_jobs_at_once(), None, "fal queues what is over an account's limit");
 }
+
+/// Every request of an adapter that can be moved goes to the address set for it, its key with it, and
+/// only files are fetched from elsewhere (#1271).
+#[test]
+fn a_moved_adapter_sends_its_key_to_the_address_set_for_it_only() {
+    use crate::base_url::BaseUrl;
+    use crate::moved::{Moved, MovedHttp, own_bases};
+    const HERE: &str = "https://gateway.example/there";
+    let mut moved = Vec::new();
+    for case in cases() {
+        let Some(bases) = own_bases(case.name) else { continue };
+        moved.push(case.name);
+        let replies = case.before.into_iter().chain(case.queue.iter().flat_map(|queue| {
+            let file = queue.file.clone().map(|bytes| file(&bytes));
+            [ok(queue.created.clone())].into_iter().chain(queue.finished.clone()).chain(file)
+        }));
+        let replies: Vec<_> = if case.queue.is_some() { replies.collect() } else { vec![HttpResponse { status: 401, ..ok(json!({})) }] };
+        let script = Script::new(replies);
+        let base = BaseUrl::parse(HERE).unwrap();
+        let http = Arc::new(MovedHttp::new(script.clone(), bases, base.clone()));
+        let provider = Moved::new((case.build)(http), base);
+        assert_eq!((provider.custom_base_url(), provider.retry_ambiguous_submit()), (Some(HERE), false), "{}", case.name);
+        let submitted = block_on(provider.submit(&case.job));
+        if case.queue.is_some() {
+            if let Submission::Queued(handle) = submitted.unwrap_or_else(|error| panic!("{}: {error:?}", case.name)) {
+                block_on(provider.poll(&handle)).unwrap_or_else(|error| panic!("{}: {error:?}", case.name));
+            }
+            assert!(script.is_done(), "{}", case.name);
+        }
+        let sent = script.sent();
+        assert!(sent.first().is_some_and(|request| request.url.starts_with("https://gateway.example/there/")), "{}", case.name);
+        for request in &sent {
+            assert_eq!(request.has_secret(), request.url.starts_with("https://gateway.example/there/"), "{}: {}", case.name, request.url);
+        }
+    }
+    // The two chat clients have no case here: `provider_setup` in the engine sends a job with each.
+    let expected = [
+        "bfl",
+        "deepgram",
+        "elevenlabs",
+        "fal",
+        "gemini-images",
+        "gemini-video",
+        "higgsfield",
+        "kling",
+        "magnific",
+        "meshy",
+        "openai-audio",
+        "replicate",
+        "runway",
+        "seedance",
+        "seedream",
+        "stability",
+        "tripo",
+    ];
+    moved.sort_unstable();
+    moved.dedup();
+    assert_eq!(moved, expected);
+}
