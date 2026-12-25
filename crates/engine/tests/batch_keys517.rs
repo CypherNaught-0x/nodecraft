@@ -996,6 +996,31 @@ fn a_batch_item_turned_away_keeps_its_key_in_the_partial_result() {
     assert_eq!((f.keeper.sent().last(), f.keeper.billed()), (kept.first(), 2), "the owl's job is the one already paid for");
 }
 
+/// What the card says of an item that was turned away is what its next run does, in this session and a later one.
+#[test]
+fn a_batch_item_turned_away_says_that_it_is_asked_for_again_under_its_key() {
+    for pricing in [PER_CALL, r#"type = "by_usage", currency = "USD""#] {
+        let mut f = fixture_of(catalog(pricing));
+        f.keeper.set("an owl", Mode::LoseThenRefuse);
+        run(&mut f);
+        let kept = missing_owl(&f).1;
+        assert_eq!(kept.len(), 1, "{pricing}");
+        // Another computer's launch has only the partial result.
+        let keeper = f.keeper.clone();
+        let mut f = fixture_with(&keeper, f.session.document().clone(), UsageLog::default(), catalog(pricing), 1);
+        for _ in 0..2 {
+            let reason = failure(&run(&mut f));
+            assert_eq!((keeper.sent().last(), missing_owl(&f).1), (kept.first(), kept.clone()), "{pricing}");
+            assert!(reason.contains("Running this card again, unchanged, looks for it first") && reason.contains("may cost a second time"), "{reason}");
+            assert!(!reason.contains("can't be asked"), "{reason}");
+        }
+        keeper.set("an owl", Mode::Answer);
+        run(&mut f);
+        assert!(active(&f).incomplete.is_none());
+        assert_eq!((keeper.sent().last(), keeper.billed()), (kept.first(), 2), "{pricing}: found, not bought");
+    }
+}
+
 /// Pumps until `done`.
 fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);

@@ -305,6 +305,12 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         return None;
     }
     let template = lock(&active.templates).get(&job).cloned()?;
+    // Only a partial result has that job ([`leave_decided`]). It keeps the key, and the card's next run asks under
+    // that once more. Nobody here knows what became of the job, so nothing else is kept or promised.
+    if billed.refused && recalled.is_none() {
+        active.run.job_unanswered(job);
+        return template.is_paid().then_some(Left::LostUnlessKnown);
+    }
     let answered = template.answered.saturating_add(u32::from(billed.answered));
     // An answer that can't be used is asked for once more, and one that brings no result a few
     // times, not forever: a link that expired never works again.
