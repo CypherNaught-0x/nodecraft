@@ -230,8 +230,16 @@ impl GenerationCatalog {
     /// whose provider is a plugin's goes, and each package's join the rest. A package whose
     /// models the catalog can't hold (too many, or past its limits) is left out on its own, so
     /// it never takes the other packages' models with it.
+    /// Models a server lists only fill what plugins leave, whichever was published first.
     pub(crate) fn with_plugin_models(&self, packages: Vec<Vec<nodecraft_catalog::ModelDescriptor>>) -> Result<Self, Error> {
         let prefix = nodecraft_plugin::id::PLUGIN_PREFIX;
+        let is_listed = |m: &&nodecraft_catalog::ModelDescriptor| crate::model_catalogs::LISTED_PROVIDERS.contains(&m.provider.as_str());
+        let mut listed: Vec<_> = self.0.catalog.catalog().models().filter(is_listed).cloned().collect();
+        if !listed.is_empty() {
+            listed.sort_by_key(crate::model_catalogs::rank);
+            let (without, _) = self.with_listed_models(Vec::new())?;
+            return Ok(without.with_plugin_models(packages)?.with_listed_models(listed)?.0);
+        }
         let base: Vec<_> = self.0.catalog.catalog().models().filter(|m| !m.provider.starts_with(prefix)).cloned().collect();
         let build = |models: &[nodecraft_catalog::ModelDescriptor]| Self::new(RunCatalog::new(Catalog::from_models(models.iter().cloned())?)?);
         let all: Vec<_> = base.iter().cloned().chain(packages.iter().flatten().cloned()).collect();
@@ -247,6 +255,26 @@ impl GenerationCatalog {
             }
         }
         build(&kept)
+    }
+    /// This catalog with the models a server lists ([`crate::model_catalogs`]) replaced by `models`,
+    /// in order, as many as it holds; and how many that is. The rest is untouched.
+    pub(crate) fn with_listed_models(&self, models: Vec<nodecraft_catalog::ModelDescriptor>) -> Result<(Self, usize), Error> {
+        let listed = crate::model_catalogs::LISTED_PROVIDERS;
+        let base: Vec<_> = self.0.catalog.catalog().models().filter(|m| !listed.contains(&m.provider.as_str())).cloned().collect();
+        let build = |n: usize| {
+            let models = models.iter().take(n);
+            Self::new(RunCatalog::new(Catalog::from_models(base.iter().chain(models).cloned())?)?)
+        };
+        if let Ok(catalog) = build(models.len()) {
+            return Ok((catalog, models.len()));
+        }
+        // The most that fit; none always do.
+        let (mut fits, mut fails) = (0usize, models.len());
+        while fails.saturating_sub(fits) > 1 {
+            let mid = fits.midpoint(fails);
+            if build(mid).is_ok() { fits = mid } else { fails = mid }
+        }
+        Ok((build(fits)?, fits))
     }
     /// `kinds` with this catalog's generation kinds in place of the ones it has.
     pub(crate) fn rebind(&self, kinds: &nodecraft_nodes::Registry) -> Result<nodecraft_nodes::Registry, Error> {

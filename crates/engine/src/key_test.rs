@@ -140,6 +140,7 @@ fn plan(account: &Account) -> Result<Probe, &'static str> {
 /// account whose providers take no custom base URL.
 fn plan_at(account: &Account, base: &nodecraft_providers::base_url::BaseUrl) -> Option<(Probe, String)> {
     match account.as_str() {
+        "litellm" => Some((probe("the LiteLLM server", "", "Authorization", "Bearer "), base.join("models"))),
         "openai" => Some((probe("the custom server", "", "Authorization", "Bearer "), base.join("models"))),
         "anthropic" => {
             Some((Probe { extra: &[("anthropic-version", "2023-06-01")], ..probe("the custom server", "", "x-api-key", "") }, base.join("models?limit=1")))

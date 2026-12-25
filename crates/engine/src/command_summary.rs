@@ -63,6 +63,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("automation.mcp_server_status", "Whether the built-in MCP server is running"),
     ("comfy.models.list", "Models the ComfyUI server can load"),
     ("comfy.nodes.refresh", "Reads the nodes the ComfyUI server offers"),
+    ("models.catalog_refresh", "Reads the models your LiteLLM server offers"),
+    ("models.catalog_status", "What was last read from your LiteLLM server"),
     ("comfy.nodes.status", "What the last ComfyUI node read found"),
     ("export.results_zip", "Saves this canvas's results to files"),
     ("export.results_zip_plan", "What a ZIP of this canvas's results would hold"),

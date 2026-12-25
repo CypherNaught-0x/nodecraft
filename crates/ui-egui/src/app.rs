@@ -447,6 +447,8 @@ mod viewer;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod card_toolbar;
+#[cfg(not(target_arch = "wasm32"))]
+mod model_lists;
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -778,6 +780,8 @@ pub struct NodeCraftApp {
     attention: run_attention::RunAttention,
     /// Fetches the option lists `options.refresh` asks for (#529).
     option_fetch: Option<option_fetch::OptionFetcher>,
+    #[cfg(not(target_arch = "wasm32"))]
+    model_lists: Option<model_lists::ListFetcher>,
     template_fetch: Option<template_fetch::TemplateFetcher>,
     /// Reads the ComfyUI server's nodes `comfy.nodes.refresh` asks for (#9).
     #[cfg(not(target_arch = "wasm32"))]
@@ -925,6 +929,13 @@ impl NodeCraftApp {
                 None
             }
         };
+        let model_lists = match model_lists::ListFetcher::new(&mut services) {
+            Ok(fetcher) => Some(fetcher),
+            Err(e) => {
+                log::warn!("LiteLLM's models can't be read: {}", e.message);
+                None
+            }
+        };
         let comfy_nodes = match comfy_nodes::ComfyNodesFetcher::new(&mut services) {
             Ok(fetcher) => Some(fetcher),
             Err(e) => {
@@ -1002,6 +1013,7 @@ impl NodeCraftApp {
         }
         app.runs = runs;
         app.option_fetch = option_fetch;
+        app.model_lists = model_lists;
         // Verified templates kept from earlier updates (#954): the template worker reads and
         // checks them off the UI thread and writes new ones; never the network. The bundled set
         // stays the floor whatever the cache holds.
@@ -1623,6 +1635,8 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             attention: Default::default(),
             option_fetch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            model_lists: None,
             template_fetch: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_nodes: None,
@@ -3362,6 +3376,11 @@ impl NodeCraftApp {
             changed.done(accounts);
         }
         self.start_at_once.forget_press();
+        // Another key may use other models.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(lists) = self.model_lists.as_ref().filter(|_| accounts.iter().any(|account| account == crate::keys::LITELLM_ACCOUNT)) {
+            lists.refresh();
+        }
         if let Some(confirm) = &mut self.run_confirm {
             confirm.keys_changed();
         }
@@ -3383,6 +3402,7 @@ impl NodeCraftApp {
         if let Some(results) = &self.key_results {
             self.keys.tick(ctx.input(|i| i.time));
             let (changes, others) = self.keys.receive(results.drain());
+            self.take_litellm_change();
             let changed_elsewhere: Vec<String> = others
                 .iter()
                 .filter(|outcome| {
@@ -4189,6 +4209,8 @@ impl eframe::App for NodeCraftApp {
         self.tick_browser_providers();
         self.tick_runs(ctx);
         self.tick_option_fetch(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tick_model_lists(ctx);
         self.tick_template_fetch(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_comfy_nodes(ctx);

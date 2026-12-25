@@ -118,7 +118,7 @@ impl BrowserProviders {
             }
             address("LiteLLM server", egui::Id::new("browser_litellm_url"), "http://127.0.0.1:4000").text(ui, t, &mut self.litellm);
             controls::note(ui, t, "Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
-            controls::note(ui, t, "LiteLLM models are not available yet. You can save this address for future use.");
+            controls::note(ui, t, "LiteLLM models run in the desktop app and the CLI, not in the browser yet. You can save this address for future use.");
             controls::section_head(ui, t, "Custom endpoints", "");
             controls::note(
                 ui,

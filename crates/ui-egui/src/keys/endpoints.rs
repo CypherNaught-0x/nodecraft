@@ -84,8 +84,8 @@ impl Endpoints {
         super::explain(
             ui,
             t,
-            "Send a provider's requests and its key to another server that speaks its API, such as a LiteLLM proxy or vLLM. \
-             Leave blank for the provider's own API. Test checks the key at the address in use.",
+            "Send a provider's requests and its key to another server that speaks its API, such as vLLM. \
+             Leave blank for the provider's own API. For a LiteLLM server, choose LiteLLM as the provider above instead. Test checks the key at the address in use.",
         );
         ui.add_space(t.space_xs);
         for entry in custom_endpoints::available() {

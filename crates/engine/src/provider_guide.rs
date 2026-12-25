@@ -114,7 +114,7 @@ pub fn needs(adapter: &str, keys: &KeySettings, settings: &ProviderSettings) -> 
         // Comfy Cloud runs workflows, not the catalog's models.
         "comfyui" => unless(settings.default_comfy().is_some_and(|server| !server.is_cloud()), Needs::Server),
         // Its key is optional.
-        "litellm" => unless(given(&settings.litellm_url), Needs::Server),
+        "litellm" | "litellm-images" => unless(given(&settings.litellm_url), Needs::Server),
         "azure-openai" => unless(given(&settings.azure_openai_url), Needs::Setup).or_else(|| unless(has("azure-openai"), Needs::Key)),
         "bedrock" => {
             let key = has("bedrock") || has("bedrock:aws-access-key-id") && has("bedrock:aws-secret-access-key");

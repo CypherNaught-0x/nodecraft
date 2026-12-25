@@ -215,9 +215,15 @@ pub fn shared_key_conflict(settings: &ProviderSettings, adapter: &str) -> Option
     ))
 }
 
+/// The account of a LiteLLM server's key, which only that server knows (`litellm_url`).
+const LITELLM: &str = "litellm";
+
 /// Whether the key in keychain `account` is set up for a custom base URL: some provider that
 /// reads it has a base URL entry. `keys.test` doesn't send such a key to the provider's own API.
 pub fn account_redirected(settings: &ProviderSettings, account: &str) -> bool {
+    if account == LITELLM {
+        return crate::model_catalogs::configured(settings).is_some();
+    }
     PROVIDERS.iter().any(|entry| crate::provider_setup::key_account(entry.provider) == Some(account) && entry_set(settings, entry.provider))
 }
 
@@ -226,6 +232,10 @@ pub fn account_redirected(settings: &ProviderSettings, account: &str) -> bool {
 /// account isn't redirected, when its providers name different addresses (no single place to
 /// check), or when one is unusable.
 pub fn account_base_url(settings: &ProviderSettings, account: &str) -> Option<BaseUrl> {
+    if account == LITELLM {
+        let root = crate::model_catalogs::server_root(settings.litellm_url.as_deref()?).ok()??;
+        return BaseUrl::parse(&format!("{root}/v1")).ok();
+    }
     let mut found: Option<BaseUrl> = None;
     for entry in PROVIDERS.iter().filter(|entry| crate::provider_setup::key_account(entry.provider) == Some(account) && entry_set(settings, entry.provider)) {
         let url = base_url(settings, entry.provider).ok()??;

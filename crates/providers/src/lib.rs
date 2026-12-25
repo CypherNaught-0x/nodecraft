@@ -43,6 +43,7 @@ pub mod comfyui;
     feature = "google-cloud",
     feature = "higgsfield",
     feature = "kling",
+    feature = "litellm-images",
     feature = "magnific",
     feature = "meshy",
     feature = "openai-audio",
@@ -82,6 +83,8 @@ pub mod http;
 pub mod huggingface;
 #[cfg(feature = "kling")]
 pub mod kling;
+#[cfg(feature = "litellm-images")]
+pub mod litellm_images;
 #[cfg(feature = "llm")]
 pub mod llm;
 #[cfg(feature = "magnific")]
@@ -98,8 +101,9 @@ mod model_file;
 mod modelark;
 #[cfg(feature = "openai-audio")]
 pub mod openai_audio;
-/// OpenAI's error table, shared by its audio and image adapters.
-#[cfg(any(feature = "openai-audio", feature = "openai-images"))]
+/// OpenAI's error table, shared by its audio and image adapters and LiteLLM's image adapter.
+#[cfg(any(feature = "litellm-images", feature = "openai-audio", feature = "openai-images"))]
+#[allow(dead_code)]
 mod openai_error;
 #[cfg(feature = "openai-images")]
 pub mod openai_images;
@@ -119,6 +123,7 @@ mod provider;
     feature = "google-cloud",
     feature = "higgsfield",
     feature = "kling",
+    feature = "litellm-images",
     feature = "magnific",
     feature = "meshy",
     feature = "openai-audio",
@@ -181,6 +186,7 @@ pub use task::{
     feature = "google-veo",
     feature = "higgsfield",
     feature = "kling",
+    feature = "litellm-images",
     feature = "magnific",
     feature = "meshy",
     feature = "openai-audio",

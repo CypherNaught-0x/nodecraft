@@ -43,6 +43,8 @@ use crate::type_roles::Role as Type;
 
 mod endpoints;
 pub use endpoints::EndpointChange;
+mod litellm;
+pub use litellm::{ACCOUNT as LITELLM_ACCOUNT, LitellmChange};
 
 /// How long a request may wait for the keychain (an unanswered unlock prompt) before the row
 /// says its outcome is unknown and can be used again. A late answer is still applied.
@@ -192,6 +194,8 @@ pub struct KeysPanel {
     pub notice: Option<String>,
     /// The custom endpoint rows (#962), shown when the host gives settings.
     endpoints: endpoints::Endpoints,
+    /// The LiteLLM server's address and models (#1270), where the host gives settings.
+    litellm: litellm::Litellm,
     /// The run that is asked for again once its key is saved, as the host says each frame.
     pub(crate) waiting: Option<WaitingRun>,
     /// Opened to add a key for a known account: the key's field takes the keyboard.
@@ -215,6 +219,7 @@ impl Default for KeysPanel {
             confirm_remove: None,
             notice: None,
             endpoints: endpoints::Endpoints::default(),
+            litellm: Default::default(),
             waiting: None,
             focus_key: false,
         }
@@ -258,6 +263,37 @@ impl KeysPanel {
     pub(crate) fn reserved(&self) -> Vec<Account> {
         let accounts: BTreeSet<&Account> = self.pending.values().filter(|request| request.op == Op::Set).map(|request| &request.account).collect();
         accounts.into_iter().cloned().collect()
+    }
+
+    /// Whether a key for `account` is on its way to the keychain, so the stored one is about to change.
+    pub(crate) fn is_saving(&self, account: &str) -> bool {
+        self.pending.values().any(|request| request.op == Op::Set && !request.overdue && request.account.as_str() == account)
+    }
+
+    /// Whether a new LiteLLM address waits for its key to be saved: none is set meanwhile.
+    pub(crate) fn litellm_waits(&self) -> bool {
+        self.litellm.is_parked()
+    }
+
+    /// Saves the `key` of the new LiteLLM `address`, once the host has cleared the address `before` in
+    /// settings. [`Self::take_litellm_change`] then says which of the two to set: the new one when the
+    /// keychain has the key, however late it answers, and the one before when it can't be saved.
+    pub(crate) fn save_litellm_key(
+        &mut self,
+        session: &mut Session,
+        settings: &KeySettings,
+        address: String,
+        before: String,
+        key: &nodecraft_engine::secrets::Secret,
+    ) -> Option<AccountChange> {
+        let sent = self.next_seq;
+        let change = self.save(session, settings, LITELLM_ACCOUNT, key.expose().to_owned());
+        self.litellm.park(address, before, sent);
+        // Answered at once, or never sent.
+        if !self.pending.values().any(|request| request.seq == sent) {
+            self.litellm.answered(sent, change.is_some());
+        }
+        change
     }
 
     /// Keeps the rows bounded: rows for accounts that are neither remembered nor awaiting an
@@ -427,7 +463,10 @@ impl KeysPanel {
         let mut others = Vec::new();
         for outcome in outcomes {
             match self.pending.remove(&outcome.id) {
-                Some(request) => changes.extend(self.apply(&request.account, request.op, request.seq, outcome.result)),
+                Some(request) => {
+                    self.litellm.answered(request.seq, outcome.result.is_ok());
+                    changes.extend(self.apply(&request.account, request.op, request.seq, outcome.result));
+                }
                 None => others.push(outcome),
             }
         }
@@ -449,6 +488,25 @@ impl KeysPanel {
         self.endpoints.take_changes()
     }
 
+    /// Shows the LiteLLM server `settings` name, and whether its models are being read. The host calls
+    /// it each frame the panel is open, where it can save the address; `None` leaves it out.
+    pub fn sync_litellm(&mut self, settings: Option<&nodecraft_engine::settings::ProviderSettings>, reading: bool) {
+        match settings {
+            Some(settings) => self.litellm.sync(settings, reading),
+            None => self.litellm.forget(),
+        }
+    }
+
+    /// The LiteLLM address the person saved or removed, already checked, for the host to save.
+    pub fn take_litellm_change(&mut self) -> Option<LitellmChange> {
+        self.litellm.take_change()
+    }
+
+    /// Says why saving the LiteLLM address failed.
+    pub fn litellm_notice(&mut self, notice: Option<String>) {
+        self.litellm.notice = notice;
+    }
+
     /// What the endpoint rows say last went wrong.
     #[cfg(test)]
     pub(crate) fn endpoint_notice_text(&self) -> Option<&str> {
@@ -468,6 +526,7 @@ impl KeysPanel {
             if self.was_open {
                 self.forget_typed(ctx);
                 self.endpoints.forget();
+                self.litellm.forget();
                 self.confirm_remove = None;
                 self.was_open = false;
             }
@@ -490,6 +549,9 @@ impl KeysPanel {
             for (account, status) in &rows {
                 changes.extend(self.row(ui, session, account, status, t));
             }
+            if self.litellm.server(ui, session, t) {
+                self.account = LITELLM_ACCOUNT.to_owned();
+            }
             controls::section_head(ui, t, "Add or replace a key", "");
             changes.extend(self.add_key(ui, session, settings, t));
             self.endpoints.show(ui, t);
@@ -498,6 +560,7 @@ impl KeysPanel {
             // Closing forgets anything typed: the key lives only in the keychain.
             self.forget_typed(ctx);
             self.endpoints.forget();
+            self.litellm.forget();
             self.confirm_remove = None;
         }
         self.open = open;
@@ -582,7 +645,13 @@ impl KeysPanel {
             ui.hyperlink_to(egui::RichText::new("Powered by Runway").underline(), "https://runwayml.com");
         }
         self.about_the_key(ui, session, t);
-        let key = Field { label: "Key", empty: Some("Paste the key"), secret: true, id: Some(Self::key_field()), ..Default::default() };
+        let litellm = self.litellm.asks(&self.account);
+        if litellm {
+            let stored = self.rows.iter().any(|(account, status)| account.as_str() == LITELLM_ACCOUNT && *status != KeyStatus::Missing);
+            self.litellm.field(ui, t, stored && self.key.trim().is_empty());
+        }
+        let paste = if litellm { "Paste its key, if it needs one" } else { "Paste the key" };
+        let key = Field { label: "Key", empty: Some(paste), secret: true, id: Some(Self::key_field()), ..Default::default() };
         let key = key.text(ui, t, &mut self.key);
         if self.focus_key {
             // Asked for until it is there: what opened the panel may be a dialog, which keeps the
@@ -595,15 +664,31 @@ impl KeysPanel {
         if let Some(notice) = &self.notice {
             inline_error(ui, t, notice);
         }
-        let empty = self.key.trim().is_empty().then_some("Paste a key first");
+        let typed = !self.key.trim().is_empty();
+        let empty = if litellm { self.litellm.refuses(typed) } else { (!typed).then_some("Paste a key first") };
         if !crate::floating::answers(ui, t, |ui| controls::button("Save").look(Look::Primary).enabled(empty).show(ui, t).clicked()) {
             return None;
+        }
+        let name = self.account.clone();
+        if litellm {
+            let key = match typed.then(|| nodecraft_engine::secrets::Secret::new(&self.key)).transpose() {
+                Ok(key) => key,
+                Err(error) => {
+                    self.notice = Some(error.to_string());
+                    return None;
+                }
+            };
+            let key = self.litellm.save(key);
+            // Kept only when the address can't be used, to be saved once that is mended.
+            if self.litellm.notice.is_none() {
+                self.forget_typed(ui.ctx());
+            }
+            return self.save(session, settings, &name, key?.expose().to_owned());
         }
         // The field (and its undo history) is cleared whatever happens: the key lives only in the
         // keychain.
         let key = std::mem::take(&mut self.key);
         self.forget_typed(ui.ctx());
-        let name = self.account.clone();
         self.save(session, settings, &name, key)
     }
 

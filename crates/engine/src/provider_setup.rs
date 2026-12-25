@@ -82,7 +82,7 @@ pub fn key_account(adapter: &str) -> Option<&'static str> {
         "azure-openai" => Some("azure-openai"),
         "bedrock" => Some("bedrock"),
         "huggingface" => Some("huggingface"),
-        "litellm" => Some("litellm"),
+        "litellm" | "litellm-images" => Some("litellm"),
         "replicate" => Some("replicate"),
         "runway" => Some("runway"),
         "seedream" => Some("seedream"),
@@ -407,14 +407,17 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
             Arc::new(LlmClient::bedrock_chat(region, auth, env.http.clone()).map_err(adapter_error)?)
         }
         "huggingface" => Arc::new(nodecraft_providers::huggingface::HuggingFace::new(&needs_key(env.keys, "huggingface")?, env.http.clone())),
-        "litellm" => {
+        "litellm-images" if cfg!(target_arch = "wasm32") => {
+            return Err(Readiness::NotSetUp("images through LiteLLM need the desktop app's or the CLI's no-redirect HTTP transport".into()));
+        }
+        "litellm" | "litellm-images" => {
             let url = crate::browser_providers::server_url(env.settings.litellm_url.as_deref())
                 .map_err(|_| Readiness::NotSetUp("set a valid LiteLLM server address without credentials; keep its virtual key in API keys".into()))?
                 .ok_or_else(|| {
                     let why = if cfg!(target_arch = "wasm32") {
                         "open Providers and save the LiteLLM server address; allow this page's origin in the server's CORS settings"
                     } else {
-                        "add the LiteLLM server's address in provider settings (litellm_url)"
+                        "add the LiteLLM server's address in API keys"
                     };
                     Readiness::NotSetUp(why.into())
                 })?;
@@ -430,7 +433,12 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
                     "its address starts with http://, so its virtual key would cross the network unencrypted; use an https:// address or a private IP address";
                 return Err(Readiness::NotSetUp(why.into()));
             }
-            Arc::new(llm(Endpoint::litellm(&url, key.as_ref().map(ApiKey::from)), env))
+            if slot == "litellm-images" {
+                let server = nodecraft_providers::base_url::ServerUrl::parse(&url).map_err(adapter_error)?;
+                Arc::new(nodecraft_providers::litellm_images::LiteLlmImages::new(server, key, env.http.clone()).map_err(adapter_error)?)
+            } else {
+                Arc::new(llm(Endpoint::litellm(&url, key.as_ref().map(ApiKey::from)), env))
+            }
         }
         "openai-images" => {
             let base = custom_base("openai-images", env)?;

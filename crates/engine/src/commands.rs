@@ -389,6 +389,7 @@ impl Registry {
             crate::assist_cmds::specs,
             crate::bulk_cmds::specs,
             crate::model_cmds::specs,
+            crate::model_catalogs::specs,
             crate::edge_cmds::specs,
             crate::keys_cmds::specs,
             crate::browser_providers::specs,

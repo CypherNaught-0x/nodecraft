@@ -478,6 +478,21 @@ fn cases() -> Vec<Case> {
             queue: None,
         },
         Case {
+            name: "litellm-images",
+            build: |http| {
+                let server = crate::base_url::ServerUrl::parse("https://proxy.example").unwrap();
+                Arc::new(crate::litellm_images::LiteLlmImages::new(server, Some(key()), http).unwrap())
+            },
+            job: job("team/flux-pro", json!({})),
+            before: vec![],
+            refusals: vec![
+                (400, openai("400", "invalid_request_error"), UnsupportedInput),
+                (400, openai("400", "budget_exceeded"), Budget),
+                (429, openai("rate_limit_exceeded", "rate_limit_error"), RateLimited),
+            ],
+            queue: None,
+        },
+        Case {
             name: "openai-audio",
             build: |http| Arc::new(crate::openai_audio::OpenAiAudio::new(key(), http)),
             job: recording(crate::openai_audio::TRANSCRIBE),
