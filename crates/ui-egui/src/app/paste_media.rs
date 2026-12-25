@@ -57,32 +57,34 @@ impl NodeCraftApp {
 
     pub(super) fn import_pasted_png(&mut self, target: Target, png: &[u8]) {
         if !target.current(self) {
-            self.notice = Some("The document changed while reading the clipboard; nothing was added. Paste again.".into());
+            self.notice = self.notices.warning("The document changed while reading the clipboard; nothing was added. Paste again.");
             return;
         }
         if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-            self.notice = Some("The copied image isn't a PNG; nothing was pasted.".into());
+            self.notice = self.notices.warning("The copied image isn't a PNG; nothing was pasted.");
             return;
         }
         let at = target.position;
         let Some(id) = ids::node_id(self.session.document(), ("clipboard-image", self.session.revision(), at.x.to_bits(), at.y.to_bits())) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let incoming = [Incoming { name: "Pasted image.png", bytes: png }];
         let t = self.theme.tokens();
+        let heights = self.card_heights();
         match nodecraft_engine::import::import_files_positioned(&mut self.session, target.canvas, at, 0.0, &incoming, &[id], &[], &|node, kinds| {
-            Self::creation_position(node, kinds, t)
+            Self::creation_position(node, kinds, heights, t)
         }) {
             Ok(imported) => {
                 if let Some((_, why)) = imported.skipped.first() {
-                    self.notice = Some(format!("The copied image wasn't added: {why}."));
+                    self.notice = self.notices.error(format!("The copied image wasn't added: {why}."));
                 } else {
                     self.selection.replace(imported.nodes.iter().copied().collect());
                     self.notice = None;
+                    self.offer_rebuilds(imported.offers, imported.unoffered, at);
                 }
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 }

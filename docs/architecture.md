@@ -21,16 +21,16 @@ every CI run, and fails on an unregistered crate.
 | L0 | `types` | ids, `Modality`, `PortType`, `Value`, hashes, money, the error base (pure data, serde) | — |
 | L0 standalone | `media` | sniffing, decode/encode, thumbnails, metadata; image first, video/audio probes behind features | none allowed |
 | L0 standalone | `plugin` | the plugin package and wire contract: IDs, canonical JSON, manifest, inventory digest, signatures, frames and messages, locks, preservation ([spec](plugin-wire.md)) | none allowed |
-| L1 | `comfy` | ComfyUI client: servers, `/object_info`, workflow import, uploads, prompt queue, WebSocket progress | types |
+| L1 | `comfy` | ComfyUI client: servers, `/object_info`, workflow import, uploads, prompt queue, WebSocket progress | none |
 | L1 | `plugin-store` | verifying `.ncraft-plugin` data packages and the local package store: install disabled, enable all-or-nothing, update, rollback, uninstall ([decision](decisions/2026-10-19-plugin-data-package-store.md)) | plugin, types |
 | L1 | `graph` | the document: Project, Canvas, Node, Edge, Field, Comment, Tag, Element, Generation, TechniqueDef; `Changeset` apply/invert/validate | types, media |
 | L2 | `nodes` | `NodeKind` trait, registry, built-in descriptors and parameter schemas | graph, comfy |
-| L2 | `catalog` | provider and model descriptors, capability matching, pricing, auto-select rules | graph, types |
-| L2 | `actions` | deterministic image and text actions (CPU reference, rayon), text expressions, layer compositing, masks, decks; video actions run in `engine` over the FFmpeg sidecar | graph, media |
+| L2 | `catalog` | provider and model descriptors, capability matching, pricing, auto-select rules | types |
+| L2 | `actions` | deterministic image and text actions (CPU reference, rayon), text expressions, layer compositing, masks, decks; video actions run in `engine` over the FFmpeg sidecar | media |
 | L2 | `sync` | live sharing: the yrs mirror of a project, sync frames, relay rooms ([decision](decisions/2026-10-22-crdt-sync.md)) | graph, types |
-| L3 | `exec` | planner (routers, batches, techniques → job DAG), run executor, scheduler, queue, cancellation, staleness, quotes, budgets | nodes, catalog, actions |
-| L3 | `providers` | `Provider` trait and adapters, one Cargo feature each | catalog, comfy |
-| L3 | `gpu` | wgpu image actions (a tested library the app doesn't call yet), custom WGSL shader actions, 3D preview renderer and capture | actions |
+| L3 | `exec` | planner (routers, batches, techniques → job DAG), run executor, scheduler, queue, cancellation, staleness, quotes, budgets | nodes, catalog |
+| L3 | `providers` | `Provider` trait and adapters, one Cargo feature each | comfy, media, types; catalog in tests only |
+| L3 | `gpu` | wgpu image actions (the desktop app uses them, with the CPU as fallback), custom WGSL shader actions, 3D preview renderer and capture | actions |
 | L3 | `format` | `.ncraft` files, content-addressed asset store, atomic saves, migrations | graph |
 | L4 | `engine` | `Session`, command registry, undo stack, event bus, settings, library, skills; `build_info` | exec, providers, gpu, format |
 | L5 | `agent` | in-canvas agent: sans-IO LLM tool loop over engine commands, assist and auto modes | engine, providers, types |
@@ -64,6 +64,11 @@ Further rules checked by `cargo xtask layers`:
   `craft-ui` and `craft-quit` may be used by `ui-egui` and the apps only, not by `agent` or
   `automation` even though they share its layer.
 - **`media` is standalone:** no workspace dependencies, so it can be published and reused.
+- **The LLM client crate stays in `providers`.** Only `nodecraft-providers` may depend on
+  `rig-core` (or any `rig-*` crate), and no other crate's source may name it (`rig_core`,
+  `rig::`), so none of its types reaches `engine`, `agent` or the shell. Inside `providers`,
+  `rig_http` implements its HTTP trait over our own `Http`, and `llm::openai` (Chat
+  Completions) and `llm::anthropic` (Messages) speak through it ([the decision](decisions/2026-11-06-llm-layer-rig.md), #1122).
 - **Layered consumers use `testkit` and `provider-testkit` as dev-dependencies only.** Apps and
   tooling keep their existing exemption; standalone media permits neither. The provider facade's
   workspace dependencies are restricted to providers and types in every dependency kind,
@@ -88,7 +93,10 @@ image or buffer. An absent field means unknown, never a default (8-bit, opaque, 
 fills an image's size, `has_alpha`, `bits_per_channel` and `color_space` from its header
 (`nodecraft_format::image_header_meta`), and `format` refuses a reference whose claims its bytes
 contradict, on save and on open
-([decision](decisions/2026-10-21-image-header-metadata.md)). `Money` stores non-negative millionths of a named currency, with
+([decision](decisions/2026-10-21-image-header-metadata.md)). `color_profile` is different: it says
+the image's colors are converted from the RGB profile its file embeds whenever it is decoded, so it
+is part of what the reference stands for and of the hash of what is made from it
+([decision](decisions/2026-12-24-embedded-color-profiles.md)). `Money` stores non-negative millionths of a named currency, with
 checked arithmetic and explicit errors for overflow, underflow and mixed currencies. Micros
 serialize as decimal strings so browser JSON clients preserve every bit. Currency validation
 checks the three-uppercase-letter syntax, not membership in a currency registry.
@@ -207,6 +215,10 @@ Any error leaves the live document untouched. Apply returns a serializable inver
 applying that inverse returns redo. Node removal captures incident edges in one restore
 operation, preserving IDs and input order without expanding past the operation limit.
 
+A canvas has one optional field for how tall its cards may be, `card_layout` (`Canvas::card_layout`). A file
+without it, or with a value this version doesn't know, is `compact`, and it is written only when it is set, so
+an older project saves byte for byte as it was. Only `Change::SetCanvasCardLayout` changes it.
+
 Validation checks references, map keys, entity identity, port modalities/cardinality, input
 ordering and DAG structure. Cycle detection and value validation are iterative. Recursive
 values are checked before cloning, with depth/item/text limits; positions must be finite and
@@ -263,6 +275,12 @@ hover, selection highlights and uncommitted editor drafts. Cards read the engine
 node-kind descriptors directly. All accepted title, parameter and position edits dispatch commands;
 rendering never writes automatic titles into the document. Each card has a transformed egui layer
 so its schema widgets use world coordinates while pointer hit tests follow canvas pan/zoom.
+How large a card is and where its ports are follow from the document in one place each, and everything that
+asks (drawing, hit tests, wires, the map, arranging) goes through them: `card/layout.rs` for the height,
+`noodle::anchor` for a port, `card::place` and `card::position` between a node's saved position and its
+rectangle. The engine has no heights; commands that stack cards use the distances in
+`engine::card_layout_cmds`. See the decisions on [ports](decisions/2026-12-22-ports-sit-in-rows.md) and
+[heights](decisions/2026-12-22-cards-as-tall-as-what-they-show.md).
 
 Native dropped-file acquisition is a private shell service with one process-wide worker and one
 occupied request. It opens, checks metadata on, reads and closes the same file off the UI thread.
@@ -318,10 +336,23 @@ snapshots all/active history or exact historical targets, uses the shared backgr
 worker and quit watch, and atomically publishes complete new media plus a provenance manifest
 without replacement. See the [workflow save decision](decisions/2026-10-27-workflow-result-saves.md)
 for bounds, cancellation and current Unix-only secure folder writes.
+`Effect::ZipExport` puts the same files into one ZIP (#1224): `export.results_zip` the workflow
+results with their manifest, `export.node_zip` what a card would write. They build on the folder
+exports' own selection, names, manifest and recipes, and need no folder grant, so they work on Windows
+too. The export worker streams each result from the asset store into a staged file that replaces
+the destination only when it is complete. Without a `path` the browser host adds one file for each
+`Session::step_export` to a ZIP in memory, up to `zip_export::BROWSER_LIMIT`. The ZIP writer is
+`nodecraft_format::media_zip`, which the timeline archive uses too. See the
+[ZIP decision](decisions/2026-12-22-results-as-one-zip.md).
 One entry failing reports that entry and lets the others run. Unlike `Effect::Export`,
 the batch does not bypass a pending file operation: it settles a pending save first and refuses to
 run while a project open is in flight. Both write stored bytes unchanged: conversion and
 vectorisation return Unsupported rather than approximating, and a text result is refused.
+With `recipe: true` they, `export.results_*` and `export.node_*` also store how an image was made:
+one text chunk more in a PNG, or a `.recipe.json` file beside another image. `recipe` in the engine
+builds it from the recorded settings through a list of allowed fields, reads it back from dropped
+files, and rebuilds the cards (`recipe.rebuild`); see the
+[recipe decision](decisions/2026-12-22-recipes-in-images.md).
 Consecutive effective moves coalesce across redundant pointer samples and non-document effects.
 Selection deletion belongs to the canvas selection command; single-node removal has no Delete
 binding. Frontends can map redo's Ctrl+Y alternate in addition to its primary shortcut.
@@ -400,6 +431,15 @@ for a worker, and derived-result publication also refuses late cancellation. Quo
 carry input hashes so the same expensive input waits for an edit or an explicit run.
 See [the live-work policy](decisions/2026-10-27-live-action-work.md).
 
+An action that finds the project's storage Busy waits for it, for at most 30 seconds in all, and
+then fails saying so (`action_exec::storage`); a Stop ends the wait. So every action that reads a
+file has a thread of its own (`ActionExecutor::long_running`), and actions given media have a
+scheduler lane apart from other local work (`exec::run::local_lane`). Once its files are read, a
+picture, PDF or 3D conversion step takes one of the app's two turns to work on them
+(`storage::Turn`), which bounds the memory of all runs together. An action never goes on
+without a file or a font because the storage was busy.
+See [steps wait for storage](decisions/2026-12-24-steps-wait-for-storage.md).
+
 ## CPU text actions
 
 `actions::text` provides bounded split, replace, concat and named-template algorithms with typed
@@ -465,10 +505,20 @@ never open dialogs. Native Open admits metadata, graph structure and reference p
 copies/rechecks the archive, and creates its self-contained recovery checkpoint before publishing
 a replacement document. Individual asset content checks remain deferred until use; it resets undo/redo and preserves monotonic event
 cursors. Discarding a dirty document requires explicit `discard_dirty: true`. A successful save
-updates location and savepoint after atomic publication and breaks drag coalescing. Undo entries
+updates location and savepoint after atomic publication and breaks drag coalescing. Native storage
+remembers what the project's file held when it was last read or written there (`FileBaseline`: size,
+times and digest) and compares it before a save: a file whose metadata moved is hashed, and one
+whose content changed, or another file that a link in the project's location leads to now, refuses
+the save as `Conflict` (`is_changed_on_disk`) with nothing written, unless the command says
+`overwrite: true`. `Session::file_baseline` gives it to the host to keep
+beside the recovery journal, and `Session::recover_from` takes it back, so recovered work is held to
+the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
 `file_status()` plus `status_revision()` notify hosts of save/dirty/recovery changes independently
 of `DocChanged`; saving does not manufacture document edits.
+`file.new {discard_dirty?}` puts a new, untitled project with one empty canvas (`engine::starter`, also what a window starts
+with) in place of the open one, under the same refusals as Open and with a project id of its own
+([decision](decisions/2026-12-22-new-project-and-canvases.md)).
 A host that installs a `SaveRunner` (the native app) can pass `background: true` to `file.save`/
 `file.save_as`: the snapshot is taken on the calling thread, the file work runs as a `SaveJob` on
 the host's thread, and the result is `{saved:false,saving:true}` until `Session::poll_file`
@@ -492,13 +542,18 @@ checkpointing the current document there. The desktop uses it after a crash: it 
 without storage while a thread holding the journal's lock keeps the earlier journal aside, then
 attaches the storage once that has settled
 (`docs/decisions/2026-11-05-startup-keep-aside-off-the-ui-thread.md`).
+`Session::hold_for_recovery` refuses everything but reads as `Busy`, from every surface, while the
+host asks what to do with recovered work; the host lifts it to carry out the answer.
+`Session::untouched` says whether the document is as it was started, opened, joined or recovered: edits that
+arrived from others sharing it count, though they leave no undo step.
 
 `ProjectStorage::prepare_open_snapshot` returns a typed `PreparedSnapshot`, retaining the previous
 active destination while staging a candidate. Decode/checkpoint failures call `cancel_open`; only
 successful publication calls infallible `commit_open`. Native Session uses `ArchivePlan`,
 `CheckpointPlan` and `FramePlan` overrides end to end. Legacy `prepare_open`/byte methods retain
 their frozen small v1 behavior; defaults refuse native large/lazy plans before materialization or
-legacy writes. Locking/read-only adapters must forward the complete typed protocol. `file.open` returns `{opened:true,read_only:bool}`.
+legacy writes. Locking/read-only adapters must forward the complete typed protocol. `file.open` returns `{opened:true,read_only:bool}`, and
+`read_only_reason` when it is ([below](#why-a-project-is-read-only)).
 `FileStatus.read_only` means the source cannot be overwritten: file.save is disabled/refused,
 while local edits/recovery and Save As to a different writable destination remain supported.
 Native canonical aliases cannot bypass that source restriction. A published Save As adopts its
@@ -517,6 +572,20 @@ An unresolved/dangling leaf symlink is rejected before admission and reserved-pa
 callers must choose the actual writable target. Only an ordinary absent leaf may fall back to
 canonical parent plus filename. Missing parents, cycles and metadata/permission errors refuse
 publication rather than guessing which directory an atomic writer would follow.
+
+#### Why a project is read-only
+
+`ProjectAccess::ReadOnly` carries a `ReadOnlyReason` (`nodecraft-format`, `read_only.rs`): a lock file
+that can't be used, a folder that takes no new file, a file or folder marked read-only, a saved file
+another window holds, or one that can't be found again. A refusal has the system's error number and a
+`Cause`, which holds only what the answer tells apart: Windows says "access denied" of a permission
+and of a file being deleted alike, and so does NodeCraft. `FileStatus.read_only_reason` keeps it for
+the window; `file.open`, `file.save` and `file.status` return it as `{code, message, cause?, os_error?,
+every_project?}`, and the log gets it without the path. `every_project` says that the refusal would
+meet **Save as** too, which needs a lock as well; **Save a copy** needs none. A project open in another
+window isn't opened read-only but refused as `Busy`. A lock that can't be taken never becomes one
+that isn't needed ([decision](decisions/2026-12-24-why-a-project-is-read-only.md)).
+
 This assumes cooperating processes and stable filesystem names; external deletion/renaming,
 noncooperating writers, hard-link aliases and different OS users are outside the lock protocol.
 All format-native calls to the upstream PID-named writability probe share a process mutex;
@@ -545,18 +614,21 @@ full body walk; native v2 checkpoints retain unverified indexed bodies. Subseque
 surviving nodes whose asset-bearing data changed
 (AddCanvas, add/set/restore node, SetParam and AddGeneration). Unchanged references remain valid
 because stored asset bytes are immutable. Config, nested Values and all generation outputs are
-included. Removing a bad reference in a later frame cannot hide it. Moves need no asset walk;
-graph apply still clones/validates the final project per frame, so overall replay remains
-proportional to frame count times document size. Before accepting an edit, the
+included. Removing a bad reference in a later frame cannot hide it. Moves need no asset walk.
+Frames are applied to one draft (`graph::Replay`), which is validated after each but copied only
+every 64 frames, so that a refused frame can be taken back. Before accepting an edit, the
 session preflights canonical forward/inverse replay with max sequence digits, the Record envelope
 and every retained asset as potentially additional after a checkpoint. Full binary headers count
 toward the applicable wire frame limit, so accepted undo/redo cannot become oversized after
 saving an empty or smaller document. Any physical outer framing/length/checksum damage yields the complete
 validated prefix, even when later frames survive. `Recovered.damage` reports the first damaged
 frame's absolute byte `offset` and typed `reason`; `truncated_tail` remains true for existing hosts.
-The decoder stops there and never applies any later frame. Invalid checkpoints, checksum-valid
-semantic/compatibility violations, missing/invalid assets, reordered and stale frames remain hard
-errors. A valid outer checksum makes malformed inner record/asset envelopes semantic errors too.
+The decoder stops there and never applies any later frame. A frame whose checksum is right but whose
+change can't be read or applied (a newer version's change, a missing or invalid asset, a stale or
+reordered record, a malformed inner envelope) stops it the same way, with the reason
+`UnreadableChange` and nothing of that frame applied. Only an invalid checkpoint is a hard error.
+In a long session without a save the host has the frames replaced by a checkpoint of the document
+(`Session::compact_recovery`) while the person pauses; whatever needs the storage stops it first.
 An ambiguous append failure preserves live state and disables edits until a successful save
 replaces the journal. `NativeStorage::recover` preserves the original bytes and latches a damaged
 journal against append until a fresh checkpoint is published. Pure `journal::recover` cannot
@@ -564,7 +636,12 @@ mutate storage; other hosts must honor the same checkpoint-before-append contrac
 the reason/offset while retaining the evidence. Constructing a new
 session from it writes a fresh checkpoint and presents it as untitled/dirty, requiring an explicit
 save destination. Recovery selection/presentation belongs to the host; it never silently overwrites
-a newer saved project.
+a newer saved project. The desktop keeps records beside each journal and kept copy: `.location` (its
+project file, for folders without the next), `.origin` (the checkpoint of the journal it is about,
+`Session::recovery_checkpoint`, the project file, its baseline, and the kept copies the work was
+itself recovered from; believed only for a journal with that checkpoint) and `.unreadable` (this
+version can't replay the copy, or not to its end and the readable part is saved, so launches skip it). Work goes back to its file only while the file is
+still what it was made from; otherwise it is recovered untitled.
 
 `craft-atomic` writes same-directory staging files, syncs before publication and replaces the
 destination. A storage save error means unpublished. Its directory sync after rename is best effort,
@@ -582,15 +659,25 @@ are separately measured operations; lazy Open is bounded in resident bytes, not 
 from both the live document and bounded undo/redo payloads; discarded redo assets can then be
 reclaimed. Hosts must call `Session::close_recovery` on a clean close (or explicit dirty discard)
 to flush and remove recovery; dropping a dirty session intentionally leaves recovery available.
-Native project destinations use persistent lock inodes in the per-user NodeCraft app-data
+Native project destinations use lock files in the per-user NodeCraft app-data
 `project-locks-v1` directory, named by a BLAKE3 hash of the canonical native path bytes. The directory
 is private (0700 on Unix); symlink/unsafe lock entries are refused, and project destinations cannot
-overwrite these private files. Lock files are never unlinked while participating in the protocol,
-avoiding inode-split races and project-folder sidecars. A storage session holds only its active and
+overwrite these private files. A profile with its own `NODECRAFT_CONFIG_DIR` keeps them in that
+folder, beside its recovery journal, as does any storage not given a lock folder (tests, tools): it
+doesn't see the windows of other profiles, and the changed-file check on save stands in for the lock.
+The app sweeps lock files unused for a day from a background thread. Whoever locks a file checks
+afterwards that it is still the one at its name, and the sweep moves a file only while holding its
+lock, first to `project-locks-v1-retired`, where older versions that don't check are still found; see
+the [decision](decisions/2026-12-22-sweeping-project-locks.md). The same thread removes temporary
+files that writes cut off by a crash left in the settings folder over a day ago; a recovery journal's
+own are removed when the journal is next opened. A storage session holds only its active and
 pending candidate guards, releasing the old guard after a successful Open/Save As and the candidate
 on failure. Historical destinations do not impose a64-location limit. Actual contention is Busy.
-A readable source in a read-only directory or with unavailable private lock infrastructure opens
-explicitly read-only; writable saves always require a real destination guard and write capability.
+A refusal that may pass (Windows, while a file is being deleted or another program holds it) is tried
+again for up to a second, once for all lock files of an open or a save; the lock of a file that a save
+has just made is taken after that, with a second of its own. A readable source in a
+read-only directory or with unavailable private lock infrastructure opens explicitly read-only, with
+the reason; writable saves always require a real destination guard and write capability.
 The protocol coordinates cooperating processes for the same OS user and canonical path spelling.
 Hard-link identity and writers under other OS users/other lock protocols are not coordinated; it
 does not imply universal filesystem exclusion. Recovery-path protection remains separately enforced.
@@ -727,6 +814,16 @@ Grid and whole-DAG dependency modes move selected nodes only, with one undo step
 
 The graph’s compact `SetNodeTags` operation stores only per-node tag IDs and their inverse. Its aggregate inner-assignment limit is independent of the outer changeset operation count, and generated inverses use the same validator. Engine `tag.put`, `node.tag_set` and `tag.remove` own document mutation through Session transactions. Scoped `canvas.tag_filter_*` commands delegate view state to the live host; headless persistent edits remain available. See [color-tags.md](color-tags.md) for strict command schemas, version3 persisted color metadata, filter/jump semantics and resource bounds.
 
+## Canvases (#1226)
+
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` (engine `canvas_cmds`) are one
+undo step each and work on sheets too. A copy gets ids of its own for everything on it, derived
+from the copy's id; `canvas_cmds::duplicate` rewrites what names something on the canvas. A removal asks the
+run host (`Services::run_host_canvas`) whether a run, a followed job or a held result still needs the canvas.
+Whatever adds a canvas goes through `canvas_cmds::with_room`, which keeps the project within
+`graph::MAX_CANVASES` and lets the stubs of removed Technique versions go when room is needed. See
+[the decision](decisions/2026-12-22-new-project-and-canvases.md).
+
 ## Batch Generate sheets (#163)
 
 A sheet is a canvas whose `kind` is `sheet` (`graph::CanvasKind`). Format v1 can't represent
@@ -744,6 +841,12 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
   editing; a real expansion is one changeset, adds at most 100 rows, and records each row's
   values under node config `nodecraft.sheet_expansion`, which the recipe hash leaves out. See
   [the template decision](decisions/2026-10-28-sheet-templates.md).
+- `sheet.rows_import` turns the rows of a table into sheet rows: each column goes to the prompt,
+  the model, a setting, or a `{{variable}}` of one template. Up to 1000 rows are one changeset. A
+  cell that can't be used is reported with its row and column. `dry_run` returns the counts, the
+  problems and the first rows. The table is read by `nodecraft_engine::table`, the one reader of
+  CSV, TSV and pasted cells, which `nodecraft-cli batch` uses too. See
+  [the decision](decisions/2026-12-24-rows-from-a-table.md).
 - `sheet.place` puts rows' active results on a plain canvas as source cards (as
   `history.extract` makes them), four across in row order, each recording its sheet, row, result,
   output, item and asset under node config `nodecraft.sheet_result`; one changeset. A row's
@@ -763,21 +866,26 @@ Generate cards as its rows, listed top to bottom by position. The commands are:
 Commands that add nodes or wires take one `seed` and derive every new id from it with blake3, so
 replays are deterministic. Cells are card parameters, so bulk edits use
 `node.params_set_bulk`, and a run of rows uses `run.quote` and `run.start`. The row commands
-refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
+refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and, except for `sheet.rows_import`, add at most
+100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
-In the desktop shell (`ui-egui` `app/sheet_view.rs`), the "Sheets" panel switches between the
-project's canvases and creates sheets. When the open canvas is a sheet, the shell draws it as a
-table in place of the node graph. Each row has an editable prompt, which is committed with
+In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's
+canvases and sheets and makes, opens, renames, copies and removes them. When the open canvas is a
+sheet, the shell (`app/sheet_view.rs`) draws it as a table in place of the node graph. Each row has an editable prompt, which is committed with
 `node.param_set` when the field loses focus, plus its model, references, result, live run status,
-and buttons to move and run it. The toolbar adds, duplicates, removes and runs rows. Running
+and buttons to move and run it. One row of tools above it does the rest, with what has no room in a menu
+(`sheet_view/header.rs`; [how it gives way](ui-design.md#a-sheet)): it adds, duplicates, removes and runs rows. Running
 rows, whether selected, one or all, quotes them together in one price confirmation, the same one
 Generate uses (`request_runs`). A prompt still being typed is committed before the save and
 open keys act, and when a dialog takes the input; a project opens on its first plain canvas
-(`home_canvas`), and the view goes back to it if an undo removes the open sheet. The table lays
+(`home_canvas`). When the open canvas or sheet goes, by an undo, an agent or someone sharing the
+project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
-Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status
+Expand stays disabled until the expansion fits. Pasted cells and a dropped or chosen CSV or TSV file open "Rows from a table"
+(`sheet_view/import.rs`), which reads them off the UI thread, guesses where the columns go (`import/columns.rs`), keeps a dry run of
+`sheet.rows_import` beside the choices (`import/dialog.rs`) and then dispatches it. A prompt filter (ignoring case) and a status
 filter (not run, running, done, out of date, partial, failed) narrow the rows shown, keep each
 row's own number, and "Select shown" selects exactly the rows a filter shows. A template
 variable is Text (with an optional empty value) or Images (image sources on the sheet). The
@@ -786,14 +894,15 @@ badges; clicking a tile selects its row, and ‹/› step through a row's older 
 canvas" dispatches `sheet.place` to the plain canvas open before the sheet (a picker chooses
 another when there are several), and "Export N"/"Export all" (at most 256 rows)
 asks for a folder and opens the shared workflow-result save (#966) on those rows' active results,
-written off the UI thread; macOS and Linux only, like that save. A second toolbar selects every
-row, opens the model picker for the selected rows or every row (a row's model cell opens it for
-that row), opens Row settings (the bulk parameter panel, #473, for one or more selected rows, with
-Mixed values), wires and unwires the sheet's sources as references (files dropped onto a sheet
-become sources; the menu disables a source the row's model can't take), retries the failed rows
-it can without paying twice and cancels the running ones. Rows show Held for a paid result
+written off the UI thread; macOS and Linux only, like that save. The tools also open the model picker for the selected rows or every row (a row's model cell opens it for
+that row), open Row settings (the bulk parameter panel, #473, for one or more selected rows, with
+Mixed values), wire and unwire the sheet's sources as references (files dropped onto a sheet
+become sources; the menu disables a source the row's model can't take), retry the failed rows
+it can without paying twice and cancel the running ones. Rows show Held for a paid result
 waiting in the queue, and "No mode fits" when their references leave the model no mode. The Aspect column is the
-row contract's aspect parameter, or "Not offered". The header renames the sheet.
+row contract's aspect parameter, or "Not offered". The box over the first
+column selects every row or none, and **Rename** names the sheet. The files under `sheet_view/` are `header` (the tools), `table`, `grid`, `template`, `import`, and `tools`
+(what the tools work out: references, what to retry, row contracts).
 
 ## Official workflow templates (#953)
 
@@ -828,15 +937,23 @@ A published Technique version is a canvas whose `kind` is `technique`; its metad
 validated with it. The graph refuses every content change to a technique canvas, and the run
 commands refuse to run one, so a published version never changes. Engine `technique_cmds`:
 
+- `technique.draft` fills in a first version of what the other two take, from a selection or from
+  the last published version, and lists what else could be an input, an output or a setting.
 - `technique.check` traces the subgraph feeding the chosen outputs and reports problems
   (unknown or mistyped ports, wired inputs, planner blockers, more than 500 nodes or 1000
-  jobs) without editing anything.
+  jobs), each with the field it belongs to, and what one use costs by the local catalog. Against
+  an earlier version it says what changes and which placed cards that takes something from. It
+  edits nothing, asks no provider and doesn't need one to be set up.
 - `technique.publish` copies that subgraph into a new technique canvas as version N+1, with
-  ids derived from a seed, in one undoable change.
+  ids derived from the canvas and a seed, in one undoable change. A port or parameter keeps its
+  `key` under a new name, so upgraded cards keep their wires and values.
 - `technique.list` and `technique.show` read versions; `technique.remove` retires one, leaving a
   stub that keeps its version number taken.
+- `technique.upgrade_all` moves every card that runs an older version to this one in one undo step,
+  as `technique.upgrade` does for one card: 1000 at a time, with the number that is left.
 
-See [the decision](decisions/2026-10-20-techniques.md).
+See the decisions on [Techniques](decisions/2026-10-20-techniques.md) and on
+[publishing them](decisions/2026-12-22-publishing-a-technique.md).
 
 ## Live sharing (#119)
 
@@ -853,10 +970,22 @@ connection is the page's `WebSocket`, and the same work runs in the frame, a bat
 ([decision](decisions/2026-10-23-browser-live-sharing.md)).
 Each peer also says where it is (`Presence`: canvas, pointer, selection); the relay names it and
 passes that on, and the app draws the others over the canvas. Presence never enters the document
-([decision](decisions/2026-10-23-presence.md)).
-`nodecraft-cli relay [--listen <addr>]` hosts the rooms. Nothing in the library crates touches a
+([decision](decisions/2026-10-23-presence.md)). The Share panel manages links, people and private
+canvases with the same commands everything else uses (`share.link_*`, `share.set_name`,
+`canvas.set_private`); a link's key exists only in memory in the window that made it
+([decision](decisions/2026-12-24-share-links-in-the-panel.md)).
+`nodecraft-cli relay [--listen <addr>] [--store <folder>]` hosts the rooms; with a store it keeps
+each room, its links and its media on disk, bounded and expired, so they survive a restart
+([decision](decisions/2026-11-06-relay-room-store.md)), saving what changed rather than the whole
+room ([decision](decisions/2026-12-22-relay-store-log.md)). What waits for each peer is bounded and
+paced, quiet peers are pinged, and an operator can limit addresses or ask for a token to open a
+room ([decision](decisions/2026-12-22-relay-limits.md)). Nothing in the library crates touches a
 socket; the host passes frames. See the [decision](decisions/2026-10-22-crdt-sync.md) for the
 entry schema, the protocol and the limits.
+A window that shared a project can go back into its room, also after a restart
+(`share.resume`, [decision](decisions/2026-12-22-resume-sharing.md)); one that joined can keep a copy
+(`file.save_copy`, [decision](decisions/2026-12-22-keep-a-copy.md)). What a newer version wrote is
+kept by older ones ([decision](decisions/2026-12-22-shared-document-versions.md)).
 Desktop transfers for assets over 16 MiB are paced by the receiver and spooled to temporary
 files. Browser peers keep assets within their memory cap. See
 [large shared assets](decisions/2026-10-23-large-shared-assets.md).

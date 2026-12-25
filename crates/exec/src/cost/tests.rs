@@ -208,14 +208,14 @@ fn budgets_block_overruns_unknown_prices_and_other_currencies() {
     let per_call = Budgets { per_call: Some(usd(100_000)), ..Budgets::default() };
     assert_eq!(
         check(&priced, &per_call, &Spent::default()).unwrap().blocks,
-        vec![Block::Over { scope: Scope::PerCall, node: Some(id(2)), limit: usd(100_000), would_be: usd(120_000) }]
+        vec![Block::Over { scope: Scope::PerCall, node: Some(id(2)), limit: usd(100_000), would_be: usd(120_000), up_to: false }]
     );
     // Session: 0.45 already spent plus 0.12 is over 0.50; 0.30 spent is fine.
     let session = Budgets { session: Some(usd(500_000)), ..Budgets::default() };
     let spent = |micros| Spent { this_project: Default::default(), session: [(Currency::USD, usd(micros))].into_iter().collect(), project: BTreeMap::new() };
     let blocks = check(&priced, &session, &spent(450_000)).unwrap().blocks;
-    assert_eq!(blocks, vec![Block::Over { scope: Scope::Session, node: None, limit: usd(500_000), would_be: usd(570_000) }]);
-    assert_eq!(blocks.first().unwrap().message(), "This would exceed the session budget: 0.57 USD of 0.5 USD.");
+    assert_eq!(blocks, vec![Block::Over { scope: Scope::Session, node: None, limit: usd(500_000), would_be: usd(570_000), up_to: false }]);
+    assert_eq!(blocks.first().unwrap().message(), "This would exceed the session budget: 0.57 USD of 0.50 USD.");
     assert!(check(&priced, &session, &spent(300_000)).unwrap().blocks.is_empty());
     // Exactly at the cap is allowed.
     assert!(check(&priced, &session, &spent(380_000)).unwrap().blocks.is_empty());
@@ -223,7 +223,7 @@ fn budgets_block_overruns_unknown_prices_and_other_currencies() {
     let free = Quote { steps: priced.steps.iter().filter(|s| s.node == id(1)).cloned().collect(), totals: BTreeMap::new() };
     assert!(check(&free, &session, &spent(600_000)).unwrap().blocks.is_empty());
     // Session and project caps together, each against its own spend.
-    let both = Budgets { this_project: None, session: Some(usd(1_000_000)), project: Some(usd(2_000_000)), per_call: None };
+    let both = Budgets { launch: None, this_project: None, session: Some(usd(1_000_000)), project: Some(usd(2_000_000)), per_call: None };
     let spent_both = Spent {
         this_project: Default::default(),
         session: [(Currency::USD, usd(100_000))].into_iter().collect(),
@@ -231,7 +231,7 @@ fn budgets_block_overruns_unknown_prices_and_other_currencies() {
     };
     assert_eq!(
         check(&priced, &both, &spent_both).unwrap().blocks,
-        vec![Block::Over { scope: Scope::Project, node: None, limit: usd(2_000_000), would_be: usd(2_070_000) }]
+        vec![Block::Over { scope: Scope::Project, node: None, limit: usd(2_000_000), would_be: usd(2_070_000), up_to: false }]
     );
     // Unknown prices block any capped run.
     assert!(check(&full, &session, &Spent::default()).unwrap().blocks.iter().any(|b| matches!(b, Block::Unknown { scope: Scope::Session, .. })));
@@ -254,6 +254,8 @@ fn the_usage_log_counts_each_charge_once_and_exports_safe_csv() {
         cost: usd(micros),
         idempotency_key: key.into(),
         status: Charge::Actual,
+        basis: None,
+        quoted: None,
     };
     assert!(log.record(entry("nodecraft:run:1", 40_000, "now", "test.img")).unwrap());
     // A retry under the same key is the same charge.
@@ -266,17 +268,27 @@ fn the_usage_log_counts_each_charge_once_and_exports_safe_csv() {
     assert_eq!(spent.project, [(Currency::USD, usd(1_540_000))].into_iter().collect());
     let csv = log.to_csv();
     let lines: Vec<&str> = csv.split("\r\n").collect();
-    assert_eq!(lines.first(), Some(&"time_ms,session,node,provider,model,amount,currency,status,idempotency_key,project"));
-    // An entry with no project leaves the column empty.
-    assert!(lines.get(1).unwrap().ends_with(",test,test.img,0.04,USD,actual,nodecraft:run:1,"));
+    assert_eq!(lines.first(), Some(&"time_ms,session,node,provider,model,amount,currency,status,idempotency_key,project,project_name,basis,quoted"));
+    // An entry with no project leaves its columns empty, and one of unknown basis those.
+    assert!(lines.get(1).unwrap().ends_with(",test,test.img,0.04,USD,actual,nodecraft:run:1,,,,"));
     // Formula-looking text is neutralised and quoted.
     assert!(lines.get(2).unwrap().contains(",\"'=HYPERLINK(\"\"evil\"\")\",1.5,USD,actual,"));
     assert_eq!(log.entries().count(), 2);
 }
 
 #[test]
+fn an_exported_amount_has_no_zeros_at_its_end() {
+    for (micros, text) in [(0, "0"), (2_000_000, "2"), (100_000_000, "100"), (100_000, "0.1"), (2_500, "0.0025"), (120_000, "0.12")] {
+        assert_eq!(plain_amount(usd(micros)), text);
+    }
+}
+
+#[test]
 fn money_formats_without_float_noise() {
-    assert_eq!(format_money(usd(0)), "0 USD");
+    assert_eq!(format_money(usd(0)), "0.00 USD");
+    assert_eq!(format_money(usd(1_000_000)), "1.00 USD");
+    assert_eq!(format_money(usd(100_000)), "0.10 USD");
+    assert_eq!(format_money(usd(2_500)), "0.0025 USD");
     assert_eq!(format_money(usd(120_000)), "0.12 USD");
     assert_eq!(format_money(usd(1)), "0.000001 USD");
     assert_eq!(format_money(usd(u64::MAX)), "18446744073709.551615 USD");
@@ -284,7 +296,7 @@ fn money_formats_without_float_noise() {
 
 #[test]
 fn a_step_costs_its_per_job_price_times_its_jobs() {
-    let step = StepQuote { node: id(2), models: vec!["test.img".into()], per_job: Ok(Some(usd(40_000))), jobs: 3, jobs_known: true };
+    let step = StepQuote { node: id(2), models: vec!["test.img".into()], per_job: Ok(Some(usd(40_000))), jobs: 3, jobs_known: true, up_to: false };
     assert_eq!(step.total(), Ok(Some(usd(120_000))));
     let overflow = StepQuote { jobs: u64::MAX, ..step.clone() };
     assert!(matches!(overflow.total(), Err(Unpriced::Invalid(_))));
@@ -309,6 +321,8 @@ fn eviction_never_lowers_what_was_spent() {
             cost: usd(1),
             idempotency_key: format!("k{n}"),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -418,7 +432,7 @@ fn deferred_paid_steps_are_estimates_and_currency_mismatches_block() {
     let (project, plan) = generators(&[(2, "test.gen", &[("model", "test.eur")]), (3, "test.gen", &[("model", "test.img")])]);
     let mixed = super::quote(&plan, project.canvases().get(&C).unwrap(), &kinds(), &catalog()).unwrap();
     assert_eq!(mixed.totals.len(), 2);
-    let caps = Budgets { this_project: None, per_call: Some(usd(1_000_000)), session: Some(usd(10_000_000)), project: None };
+    let caps = Budgets { launch: None, this_project: None, per_call: Some(usd(1_000_000)), session: Some(usd(10_000_000)), project: None };
     let blocks = check(&mixed, &caps, &Spent::default()).unwrap().blocks;
     assert!(blocks.iter().any(|b| matches!(b, Block::Currency { scope: Scope::PerCall, .. })));
     assert!(blocks.iter().any(|b| matches!(b, Block::Currency { scope: Scope::Session, .. })));
@@ -438,6 +452,8 @@ fn the_same_key_from_another_provider_is_another_charge() {
         cost: usd(10),
         idempotency_key: "nodecraft:run:1".into(),
         status: Charge::Actual,
+        basis: None,
+        quoted: None,
     };
     assert!(log.record(entry("fal")).unwrap());
     assert!(log.record(entry("replicate")).unwrap());
@@ -458,6 +474,8 @@ fn charge(key: &str, micros: u64, status: Charge) -> UsageEntry {
         cost: usd(micros),
         idempotency_key: key.into(),
         status,
+        basis: None,
+        quoted: None,
     }
 }
 
@@ -658,6 +676,8 @@ fn entry(session: &str, key: &str, cost: u64) -> UsageEntry {
         cost: usd(cost),
         idempotency_key: key.into(),
         status: Charge::Actual,
+        basis: None,
+        quoted: None,
     }
 }
 
@@ -735,7 +755,7 @@ fn csv_streams_the_same_rows() {
 
 #[test]
 fn a_provisional_admission_is_caught_when_the_step_expands_past_the_cap() {
-    let deferred = StepQuote { node: id(3), models: vec!["test.img".into()], per_job: Ok(Some(usd(40_000))), jobs: 1, jobs_known: false };
+    let deferred = StepQuote { node: id(3), models: vec!["test.img".into()], per_job: Ok(Some(usd(40_000))), jobs: 1, jobs_known: false, up_to: false };
     let quote = Quote { steps: vec![deferred.clone()], totals: [(Currency::USD, usd(40_000))].into_iter().collect() };
     let caps = Budgets { session: Some(usd(100_000)), ..Budgets::default() };
     let admission = check(&quote, &caps, &Spent::default()).unwrap();
@@ -746,6 +766,53 @@ fn a_provisional_admission_is_caught_when_the_step_expands_past_the_cap() {
     let quote = Quote { steps: vec![expanded], totals: [(Currency::USD, usd(120_000))].into_iter().collect() };
     let admission = check(&quote, &caps, &Spent::default()).unwrap();
     assert!(matches!(admission.blocks.as_slice(), [Block::Over { scope: Scope::Session, .. }]));
+}
+
+#[test]
+fn a_refusal_says_up_to_when_the_price_is_only_the_most_a_job_can_cost() {
+    let most = StepQuote { node: id(2), models: vec!["test.chat".into()], per_job: Ok(Some(usd(120_000))), jobs: 1, jobs_known: true, up_to: true };
+    let exact = StepQuote { node: id(3), up_to: false, ..most.clone() };
+    let quote = |steps: &[&StepQuote]| {
+        let total = steps.iter().map(|step| step.total().unwrap().map_or(0, |m| m.micros)).sum();
+        Quote { steps: steps.iter().map(|step| (*step).clone()).collect(), totals: [(Currency::USD, usd(total))].into() }
+    };
+    let caps = Budgets { per_call: Some(usd(100_000)), session: Some(usd(100_000)), ..Budgets::default() };
+    let says = |steps: &[&StepQuote]| check(&quote(steps), &caps, &Spent::default()).unwrap().blocks.iter().map(Block::message).collect::<Vec<_>>();
+    assert_eq!(
+        says(&[&most]),
+        ["This could exceed the per-call budget: up to 0.12 USD of 0.10 USD.", "This could exceed the session budget: up to 0.12 USD of 0.10 USD."]
+    );
+    assert_eq!(
+        says(&[&exact]),
+        ["This would exceed the per-call budget: 0.12 USD of 0.10 USD.", "This would exceed the session budget: 0.12 USD of 0.10 USD."]
+    );
+    // One bounded price makes the run's total a bound; each call still says what its own is.
+    assert_eq!(
+        says(&[&exact, &most]),
+        [
+            "This would exceed the per-call budget: 0.12 USD of 0.10 USD.",
+            "This could exceed the per-call budget: up to 0.12 USD of 0.10 USD.",
+            "This could exceed the session budget: up to 0.24 USD of 0.10 USD."
+        ]
+    );
+    // A bounded step that runs nothing, or is free, adds nothing that could cost less.
+    let idle = StepQuote { jobs: 0, ..most.clone() };
+    let free = StepQuote { per_job: Ok(None), ..most };
+    assert_eq!(says(&[&exact, &idle, &free]).last().unwrap(), "This would exceed the session budget: 0.12 USD of 0.10 USD.");
+}
+
+#[test]
+fn a_quote_knows_which_catalog_prices_are_only_the_most_a_job_can_cost() {
+    let (project, plan) = setup();
+    let canvas = project.canvases().get(&C).unwrap();
+    let built = catalog();
+    for bounded in [false, true] {
+        let models = built.models().cloned().map(|model| nodecraft_catalog::ModelDescriptor { up_to: bounded && model.id == "test.img", ..model });
+        let catalog = nodecraft_catalog::Catalog::from_models(models.collect::<Vec<_>>()).unwrap();
+        let quote = quote(&plan, canvas, &kinds(), &catalog).unwrap();
+        let up_to: Vec<NodeId> = quote.steps.iter().filter(|step| step.up_to).map(|step| step.node).collect();
+        assert_eq!(up_to, if bounded { vec![id(2)] } else { vec![] });
+    }
 }
 
 fn estimate(session: &str, key: &str, cost: u64) -> UsageEntry {
@@ -830,10 +897,10 @@ fn retired_identities_are_validated_released_keys_are_free_and_old_ones_are_forg
 
 #[test]
 fn a_step_that_runs_no_jobs_blocks_nothing() {
-    let unpriced = StepQuote { node: id(4), models: vec![], per_job: Err(Unpriced::NoModel), jobs: 0, jobs_known: true };
+    let unpriced = StepQuote { node: id(4), models: vec![], per_job: Err(Unpriced::NoModel), jobs: 0, jobs_known: true, up_to: false };
     let quote = Quote { steps: vec![unpriced], totals: BTreeMap::new() };
     assert!(quote.is_complete());
-    let caps = Budgets { this_project: None, per_call: Some(usd(1)), session: Some(usd(1)), project: Some(usd(1)) };
+    let caps = Budgets { launch: None, this_project: None, per_call: Some(usd(1)), session: Some(usd(1)), project: Some(usd(1)) };
     assert!(check(&quote, &caps, &Spent::default()).unwrap().is_final());
 }
 
@@ -965,6 +1032,7 @@ mod legacy255;
 mod project847;
 mod reconcile325;
 mod resolve332;
+mod spending;
 
 #[test]
 fn csv_row_admission_never_writes_rejected_rows_and_preserves_writer_errors() {
@@ -1015,6 +1083,8 @@ fn price_step(node: &Node, kinds: &Registry, catalog: &Catalog) -> (Vec<String>,
             jobs: None,
             fanout: None,
             variations: 1,
+            asked: 1,
+            jobs_each: None,
         }],
         edges: vec![],
         inner: Default::default(),

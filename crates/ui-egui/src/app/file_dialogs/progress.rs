@@ -60,23 +60,17 @@ impl NodeCraftApp {
         let shown = describe(operation);
         let t = *self.theme.tokens();
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("file_progress367")).show(ctx, |ui| {
-            ui.set_max_width(t.card_width);
-            ui.heading(shown.title);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(shown.step);
+        crate::floating::ask(ctx, egui::Id::new("file_progress367"), shown.title, &t, |ui| {
+            controls::busy(ui, &t, shown.step);
+            crate::floating::answers(ui, &t, |ui| {
+                let button = controls::button("Cancel").enabled(shown.cannot_cancel).show(ui, &t);
+                cancel = button.on_hover_text("Stop, keeping the file and the open project as they were").clicked();
             });
-            cancel = ui
-                .add_enabled(shown.cannot_cancel.is_none(), egui::Button::new("Cancel"))
-                .on_hover_text("Stop, keeping the file and the open project as they were")
-                .on_disabled_hover_text(shown.cannot_cancel.unwrap_or_default())
-                .clicked();
         });
         if cancel {
             match self.session.dispatch("file.cancel", &json!({})) {
                 Ok(_) => ctx.request_repaint(),
-                Err(error) => self.notice = Some(error.message),
+                Err(error) => self.notice = self.notices.error(error.message),
             }
         }
     }

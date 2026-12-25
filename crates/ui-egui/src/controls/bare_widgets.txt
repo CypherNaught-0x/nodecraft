@@ -1,0 +1,2 @@
+# egui's own buttons and selectable labels still in each file. Only ever lower a number.
+# There are none left: `stock.rs` wraps egui's fields, checkboxes, choices and menus, none of which is a button.

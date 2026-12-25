@@ -34,12 +34,16 @@ mod batch_keys517;
 mod bedrock46;
 #[path = "bfl33.rs"]
 mod bfl33;
+#[path = "bfl_kontext1060.rs"]
+mod bfl_kontext1060;
 #[path = "billing_host298.rs"]
 mod billing_host298;
 #[path = "browser_plugins866.rs"]
 mod browser_plugins866;
 #[path = "bulk_edits.rs"]
 mod bulk_edits;
+#[path = "comfy_examples.rs"]
+mod comfy_examples;
 #[path = "comfy_models970.rs"]
 mod comfy_models970;
 #[path = "comfy_servers864.rs"]
@@ -50,8 +54,15 @@ mod comfy_workflow9;
 mod commands;
 #[path = "comments.rs"]
 mod comments;
+#[path = "compaction.rs"]
+mod compaction;
+#[path = "context_window1074.rs"]
+mod context_window1074;
 #[path = "custom_endpoints960.rs"]
 mod custom_endpoints960;
+// The disk-usage sampler of the space calibrations (#367); its users reach it as `crate::disk_samples1172`.
+#[path = "disk_samples1172.rs"]
+mod disk_samples1172;
 #[path = "document_input591.rs"]
 mod document_input591;
 #[path = "fal.rs"]
@@ -83,6 +94,8 @@ mod held_results369;
 #[path = "ideogram34.rs"]
 mod ideogram34;
 
+#[path = "continue1248.rs"]
+mod continue1248;
 #[path = "image_modes500.rs"]
 mod image_modes500;
 #[path = "impact114.rs"]
@@ -113,6 +126,8 @@ mod model_swap157;
 mod native_files;
 #[path = "nested_batch92.rs"]
 mod nested_batch92;
+#[path = "new_project1226.rs"]
+mod new_project1226;
 #[path = "node_edits.rs"]
 mod node_edits;
 #[path = "openai_images.rs"]
@@ -143,6 +158,8 @@ mod provider_mock;
 mod provider_quotes663;
 #[path = "pump_during_save367.rs"]
 mod pump_during_save367;
+#[path = "recovery_copies.rs"]
+mod recovery_copies;
 #[path = "replicate.rs"]
 mod replicate;
 #[path = "request_size307.rs"]
@@ -238,10 +255,14 @@ mod templates952_author;
 mod template_updates954;
 #[path = "templates952.rs"]
 mod templates952;
+#[path = "tripo_v3_1221.rs"]
+mod tripo_v3_1221;
 
 #[path = "magnific38.rs"]
 mod magnific38;
 
+#[path = "stopped_cards.rs"]
+mod stopped_cards;
 #[path = "svg_template35.rs"]
 mod svg_template35;
 
@@ -255,3 +276,11 @@ mod heygen43;
 
 #[path = "stl569.rs"]
 mod stl569;
+
+#[path = "model_retirement.rs"]
+mod model_retirement;
+#[path = "named_versions.rs"]
+mod named_versions;
+
+#[path = "price_ahead.rs"]
+mod price_ahead;

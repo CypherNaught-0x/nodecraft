@@ -2,8 +2,11 @@
 
 ## Prerequisites
 
-- Rust stable ≥ 1.95 (`rustup toolchain install stable`) with `rustfmt`, `clippy` and the wasm
-  target: `rustup target add wasm32-unknown-unknown`.
+- [rustup](https://rustup.rs). [`rust-toolchain.toml`](../rust-toolchain.toml) names the Rust
+  version, `rustfmt`, `clippy` and the wasm target, and rustup installs them the first time you run
+  `cargo` here. For an editor, add `rustup component add rust-src rust-analyzer`. CI and releases use
+  the same file, so a new Rust release can't turn a green tree red. To move to one, change the
+  version there and `rust-version` in `Cargo.toml` together, and fix what clippy finds in that change.
 - Linux: the usual eframe/wgpu system libraries (X11/Wayland, xkbcommon, Vulkan or GL drivers).
 - Optional: [cargo-nextest](https://nexte.st) for faster test runs (`.config/nextest.toml`).
 
@@ -108,6 +111,9 @@ by test name. Add a new file to `tests/it.rs`; `cargo xtask layers` and xtask's 
 
 UI behaviour is tested headless with `egui_kittest` (see `crates/ui-egui/src/app.rs`): the tests
 drive pointer and key events through the real canvas and check the resulting view and card state.
+Work on a thread is done whenever it is done, so a test shows frames until its result is there
+(`pictures` and `cards_done` in `app/tests.rs`) before it looks or presses, and new workers ask for
+their frame with `crate::wake::wake`, which doesn't disturb a `Harness::run`.
 
 Native file-drop tests live under `app::drop` in `ui-egui`. They use isolated instances of the
 same fixed-worker machinery with bounded backend gates, fake monotonic clocks and real temporary
@@ -167,12 +173,45 @@ which the Linux leg also runs, since `cargo xtask layers` does not include it on
 test files disappear. The reasons, including why this is a job and not `paths-ignore`, are in
 [the decision record](decisions/2026-10-18-rust-ci-skips-prose-only-changes.md).
 
-**Until `rust scope` and `docs gate` are added to the branch ruleset's required status checks, a
-docs-only pull request can merge with nothing required having checked its contents.** [#425](https://github.com/CypherNaught-0x/NodeCraft/issues/425)
-tracks that edit, and it has to happen **after** this workflow reaches `main`: ruleset strict mode
-means a required context that a branch's workflow never publishes leaves that pull request Pending
-forever, so adding the contexts first would freeze every open pull request. Land the workflow, let the
-open pull requests pick it up, then add the two contexts. The four there now keep their exact names.
+All six checks, the three legs, `claim bot tests`, `rust scope` and `docs gate`, are required on
+`main`. The ruleset names them exactly as the workflow does, so renaming a job freezes every open
+pull request until the ruleset follows. Pushes to `main` each get their own run, however close
+together they land.
+
+Other workflows cover what the legs leave out:
+
+- **Nightly** runs `panic_hunt`, the GPU parity tests on a software Vulkan driver, and the web
+  package with its size limit. It then
+  [starts that package in headless Chrome](#starting-the-packaged-browser-app) and checks that
+  unsaved work is offered back after a crash, which no pull request check does. Run it by hand on a
+  branch that touches any of them, the browser app (`apps/nodecraft-web`) or its recovery storage
+  (`crates/ui-egui/src/app/web_journal/`).
+- **Dependencies** checks `Cargo.lock` against `deny.toml` with
+  [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (advisories, licences, sources), when a
+  manifest or the lockfile changes and once a day. Locally: `cargo deny check`. An advisory needs an
+  update, or an entry in `deny.toml` that says why it doesn't apply.
+- **Packaging lint** checks the scripts in `packaging/`.
+- **Performance** collects the [performance workloads](performance.md) once a week.
+
+## Text and this computer's fonts
+
+Text draws with the font it names, then the bundled Lato, then, in the desktop app and the CLI, this
+computer's own fonts ([decision](decisions/2026-12-22-text-falls-back-to-system-fonts.md)).
+`NODECRAFT_SYSTEM_FONTS=0` leaves the last out, which shows what another computer without them would
+draw. Tests never turn them on.
+
+## Image actions on the GPU
+
+The desktop app runs built-in image actions on the GPU and falls back to the CPU reference
+([decision](decisions/2026-11-06-image-actions-on-gpu.md)); `NODECRAFT_IMAGE_GPU=0` keeps it on
+the CPU. Tests never turn the GPU path on, so their results stay exact. The GPU parity tests are
+ignored by default; on Linux without a GPU, a software Vulkan driver (`mesa-vulkan-drivers`,
+lavapipe) runs them:
+
+```sh
+cargo test -p nodecraft-engine --lib image_gpu -- --ignored --nocapture
+cargo test -p nodecraft-gpu -- --ignored
+```
 
 ## Benchmarks
 
@@ -284,7 +323,10 @@ rather than reusing an old recorder-only nanosecond estimate.
 |---|---|
 | `cargo xtask layers` | print the crate → layer table and fail on layering violations |
 | `cargo xtask wasm` | `cargo check --target wasm32-unknown-unknown` for every layered crate and the `nodecraft-web` app |
-| `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`); also part of `cargo test` |
+| `cargo xtask browser` | the browser tests (#1038), compiled to wasm32 and run in headless Chrome by `wasm-bindgen-test-runner`; needs `cargo install wasm-bindgen-cli --version <Cargo.lock's wasm-bindgen> --locked` and a `chromedriver` matching the installed Chrome (on `PATH`, or `CHROMEDRIVER`). CI's Linux leg runs it |
+| `cargo xtask web-boot [SITE] [--shots DIR]` | start the packaged browser app in headless Chrome and fail if it doesn't come up ([below](#starting-the-packaged-browser-app)); needs Chrome, no WebDriver. The nightly and release workflows run it |
+| `cargo xtask web-pack FILE.wasm` | shrink a finished WebAssembly module after wasm-opt: keep one copy of functions that do the same, and compress the data section, which the module then unpacks itself when it starts; `packaging/web/package.sh` does this to the browser app ([why](decisions/2026-12-23-smaller-browser-build.md)) |
+| `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`), and warn about prices last checked more than 90 days ago; also part of `cargo test` |
 | `cargo xtask decisions` | check `docs/decisions/`: dated record files with matching headings, and no entries in `docs/decisions.md`; also part of the `layers` step of `ci` |
 | `cargo xtask ci` | all of the above plus fmt, clippy and tests; stops at the first failure |
 | `cargo xtask ci --quick [--base REF]` | fmt, clippy, layers and the changed packages' tests without the slow ones ([Quick and full](#quick-and-full)) |
@@ -395,7 +437,7 @@ allocators are unchanged.
 ### Checking stale canvas results
 
 Double-click empty canvas space, search for **List stale results**, and choose it to run the
-existing `canvas.stale` command for that canvas. The bottom-left notice shows the last explicit
+existing `canvas.stale` command for that canvas. The notice at the bottom shows the last explicit
 check, its stale-result count and the number of checked results whose inputs could not be hashed.
 A diagnostic distinguishes the checked result from its failing input node. Only results with
 recorded hashes are hash-checked; downstream staleness can propagate, and unrecorded results are
@@ -448,15 +490,16 @@ frames when `NODECRAFT_REVIEW_EVIDENCE` names an output folder and
 
 ## Desktop project files
 
-Use **File** for Open, Save, Save As and recent projects, or Cmd/Ctrl+O, Cmd/Ctrl+S and
-Cmd/Ctrl+Shift+S. The same three actions are in the quick-add palette. An untitled or read-only
-project uses Save As. Cancelling a picker changes nothing. Opening over unsaved work asks whether
+Use **File** for New project, Open, Save, Save As and recent projects, or Cmd/Ctrl+N, Cmd/Ctrl+O,
+Cmd/Ctrl+S and Cmd/Ctrl+Shift+S. The same four actions are in the quick-add palette. An untitled or read-only
+project uses Save As. A project that can only be read says why when it opens, and in the project bar and its
+menu for as long as it is so. Cancelling a picker changes nothing. Opening or starting a project over unsaved work asks whether
 to Save, Discard or Cancel; a failed or cancelled Save keeps the current project open. Finish or
 discard uncommitted card-field drafts before file actions.
 
 When project storage cannot start, the startup notice and File actions retain the same reason.
 A second desktop window that cannot acquire the shared recovery journal opens in memory only;
-its File panel offers **Focus the other window**. This asks the owner to come forward so its File
+its File menu offers **Focus the other window**. This asks the owner to come forward so its File
 menu can be used; it never transfers the unsaved document. If the window manager refuses focus,
 use the system window switcher. Older owners without the focus endpoint must also be switched to
 manually. An unreadable startup project instead leaves a new project with working storage and an
@@ -516,3 +559,37 @@ still require the desktop.
 
 Kittests inject picker futures and exercise actual native temporary-file persistence. They verify
 UI routing and lifecycle/refusal behavior; they do not prove OS dialog operation on every platform.
+
+## Browser tests
+
+`cargo xtask browser` runs the tests that need a real browser, today the example plugin import
+through the browser's session-only store (`crates/engine/tests/browser_plugins_wasm.rs`, which
+compiles the native `browser_plugins866.rs` tests for wasm32 under `wasm-bindgen-test`). It
+checks that `wasm-bindgen-test-runner` is Cargo.lock's wasm-bindgen version first. It also fails when fewer tests ran than the target holds, so tests that stopped
+compiling in can't pass unseen. Without a matching `chromedriver`, run the runner by hand with
+`NO_HEADLESS=1` on the test's `.wasm` (`wasm32-unknown-unknown/debug/deps/browser_plugins_wasm-*.wasm`
+under the target directory, built by
+`cargo test -p nodecraft-engine --target wasm32-unknown-unknown --test browser_plugins_wasm --no-run`)
+and open the address it prints in any browser: the page shows each test's result.
+
+### Starting the packaged browser app
+
+A browser build that compiles can still panic at start or draw nothing, and there no guard catches a
+panic. So after `packaging/web/package.sh`:
+
+```sh
+cargo xtask web-boot                          # the site package.sh just built
+cargo xtask web-boot path/to/site --shots out # another one, keeping pictures of each step
+```
+
+It serves the site from this machine and opens it in headless Chrome with a throwaway profile. The
+check fails when the page doesn't finish loading, says the app stopped, stays blank, or puts an error
+in its console. Then it adds a card with the pointer and the keyboard, waits until the edit is in
+IndexedDB, kills the tab's process and loads the page again: the app has to offer the work back.
+
+Chrome is found where it is normally installed, or through `CHROME`. It draws WebGL in software and
+resolves no host name, so the check does the same on every machine and reaches no provider. A console
+*error* is a failure, so log what a person can go on working with as a warning.
+
+`cargo test -p xtask --bin xtask web_ -- --ignored` tries the check on small pages that fail in
+each of these ways, and has the browser run small modules that `web-pack` packed.

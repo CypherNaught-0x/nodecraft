@@ -50,7 +50,7 @@ impl Runtime for Threads {
 }
 
 fn tool(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(name).unwrap())
+    nodecraft_media::video_test_tool(name).unwrap()
 }
 
 /// A black MP4.

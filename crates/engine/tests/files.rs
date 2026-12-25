@@ -34,7 +34,11 @@ impl ProjectStorage for Storage {
     }
     fn save_with_access(&mut self, l: &StorageLocation, b: &[u8]) -> Result<nodecraft_format::ProjectAccess, Error> {
         self.save(l, b)?;
-        Ok(if self.0.borrow().published_readonly { nodecraft_format::ProjectAccess::ReadOnly } else { nodecraft_format::ProjectAccess::ReadWrite })
+        Ok(if self.0.borrow().published_readonly {
+            nodecraft_format::ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::OpenElsewhere)
+        } else {
+            nodecraft_format::ProjectAccess::ReadWrite
+        })
     }
     fn checkpoint(&mut self, b: &[u8]) -> Result<(), Error> {
         let mut f = self.0.borrow_mut();
@@ -280,7 +284,10 @@ fn published_readonly_save_adopts_location_savepoint_and_recovery_without_discar
         storage.0.borrow_mut().checkpoint = failed_checkpoint;
         assert_eq!(
             session.dispatch("file.save_as", &json!({"location":"published.ncraft"})).unwrap(),
-            json!({"saved":true,"recovery_ready":!failed_checkpoint,"read_only":true})
+            json!({"saved":true,"recovery_ready":!failed_checkpoint,"read_only":true,"read_only_reason":{
+                "code":"open_elsewhere",
+                "message":"Another NodeCraft window has this file open. Close it there, then open the project again. To keep changes, use Save as in another folder.",
+            }})
         );
         assert_eq!(session.document(), &document);
         assert_eq!(session.revision(), revision);
@@ -424,4 +431,29 @@ fn undo_after_another_peers_edit_leaves_the_file_unsaved() {
     assert!(s.file_status().dirty);
     s.dispatch("edit.redo", &json!({})).unwrap();
     assert!(s.file_status().dirty);
+}
+
+/// Undoing past a peer's edit leads back to nothing a save holds (#696). A save made there holds
+/// that document alone, not the next one an undo leads to: that used to count as saved, so its
+/// change could be closed away without a question, and a shared room was kept with the wrong file.
+#[test]
+fn a_save_between_undo_steps_after_a_peers_edit_holds_only_that_document() {
+    let (mut s, storage) = setup();
+    for x in [1, 2, 3] {
+        let mut params = movement(x);
+        params.as_object_mut().unwrap().remove("gesture");
+        s.dispatch("node.move", &params).unwrap();
+    }
+    let theirs = nodecraft_graph::Canvas::new(nodecraft_types::CanvasId::from_bytes([0x77; 16]), "Theirs");
+    s.apply_remote(nodecraft_graph::Changeset::new(vec![nodecraft_graph::Change::AddCanvas { canvas: theirs }])).unwrap();
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert!(s.file_status().dirty);
+    s.dispatch("file.save_as", &json!({"location":"first.ncraft"})).unwrap();
+    assert!(!s.file_status().dirty);
+    let revision = s.revision();
+    assert_eq!(s.saved_revision(), Some(revision));
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_ne!(saved(&storage, "first.ncraft").project, *s.document());
+    assert!(s.file_status().dirty, "the undo isn't in the file");
+    assert_eq!(s.saved_revision(), Some(revision), "what the file holds is still what was saved");
 }

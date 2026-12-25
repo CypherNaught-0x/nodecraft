@@ -159,6 +159,20 @@ fn an_access_key_pair_signs_a_short_lived_hs256_token() {
 }
 
 #[test]
+fn a_finished_task_notes_the_units_deducted_and_never_money() {
+    for (deducted, units) in [(json!("1.4"), Some(1_400_000)), (json!(2), Some(2_000_000)), (json!(""), None), (json!("-1"), None), (json!(null), None)] {
+        let task = json!({"task_id": TASK, "task_status": "succeed", "final_unit_deduction": deducted,
+            "final_balance_deduction": {"quota": "0.42", "list_price": "0.42"},
+            "task_result": {"videos": [{"id": "v1", "url": "https://cdn.klingai.example.com/out/v1.mp4", "duration": "5"}]}});
+        let t = Transport::new(vec![receipt(), envelope(task), bytes(mp4())]);
+        let p = provider(&t);
+        let handle = submit(&p, &job("kling-v2-5-turbo", vec![text("prompt", "A paper boat")], json!({})));
+        let JobProgress::Done(done) = block_on(p.poll(&handle)).unwrap() else { panic!("expected the video") };
+        assert_eq!((done.usage.cost, done.usage.billable_units.map(|units| units.millionths())), (None, units), "{deducted}");
+    }
+}
+
+#[test]
 fn start_and_end_frames_go_inline_and_the_shape_comes_from_the_frame() {
     let t = Transport::new(vec![receipt(), finished("videos"), bytes(mp4())]);
     let p = provider(&t);
@@ -193,7 +207,11 @@ fn text_to_image_reads_the_image_list() {
     assert_eq!(done.outputs, vec![Output::Bytes { mime: "image/png".into(), bytes: Arc::from(png()) }]);
     let requests = t.requests();
     assert_eq!(requests[0].1.url, "https://api-singapore.klingai.com/v1/images/generations");
-    assert_eq!(body(&requests[0].1), json!({"model_name": "kling-v2-1", "prompt": "A lighthouse", "n": 1, "aspect_ratio": "3:2"}));
+    assert_eq!(
+        body(&requests[0].1),
+        json!({"model_name": "kling-v2-1", "prompt": "A lighthouse", "n": 1, "aspect_ratio": "3:2",
+            "external_task_id": request::external_id("nodecraft:fixture:1")})
+    );
     assert_eq!(requests[1].1.url, format!("https://api-singapore.klingai.com/v1/images/generations/{TASK}"));
 }
 
@@ -343,9 +361,12 @@ fn only_a_documented_refusal_of_the_create_proves_nothing_was_billed() {
     let not_accepted = |reply: Result<HttpResponse, ProviderError>| {
         let t = Transport::new(vec![reply]);
         let scope = SubmitContext::new();
-        assert!(block_on(provider(&t).submit_with_delivery(&x(), &scope)).is_err());
-        scope.finish_error().is_some()
+        let error = block_on(provider(&t).submit_with_delivery(&x(), &scope)).unwrap_err();
+        let refused = scope.finish_error().is_some();
+        assert_eq!(error.message.contains("may have been created and billed"), !refused, "{}", error.message);
+        refused
     };
+    assert!(!not_accepted(refused(302, 1201, "duration is invalid")), "Kling documents no redirect");
     assert!(not_accepted(refused(401, 1004, "token expired")));
     assert!(not_accepted(refused(429, 1102, "balance not enough")));
     assert!(not_accepted(refused(400, 1201, "duration is invalid")));

@@ -23,7 +23,8 @@ use std::{
 };
 
 const MAX_CARDS: usize = 16;
-const MAX_SLIDES: usize = 3;
+const MAX_SLIDES: usize = crate::card::SLIDES;
+const NEWER: &str = "Newer deck version";
 const CARD_TEXTURE_BYTES: u64 = 8 * 1024 * 1024;
 mod font_payloads;
 
@@ -127,12 +128,14 @@ fn render(ctx: &egui::Context, layer: &Layer, scale: f64, fonts: &Fonts<'_>, key
         working_bytes: pixels.saturating_mul(16),
         ..Default::default()
     };
+    let report = layers::text_report(layer, fonts).unwrap_or_default();
     match layers::render_layer(layer, fonts, scale, limits) {
         Ok((raster, pad)) => {
             let image = egui::ColorImage::from_rgba_unmultiplied([raster.width() as usize, raster.height() as usize], raster.pixels());
-            Rendered { key, texture: Some(ctx.load_texture(format!("deck-thumbnail-{}", layer.id), image, egui::TextureOptions::LINEAR)), pad }
+            let texture = Some(ctx.load_texture(format!("deck-thumbnail-{}", layer.id), image, egui::TextureOptions::LINEAR));
+            Rendered { key, texture, pad, report }
         }
-        Err(_) => Rendered { key, texture: None, pad: 0.0 },
+        Err(_) => Rendered { key, texture: None, pad: 0.0, report },
     }
 }
 
@@ -185,10 +188,19 @@ impl Cache {
             self.entries.push_back(entry);
             return;
         };
-        let area = area.shrink2(Vec2::new(0.0, t.control_gap));
-        let room = Rect::from_min_max(area.min, Pos2::new(area.max.x, area.max.y - t.label_size - t.control_gap));
+        if parsed.slides.is_empty() {
+            let words = if parsed.writable { "No slides yet" } else { NEWER };
+            crate::card::nothing(ui.ctx(), painter, area, crate::icons::Icon::Document, words, 0.0, t);
+            let response = ui.interact(input.view.rect_to_screen(input.origin, area), ui.id().with(("deck_empty", id)), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words));
+            entry.textures.clear();
+            self.entries.push_back(entry);
+            return;
+        }
+        let area = area.shrink(t.space_s);
+        let room = area.with_max_y(area.bottom() - crate::card::slides_foot(t));
         let count = parsed.slides.len();
-        let width = (room.width() - t.control_gap * count.saturating_sub(1) as f32) / count.max(1) as f32;
+        let width = crate::card::slide_width(room.width(), count, t);
         let thumb_scale = scale(parsed.frame, Rect::from_min_size(room.min, Vec2::new(width, room.height())), 1);
         let render_at = render_scale(thumb_scale * f64::from(input.view.zoom * ui.ctx().pixels_per_point()));
         let drawn: Vec<_> = parsed.slides.iter().map(|slide| deck::drawable(slide, parsed.frame, |origin, nth| source(&input, origin, nth))).collect();
@@ -202,6 +214,7 @@ impl Cache {
             .map(|(name, font)| HeldFont { name, font })
             .collect();
         let files = self.font_payloads.files(input.session.assets(), &held, input.clock);
+        files.look_again(ui.ctx());
         entry.missing_font =
             drawn.iter().flat_map(|drawn| &drawn.layers).any(|layer| matches!(&layer.content, Content::Text {font, ..} if !files.readable(&held, font)));
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -243,7 +256,7 @@ impl Cache {
                                 .unwrap_or(input.session.assets());
                             match input.previews.request_asset(
                                 ui.ctx(),
-                                image.asset.hash,
+                                &image.asset,
                                 (size.x * input.view.zoom * ui.ctx().pixels_per_point()).min(512.0),
                                 || assets.preview_read(&image.asset),
                             ) {
@@ -275,14 +288,24 @@ impl Cache {
                 };
                 draw_layer(&paint, Stage { origin: rect.min, scale: thumb_scale }, layer, Some(&art), t);
             }
+            // Round corners: the ground covers what is outside them, and an edge ends a slide as pale as it.
+            let radius = f32::from(t.check_radius);
+            painter.rect_stroke(rect, radius, egui::Stroke::new(t.control_gap / 2.0, t.prompt_fill), egui::StrokeKind::Outside);
+            painter.rect_stroke(rect, radius, egui::Stroke::new(t.stroke_hairline, t.card_edge), egui::StrokeKind::Inside);
             let response = ui.interact(input.view.rect_to_screen(input.origin, rect), ui.id().with(("deck_thumbnail", id, index)), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Deck slide {}", index.saturating_add(1))));
-            let fallback = if entry.missing_font { "\nSome preview fonts use Lato." } else { "" };
-            response.on_hover_text(format!("{} · {}{fallback}", index.saturating_add(1), slide.name));
+            let waits = !files.waiting.is_empty();
+            let fallback = match (waits, entry.missing_font) {
+                (true, _) => "\nSome preview fonts use Lato until the project's storage is free.",
+                (_, true) => "\nSome preview fonts use Lato.",
+                _ => "",
+            };
+            let gaps = drawn.layers.iter().any(|layer| entry.textures.get(&(slide.id.clone(), layer.id.clone())).is_some_and(|r| !r.report.missing.is_empty()));
+            let gaps = if gaps && !waits { "\nSome characters are in no font here and are left out." } else { "" };
+            response.on_hover_text(format!("{} · {}{fallback}{gaps}", index.saturating_add(1), slide.name));
         }
         let label = match (parsed.writable, parsed.total) {
-            (false, _) => "Newer deck version".to_owned(),
-            (_, 0) => "No slides yet".to_owned(),
+            (false, _) => NEWER.to_owned(),
             (_, 1) => "1 slide".to_owned(),
             (_, n) if n > MAX_SLIDES => format!("{MAX_SLIDES} of {n} slides"),
             (_, n) => format!("{n} slides"),

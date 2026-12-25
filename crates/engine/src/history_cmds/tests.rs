@@ -218,6 +218,7 @@ fn the_active_result_is_what_downstream_nodes_are_built_on() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     Change::AddGeneration { canvas: C, id: down, index: 0, generation: made }.apply(&mut project).unwrap();

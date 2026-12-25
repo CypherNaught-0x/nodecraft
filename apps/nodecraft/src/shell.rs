@@ -13,6 +13,8 @@ pub struct Shell {
     pub storage_window_pending: Option<std::path::PathBuf>,
     /// Settings › Automation's MCP server (#116), and the pump answering its requests.
     pub mcp: Option<(std::rc::Rc<std::cell::RefCell<crate::mcp_server::Server>>, crate::control::CallPump)>,
+    /// Removes unused lock files and cut-off writes from the app-data folders meanwhile.
+    pub sweep: Option<nodecraft_ui_egui::app::storage::AppDataSweep>,
 }
 
 impl Shell {
@@ -50,8 +52,10 @@ impl Shell {
 impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The project named at startup starts opening before any request is pumped, so one sent
-        // meanwhile is refused as busy instead of landing on the sample project (#367).
+        // meanwhile is refused as busy instead of landing on the starter project (#367).
         self.app.begin_startup_open();
+        // What the window waited for is done with before a request can change the project again.
+        self.app.take_in_files(ctx);
         self.start_storage_window(ctx);
         if let Some(window) = &mut self.storage_window {
             window.pump(&mut self.app, ctx);
@@ -74,6 +78,11 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self) {
+        if let Some(mut sweep) = self.sweep.take() {
+            sweep.stop();
+            log::debug!("app-data sweep: {:?}", sweep.report());
+        }
+        self.agent.leave(&mut self.app);
         self.app.on_exit();
         if let Some(channel) = &self.channel {
             channel.close();

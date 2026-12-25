@@ -75,15 +75,17 @@ fn templates953_pointer_refresh_retrieves_only_selected_version_and_adds_it_as_o
     assert_eq!(&*calls.borrow(), &["index"], "notice={:?}, busy={}", h.state().notice, h.state().template_fetch.as_ref().unwrap().waiting());
     assert_eq!(h.state().session.document(), &before);
     h.get_by_label("Generate text · v2");
-    h.get_by_label("Retrieve template").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Retrieve template");
     h.run();
     h.run();
     assert_eq!(&*calls.borrow(), &["index", "archive"]);
     assert_eq!(h.state().session.document(), &before);
     assert_eq!(h.get_all_by_label("Add template").count(), 2);
+    h.get_all_by_label("Add template").nth(1).unwrap().scroll_to_me();
+    h.run_steps(12);
     h.get_all_by_label("Add template").nth(1).unwrap().click();
-    h.run();
+    // The prices of the new cards come in one a frame.
+    h.run_steps(20);
     assert!(h.state().session.document().canvases().contains_key(&entry.canvas), "{:?}", h.state().notice);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     h.run();
@@ -128,7 +130,7 @@ fn templates953_single_flight_retains_busy_until_stale_completion_and_never_impo
     fetcher.tick(&mut replacement, &ctx);
     assert!(replacement.dispatch("template.refresh", &json!({})).is_err());
     *response.borrow_mut() = Some(Ok(Fetched::Index(index)));
-    assert!(fetcher.tick(&mut replacement, &ctx).unwrap().contains("discarded"));
+    assert!(fetcher.tick(&mut replacement, &ctx).unwrap().1.contains("discarded"));
     assert_eq!(templates::catalog::stamp(&replacement), 0);
     assert_eq!(replacement.document(), &before);
     assert!(!fetcher.waiting());
@@ -198,6 +200,9 @@ fn templates954_pointer_update_shows_status_then_clear_removes_downloads() {
     h.run();
     h.get_by_label("Using the bundled templates. Update to get new and changed ones.");
     assert!(h.get_by_label("Clear downloaded").accesskit_node().is_disabled(), "nothing downloaded yet");
+    // Below what this project and the library list.
+    h.get_by_label("Update templates").scroll_to_me();
+    h.run();
     h.get_by_label("Update templates").click();
     h.run();
     h.run();
@@ -210,6 +215,16 @@ fn templates954_pointer_update_shows_status_then_clear_removes_downloads() {
     assert_eq!(h.state().session.document(), &before, "updating never edits the project");
     assert_eq!(h.get_all_by_label("Add template").count(), 2);
     h.get_by_label("Clear downloaded").click();
+    h.run();
+    assert!(h.query_by_label("Clear 1 downloaded template?").is_some(), "#1111: the first click asks");
+    assert_eq!(nodecraft_engine::templates::catalog::cached(&h.state().session), 1, "nothing is cleared yet");
+    h.get_by_label("Keep").click();
+    h.run();
+    assert!(h.query_by_label("Clear 1 downloaded template?").is_none());
+    assert_eq!(nodecraft_engine::templates::catalog::cached(&h.state().session), 1);
+    h.get_by_label("Clear downloaded").click();
+    h.run();
+    h.get_by_label("Remove").click();
     h.run();
     h.run();
     h.run();
@@ -238,6 +253,9 @@ fn templates954_failed_update_is_shown_and_cache_problems_are_reported() {
     );
     h.run();
     assert!(h.query_by_label_contains("Template cache:").is_some());
+    // Below what this project and the library list.
+    h.get_by_label("Update templates").scroll_to_me();
+    h.run();
     h.get_by_label("Update templates").click();
     h.run();
     h.run();
@@ -290,9 +308,10 @@ fn templates954_worker_reads_the_cache_off_the_ui_thread_and_applies_writes() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !notices.borrow().iter().any(|notice: &String| notice.starts_with("Downloaded templates were removed")) {
         assert!(std::time::Instant::now() < deadline, "no removal notice: {:?}", notices.borrow());
-        if let Some(notice) = fetcher.tick(&mut session, &ctx) {
+        if let Some((kind, notice)) = fetcher.tick(&mut session, &ctx) {
             if notice.starts_with("Downloaded templates were removed") {
                 assert!(!folder.exists(), "success before the folder was removed");
+                assert_eq!(kind, crate::app::notices::NoticeKind::Success);
             }
             notices.borrow_mut().push(notice);
         }
@@ -333,7 +352,10 @@ fn templates954_a_failed_worker_clear_is_reported_not_announced_as_done() {
     let mut notices = Vec::new();
     while !notices.iter().any(|notice: &String| notice.contains("couldn't be removed")) {
         assert!(std::time::Instant::now() < deadline, "no failure notice: {notices:?}");
-        if let Some(notice) = fetcher.tick(&mut session, &ctx) {
+        if let Some((kind, notice)) = fetcher.tick(&mut session, &ctx) {
+            if notice.contains("couldn't be removed") {
+                assert_eq!(kind, crate::app::notices::NoticeKind::Error);
+            }
             notices.push(notice);
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

@@ -1,8 +1,8 @@
 //! Kling (#19): text to video, a start frame (and optionally an end frame) to video, up to four
 //! reference images to video, and text to image, on Kling's task API. Images travel inline as
 //! base64 in the one create request, which is the paid step and is never replayed automatically;
-//! it carries an `external_task_id` derived from the job's idempotency key, so Kling refuses a
-//! second task for the same job. Results are links on Kling's storage, downloaded at once without
+//! it carries an `external_task_id` derived from the job's idempotency key, which Kling requires to
+//! be unique in an account. Results are links on Kling's storage, downloaded at once without
 //! the key.
 //!
 //! The key is either a Kling API key, sent as a bearer token, or an access key and secret key
@@ -12,9 +12,10 @@ mod request;
 mod response;
 #[cfg(test)]
 mod tests;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
+    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission, Usage,
 };
 use std::sync::Arc;
 
@@ -85,9 +86,8 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Kling transport failed; the task may have been created and billed" } else { "Kling transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Kling", about.lost("the task may have been created and billed"))
 }
 /// A task id as it may appear in a URL path. Kling's ids are long decimal strings; only the
 /// characters a path segment carries safely are accepted.
@@ -129,20 +129,20 @@ impl Kling {
         request: HttpRequest,
         key: &auth::Key<'_>,
         bearer: &str,
-        paid: bool,
+        about: About,
         refusal: Option<&crate::SubmitContext>,
     ) -> Result<HttpResponse, ProviderError> {
         let request = request
             .header("User-Agent", crate::USER_AGENT)
             .secret_header("Authorization", format!("Bearer {bearer}"))
             .max_response_bytes(self.limits.response_bytes);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, paid))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))?;
         if let Some(context) = refusal
             && response::refused_create(&reply, self.limits)
         {
             context.refused();
         }
-        response::check(&reply, self.limits, key, paid)?;
+        response::check(&reply, self.limits, key, about)?;
         Ok(reply)
     }
     /// The task named by a handle this adapter issued; a forged one never reaches a URL.
@@ -165,7 +165,7 @@ impl Kling {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.send(create, &key, &bearer, true, context).await?;
+        let reply = self.send(create, &key, &bearer, About::Create, context).await?;
         let id = response::created(&reply.body, &key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v": 1, "path": prepared.path}) }))
     }
@@ -174,12 +174,12 @@ impl Kling {
         let key = auth::Key::parse(&self.key)?;
         let bearer = key.bearer(self.clock)?;
         let request = HttpRequest::get(format!("{API}/v1/{path}/{}", handle.remote_id)).timeout_ms(30_000);
-        let reply = self.send(request, &key, &bearer, false, None).await?;
+        let reply = self.send(request, &key, &bearer, About::Status, None).await?;
         match response::status(&reply.body, &handle.remote_id, image, &key)? {
-            response::Status::Done(url) => {
+            response::Status::Done { url, usage } => {
                 drop(reply);
                 let (mime, bytes) = self.download(&url, image).await?;
-                Ok(JobProgress::Done(Completed::new(vec![Output::Bytes { mime, bytes }])))
+                Ok(JobProgress::Done(Completed { usage, ..Completed::new(vec![Output::Bytes { mime, bytes }]) }))
             }
             response::Status::Progress(progress) => Ok(progress),
         }
@@ -187,14 +187,8 @@ impl Kling {
     /// The result link is on Kling's storage: fetched without the key.
     async fn download(&self, url: &str, image: bool) -> Result<(String, Arc<[u8]>), ProviderError> {
         let request = HttpRequest::get(url).header("User-Agent", crate::USER_AGENT).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, false))?;
-        if !reply.is_success() {
-            // Retryable whatever the status: the next poll reads the link again, so a billed
-            // result is never given up on one failed fetch.
-            let mut error = ProviderError::new(ErrorKind::Server, format!("the Kling result download failed (HTTP {}); the task was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
-            return Err(error);
-        }
+        let failed = |status| format!("the Kling result download failed (HTTP {status}); the task was billed");
+        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, About::Status), failed).await?;
         response::result(reply.body, image, self.limits)
     }
 }

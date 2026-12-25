@@ -144,12 +144,11 @@ impl ElevenLabs {
             Some(context) => self.streamed(req, context).await?,
             None => self.http.send_no_redirect(req).await.map_err(lost)?,
         };
-        if let Some(context) = context
-            && response::refused(&reply)
-        {
+        let refused = response::refused(&reply);
+        if refused && let Some(context) = context {
             context.refused();
         }
-        response::parse(reply, self.limits, &self.key, prepared.characters)
+        response::parse(reply, self.limits, &self.key, prepared.characters).map_err(|error| crate::common::uncertain(error, refused))
     }
     /// Sends `request` for a streamed reply, reporting previews of the MP3 through `context` as it
     /// arrives. The body is gathered whole and capped like any other reply, so it reads exactly as
@@ -190,12 +189,8 @@ impl ElevenLabs {
     }
 }
 /// A transport failure after the paid request went out: the audio may still have been made.
-fn lost(e: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: e.kind,
-        message: "ElevenLabs transport failed; the audio may have been generated and billed".into(),
-        retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+fn lost(error: ProviderError) -> ProviderError {
+    crate::reason::lost(error, "ElevenLabs", "the audio may have been generated and billed")
 }
 impl Provider for ElevenLabs {
     fn id(&self) -> &str {

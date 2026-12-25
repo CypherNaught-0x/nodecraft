@@ -71,6 +71,34 @@ fn script_records_are_charged_pinned_and_cleaned_on_success_and_probe_errors() {
     fs::remove_dir(&ctx.dir).unwrap();
 }
 
+#[test]
+fn a_render_may_take_longer_the_more_pixels_it_has() {
+    let seconds = |w, h, fps, s: u64| render_budget(w, h, fps, s * 1_000_000).as_secs();
+    // Never less than before: 120 s and 6 for each second of output.
+    for s in [1, 60, 3600] {
+        assert!(seconds(1280, 720, (30, 1), s) >= 120 + 6 * s);
+        assert_eq!(seconds(320, 240, (10, 1), s), seconds(1280, 720, (30, 1), s));
+    }
+    assert!(seconds(3840, 2160, (30, 1), 90) >= 90 * 20, "{}", seconds(3840, 2160, (30, 1), 90));
+    assert!(seconds(1920, 1080, (60, 1), 60) > seconds(1920, 1080, (30, 1), 60));
+    // Bounded whatever is asked.
+    assert_eq!(render_budget(u32::MAX, u32::MAX, (u32::MAX, 0), u64::MAX), Duration::from_secs(24 * 3600));
+    assert_eq!(render_budget(0, 0, (0, 0), 0), Duration::from_secs(120));
+}
+
+#[test]
+fn an_encoder_gets_the_threads_the_machine_has_and_columns_only_when_wide() {
+    let value = |args: &[&str], name: &str| args.iter().position(|a| *a == name).and_then(|at| args.get(at + 1)).map(|v| (*v).to_owned()).unwrap();
+    for (cores, threads) in [(0, "2"), (1, "2"), (4, "4"), (6, "6"), (8, "8"), (128, "8")] {
+        let args = encoding_on(timeline::Quality::default(), 1920, cores);
+        assert_eq!(value(&args, "-threads:v"), threads, "{cores} cores");
+        assert_eq!(value(&args, "-row-mt"), "1");
+    }
+    for (width, columns) in [(16, "0"), (1920, "0"), (2560, "2"), (4096, "2")] {
+        assert_eq!(value(&encoding_on(timeline::Quality::default(), width, 8), "-tile-columns"), columns, "{width} wide");
+    }
+}
+
 fn sources(ctx: &mut Context) -> (VideoAsset, AudioAsset, StillAsset) {
     let (pin, _) = ctx.record(1).unwrap();
     let video = VideoAsset {
@@ -103,6 +131,7 @@ fn sources(ctx: &mut Context) -> (VideoAsset, AudioAsset, StillAsset) {
             codec: "aac",
             format_start: i128::MIN,
             stream_start: i128::MAX,
+            lead: 0,
             sample_rate: 384000,
             channels: 8,
         }),
@@ -126,6 +155,11 @@ fn maximum_timeline_command_stays_below_windows_limit_including_executable_and_q
     let (script, _) = ctx.compose_script("generated graph stays in this file").unwrap();
     let (output, _) = ctx.record(1).unwrap();
     let mut largest = 0;
+    let written: Vec<_> = output::H264
+        .into_iter()
+        .map(|encoder| output::Output::mp4(encoder, output::stereo("aac_at", "192000"), timeline::Quality::High, (4096, 4096), (120000, 1001)))
+        .chain([output::Output::webm(timeline::Quality::High, 4096, output::stereo("libopus", "128000"))])
+        .collect();
     for main in [&video, &picture] {
         for layer in [&video, &audio, &picture] {
             for layer_count in [0, 8, timeline::MAX_CLIPS - 1] {
@@ -135,8 +169,8 @@ fn maximum_timeline_command_stays_below_windows_limit_including_executable_and_q
                     .unwrap()
                     .with_captions(vec![ComposeCaption::new(still.clone(), 0, 0, 0, 100_000_000).unwrap(); timeline::MAX_CAPTIONS])
                     .unwrap();
-                for option in SCRIPT_OPTIONS {
-                    let args = ctx.compose_args(&spec, option, &script, &output).unwrap();
+                for (option, written) in SCRIPT_OPTIONS.into_iter().flat_map(|option| written.iter().map(move |w| (option, w))) {
+                    let args = ctx.compose_args(&spec, written, option, &script, &output).unwrap();
                     assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), timeline::MAX_CLIPS + timeline::MAX_CAPTIONS);
                     assert!(!args.iter().any(|arg| arg == "-filter_complex" || arg == "generated graph stays in this file"));
                     // Compose arguments are generated ASCII, without embedded quotes/backslashes.

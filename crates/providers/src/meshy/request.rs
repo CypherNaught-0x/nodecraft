@@ -2,7 +2,6 @@
 //! here touches the network.
 use super::*;
 use crate::JobInput;
-use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
 /// The views a multi-image task takes, front first as Meshy expects.
@@ -27,8 +26,8 @@ fn image_mime(m: &str) -> Option<&'static str> {
 fn chars(text: &str, max: usize) -> bool {
     text.chars().take(max.saturating_add(1)).count() <= max
 }
-fn data_uri(mime: &str, bytes: &[u8]) -> String {
-    format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+fn data_uri(mime: &str, bytes: &[u8]) -> Result<String, ProviderError> {
+    crate::common::data_uri(mime, bytes).ok_or_else(|| invalid("there isn't enough memory to send this file to Meshy"))
 }
 /// An image whose bytes match its type, within the limit, as a data URI.
 fn image(mime: &str, bytes: &[u8], l: Limits) -> Result<String, ProviderError> {
@@ -39,7 +38,7 @@ fn image(mime: &str, bytes: &[u8], l: Limits) -> Result<String, ProviderError> {
     if nodecraft_media::sniff(bytes).map(|s| s.mime) != Some(mime) {
         return Err(invalid("a Meshy image's bytes don't match its type"));
     }
-    Ok(data_uri(mime, bytes))
+    data_uri(mime, bytes)
 }
 /// A wired model: a whole GLB within the limit, sent as Meshy asks for data URIs.
 fn model(mime: &str, bytes: &[u8], l: Limits) -> Result<String, ProviderError> {
@@ -50,10 +49,10 @@ fn model(mime: &str, bytes: &[u8], l: Limits) -> Result<String, ProviderError> {
         return Err(invalid(format!("a Meshy input model must be under {} MiB", l.model_bytes.div_ceil(MIB))));
     }
     crate::model_file::glb(bytes, "the wired model").map_err(|_| invalid("the wired model isn't a whole GLB file"))?;
-    Ok(data_uri("application/octet-stream", bytes))
+    data_uri("application/octet-stream", bytes)
 }
 fn choice<'a>(value: &'a Value, allowed: &[&str], what: &str) -> Result<&'a str, ProviderError> {
-    value.as_str().filter(|v| allowed.contains(v)).ok_or_else(|| invalid(format!("unknown Meshy {what}")))
+    crate::common::choice(Some(value), allowed).ok().flatten().ok_or_else(|| invalid(format!("unknown Meshy {what}")))
 }
 /// The settings a task takes, checked; everything that would change the price is fixed here.
 fn options(job: &ProviderJob, task: &str) -> Result<Map<String, Value>, ProviderError> {

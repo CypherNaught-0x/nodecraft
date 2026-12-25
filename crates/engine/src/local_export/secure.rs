@@ -1,6 +1,8 @@
 //! Unix folder-grant implementation: never resolve an output through a mutable pathname.
 //! All directory traversal and publication use descriptors held under the originally opened root.
+use crate::recipe::store;
 use nodecraft_format::AssetStore;
+use nodecraft_format::export::{ExportRecipe, MAX_NAME_BYTES, OldRecipe, RecipeOutcome};
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use std::fs::File;
@@ -173,10 +175,95 @@ impl<'a> Destination<'a> {
 
     /// Exclusive final creation for new names, staged rename within the pinned parent for
     /// overwrite. No path is ever re-opened by its spelling to write the contents.
-    pub(super) fn write(&self, assets: &AssetStore, asset: &AssetRef, name: &str, overwrite: bool) -> Result<u64, Error> {
-        self.write_with_hook(assets, asset, name, overwrite, || {})
+    ///
+    /// An image's recipe goes into the file, or into one beside it under the same rules. That
+    /// second file only ever replaces another recipe, and failing to write it is reported
+    /// without undoing the image. When no new one took its place, the recipe of the image that was
+    /// replaced goes too: it describes a picture that is gone. When none was, it stays.
+    pub(super) fn write(
+        &self,
+        assets: &AssetStore,
+        asset: &AssetRef,
+        recipe: Option<&ExportRecipe>,
+        name: &str,
+        overwrite: bool,
+        wait: &crate::export::Wait<'_>,
+    ) -> Result<(u64, Option<RecipeOutcome>, Option<OldRecipe>), Error> {
+        let replaced = overwrite && self.taken(name).unwrap_or(false);
+        // Before the file is made: a cancel ends the wait, and a file that was begun is finished.
+        let lease = wait.read(|| assets.open_verified(asset, &Default::default(), &Default::default()))?;
+        let mut copied = store::Copied::Done(None);
+        let bytes = self.write_file(
+            name,
+            overwrite,
+            || {},
+            |file| {
+                let (bytes, done) = crate::export::copy_asset_to(&lease, asset, recipe, file)?;
+                copied = done;
+                Ok(bytes)
+            },
+        )?;
+        let outcome = match copied {
+            store::Copied::Done(outcome) => outcome,
+            store::Copied::Beside(text) => Some(self.beside(name, text, replaced)),
+        };
+        let own = matches!(outcome, Some(RecipeOutcome::Sidecar { .. }));
+        let old = if own { None } else { self.clear_old(&store::sidecar_name(name), replaced) };
+        Ok((bytes, outcome, old))
     }
 
+    fn beside(&self, name: &str, text: &str, replaced: bool) -> RecipeOutcome {
+        let file = store::sidecar_name(name);
+        if self.holds(&file, text) {
+            return RecipeOutcome::Sidecar { file };
+        }
+        let replace = replaced && self.read_small(&file, crate::recipe::MAX_BYTES).is_some_and(|bytes| store::replaceable(&bytes));
+        let written = self.write_named(
+            &file,
+            MAX_NAME_BYTES.saturating_add(crate::recipe::SIDECAR.len()),
+            replace,
+            || {},
+            |out| {
+                std::io::Write::write_all(out, text.as_bytes()).map_err(|err| crate::export::io_error(err.kind()))?;
+                Ok(text.len() as u64)
+            },
+        );
+        match written {
+            Ok(_) => RecipeOutcome::Sidecar { file },
+            Err(error) => store::not_saved(&error),
+        }
+    }
+
+    /// Whether the file `name` already holds exactly this recipe, so there is nothing to write.
+    pub(crate) fn holds(&self, name: &str, text: &str) -> bool {
+        self.read_small(name, crate::recipe::MAX_BYTES).is_some_and(|bytes| bytes == text.as_bytes())
+    }
+
+    /// Removes `name` when it is a recipe and its image was `replaced`. Whatever else is there, a
+    /// link too, stays.
+    pub(crate) fn clear_old(&self, name: &str, replaced: bool) -> Option<OldRecipe> {
+        self.read_small(name, crate::recipe::MAX_BYTES).filter(|bytes| store::replaceable(bytes))?;
+        if !replaced {
+            return Some(OldRecipe::Left);
+        }
+        let removed = self.verify().and_then(|()| fs::unlinkat(&self.parent, name, AtFlags::empty()).map_err(error));
+        Some(if removed.is_ok() { OldRecipe::Removed } else { OldRecipe::Kept })
+    }
+
+    /// A regular file's bytes, when it has at most `cap` of them. Links aren't followed.
+    fn read_small(&self, name: &str, cap: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let fd = fs::openat(&self.parent, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?;
+        let file = File::from(fd);
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(cap as u64 + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() <= cap).then_some(bytes)
+    }
+
+    #[cfg(test)]
     pub(super) fn write_with_hook(
         &self,
         assets: &AssetStore,
@@ -185,8 +272,25 @@ impl<'a> Destination<'a> {
         overwrite: bool,
         before_publish: impl FnOnce(),
     ) -> Result<u64, Error> {
+        let lease = assets.open_verified(asset, &Default::default(), &Default::default())?;
+        self.write_file(name, overwrite, before_publish, |file| crate::export::copy_asset_to(&lease, asset, None, file).map(|(bytes, _)| bytes))
+    }
+
+    fn write_file(&self, name: &str, overwrite: bool, before_publish: impl FnOnce(), fill: impl FnOnce(&mut File) -> Result<u64, Error>) -> Result<u64, Error> {
+        self.write_named(name, MAX_NAME_BYTES, overwrite, before_publish, fill)
+    }
+
+    /// [`Self::write_file`] for a name of at most `longest` bytes.
+    fn write_named(
+        &self,
+        name: &str,
+        longest: usize,
+        overwrite: bool,
+        before_publish: impl FnOnce(),
+        fill: impl FnOnce(&mut File) -> Result<u64, Error>,
+    ) -> Result<u64, Error> {
         self.verify()?;
-        if name.is_empty() || name.len() > nodecraft_format::export::MAX_NAME_BYTES || name.contains(['/', '\\', '\0']) || name.contains("..") {
+        if name.is_empty() || name.len() > longest || name.contains(['/', '\\', '\0']) || name.contains("..") {
             return Err(Error::new(ErrorKind::InvalidInput, "the export file name is invalid"));
         }
         if overwrite {
@@ -206,7 +310,7 @@ impl<'a> Destination<'a> {
                     .map_err(error)?;
             let mut file = File::from(fd);
             let kept = existing.map_or(Ok(()), |mode| fs::fchmod(&file, mode).map_err(error));
-            let result = kept.and_then(|()| crate::export::copy_asset_to(assets, asset, &mut file));
+            let result = kept.and_then(|()| fill(&mut file));
             let result = result.and_then(|bytes| {
                 file.sync_all().map_err(|err| crate::export::io_error(err.kind()))?;
                 before_publish();
@@ -230,7 +334,7 @@ impl<'a> Destination<'a> {
             let fd = fs::openat(&self.parent, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, PUBLIC_MODE)
                 .map_err(error)?;
             let mut file = File::from(fd);
-            let result = crate::export::copy_asset_to(assets, asset, &mut file).and_then(|bytes| {
+            let result = fill(&mut file).and_then(|bytes| {
                 file.sync_all().map_err(|err| crate::export::io_error(err.kind()))?;
                 before_publish();
                 self.verify()?;

@@ -4,6 +4,9 @@
 //! members' cards (their noodles end at its header). Everything here is view state except the
 //! commands it dispatches.
 use super::*;
+use crate::controls::{self, Look, MenuRow};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_graph::Field;
 use nodecraft_types::FieldId;
 
@@ -75,11 +78,9 @@ impl Membership {
 /// The world rect around `nodes`' cards, with room for every one of them: measured geometry
 /// where there is some, else the stored position, so a card without geometry yet (just added,
 /// or one that failed to measure) still ends up inside the zone (#709).
-fn members_rect(canvas: &Canvas, rects: &BTreeMap<NodeId, Rect>, nodes: impl Iterator<Item = NodeId>) -> Option<Rect> {
+fn members_rect(canvas: &Canvas, rects: &BTreeMap<NodeId, Rect>, nodes: impl Iterator<Item = NodeId>, t: &Tokens) -> Option<Rect> {
     nodes
-        .filter_map(|id| {
-            rects.get(&id).copied().or_else(|| canvas.nodes().get(&id).map(|node| Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), Vec2::ZERO)))
-        })
+        .filter_map(|id| rects.get(&id).copied().or_else(|| canvas.nodes().get(&id).map(|node| card::place(node.pos, Vec2::ZERO, t))))
         .filter(|rect| rect.is_finite())
         .reduce(|a, b| a.union(b))
 }
@@ -98,6 +99,17 @@ pub(super) fn stand_ins<'a>(
         let offset = shift.filter(|(moving, _)| *moving == field.id).map_or(Vec2::ZERO, |(_, delta)| delta);
         Some((*id, world_rect(field, t, zoom).translate(offset)))
     })
+}
+
+/// Where a noodle to port `index` of `count` of a hidden card ends on its field's `header`, which has no
+/// rows for them: they are spread over its side.
+pub(super) fn anchor(header: Rect, side: Side, index: usize, count: usize) -> Pos2 {
+    let x = match side {
+        Side::Input => header.left(),
+        Side::Output => header.right(),
+    };
+    let part = (index.min(count.saturating_sub(1)) as f32 + 1.0) / (count.max(1) as f32 + 1.0);
+    Pos2::new(x, header.top() + header.height() * part)
 }
 
 /// Whether a wire runs inside one collapsed field: both ends hidden in it, so it isn't drawn.
@@ -131,30 +143,32 @@ pub(super) enum FieldAction {
 
 /// The card menu's field entries: put the selected nodes in a field, or take them out.
 pub(super) fn card_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection, t: &Tokens) -> Option<FieldAction> {
-    let mut action = None;
-    ui.menu_button("Field", |ui| {
-        let any = !selection.nodes().is_empty();
+    ui.submenu(Icon::Fit, "Field", t.file_menu_width, |ui| {
+        let mut action = None;
+        let nobody = selection.nodes().is_empty().then_some("Select a card first");
         let member = selection.nodes().iter().any(|id| canvas.nodes().get(id).is_some_and(|n| n.field.is_some()));
-        if ui.add_enabled(any && member, egui::Button::new("Remove from field")).clicked() {
+        if ui.menu_row(Icon::Close, "Remove from field", nobody.or((!member).then_some("It is in no field"))).clicked() {
             action = Some(FieldAction::Clear);
-            ui.close();
         }
         if canvas.fields().is_empty() {
-            ui.label(egui::RichText::new("No fields yet: press F to make one").color(t.text_muted));
+            ui.menu_note(egui::RichText::new("No fields yet: press F to make one").color(t.text_muted));
         }
         let fields: Vec<&Field> = canvas.fields().values().collect();
-        egui::ScrollArea::vertical().id_salt("assign_fields").max_height(t.tag_panel_height).show_rows(ui, t.tag_row_height, fields.len(), |ui, range| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        egui::ScrollArea::vertical().id_salt("assign_fields").max_height(t.tag_panel_height).show_rows(ui, t.control_height, fields.len(), |ui, range| {
             for field in fields.get(range).unwrap_or(&[]) {
-                let text = egui::RichText::new(format!("Move into {}", label(&field.title))).color(t.tag_color(field.color.as_deref()));
-                if ui.add_enabled(any, egui::Button::new(text).truncate()).clicked() {
+                let name = format!("Move into {}", label(&field.title));
+                let row = MenuRow { dot: Some(t.tag_color(field.color.as_deref())), name: &name, why_not: nobody, ..Default::default() };
+                if row.show(ui, t).clicked() {
                     action = Some(FieldAction::Assign(field.id));
-                    ui.close();
                 }
             }
         });
-    });
-    action
+        if action.is_some() {
+            ui.close();
+        }
+        action
+    })
+    .flatten()
 }
 
 impl NodeCraftApp {
@@ -230,7 +244,7 @@ impl NodeCraftApp {
     fn field_dispatch(&mut self, command: &str, params: serde_json::Value) {
         match self.session.dispatch(command, &params) {
             Ok(_) => self.notice = None,
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -253,7 +267,7 @@ impl NodeCraftApp {
             .document()
             .canvases()
             .get(&self.canvas)
-            .and_then(|canvas| members_rect(canvas, &self.navigation.geometry.rects, self.selection.nodes().iter().copied()));
+            .and_then(|canvas| members_rect(canvas, &self.navigation.geometry.rects, self.selection.nodes().iter().copied(), t));
         let rect = match members {
             Some(members) => zone(members, t),
             None => {
@@ -263,7 +277,7 @@ impl NodeCraftApp {
         };
         let seed = ("field", self.session.revision(), rect.min.x.to_bits(), rect.min.y.to_bits());
         let Some(id) = ids::field_id(self.session.document(), seed) else {
-            self.notice = Some("Couldn't allocate a field id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a field id; try again.");
             return;
         };
         let nodes: Vec<NodeId> = self.selection.nodes().iter().copied().collect();
@@ -274,7 +288,7 @@ impl NodeCraftApp {
                 self.selection.clear();
                 self.fields.selected = Some(id);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -310,27 +324,39 @@ impl NodeCraftApp {
             let stroke = egui::Stroke::new(if selected { t.handle_stroke * 2.0 } else { t.handle_stroke }, if selected { t.accent } else { color });
             painter.rect(screen, t.panel_radius, color.gamma_multiply(t.field_fill_opacity), stroke, egui::StrokeKind::Inside);
             let header = Rect::from_min_size(screen.min, Vec2::new(screen.width(), (header_height(t, zoom) * zoom).min(screen.height())));
-            painter.rect_filled(header, t.panel_radius, color.gamma_multiply(t.field_fill_opacity * 2.0));
+            // Open, it ends in a straight edge over the field it belongs to.
+            let below = if field.collapsed { t.panel_radius } else { 0 };
+            let corners = egui::CornerRadius { nw: t.panel_radius, ne: t.panel_radius, sw: below, se: below };
+            painter.rect_filled(header, corners, color.gamma_multiply(t.field_fill_opacity * 2.0));
             let name = label(&field.title);
             let members = membership.counts.get(&field.id).copied().unwrap_or(0);
-            let marker = if field.collapsed { "+" } else { "−" };
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                format!("{marker}  {name} · {members}"),
-                egui::FontId::proportional((t.body_size * zoom).clamp(t.title_min_screen_px, t.body_size * 2.0)),
-                t.text,
-            );
-            job.wrap = egui::text::TextWrapping {
-                max_width: (header.width() - 2.0 * t.control_gap).max(1.0),
-                max_rows: 1,
-                break_anywhere: true,
-                overflow_character: Some('…'),
+            // All of it as large as the canvas has it, within what can be read.
+            let scale = (t.body_size * zoom).clamp(t.title_min_screen_px, t.body_size * 2.0) / t.body_size;
+            let line = |words: String, role: Role, color, width: f32| {
+                let mut format = role.format(color);
+                format.font_id.size *= scale;
+                format.line_height = None;
+                let mut job = egui::text::LayoutJob::single_section(words, format);
+                job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                painter.layout_job(job)
             };
-            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-            let text_at = Pos2::new(header.min.x + t.control_gap, header.center().y - galley.size().y * 0.5);
-            painter.with_clip_rect(header.intersect(viewport)).galley(text_at, galley, t.text);
+            let side = t.icon_size * scale;
+            let gap = t.space_s * scale;
+            let edge = t.space_m * scale;
+            let inside = painter.with_clip_rect(header.intersect(viewport));
+            let fold = Rect::from_center_size(Pos2::new(header.left() + edge + side / 2.0, header.center().y), Vec2::splat(side));
+            (if field.collapsed { Icon::Right } else { Icon::Down }).paint(ui.ctx(), &inside, fold, t.text_muted, t);
+            let room = header.right() - edge - fold.right() - gap / 2.0;
+            let count = line(members.to_string(), Role::Hint, t.text_muted, room);
+            let words = line(name.clone(), Role::Name, t.text, room - count.size().x - gap);
+            let at = Pos2::new(fold.right() + gap / 2.0, header.center().y - words.size().y / 2.0);
+            let after = Pos2::new(at.x + words.size().x + gap, header.center().y - count.size().y / 2.0);
+            inside.galley(at, words, t.text);
+            inside.galley(after, count, t.text_muted);
 
             let response = ui.interact(header, ui.id().with(("field", field.id)), header_sense);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, format!("Field {name}")));
+            crate::focus::ring_if_focused(ui, &painter, &response, header, f32::from(t.panel_radius), 1.0, t);
             if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
                 pan += response.drag_delta();
             }
@@ -350,33 +376,34 @@ impl NodeCraftApp {
                 self.fields.drag = Some(FieldDrag { id: field.id, revision: self.session.revision(), start, delta: Vec2::ZERO, resize: false, base });
             }
             if !blocked || egui::Popup::is_any_open(ui.ctx()) {
-                response.context_menu(|ui| {
-                    if ui.button("Rename field…").clicked() {
+                crate::stock::context_menu(&response, None, |ui| {
+                    if ui.menu_row(Icon::Text, "Rename field…", None).clicked() {
                         rename = Some((field.id, field.title.clone()));
                         ui.close();
                     }
-                    if ui.button(if field.collapsed { "Expand field" } else { "Collapse field" }).clicked() {
+                    let (icon, words) = if field.collapsed { (Icon::Down, "Expand field") } else { (Icon::Up, "Collapse field") };
+                    if ui.menu_row(icon, words, None).clicked() {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "collapsed": !field.collapsed})));
                         ui.close();
                     }
                     let members =
-                        members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id));
-                    if ui.add_enabled(members.is_some(), egui::Button::new("Fit to members")).on_disabled_hover_text("The field has no members").clicked()
+                        members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id), t);
+                    if ui.menu_row(Icon::Fit, "Fit to members", members.is_none().then_some("The field has no members")).clicked()
                         && let Some(members) = members
                     {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "rect": rect_json(zone(members, t), t)})));
                         ui.close();
                     }
-                    ui.menu_button("Field colour", |ui| {
-                        for (index, (id, name)) in crate::tags::PALETTE.iter().enumerate() {
-                            let text = egui::RichText::new(*name).color(t.tag_colors.get(index).copied().unwrap_or(t.text));
-                            if ui.button(text).clicked() {
+                    ui.submenu(Icon::Style, "Field colour", t.tag_panel_width, |ui| {
+                        for (id, name) in crate::tags::PALETTE {
+                            let row = crate::controls::MenuRow { name, dot: Some(t.tag_color(Some(id))), ..Default::default() };
+                            if row.show(ui, t).clicked() {
                                 action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "color": id})));
                                 ui.close();
                             }
                         }
                     });
-                    if ui.button("Remove field (keep nodes)").clicked() {
+                    if ui.menu_row(Icon::Trash, "Remove field (keep cards)", None).clicked() {
                         action = Some(("field.remove", json!({"canvas": self.canvas, "field": field.id})));
                         ui.close();
                     }
@@ -430,44 +457,53 @@ impl NodeCraftApp {
         }
         if rename.is_some() {
             self.fields.rename = rename;
+            // The question is asked from the top of the next frame, before any canvas key.
+            ui.ctx().request_repaint();
         }
-        self.rename_window(ui.ctx());
         pan
     }
 
-    /// The rename dialog: Enter or Save applies the title, Escape or Cancel keeps it.
-    fn rename_window(&mut self, ctx: &egui::Context) {
-        let Some((id, mut title)) = self.fields.rename.take() else { return };
-        let mut keep = true;
-        let mut save = false;
-        egui::Window::new("Rename field").order(egui::Order::Foreground).collapsible(false).resizable(false).show(ctx, |ui| {
-            let label = ui.label("Field name");
-            let edit = ui.add(egui::TextEdit::singleline(&mut title).char_limit(4096)).labelled_by(label.id);
+    /// The rename question (#1116), shown at the top of the frame so it owns the keyboard before
+    /// any canvas handler: Enter or Save applies the title, Escape or Cancel keeps it. Returns
+    /// whether it is open, which blocks the canvas like any other question.
+    pub(super) fn rename_window(&mut self, ctx: &egui::Context) -> bool {
+        let Some((id, mut title)) = self.fields.rename.take() else { return false };
+        let t = *self.theme.tokens();
+        let field = egui::Id::new("nodecraft.rename_field.title");
+        let keys = crate::floating::answer_keys(ctx, egui::Id::new("nodecraft.rename_field"), Some(field), crate::floating::Keys::EnterAndEscape);
+        let mut keep = !keys.escape;
+        let mut save = keys.enter;
+        let modal = crate::floating::ask(ctx, egui::Id::new("nodecraft.rename_field"), "Rename field", &t, |ui| {
+            let edit = controls::Field { label: "Field name", limit: Some(4096), id: Some(field), ..Default::default() }.text(ui, &t, &mut title);
             if !edit.has_focus() && !edit.lost_focus() && ctx.memory(|m| m.focused().is_none()) {
                 edit.request_focus();
             }
-            ui.horizontal(|ui| {
-                save = ui.button("Save field name").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                if ui.button("Cancel rename").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            crate::floating::answers(ui, &t, |ui| {
+                save |= controls::button("Save field name").look(Look::Primary).show(ui, &t).clicked();
+                if controls::button("Cancel rename").look(Look::Quiet).show(ui, &t).clicked() {
                     keep = false;
                 }
             });
         });
+        if modal.backdrop_response.clicked() {
+            keep = false;
+        }
         if save && keep {
             if title.len() > 4096 {
-                self.notice = Some("A field name is at most 4096 bytes.".into());
+                self.notice = self.notices.warning("A field name is at most 4096 bytes.");
             } else {
                 match self.session.dispatch("field.update", &json!({"canvas": self.canvas, "field": id, "title": title})) {
                     Ok(_) => {
                         self.notice = None;
                         keep = false;
                     }
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                 }
             }
         }
         if keep {
             self.fields.rename = Some((id, title));
         }
+        true
     }
 }

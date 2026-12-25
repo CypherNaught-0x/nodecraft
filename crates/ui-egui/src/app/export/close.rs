@@ -1,5 +1,7 @@
 //! Hold a native close request until the user chooses and the export releases its files.
 use super::NodeCraftApp;
+use crate::controls::{self, Look};
+use crate::type_roles::Role;
 use nodecraft_engine::export_job::{ExportPhase, ExportWatch};
 use std::time::Duration;
 
@@ -52,7 +54,7 @@ impl NodeCraftApp {
     }
 
     fn card_watch(&self) -> Option<ExportWatch> {
-        self.exports.card.as_ref().map(|(watch, _)| watch).filter(|watch| watch.status().result.is_none()).cloned()
+        self.exports.card.as_ref().map(|card| &card.watch).filter(|watch| watch.status().result.is_none()).cloned()
     }
 
     fn cancel_export_and_close(&mut self, ctx: &egui::Context) {
@@ -69,7 +71,7 @@ impl NodeCraftApp {
                 && let Err(error) = self.session.dispatch("export.cancel", &serde_json::json!({"id": status.id}))
                 && watch.status().cancellable
             {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         }
@@ -96,28 +98,44 @@ impl NodeCraftApp {
         let tokens = *self.theme.tokens();
         let mut cancel_and_quit = false;
         let mut stay = false;
-        egui::Modal::new(egui::Id::new("export_close"))
-            .frame(egui::Frame::NONE.fill(tokens.panel_fill).inner_margin(tokens.card_padding))
-            .backdrop_color(tokens.canvas_bg)
-            .show(ctx, |ui| {
-                ui.heading(if asking {
-                    "An export is still running."
-                } else if finishing {
-                    "Finishing export before quitting…"
+        let restoring = self.restoring_backup();
+        let title = if asking && restoring {
+            "A backup is still being restored."
+        } else if asking {
+            "An export is still running."
+        } else if finishing {
+            "Finishing export before quitting…"
+        } else {
+            "Cancelling export before quitting…"
+        };
+        crate::floating::ask(ctx, egui::Id::new("export_close"), title, &tokens, |ui| {
+            let kept = if restoring {
+                "Nothing is restored if you cancel it."
+            } else if self.zip_running() {
+                "Nothing is saved if you cancel it."
+            } else {
+                "Completed files will be kept."
+            };
+            ui.label(Role::Body.text(kept, tokens.text));
+            if !asking {
+                ui.add(egui::Label::new(Role::Hint.text("NodeCraft will quit after the export releases its files.", tokens.text_muted)).wrap());
+            }
+            crate::floating::answers(ui, &tokens, |ui| {
+                let (words, look) = if asking && restoring {
+                    ("Keep restoring", Look::Primary)
+                } else if asking {
+                    ("Keep exporting", Look::Primary)
                 } else {
-                    "Cancelling export before quitting…"
-                });
-                ui.label("Completed files will be kept.");
-                if !asking {
-                    ui.label("NodeCraft will quit after the export releases its files.");
+                    ("Keep app open", Look::Secondary)
+                };
+                stay = controls::button(words).look(look).show(ui, &tokens).clicked();
+                if asking {
+                    let words = if restoring { "Cancel restoring and quit" } else { "Cancel export and quit" };
+                    let quit = controls::button(words).look(Look::Danger);
+                    cancel_and_quit = crate::floating::apart(ui, &tokens, quit).clicked();
                 }
-                ui.horizontal(|ui| {
-                    if asking {
-                        cancel_and_quit = ui.button("Cancel export and quit").clicked();
-                    }
-                    stay = ui.button(if asking { "Keep exporting" } else { "Keep app open" }).clicked();
-                });
             });
+        });
         if stay {
             self.exports.closing = Closing::Idle;
         } else if cancel_and_quit {

@@ -1,13 +1,16 @@
 //! App mode (#95): a technique node's form, driven through real pointer and key events.
 use super::tests::harness;
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use nodecraft_types::TechniqueId;
 
-const V1: CanvasId = CanvasId::from_bytes([0x71; 16]);
-const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
-const TEXT: NodeId = NodeId::from_bytes([0x61; 16]);
-const SWAP: NodeId = NodeId::from_bytes([0x62; 16]);
+pub(super) const V1: CanvasId = CanvasId::from_bytes([0x71; 16]);
+pub(super) const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
+pub(super) const TEXT: NodeId = NodeId::from_bytes([0x61; 16]);
+pub(super) const SWAP: NodeId = NodeId::from_bytes([0x62; 16]);
 const IMAGE: NodeId = NodeId::from_bytes([0x63; 16]);
 const FLIP: NodeId = NodeId::from_bytes([0x65; 16]);
 
@@ -19,11 +22,16 @@ fn add(app: &mut NodeCraftApp, id: NodeId, kind: &str, params: &[(&str, &str)]) 
 
 /// The headless app with "Swap" placed as PLACED: input Brief (text 0x61 "a cat") → replace
 /// (cat → dog) as output Swapped, Find exposed, and image input Photo → flip as Flipped.
-fn with_app() -> Harness<'static, NodeCraftApp> {
+pub(super) fn with_app() -> Harness<'static, NodeCraftApp> {
     swap(harness())
 }
 
-fn swap(mut h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+pub(super) fn swap(h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+    exposing(h, json!([{"node": SWAP, "param": "find", "name": "Find"}]))
+}
+
+/// [`swap`] with these settings on its form.
+fn exposing(mut h: Harness<'static, NodeCraftApp>, params: serde_json::Value) -> Harness<'static, NodeCraftApp> {
     let app = h.state_mut();
     let canvas = app.canvas;
     add(app, TEXT, "source.text", &[("text", "a cat")]);
@@ -38,26 +46,48 @@ fn swap(mut h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp>
     }
     let publish = json!({"canvas": canvas, "published": V1, "seed": NodeId::from_bytes([40; 16]), "technique": TechniqueId::from_bytes([0x7e; 16]),
         "name": "Swap", "inputs": [{"node": TEXT, "name": "Brief"}, {"node": IMAGE, "name": "Photo"}], "outputs": [{"node": SWAP, "name": "Swapped"}, {"node": FLIP, "name": "Flipped"}],
-        "params": [{"node": SWAP, "param": "find", "name": "Find"}]});
+        "params": params});
     app.session.dispatch("technique.publish", &publish).unwrap();
     app.session.dispatch("technique.place", &json!({"canvas": canvas, "version": V1, "id": PLACED, "pos": {"x": 260.0, "y": -110.0}})).unwrap();
+    crate::app::tests::cards_done(&mut h);
     h.run();
     h
 }
 
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     nodecraft_media::encode_png(4, 4, &[200; 64], &Default::default()).unwrap()
 }
 
-fn open(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn open(h: &mut Harness<'static, NodeCraftApp>) {
     h.state_mut().selection.only(PLACED);
-    // The top bar grows to fit the button, then settles.
     h.run();
-    h.run();
-    crate::app::topbar_tests::reveal(h, "Open as app");
-    h.get_by_label("Open as app").click();
+    crate::app::card_toolbar::press(h, "Open as app");
     h.run();
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
+}
+
+/// One place for it on the screen, the toolbar over the card, and one in the palette.
+#[test]
+fn a_selected_technique_has_one_way_to_its_form_in_sight_and_one_in_the_palette() {
+    let mut h = with_app();
+    assert_eq!(h.query_all_by_label("Open as app").count(), 0);
+    h.state_mut().selection.only(PLACED);
+    h.run();
+    assert_eq!(h.query_all_by_label("Open as app").count(), 1);
+    let command = nodecraft_engine::shell_view_cmds::View::App.id();
+    let entries = h.state().palette_entries();
+    let entry = entries.iter().find(|entry| entry.label == "Open as app").unwrap();
+    assert_eq!((&entry.target, entry.unavailable.as_deref()), (&crate::palette::Target::Command(command), None));
+    h.state_mut().session.dispatch(command, &json!({})).unwrap();
+    h.run();
+    assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
+}
+
+/// The form of a placed Technique, open.
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
+    let mut h = with_app();
+    open(&mut h);
+    h
 }
 
 fn form(h: &mut Harness<'static, NodeCraftApp>) -> serde_json::Value {
@@ -139,9 +169,8 @@ fn a_chosen_image_fills_its_input_and_the_example_comes_back() {
     assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("notes.txt")));
 }
 
-#[test]
-fn run_asks_for_the_price_and_done_or_escape_closes() {
-    // A catalog, budgets and a host that takes runs, so a run can be quoted.
+/// An app with a catalog, budgets and a host that takes runs, so a run can be quoted.
+pub(super) fn priced() -> NodeCraftApp {
     use nodecraft_engine::run_cmds::{BudgetState, RunCatalog};
     let mut project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([83; 16]), "App mode").unwrap();
     let canvas = CanvasId::from_bytes([81; 16]);
@@ -153,11 +182,16 @@ fn run_asks_for_the_price_and_done_or_escape_closes() {
     services.register_run_host(|_| Ok(json!({"accepted": true}))).unwrap();
     let kinds = nodecraft_nodes::Registry::builtins().unwrap();
     let session = nodecraft_engine::Session::with_registries(project, nodecraft_engine::commands::Registry::builtins().unwrap(), kinds).unwrap();
-    let app = NodeCraftApp::from_session(session.with_resources(resources).with_services(services), canvas).unwrap();
+    NodeCraftApp::from_session(session.with_resources(resources).with_services(services), canvas).unwrap()
+}
+
+#[test]
+fn run_asks_for_the_price_and_done_or_escape_closes() {
+    let app = priced();
     let h = Harness::builder().with_size(Vec2::new(1000.0, 700.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     let mut h = swap(h);
     open(&mut h);
-    assert!(h.query_by_label("No charge").is_some(), "the form shows what a run costs");
+    assert!(h.query_by_label("Free").is_some(), "the form shows what a run costs");
     h.get_by_label("Run").click();
     h.run();
     assert!(h.state().run_confirm.is_some(), "the price is shown first: {:?}", h.state().notice);
@@ -170,6 +204,42 @@ fn run_asks_for_the_price_and_done_or_escape_closes() {
     h.run();
     assert!(h.state().app_mode.is_none());
     open(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().app_mode.is_none());
+}
+
+/// egui drops a field's focus on Escape before the frame runs, so the form used to take the same
+/// key as its own and close, with what had been typed.
+#[test]
+fn escape_in_a_field_leaves_the_field_and_not_the_form() {
+    let mut h = with_app();
+    open(&mut h);
+    h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, "Brief").last().unwrap().click();
+    h.run();
+    h.event(egui::Event::Text("a long brief".into()));
+    h.run();
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().app_mode.is_some(), "Escape only leaves the field");
+    assert!(!crate::canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().app_mode.is_none(), "a second Escape, with no field focused, closes the form");
+}
+
+/// The same for an open menu: Escape closes the menu, and the form stays.
+#[test]
+fn escape_in_an_open_menu_closes_the_menu_and_not_the_form() {
+    let mut h = exposing(harness(), json!([{"node": FLIP, "param": "axis", "name": "Axis"}]));
+    open(&mut h);
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).last().unwrap().click();
+    h.run();
+    assert!(egui::Popup::is_any_open(&h.ctx), "the menu is open");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.state().app_mode.is_some(), "Escape only closes the menu");
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(h.state().app_mode.is_none());
@@ -209,5 +279,116 @@ fn app95_visual() {
             h.step();
         }
         h.render().unwrap().save(dir.join(name)).unwrap();
+    }
+}
+
+/// Windows from large to the smallest there is, the last but one at 200 %.
+pub(super) const WINDOWS: [(Vec2, f32); 5] = [
+    (Vec2::new(1440.0, 900.0), 1.0),
+    (Vec2::new(1000.0, 700.0), 1.0),
+    (Vec2::new(640.0, 400.0), 1.0),
+    (Vec2::new(1440.0, 900.0), 2.0),
+    (Vec2::new(320.0, 200.0), 1.0),
+];
+
+pub(super) fn one(h: &Harness<'static, NodeCraftApp>, name: &str) -> Rect {
+    h.query_all_by_label(name).last().unwrap_or_else(|| panic!("no {name}")).rect()
+}
+
+/// The run and its price are always in sight, at the end; everything else can be scrolled to, and none of
+/// it leaves the window. A message stands over the form, not over the price.
+#[test]
+fn the_form_fits_every_window_with_its_run_and_price_in_sight() {
+    let h = Harness::builder().with_size(WINDOWS[0].0).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), priced());
+    let mut h = swap(h);
+    h.state_mut().open_app_mode(PLACED);
+    h.run();
+    retype(&mut h, "Brief", "a long brief that has to break into several lines before it is over, as they do");
+    retype(&mut h, "Brief", "a fox");
+    let photo = nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap();
+    h.state_mut().app_file_chosen("photo", None, "photo.png", &photo);
+    for (size, scale) in WINDOWS {
+        let at = format!("{size:?} at {scale}");
+        h.ctx.set_zoom_factor(scale);
+        h.set_size(size);
+        h.state_mut().notice = h.state_mut().notices.error("The file notes.txt is not a picture.");
+        h.run_steps(20);
+        let window = h.ctx.content_rect();
+        let (undo, redo, done, price, run) = (one(&h, "Undo"), one(&h, "Redo"), one(&h, "Done"), one(&h, "Free"), one(&h, "Run"));
+        for (name, rect) in [("Undo", undo), ("Redo", redo), ("Done", done), ("Free", price), ("Run", run)] {
+            assert!(window.contains_rect(rect), "{at}: {name} at {rect:?}");
+        }
+        assert!(undo.right() <= redo.left() && redo.right() <= done.left(), "{at}");
+        assert!(price.right() <= run.left() && (price.center().y - run.center().y).abs() < 2.0, "{at}: the price stands before the button");
+        let message = one(&h, "The file notes.txt is not a picture.");
+        assert!(message.bottom() < run.top() && message.top() > done.bottom(), "{at}: {message:?} covers {run:?}");
+        for name in ["Use the example", "Choose a file…", "Remove", "Reset", "Send to canvas"] {
+            h.query_all_by_label(name).last().unwrap().scroll_to_me();
+            h.run_steps(30);
+            let rect = one(&h, name);
+            assert!(window.contains_rect(rect) && rect.bottom() <= run.top() && rect.top() >= done.bottom(), "{at}: {name} at {rect:?}");
+        }
+        assert_eq!(one(&h, "Run"), run, "{at}: it stays when the form is scrolled");
+        assert_eq!(crate::a11y_check::unnamed_controls(&h), Vec::<String>::new(), "{at}");
+    }
+}
+
+/// Why it can't run is said in words beside the button that is off, or over it in a narrow window.
+#[test]
+fn a_form_that_cannot_run_says_why_in_every_window() {
+    let mut h = with_app();
+    open(&mut h);
+    let canvas = h.state().canvas;
+    h.state_mut().session.dispatch("technique.remove", &json!({"canvas": V1})).unwrap();
+    let why = "its technique version was removed; upgrade it to another version";
+    assert_eq!(h.state_mut().session.dispatch("app.form", &json!({"canvas": canvas, "id": PLACED})).unwrap()["blocked"], json!(why));
+    for (size, scale) in WINDOWS {
+        h.ctx.set_zoom_factor(scale);
+        h.set_size(size);
+        h.run_steps(8);
+        let (said, run, window) = (one(&h, why), one(&h, "Run"), h.ctx.content_rect());
+        assert!(window.contains_rect(said) && !said.intersects(run), "{size:?} at {scale}: {said:?} {run:?}");
+        assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Run").last().unwrap().accesskit_node().is_disabled());
+    }
+}
+
+#[test]
+fn a_form_nobody_touches_asks_for_no_frame() {
+    let mut h = opened();
+    for motion in ["full", "less"] {
+        h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+        h.hover_at(Pos2::new(1.0, 1.0));
+        super::appearance::tests::assert_still(&mut h, "the form");
+        h.hover_at(one(&h, "Run").center());
+        // Until its tooltip is there.
+        h.run_steps(50);
+        super::appearance::tests::assert_still(&mut h, "the pointer on Run");
+    }
+}
+
+/// Pictures of the form: `NODECRAFT_SHOTS=/abs/folder … nextest run --run-ignored only -E 'test(pictures_of_app_mode)'`.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_app_mode() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    for (at, size) in
+        [("1440", Vec2::new(1440.0, 900.0)), ("1000", Vec2::new(1000.0, 700.0)), ("640", Vec2::new(640.0, 400.0)), ("320", Vec2::new(320.0, 200.0))]
+    {
+        let mut h = swap(super::appearance::look_tests::shell(priced(), size, crate::theme::ThemeKind::Dark));
+        h.state_mut().open_app_mode(PLACED);
+        h.run_steps(8);
+        super::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), &format!("app-{at}"));
+        retype(&mut h, "Brief", "A fox in the snow, seen from the ground, with its breath in the cold air");
+        let (w, tall) = (320u32, 200u32);
+        let pixels: Vec<u8> = (0..tall).flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / w) as u8, (y * 255 / tall) as u8, 170, 255])).collect();
+        h.state_mut().app_file_chosen("photo", None, "gradient.png", &nodecraft_media::encode_png(w, tall, &pixels, &Default::default()).unwrap());
+        h.run_steps(8);
+        super::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), &format!("app-{at}-filled"));
+        let canvas = h.state().canvas;
+        let session = &mut h.state_mut().session;
+        session.dispatch("node.param_set", &json!({"canvas": canvas, "id": PLACED, "name": "find", "value": Value::Text(String::new())})).unwrap();
+        h.state_mut().notice = h.state_mut().notices.error("The file notes.txt is not a picture this input takes.");
+        h.run_steps(8);
+        super::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), &format!("app-{at}-blocked"));
     }
 }

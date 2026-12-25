@@ -6,27 +6,35 @@ pub(super) fn target<'a>(
     canvas: &'a Canvas,
     painted: &'a BTreeMap<NodeId, Rect>,
     inputs: &'a input_ports::Cache,
-    selected: &Selection,
+    front: impl Fn(NodeId) -> Option<usize>,
     wiring: &Wiring,
     pointer: Pos2,
     accepts: impl Fn(&Node, &Port) -> bool,
 ) -> Option<(&'a Node, &'a Port, Pos2)> {
-    // Match the renderer: id order, with selected cards painted last. A refusing front
-    // card must not expose a compatible card behind it.
-    let (node, rect) =
-        drop_targets(canvas, painted).filter(|(_, rect)| rect.contains(pointer)).max_by_key(|(node, _)| (selected.contains(node.id), node.id))?;
+    // The card on top, as it is painted: `front` is its place in that order. A refusing front card must
+    // not expose a compatible card behind it.
+    let (node, rect) = drop_targets(canvas, painted).filter(|(_, rect)| rect.contains(pointer)).max_by_key(|(node, _)| (front(node.id), node.id))?;
     let mut occupied: BTreeMap<&str, u32> = BTreeMap::new();
     for edge in canvas.edges().values().filter(|edge| edge.to.node == node.id && Some(edge.id) != wiring.moving) {
         occupied.entry(edge.to.port.as_str()).and_modify(|order| *order = (*order).max(edge.order)).or_insert(edge.order);
     }
     let ports = inputs.get(node);
+    // A list that can't be longer takes nothing more.
+    let takes = |node: &Node, port: &Port| accepts(node, port) && !(port.port_type.many && occupied.get(port.name.as_str()) == Some(&u32::MAX));
+    let free = |port: &Port| port.port_type.many || !occupied.contains_key(port.name.as_str());
+    // On the row of a free input, that one is meant.
+    let own = ports.iter().enumerate().find(|(index, _)| (noodle::anchor(rect, Side::Input, *index, ports.len()).y - pointer.y).abs() <= noodle::ROW / 2.0);
+    let own = own.filter(|(_, port)| free(port) && takes(node, port));
+    if let Some((index, port)) = own {
+        return Some((node, port, noodle::anchor(rect, Side::Input, index, ports.len())));
+    }
     let mut nearest: Option<(f32, &Port, Pos2)> = None;
     for (index, port) in ports.iter().enumerate() {
-        if !accepts(node, port) || port.port_type.many && occupied.get(port.name.as_str()) == Some(&u32::MAX) {
+        if !takes(node, port) {
             continue;
         }
         let at = noodle::anchor(rect, Side::Input, index, ports.len());
-        if port.port_type.many || !occupied.contains_key(port.name.as_str()) {
+        if free(port) {
             return Some((node, port, at));
         }
         let distance = at.distance(pointer);

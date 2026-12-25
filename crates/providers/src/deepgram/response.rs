@@ -54,15 +54,18 @@ pub(super) fn parse(reply: HttpResponse, key: &Secret) -> Result<Completed, Prov
         return Err(malformed());
     }
     if reply.status != 200 {
-        // Never publish provider text, which may contain credentials or private transcript data.
+        // Only a documented refusal's own words are shown: any other reply may hold transcript data.
+        let refusal = refusal_kind(&reply).and_then(|_| serde_json::from_slice::<Refusal>(&reply.body).ok());
         let kind = if (200..400).contains(&reply.status) { ErrorKind::Malformed } else { ProviderError::from_status(reply.status, b"").kind };
-        let mut error = ProviderError::new(kind, format!("Deepgram transcription failed (HTTP {})", reply.status));
-        error.retry_after_ms = reply
-            .header("retry-after")
-            .filter(|v| v.len() <= 16)
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .and_then(|n| n.checked_mul(1000))
-            .filter(|n| *n <= 3_600_000);
+        let message = match refusal {
+            Some(refusal) => crate::reason::because(
+                &format!("Deepgram refused the recording (HTTP {})", reply.status),
+                &crate::reason::said(&refusal.err_msg, |text| crate::reason::repeats(text, key.expose())),
+            ),
+            None => format!("Deepgram transcription failed (HTTP {}); it may have been billed", reply.status),
+        };
+        let mut error = ProviderError::new(kind, message);
+        error.retry_after_ms = crate::common::retry_after(&reply);
         return Err(error);
     }
     if reply.body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
@@ -75,5 +78,5 @@ pub(super) fn parse(reply: HttpResponse, key: &Secret) -> Result<Completed, Prov
         return Err(malformed());
     }
     // Silence legitimately yields empty text. The API does not return a monetary receipt.
-    Ok(Completed { outputs: vec![Output::Text(alternative.transcript.clone())], usage: Usage::default() })
+    Ok(Completed { outputs: vec![Output::Text(alternative.transcript.clone())], usage: Usage::default(), notice: None, cut_short: None })
 }

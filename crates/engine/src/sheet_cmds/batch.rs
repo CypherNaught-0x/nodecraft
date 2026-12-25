@@ -1,5 +1,5 @@
 //! Naming a Batch Generate sheet (`sheet.rename`) and choosing which rows "retry failed" runs
-//! (#163). A sheet is reopened from the Sheets panel or `sheet.list` by its title, so the title
+//! (#163). A sheet is reopened from the Canvases panel or `sheet.list` by its title, so the title
 //! is what a person names a batch by.
 use super::{MAX_TITLE_BYTES, edit, rows, schema, sheet, uuid};
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
@@ -36,7 +36,7 @@ fn rename(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
 
 /// What "retry failed" leaves out of a sheet, from what the run host shows now: rows still
 /// queued or running, rows with a paid result held for a decision (#369: retrying would pay for
-/// it again under new keys), and rows whose latest job may already have been charged although it
+/// it again under new keys; not one that the row's next run uses), and rows whose latest job may already have been charged although it
 /// failed or was cancelled after it was sent ([`JobView::may_have_been_charged`]). The person runs
 /// those one by one, or places or discards the held result, knowing the cost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,7 +54,8 @@ impl RetryHolds {
     pub fn of(canvas: CanvasId, jobs: &[JobView], held: &[HeldView], charged: &BTreeSet<(CanvasId, NodeId)>) -> Self {
         let mut holds = Self::default();
         let mut latest: BTreeMap<NodeId, &JobView> = BTreeMap::new();
-        for job in jobs.iter().filter(|job| job.canvas == canvas) {
+        // A stop before anything was sent says nothing about what an earlier job may have cost.
+        for job in jobs.iter().filter(|job| job.canvas == canvas && !job.skipped) {
             if !job.state.is_final() {
                 holds.running.insert(job.node);
             }
@@ -62,7 +63,7 @@ impl RetryHolds {
         }
         holds.maybe_charged = latest.into_iter().filter(|(_, job)| job.may_have_been_charged()).map(|(node, _)| node).collect();
         holds.maybe_charged.extend(charged.iter().filter(|(on, _)| *on == canvas).map(|(_, node)| *node));
-        holds.held = held.iter().filter(|view| view.canvas == canvas).map(|view| view.node).collect();
+        holds.held = held.iter().filter(|view| view.canvas == canvas && !view.reuse).map(|view| view.node).collect();
         holds
     }
 

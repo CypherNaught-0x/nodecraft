@@ -103,6 +103,7 @@ fn caller_generation_history_and_invalid_noop_gestures_are_rejected() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     assert!(session.dispatch("node.add", &json!({"canvas":canvas(),"node":candidate})).is_err());
@@ -172,6 +173,16 @@ fn aggregate_history_byte_budget_evicts_oldest_complete_steps() {
     assert_eq!(count, 15); // Each complete step is 1MiB plus metadata, so sixteen exceed16MiB.
     let text = &session.document().canvases().get(&canvas()).unwrap().comments().get(&CommentId::from_bytes([4; 16])).unwrap().text;
     assert!(text.starts_with('c'));
+}
+
+/// The window calls them cards; only the nodes of a ComfyUI server are nodes.
+#[test]
+fn no_command_is_labelled_with_a_node_of_the_canvas() {
+    let session = Session::new(project()).unwrap();
+    let says_node = |label: &str| label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| matches!(word, "node" | "nodes"));
+    let specs = session.registry().specs();
+    let found: Vec<_> = specs.filter(|spec| says_node(spec.label) && !spec.label.contains("ComfyUI")).map(|spec| (spec.id, spec.label)).collect();
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

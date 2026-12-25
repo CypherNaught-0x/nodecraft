@@ -581,6 +581,14 @@ impl Instance {
     }
 }
 
+/// What [`after_start`] says when this copy is the version an update installed.
+/// Why an update didn't install when the person cancelled its installer.
+pub(super) const CANCELLED: &str = "the installer was cancelled";
+
+pub(super) fn updated() -> String {
+    format!("NodeCraft is updated to {VERSION}.")
+}
+
 /// Reads and removes the last update's record, and, when no other copy runs (`alone`), removes
 /// what earlier updates left behind. Returns what to tell the person.
 pub(crate) fn after_start(updates: &Path, kind: Option<&Kind>, alone: bool) -> Option<String> {
@@ -596,7 +604,7 @@ pub(crate) fn after_start(updates: &Path, kind: Option<&Kind>, alone: bool) -> O
     let _ = std::fs::remove_file(&path);
     let last: LastUpdate = serde_json::from_slice(&bytes).ok()?;
     if last.to == VERSION {
-        return Some(format!("NodeCraft is updated to {VERSION}."));
+        return Some(updated());
     }
     (last.from == VERSION).then(|| match last.error {
         Some(error) => format!("The update to NodeCraft {} didn't install: {error}", last.to),
@@ -729,7 +737,7 @@ fn installer_error(ran: std::io::Result<std::process::ExitStatus>) -> Option<Str
         Ok(status) if status.success() => None,
         // 1602: the person cancelled; 3010: installed, a restart of Windows finishes it.
         Ok(status) if status.code() == Some(3010) => None,
-        Ok(status) if status.code() == Some(1602) => Some("the installer was cancelled".to_owned()),
+        Ok(status) if status.code() == Some(1602) => Some(CANCELLED.to_owned()),
         Ok(status) => Some(format!("the installer stopped with code {}", status.code().map_or_else(|| "unknown".into(), |code| code.to_string()))),
         Err(e) => Some(format!("the installer couldn't start: {e}")),
     }

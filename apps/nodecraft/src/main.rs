@@ -91,6 +91,18 @@ fn main() -> ExitCode {
         println!("nodecraft {}", nodecraft_engine::build_info::long_version());
         return ExitCode::SUCCESS;
     }
+    // The log (rec-6), before anything that may fail. A performance run touches none of the
+    // person's files, so it only keeps its warnings in memory.
+    let settings = if args.perf_run.is_some() { None } else { nodecraft_engine::settings::settings_dir() };
+    let diagnostics = nodecraft_engine::diagnostics::install(settings.as_deref());
+    let code = start(args, &diagnostics);
+    // A log that ends without this line is one of a crash.
+    diagnostics.close();
+    code
+}
+
+/// Everything after the log has started, until the app ends.
+fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -> ExitCode {
     // Restarting after an update (#540): the copy that updated waits for this one to exit.
     if let Some((msi, blake3, exe)) = &args.finish_update {
         nodecraft_ui_egui::finish_update(
@@ -132,6 +144,13 @@ fn main() -> ExitCode {
     // that could point somewhere else by the time an update restarts the app.
     nodecraft_ui_egui::remember_update_roots(control, roots.read_roots(), roots.write_roots());
     let join = args.join.then(read_join_link);
+    // Built-in image actions run on the GPU when there is one, the CPU reference otherwise
+    // (#1058); NODECRAFT_IMAGE_GPU=0 keeps them on the CPU.
+    nodecraft_engine::action_exec::image_gpu::enable(true);
+    // Characters no font of the project has draw with this computer's own fonts;
+    // NODECRAFT_SYSTEM_FONTS=0 leaves them out.
+    nodecraft_engine::text_fonts::enable(true);
+    nodecraft_engine::text_fonts::warm();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
@@ -142,6 +161,7 @@ fn main() -> ExitCode {
         centered: true,
         ..Default::default()
     };
+    let log = diagnostics.clone();
     let result = eframe::run_native(
         "NodeCraft",
         options,
@@ -150,25 +170,30 @@ fn main() -> ExitCode {
             if let Err(e) = craft_quit::install_app_menu(&cc.egui_ctx, "NodeCraft") {
                 log::warn!("macOS app menu not installed, ⌘Q quits without asking: {e}");
             }
-            let (store, report) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Auto);
+            let (mut store, report) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Auto);
             log::info!("settings: {} ({})", store.path().map_or_else(|| "in memory".into(), |p| p.display().to_string()), report.rule);
             for problem in nodecraft_engine::settings::describe_problems(&report) {
                 log::warn!("{problem}");
             }
+            let caps_lost = nodecraft_engine::settings::block_lost_caps(&mut store, &report);
             let dir = store.dir().map(std::path::Path::to_path_buf);
             let tools = video_tools::discover(&store.get().media);
             // Project files and crash recovery: the journal lives in the settings folder. Without
             // one (an in-memory settings store), the window still opens, without saving.
             // A joined window holds the shared project, not this person's files.
-            let storage = dir
-                .as_ref()
-                .filter(|_| join.is_none())
-                .map(|dir| nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.join("recovery").join("session.journal"), open: project.clone() });
+            let storage = dir.as_ref().filter(|_| join.is_none()).map(|dir| nodecraft_ui_egui::app::storage::StorageSetup {
+                recovery: dir.join("recovery").join("session.journal"),
+                locks: nodecraft_engine::settings::shared_project_locks(),
+                open: project.clone(),
+            });
+            let sweep =
+                storage.as_ref().and_then(|setup| setup.sweep(dir.clone()).map_err(|error| log::warn!("unused files aren't removed: {}", error.message)).ok());
             if storage.is_none() && join.is_none() {
                 log::warn!("no settings folder: project files are unavailable in this window");
             }
             let recovery_path = storage.as_ref().map(|setup| setup.recovery.clone());
             let mut app = nodecraft_ui_egui::NodeCraftApp::with_settings_and_storage(&cc.egui_ctx, store, storage)?;
+            app.set_diagnostics(log.clone()).unwrap_or_else(|e| log::warn!("diagnostics unavailable: {}", e.message));
             // While an earlier session's journal is kept aside (#1053), the window owns storage
             // only once that settles; the shell starts its focus endpoint then.
             let keeping_aside = app.keeping_aside();
@@ -189,6 +214,14 @@ fn main() -> ExitCode {
                     log::warn!("{problem}");
                 }
             }
+            if caps_lost {
+                app.notice = Some(match app.notice.take() {
+                    Some(previous) => format!("{previous} {}", nodecraft_engine::settings::CAPS_LOST),
+                    None => nodecraft_engine::settings::CAPS_LOST.into(),
+                });
+            }
+            // Settings › Media tools looks again when the person asks, or chooses a program.
+            app.set_media_tool_finder(std::sync::Arc::new(video_tools::find));
             match &join {
                 Some(Some(link)) => {
                     if let Err(error) = app.join_live(&cc.egui_ctx, link) {
@@ -227,12 +260,14 @@ fn main() -> ExitCode {
                 .flatten();
             let agent = agent_panel::AgentPanel::live(&cc.egui_ctx, app.agent_settings(), app.loaded_provider_settings());
             let storage_window_pending = recovery_path.filter(|_| keeping_aside);
-            Ok(Box::new(shell::Shell { app, agent, channel, storage_window, storage_window_pending, mcp }))
+            Ok(Box::new(shell::Shell { app, agent, channel, storage_window, storage_window_pending, mcp, sweep }))
         }),
     );
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            // The next start's diagnostics say it too: Windows shows no terminal.
+            log::error!("the window didn't open: {e}");
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }

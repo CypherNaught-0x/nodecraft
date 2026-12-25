@@ -64,6 +64,29 @@ fn tiles_are_row_major_cover_uneven_images_exactly_and_are_one_undo_step() {
     assert_eq!(s.document(), &before, "one undo removes every tile");
 }
 
+/// How the whole picture was made says nothing true about a piece of it.
+#[test]
+fn a_tile_does_not_carry_how_the_whole_picture_was_made() {
+    let mut s = session(4, 4);
+    let whole = s.document().canvases().get(&C).unwrap().nodes().get(&SOURCE).unwrap().params.get("asset").cloned();
+    let Some(Value::Media(whole)) = whole else { panic!("an asset") };
+    let mut described = nodecraft_media::PngTextWriter::new(Vec::new(), "prompt", r#"{"1": {"class_type": "SaveImage", "inputs": {}}}"#).unwrap();
+    std::io::Write::write_all(&mut described, s.assets().get(&whole.hash).unwrap()).unwrap();
+    let described = described.finish().unwrap().0;
+    let found = |bytes: &[u8]| crate::recipe::find(&mut std::io::Cursor::new(bytes)).unwrap();
+    assert!(found(&described).is_some());
+    let source = NodeId::from_bytes([60; 16]);
+    import_files(&mut s, C, Position { x: 0.0, y: 600.0 }, 300.0, &[Incoming { name: "made.png", bytes: &described }], &[source]).unwrap();
+    for (rows, ids) in [(1, ids(1)), (2, ids(3)[1..].to_vec())] {
+        for id in split_grid(&mut s, &Split { canvas: C, node: source, rows, columns: 1, ids: &ids, step: (300.0, 200.0) }).unwrap() {
+            let node = s.document().canvases().get(&C).unwrap().nodes().get(&id).unwrap();
+            let Some(Value::Media(tile)) = node.params.get("asset") else { panic!("an asset") };
+            assert!(found(s.assets().get(&tile.hash).unwrap()).is_none(), "{rows} rows");
+            assert!(node.history.is_empty(), "nor a result to make a recipe of");
+        }
+    }
+}
+
 #[test]
 fn bad_counts_tiny_images_and_nodes_without_images_are_refused_without_storing() {
     let mut s = session(4, 4);
@@ -110,7 +133,7 @@ fn the_largest_grids_split_and_far_out_or_overfull_splits_store_nothing() {
     let canvas = C;
     s.dispatch("node.move", &json!({"canvas": canvas, "id": SOURCE, "pos": {"x": 9_999_800.0, "y": 0.0}})).unwrap();
     let error = split(&mut s, 2, 2, &ids(4)).unwrap_err();
-    assert_eq!(error.message, "the tiles would land outside the canvas; move the node and try again");
+    assert_eq!(error.message, "the tiles would land outside the canvas; move the card and try again");
     assert_eq!(s.assets().len(), stored);
     // A store with no room left for the tiles.
     let mut s = session(64, 64);
@@ -139,6 +162,29 @@ fn only_decodable_image_types_can_be_split() {
     let Some(Value::Media(asset)) = node.params.get_mut("asset") else { panic!() };
     asset.mime = "image/svg+xml".parse().unwrap();
     assert!(image_of(&node).is_none(), "SVG isn't offered");
+}
+
+/// The queue shows what each job made, not what its card shows now.
+#[test]
+fn a_jobs_image_is_the_one_it_made_whichever_its_card_shows() {
+    let s = session(4, 4);
+    let source = s.document().canvases().get(&C).unwrap().nodes().get(&SOURCE).unwrap().clone();
+    let Some(Value::Media(asset)) = source.params.get("asset").cloned() else { panic!() };
+    let mut node = Node::new(NodeId::from_bytes([60; 16]), "test.gen");
+    let mut images = Vec::new();
+    for n in 1..=2u8 {
+        let image = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([n; 32]), ..asset.clone() };
+        let id = nodecraft_types::GenerationId::from_bytes([n; 16]);
+        node.history.push(nodecraft_graph::Generation::new(id, vec![Value::Text("a note".into()), Value::Media(image.clone())]));
+        node.active = Some(id);
+        images.push(image);
+    }
+    let [first, second] = images.as_slice() else { panic!() };
+    assert_eq!(image_made(&node, &[first.hash]), Some(first), "the card shows the second");
+    assert_eq!(image_made(&node, &[second.hash]), Some(second));
+    assert_eq!(image_made(&node, &[]), None, "a job that made no media");
+    node.history.remove(0);
+    assert_eq!(image_made(&node, &[first.hash]), None, "its result is gone");
 }
 
 #[test]
@@ -171,4 +217,38 @@ fn a_fanned_result_shows_a_row_of_images_per_item() {
     assert_eq!(shown(vec![Value::List(vec![media(2), media(1)])]), (vec![], 0), "an unfanned list of lists isn't opened");
     assert_eq!(shown(vec![Value::Text("x".into()), Value::List(vec![Value::Media(svg), Value::Media(asset)])]), (vec![2], 2));
     assert_eq!(shown(vec![Value::Text("x".into())]), (vec![], 0));
+}
+
+/// The slow part runs on a worker, so the document may change under it: tiles go beside the card
+/// where it is by then, and nothing is added for a card that shows another image or is gone.
+#[test]
+fn a_split_cut_elsewhere_follows_its_card_and_refuses_one_that_changed() {
+    let mut s = session(4, 2);
+    let ids = ids(2);
+    let plan = |s: &Session| plan_split(s, &Split { canvas: C, node: SOURCE, rows: 1, columns: 2, ids: &ids, step: (300.0, 200.0) }).unwrap();
+    let cut = |job: SplitJob| std::thread::spawn(move || cut_split(job, &TransferCancel::default())).join().unwrap().unwrap();
+    let job = plan(&s);
+    let before = s.document().clone();
+    let tiles = cut(job);
+    assert_eq!(s.document(), &before, "cutting changes nothing");
+    s.dispatch("node.move", &json!({"canvas": C, "id": SOURCE, "pos": {"x": 50.0, "y": 70.0}})).unwrap();
+    assert_eq!(place_split(&mut s, tiles).unwrap(), ids);
+    assert_eq!(tile(&s, ids[1]), (2, 2, [2, 0], Position { x: 650.0, y: 70.0 }));
+    s.dispatch("edit.undo", &json!({})).unwrap();
+
+    // Another image on the card by the time the tiles are ready.
+    let tiles = cut(plan(&s));
+    let other = s.import_asset(&encode_png(4, 2, &[9; 32], &Limits::default()).unwrap()).unwrap();
+    let asset = Value::Media(AssetRef { hash: other, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    s.dispatch("node.param_set", &json!({"canvas": C, "id": SOURCE, "name": "asset", "value": asset})).unwrap();
+    let before = s.document().clone();
+    let error = place_split(&mut s, tiles).unwrap_err();
+    assert!(error.message.contains("split it again"), "{}", error.message);
+    assert_eq!(s.document(), &before);
+
+    // Cancelled: no tiles.
+    let cancel = TransferCancel::default();
+    cancel.cancel();
+    let stopped = cut_split(plan(&s), &cancel).err().unwrap();
+    assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
 }

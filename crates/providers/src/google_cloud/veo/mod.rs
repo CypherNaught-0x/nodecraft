@@ -8,6 +8,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 use super::{ServiceAccount, Tokens};
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -63,9 +64,8 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Google Cloud transport failed; the video may have been started and billed" } else { "Google Cloud transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Google Cloud", about.lost("the video may have been started and billed"))
 }
 
 /// Fixed-origin adapter. Constructing it reads the stored account and sends nothing.
@@ -88,16 +88,23 @@ impl Veo {
     }
     /// Sends `request` with an access token. A token the API refuses is dropped, so the next
     /// attempt asks for a fresh one.
-    async fn send(&self, request: HttpRequest, bearer: &str, paid: bool) -> Result<HttpResponse, ProviderError> {
+    /// `start` is the paid request's scope: a documented refusal of it proves no video was started.
+    async fn send(&self, request: HttpRequest, bearer: &str, about: About, start: Option<&SubmitContext>) -> Result<HttpResponse, ProviderError> {
         let request = request
             .header("User-Agent", crate::USER_AGENT)
             .secret_header("Authorization", format!("Bearer {bearer}"))
             .max_response_bytes(self.limits.response_bytes);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, paid))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))?;
         if reply.status == 401 {
             self.tokens.forget();
         }
-        response::check(&reply, self.limits, paid, self.tokens.account().project())?;
+        if let Some(context) = start
+            && reply.body.len() <= self.limits.response_bytes
+            && super::refusal::refused(&reply)
+        {
+            context.refused();
+        }
+        response::check(&reply, self.limits, about, self.tokens.account().project(), bearer)?;
         Ok(reply)
     }
     async fn create(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Submission, ProviderError> {
@@ -108,9 +115,10 @@ impl Veo {
         let bearer = self.tokens.bearer().await?;
         // Everything local is done; from here a lost reply may hide a started, billed video.
         if let Some(context) = context {
-            context.unknown();
+            // The start request is the only one after this, so a documented refusal can clear it.
+            context.paid();
         }
-        let reply = self.send(start, &bearer, true).await?;
+        let reply = self.send(start, &bearer, About::Create, context).await?;
         let name = response::started(&reply.body, &job.model)?;
         Ok(Submission::Queued(JobHandle { remote_id: name, data: serde_json::json!({"v": 1}) }))
     }
@@ -122,12 +130,15 @@ impl Veo {
         let fetch =
             HttpRequest::post_json(self.url(model, "fetchPredictOperation"), &serde_json::json!({"operationName": handle.remote_id}))?.timeout_ms(300_000);
         let bearer = self.tokens.bearer().await?;
-        let reply = self.send(fetch, &bearer, false).await?;
+        let reply = self.send(fetch, &bearer, About::Status, None).await?;
         Ok(match response::operation(&reply.body, self.limits)? {
             response::Operation::Running => JobProgress::Running { fraction: None, message: Some("Veo is generating the video".into()), partial: None },
-            response::Operation::Done(bytes) => {
-                JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage: Default::default() })
-            }
+            response::Operation::Done(bytes) => JobProgress::Done(Completed {
+                outputs: vec![Output::Bytes { mime: MP4.into(), bytes }],
+                usage: Default::default(),
+                notice: None,
+                cut_short: None,
+            }),
             response::Operation::Failed(error) => JobProgress::Failed(error),
         })
     }

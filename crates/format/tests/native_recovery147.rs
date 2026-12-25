@@ -152,6 +152,39 @@ fn large_checkpoint_and_inline_asset_recover_after_source_delete_with_bounded_bu
         assert_eq!(stats.live_transfer_bytes, 0);
     }
 }
+/// A checkpoint that stands for unsaved work is told apart from one of saved work at once, and edits
+/// go on after it.
+#[test]
+fn a_checkpoint_of_unsaved_work_says_so_and_how_much_it_holds() {
+    let (cancel, metrics) = (TransferCancel::default(), StreamMetrics::default());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recovery");
+    let mut storage = NativeStorage::new(path.clone()).unwrap();
+    let mut assets = AssetStore::with_context(storage.asset_context().unwrap());
+    let hash = assets.insert(b"kept in the checkpoint").unwrap();
+    let mut snapshot = root(assets);
+    Change::AddNode { canvas: canvas(), node: source(1, hash) }.apply(&mut snapshot.project).unwrap();
+    let archive = ArchivePlan::prepare(&snapshot, storage.capability(), &cancel, &metrics).unwrap();
+    let plan = CheckpointPlan::of_unsaved(archive, 1200).unwrap();
+    assert_eq!(plan.next_sequence(), 2);
+    storage.checkpoint_plan(&plan, &cancel, &metrics).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), plan.byte_len());
+    let recorded = RecordedAssets::new(plan.asset_lengths()).unwrap();
+    for (sequence, accepted) in [(1, false), (2, true)] {
+        let (frame, _) = AdmittedReplay::new(title("After"), &snapshot.assets)
+            .unwrap()
+            .into_plan(plan.identity(), sequence, &recorded, storage.capability(), &cancel, &metrics)
+            .unwrap();
+        assert_eq!(storage.append_plan(&frame, &cancel, &metrics).is_ok(), accepted, "{sequence}");
+    }
+    storage.flush().unwrap();
+    drop((plan, snapshot, storage));
+    let recovered = NativeStorage::new(path).unwrap().recover().unwrap();
+    assert!(recovered.damage.is_none());
+    assert_eq!((recovered.applied, recovered.changes), (2, 1201));
+    assert_eq!(recovered.snapshot.project.title(), "After");
+    assert_eq!(recovered.snapshot.assets.len(), 1);
+}
 #[test]
 fn physical_damage_returns_exact_validated_prefix_and_does_not_replay_later_frames() {
     let (checkpoint, id) = checkpoint();
@@ -181,9 +214,33 @@ fn physical_damage_returns_exact_validated_prefix_and_does_not_replay_later_fram
         assert_eq!(recovered.damage.unwrap(), nodecraft_format::journal::RecoveryDamage { offset: prefix.len() as u64, reason });
     }
 }
+/// An append writes its body before the hash over it, so a crash can leave a frame with a zero
+/// hash, whole or cut off anywhere. It is torn, and the edits before it stand.
 #[test]
-fn valid_outer_semantics_are_hard_errors_but_bad_outer_wins_over_bad_inner() {
+fn a_frame_cut_off_before_its_hash_is_a_torn_tail() {
+    let (mut bytes, identity) = checkpoint();
+    bytes.extend(frame(identity, 1, title("Kept"), &[]));
+    let start = bytes.len();
+    let mut last = frame(identity, 2, title("Cut off"), &[]);
+    last[8..40].fill(0);
+    for (written, reason) in [
+        (20, RecoveryDamageReason::IncompleteHeader),
+        (40, RecoveryDamageReason::IncompletePayload),
+        (last.len() - 1, RecoveryDamageReason::IncompletePayload),
+        (last.len(), RecoveryDamageReason::ChecksumMismatch),
+    ] {
+        let mut torn = bytes.clone();
+        torn.extend_from_slice(&last[..written]);
+        let recovered = recover(&torn).unwrap();
+        assert_eq!((recovered.applied, recovered.snapshot.project.title()), (1, "Kept"));
+        let damage = recovered.damage.unwrap();
+        assert_eq!((damage.offset, damage.reason), (start as u64, reason), "{written} bytes written");
+    }
+}
+#[test]
+fn an_unreadable_change_ends_the_replay_but_a_bad_outer_frame_is_named_first() {
     let (checkpoint, id) = checkpoint();
+    let original = recover(&checkpoint).unwrap().snapshot.project.title().to_owned();
     let body = b"new body";
     let hash = Blake3::from_bytes(*blake3::hash(body).as_bytes());
     let mismatched = Blake3::from_bytes([7; 32]);
@@ -196,7 +253,14 @@ fn valid_outer_semantics_are_hard_errors_but_bad_outer_wins_over_bad_inner() {
     ] {
         let mut valid_outer = checkpoint.clone();
         valid_outer.extend(&bad);
-        assert!(recover(&valid_outer).is_err());
+        valid_outer.extend(frame(id, 2, title("Never"), &[]));
+        let recovered = recover(&valid_outer).unwrap();
+        assert_eq!((recovered.applied, recovered.snapshot.project.title()), (0, original.as_str()));
+        assert_eq!(recovered.snapshot.assets.len(), 0, "the media of a refused change stays out");
+        assert_eq!(
+            recovered.damage.unwrap(),
+            nodecraft_format::journal::RecoveryDamage { offset: checkpoint.len() as u64, reason: RecoveryDamageReason::UnreadableChange }
+        );
         bad[8] ^= 1;
         let mut bad_outer = checkpoint.clone();
         bad_outer.extend(&bad);
@@ -237,9 +301,14 @@ fn inline_mime_mismatch_cannot_be_hidden_by_a_later_removal() {
     let first = frame(id, 1, Changeset::new(vec![Change::AddNode { canvas: canvas(), node: wrong }]), &[(hash, body)]);
     let later = frame(id, 2, Changeset::new(vec![Change::RemoveNode { canvas: canvas(), id: node(1) }]), &[]);
     let mut bytes = checkpoint;
+    let before = bytes.len() as u64;
     bytes.extend(first);
     bytes.extend(later);
-    assert!(recover(&bytes).is_err());
+    let recovered = recover(&bytes).unwrap();
+    assert_eq!(recovered.applied, 0);
+    assert!(recovered.snapshot.project.canvases().values().all(|canvas| canvas.nodes().is_empty()), "nothing of the refused change stays");
+    let damage = recovered.damage.unwrap();
+    assert_eq!((damage.offset, damage.reason), (before, RecoveryDamageReason::UnreadableChange));
 }
 #[test]
 fn one_frame_with_more_than_32_assets_uses_one_verified_aggregate_backing() {
@@ -489,9 +558,11 @@ fn stored_restored_content_corruption_requires_replacement_checkpoint_before_app
     storage.flush().unwrap();
     drop((snapshot, checkpoint, addition, good));
     let before = std::fs::read(&path).unwrap();
-    let error = storage.recover().err().unwrap();
-    assert_eq!(error.kind, nodecraft_types::ErrorKind::InvalidInput);
-    assert_eq!(error.message, "asset content does not match its expected hash or checksum");
+    // The change that uses the corrupt media is where the replay ends; what stands before it is
+    // returned, and the file takes no more edits.
+    let recovered = storage.recover().unwrap();
+    assert_eq!((recovered.applied, recovered.damage.unwrap().reason), (0, RecoveryDamageReason::UnreadableChange));
+    drop(recovered);
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let empty = AssetStore::with_context(context.clone());
     let (next, _) = AdmittedReplay::new(title("Still appendable after hard corruption"), &empty)

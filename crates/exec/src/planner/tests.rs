@@ -5,6 +5,8 @@ use nodecraft_nodes::{NodeDescriptor, NodeKind};
 use nodecraft_types::{CanvasId, EdgeId, GenerationId, Modality, ParamSchema, ProjectId};
 use proptest::prelude::*;
 
+mod bypass;
+
 const C: CanvasId = CanvasId::from_bytes([1; 16]);
 const TEXT: PortType = PortType { modality: Modality::Text, many: false };
 const LIST: PortType = PortType { modality: Modality::Text, many: true };
@@ -96,8 +98,10 @@ fn kinds() -> Registry {
     kinds.register(Box::new(Relay(pair))).unwrap();
     kinds
 }
+/// Made once: random graphs ask for it at every card.
+static KINDS: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(kinds);
 fn of_kind(n: u8, kind: &str, result: Option<Value>) -> Node {
-    let mut node = kinds().get(kind).unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
+    let mut node = KINDS.get(kind).unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
     if let Some(result) = result {
         let generation = GenerationId::from_bytes([n; 16]);
         node.history.push(Generation {
@@ -107,6 +111,7 @@ fn of_kind(n: u8, kind: &str, result: Option<Value>) -> Node {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -136,12 +141,12 @@ fn ids(ns: &[u8]) -> BTreeSet<NodeId> {
 fn text(n: u8, content: &str) -> Node {
     let mut values = BTreeMap::new();
     values.insert("text".to_owned(), Value::Text(content.into()));
-    let mut node = kinds().get("source.text").unwrap().descriptor().instantiate(id(n), &values).unwrap();
+    let mut node = KINDS.get("source.text").unwrap().descriptor().instantiate(id(n), &values).unwrap();
     node.pos = Position { x: f32::from(n) * 400.0, y: 0.0 };
     node
 }
 fn relay(n: u8, result: Option<&str>) -> Node {
-    let mut node = kinds().get("test.relay").unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
+    let mut node = KINDS.get("test.relay").unwrap().descriptor().instantiate(id(n), &BTreeMap::new()).unwrap();
     // Message tests use a named node; descriptors now leave automatic titles empty (#57).
     node.title = "Relay".into();
     if let Some(result) = result {
@@ -153,6 +158,7 @@ fn relay(n: u8, result: Option<&str>) -> Node {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -478,7 +484,7 @@ fn unknown_upstream_kinds_still_lend_their_results() {
     assert_eq!(blockers, vec![Blocker { node: id(4), port: None, upstream: None, reason: Reason::UnknownKind }]);
     assert_eq!(blockers.first().unwrap().message(canvas), "Can't run Relay: its plugin isn't installed, granted or enabled here.");
     let named = Blocker { node: id(5), port: Some("in".into()), upstream: Some(id(4)), reason: Reason::UnknownKind };
-    assert_eq!(named.message(canvas), "Can't run Relay: the node kind of Relay isn't available.");
+    assert_eq!(named.message(canvas), "Can't run Relay: Relay is of a kind that isn't available.");
 }
 
 #[test]
@@ -639,6 +645,7 @@ fn an_unusable_active_result_is_rerun_not_waited_on() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     stale_layout.active = Some(generation);
@@ -828,7 +835,7 @@ fn batch_plans_that_cant_run_say_why() {
         &wired(vec![text(4, "a"), single(1), batch(2, "b", "cross"), single(3)], &[(4, "out", 1, "in"), (1, "out", 2, "in"), (2, "item", 3, "in")]),
         &[1, 3],
     ));
-    assert!(message.contains("run the nodes feeding it first"), "{message}");
+    assert!(message.contains("run the cards feeding it first"), "{message}");
 
     // The fan-out is bounded before anything is built.
     let many: String = (0..nodecraft_nodes::batch::MAX_ITEMS).map(|n| format!("{n}\n")).collect();
@@ -931,7 +938,7 @@ fn nested_batches_are_bounded_before_anything_runs() {
         &[(4, "out", 1, "in"), (1, "out", 2, "in"), (2, "item", 5, "in"), (5, "item", 3, "in")],
     );
     let message = blocked(plan_of(&p, &[1, 3]));
-    assert!(message.contains("run the nodes feeding it first"), "{message}");
+    assert!(message.contains("run the cards feeding it first"), "{message}");
     // And its problems block the collecting batch, naming the batch they are about.
     let mut styles = batch(1, "a", "bogus");
     styles.title = "Styles".into();
@@ -1036,6 +1043,7 @@ fn an_existing_fanned_result_fans_its_consumers_out() {
         items: items.clone(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     node.active = Some(generation);
@@ -1092,6 +1100,7 @@ fn a_list_per_item_reaches_a_collecting_list_input_flattened() {
         items,
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     node.active = Some(generation);
@@ -1116,6 +1125,30 @@ fn a_list_per_item_into_a_fanning_input_is_still_refused() {
         &[(1, "item", 2, "in"), (2, "items", 4, "in")],
     );
     assert!(blocked(plan_of(&p, &[2, 4])).contains("isn't supported yet"));
+}
+
+/// A batch of one prompt makes one list, which an input that runs per item takes as it always has
+/// (#1248).
+#[test]
+fn the_list_of_an_only_item_reaches_a_fanning_input() {
+    let nodes = |split: Node| vec![batch(1, "a", "cross"), split, of_kind(4, "test.fanning", None)];
+    let wires = [(1, "item", 2, "in"), (2, "items", 4, "in")];
+    let p = wired(nodes(of_kind(2, "test.split", None)), &wires);
+    let plan = ready(plan_of(&p, &[2, 4]));
+    let last = plan.steps.iter().find(|s| s.node == id(4)).unwrap();
+    assert!(last.fanout.is_none());
+    assert_eq!(last.inputs.first().unwrap().from, vec![InputSource::Item { node: id(2), port: "items".into(), index: 0, list: true }]);
+
+    let items = plan.steps.iter().find(|s| s.node == id(2)).unwrap().fanout.as_ref().unwrap().items.clone();
+    let mut node = p.canvases().get(&C).unwrap().nodes().get(&id(2)).unwrap().clone();
+    let generation = GenerationId::from_bytes([2; 16]);
+    let mut made = Generation::new(generation, vec![Value::List(vec![Value::List(texts(&["a1", "a2"]))])]);
+    made.items = items;
+    node.history.push(made);
+    node.active = Some(generation);
+    let plan = ready(plan_of(&wired(nodes(node), &wires), &[4]));
+    let values: Vec<_> = texts(&["a1", "a2"]).into_iter().map(InputSource::Value).collect();
+    assert_eq!(plan.steps.first().unwrap().inputs.first().unwrap().from, values);
 }
 
 // Folders: their looping outputs fan out like a batch's item; their list outputs give every file.
@@ -1346,6 +1379,38 @@ fn nothing_joins_a_whole_canvas_run_only_for_a_node_that_waits() {
     let (planned, waiting) = whole_plan(&p, &kinds, RunMode::Pending, &[]);
     assert_eq!(order(&ready(planned)), vec![id(2)]);
     assert_eq!(waiting, ids(&[9]));
+}
+
+/// Going on after a run that failed names its cards, and those between them. One behind a batch that the
+/// run feeds can't be in it, nor can what comes after that one, nor what lay between only for its sake.
+#[test]
+fn going_on_leaves_what_comes_after_a_batch_it_feeds() {
+    let kinds = kinds();
+    let pair = kinds.get("test.pair").unwrap().descriptor().instantiate(id(9), &BTreeMap::new()).unwrap();
+    // 1 (text) → 2 → batch 5 → 3 → 9, 2 → 6 → 9 and 2 → 7 → 8.
+    let p = wired(
+        vec![text(1, "dawn"), relay(2, None), batch(5, "", "cross"), single(3), relay(6, Some("cut")), pair, relay(7, Some("old")), relay(8, None)],
+        &[
+            (1, "out", 2, "in"),
+            (2, "out", 5, "in"),
+            (5, "item", 3, "in"),
+            (3, "out", 9, "a"),
+            (2, "out", 6, "in"),
+            (6, "out", 9, "b"),
+            (2, "out", 7, "in"),
+            (7, "out", 8, "in"),
+        ],
+    );
+    let links = Links::of(&p.canvases()[&C], &kinds).unwrap();
+    assert_eq!(links.between(&ids(&[2, 9])), ids(&[3, 6]));
+    assert!(matches!(plan_of(&p, &[2, 3, 9]), Planned::Blocked(_)), "one run can't make them all");
+    assert_eq!(links.going_on(&ids(&[2, 9])), (ids(&[2]), ids(&[3, 9])));
+    assert_eq!(links.going_on(&ids(&[2, 8, 9])), (ids(&[2, 7, 8]), ids(&[3, 9])));
+    // What it leaves is only what it would have run: 3 and 9 wait for nothing here.
+    assert_eq!(links.going_on(&ids(&[2, 8])), (ids(&[2, 7, 8]), ids(&[])));
+    // The batch has what it collects.
+    assert_eq!(links.going_on(&ids(&[3, 9])), (ids(&[3, 9]), ids(&[])));
+    ready(plan_of(&p, &[2, 7, 8]));
 }
 
 // Export to folder cards (#746).

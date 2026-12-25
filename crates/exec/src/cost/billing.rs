@@ -97,7 +97,7 @@ fn token(entry: &UsageEntry, location: QuarantineLocation) -> [u8; 32] {
 /// Invisible formatting characters that could make a note read differently than it is stored:
 /// bidirectional embeddings, overrides and isolates, zero-width characters and the byte-order
 /// mark (the Unicode `Cf` characters a note could plausibly carry).
-fn is_format(c: char) -> bool {
+pub(super) fn is_format(c: char) -> bool {
     matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
@@ -160,6 +160,15 @@ impl UsageLog {
         self.billing.iter()
     }
 
+    /// Whether a person decided the charge of the job `target` got under `key`, on either path,
+    /// as far back as decisions are kept.
+    pub fn is_decided(&self, target: &nodecraft_types::ProviderTarget, key: &str) -> bool {
+        let billing = |r: &BillingResolution| r.idempotency_key == key && r.provider == target.adapter() && r.instance == target.instance();
+        // The other path is for charges from before providers had instances.
+        let reconciled = |r: &super::ChargeResolution| r.idempotency_key == key && r.provider == target.adapter() && target.instance().is_none();
+        self.billing.iter().any(billing) || self.charge_resolutions().iter().any(reconciled)
+    }
+
     /// How many older billing decisions were dropped past [`MAX_BILLING_RESOLUTIONS`]. Their
     /// charges were already final (settled as actual or released).
     pub fn billing_resolutions_dropped(&self) -> u64 {
@@ -212,7 +221,9 @@ impl UsageLog {
         let record = self.plan_billing_resolution(decision, at_ms)?;
         self.billing.try_reserve(1).map_err(|_| Error::new(ErrorKind::Busy, "cannot allocate the billing decision record"))?;
         match record.resolution {
-            Resolution::Settled { cost } => self.settle_identity(&record.provider, record.instance, &record.idempotency_key, cost, Charge::Actual)?,
+            Resolution::Settled { cost } => {
+                self.settle_identity(&record.provider, record.instance, &record.idempotency_key, cost, Charge::Actual, Some(Basis::Confirmed))?
+            }
             Resolution::Released => self.release_open(&record.provider, record.instance, &record.idempotency_key, true)?,
         }
         if self.billing.len() >= MAX_BILLING_RESOLUTIONS && self.billing.pop_front().is_some() {

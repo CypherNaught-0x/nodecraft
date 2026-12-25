@@ -22,10 +22,10 @@ fn mapping947_real_checkbox_apply_and_undo_change_an_existing_card_without_reimp
     let mut h = Harness::builder().with_size(egui::Vec2::new(1100.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
     h.run();
     assert!(h.query_by_label("Workflow fields").is_some());
+    crate::app::panel_check::check_open_panels(&h, "Workflow fields");
     h.get_by_label("Show 2.strength").click();
     h.run();
-    h.get_by_label("Apply fields").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Apply fields");
     assert!(h.state().comfy_mapping.is_none());
     let node = &h.state().session.document().canvases()[&C].nodes()[&N];
     assert!(comfy_workflow::mapping(node).unwrap().params.iter().any(|p| p.node == "2" && p.input == "strength"));
@@ -88,27 +88,51 @@ fn mapping947_real_reorder_rename_and_document_replacement_keep_the_editor_bound
     }
 }
 #[test]
-#[ignore = "manual public-safe GPU evidence; NODECRAFT_MAPPING947_CAPTURE"]
-fn mapping947_visual_evidence() {
-    let folder = std::path::PathBuf::from(std::env::var_os("NODECRAFT_MAPPING947_CAPTURE").unwrap());
-    std::fs::create_dir_all(&folder).unwrap();
-    for (theme, name) in [(crate::theme::ThemeKind::Dark, "dark"), (crate::theme::ThemeKind::Light, "light")] {
-        let mut state = app();
-        state.comfy_mapping = None;
-        state.theme = theme;
-        state.selection.only(N);
-        let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1100.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), state);
-        crate::theme::apply(&h.ctx, theme);
-        h.run();
-        h.render().unwrap().save(folder.join(format!("before-{name}.png"))).unwrap();
-        h.state_mut().open_comfy_mapping(N);
-        crate::theme::apply(&h.ctx, theme);
-        h.run();
-        h.get_by_label("Show 2.strength").click();
-        h.run();
-        h.render().unwrap().save(folder.join(format!("editor-{name}.png"))).unwrap();
-        h.get_by_label("Apply fields").click();
-        h.run();
-        h.render().unwrap().save(folder.join(format!("after-{name}.png"))).unwrap();
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_workflow_fields() {
+    use egui::accesskit::Role;
+    crate::app::appearance::look_tests::at_every_size("workflow-fields", app, (Role::CheckBox, "Show 2.strength"), |h| h.run_steps(20));
+    let unread = || {
+        let mut app = super::super::comfy_workflow9_tests::app();
+        app.open_comfy_mapping(N);
+        app
+    };
+    crate::app::appearance::look_tests::at_every_size("workflow-fields-unread", unread, (Role::Button, "Read server nodes"), |h| h.run_steps(20));
+}
+
+/// #1116: Workflow fields is a tool, a floating panel kept in the panel area at 640 × 400;
+/// Escape closes it without saving and doesn't also clear the canvas selection.
+#[test]
+fn dialogs1116_workflow_fields_is_a_panel_on_screen_and_escape_closes_only_it() {
+    let mut app = app();
+    app.selection.only(N);
+    let before = app.session.document().clone();
+    let mut h = Harness::builder().with_size(egui::Vec2::new(640.0, 400.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run_steps(6);
+    assert!(h.query_by_label("Choose what appears on this card.").is_some());
+    crate::app::panel_check::check_open_panels(&h, "Workflow fields at 640 × 400");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().comfy_mapping.is_none());
+    assert_eq!(*h.state().session.document(), before);
+    assert!(h.state().selection.nodes().contains(&N), "Escape closed the panel without reaching the canvas");
+}
+
+/// In a narrow window, with the server's nodes unread, every button is on the panel: what helps stands
+/// with the error, the answers in the footer.
+#[test]
+fn a_narrow_panel_keeps_every_button_in_reach() {
+    let mut app = super::super::comfy_workflow9_tests::app();
+    app.open_comfy_mapping(N);
+    let mut h = Harness::builder().with_size(egui::Vec2::new(400.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run_steps(6);
+    crate::app::panel_check::check_open_panels(&h, "Workflow fields at 400 wide");
+    let place = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect();
+    let answers = ["Apply fields", "Cancel", "Reload fields"].map(place);
+    let read = place("Read server nodes");
+    for (rect, next) in answers.iter().zip(answers.iter().skip(1)) {
+        assert!(next.right() < rect.left() && next.center().y == rect.center().y, "{answers:?}");
     }
+    assert!(answers.iter().all(|rect| read.bottom() < rect.top()), "{read:?} {answers:?}");
+    assert!(h.ctx.content_rect().contains_rect(answers[2]), "{answers:?}");
 }

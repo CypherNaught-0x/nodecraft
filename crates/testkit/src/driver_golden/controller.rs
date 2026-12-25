@@ -384,8 +384,8 @@ struct Controller {
     calls: Arc<Mutex<super::provider::Calls>>,
 }
 
-fn event_parts(e: Event) -> (JobId, &'static str, u32) {
-    match e {
+fn event_parts(e: Event) -> Option<(JobId, &'static str, u32)> {
+    Some(match e {
         Event::Queued { job } => (job, "queued", 0),
         Event::Started { job, attempt } => (job, "started", attempt),
         Event::Retrying { job, next_attempt, .. } => (job, "retrying", next_attempt),
@@ -393,10 +393,12 @@ fn event_parts(e: Event) -> (JobId, &'static str, u32) {
         Event::Failed { job, .. } => (job, "failed", 0),
         Event::Cancelled { job } => (job, "cancelled", 0),
         Event::Skipped { job, .. } => (job, "skipped", 0),
-    }
+        // About a lane, not a job.
+        Event::LaneHeld { .. } => return None,
+    })
 }
 fn event_message(shared: &Arc<Mutex<Shared>>, fault: &Fault, event: Event) {
-    let (job, kind, attempt) = event_parts(event);
+    let Some((job, kind, attempt)) = event_parts(event) else { return };
     let mut s = lock(shared);
     s.events += 1;
     if s.events > 4096 || s.messages.len() >= 256 {
@@ -936,7 +938,7 @@ impl Controller {
                     .as_ref()
                     .and_then(|r| r.work(job))
                     .map(|w| match w {
-                        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(nodecraft_exec::run::LOCAL_LANE.to_owned()),
+                        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(nodecraft_exec::run::local_lane(w).to_owned()),
                         JobSpec::Generate { .. } => self
                             .run
                             .as_ref()

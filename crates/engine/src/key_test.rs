@@ -68,6 +68,25 @@ pub type ProviderSettingsSource = Arc<dyn Fn() -> Vec<crate::settings::ProviderS
 pub const REDIRECTED: &str =
     "this key is set up for a custom base URL, so NodeCraft doesn't send it to the provider's own API to check it; a run shows whether the server accepts it";
 
+/// The custom base URL `account`'s key is set up for, by `host`'s settings, when there is exactly
+/// one to check it at (#962): every view must redirect the account to the same usable one, so a
+/// check never goes where a run wouldn't. A view that doesn't redirect it (a hand edit runs
+/// don't follow yet, or a reset the file didn't take) means no check: [`redirected`] still keeps
+/// the key from the provider's own API.
+pub fn redirected_to(host: &KeyTestHost, account: &Account) -> Option<nodecraft_providers::base_url::BaseUrl> {
+    let views = host.providers.as_ref()?();
+    let mut found: Option<nodecraft_providers::base_url::BaseUrl> = None;
+    for view in &views {
+        let url = crate::custom_endpoints::account_base_url(view, account.as_str())?;
+        match &found {
+            Some(seen) if seen.as_str() != url.as_str() => return None,
+            Some(_) => {}
+            None => found = Some(url),
+        }
+    }
+    found
+}
+
 /// Whether `account`'s key is set up for a custom base URL, by `host`'s settings.
 pub fn redirected(host: &KeyTestHost, account: &Account) -> bool {
     host.providers.as_ref().is_some_and(|read| read().iter().any(|view| crate::custom_endpoints::account_redirected(view, account.as_str())))
@@ -105,7 +124,7 @@ fn plan(account: &Account) -> Result<Probe, &'static str> {
         "stability" => probe("Stability AI", "https://api.stability.ai/v1/user/balance", "Authorization", "Bearer "),
         // The voice list the app already reads (#670).
         "elevenlabs" => probe("ElevenLabs", "https://api.elevenlabs.io/v2/voices?page_size=1&include_total_count=false", "xi-api-key", ""),
-        "tripo" => probe("Tripo", "https://api.tripo3d.ai/v2/openapi/user/balance", "Authorization", "Bearer "),
+        "tripo" => probe("Tripo", "https://openapi.tripo3d.ai/v3/account/balance", "Authorization", "Bearer "),
         "meshy" => probe("Meshy", "https://api.meshy.ai/openapi/v1/balance", "Authorization", "Bearer "),
         // The Soul ID list the adapter already reads (#180).
         "higgsfield" => probe("Higgsfield", "https://api.higgsfield.ai/v1/custom-references/list?page=1&page_size=1", "Authorization", "Key "),
@@ -116,6 +135,72 @@ fn plan(account: &Account) -> Result<Probe, &'static str> {
     })
 }
 
+/// The check for `account`'s key at its custom base URL `base` (#962): the model list an
+/// OpenAI- or Anthropic-compatible server answers, at the address runs use. Free; `None` for an
+/// account whose providers take no custom base URL.
+fn plan_at(account: &Account, base: &nodecraft_providers::base_url::BaseUrl) -> Option<(Probe, String)> {
+    match account.as_str() {
+        "openai" => Some((probe("the custom server", "", "Authorization", "Bearer "), base.join("models"))),
+        "anthropic" => {
+            Some((Probe { extra: &[("anthropic-version", "2023-06-01")], ..probe("the custom server", "", "x-api-key", "") }, base.join("models?limit=1")))
+        }
+        _ => None,
+    }
+}
+
+/// The key check for a ComfyUI server's token.
+const COMFY: Probe = probe("the ComfyUI server", "", "Authorization", "Bearer ");
+const COMFY_GONE: &str = "no ComfyUI server in settings has this address, so there is nowhere to check its token";
+const COMFY_OPEN: &str = "the server answers without a token too, so it doesn't check this one";
+const COMFY_UNSURE: &str = "the server answered, but NodeCraft couldn't tell whether it checks tokens";
+/// How long the ComfyUI check's second request, without the token, may take.
+const BARE_TIMEOUT_MS: u64 = 4_000;
+const COMFY_IN_CLEAR: &str =
+    "this server's address starts with http://, so NodeCraft doesn't send its token there; use an https:// address, or allow it in the ComfyUI servers panel";
+
+/// Whether `account` is a ComfyUI server's token.
+pub fn is_comfy(account: &Account) -> bool {
+    account.as_str().starts_with("comfyui:")
+}
+
+/// The address of the server in `host`'s settings whose token `account` is, or why its token
+/// can't be checked. The token goes only where a run would send it, so every view that has the
+/// server must let it go there.
+fn comfy_url(host: &KeyTestHost, account: &Account) -> Result<nodecraft_providers::base_url::ServerUrl, &'static str> {
+    let views = host.providers.as_ref().ok_or(NO_CHECK)?();
+    let mut found = Err(COMFY_GONE);
+    for view in &views {
+        let here = view.comfy_servers().into_iter().filter(|server| !server.is_cloud()).filter_map(|server| {
+            let url = nodecraft_providers::base_url::ServerUrl::parse(&server.url).ok()?;
+            Account::server("comfyui", &server.url).is_ok_and(|own| own == *account).then_some((url, server.allow_insecure_token))
+        });
+        let here: Vec<_> = here.collect();
+        if here.is_empty() {
+            continue;
+        }
+        let Some((url, _)) = here.into_iter().find(|(url, allowed)| *allowed || url.may_send_key()) else { return Err(COMFY_IN_CLEAR) };
+        found = found.or(Ok(url));
+    }
+    found
+}
+
+/// Checks a ComfyUI server's token with its status request (`/system_stats`), sent with the
+/// token and, when that is accepted, without it: a server that answers both ignores tokens.
+pub async fn check_comfy(account: &Account, key: &Secret, host: &KeyTestHost) -> Result<KeyCheck, Error> {
+    let url = match comfy_url(host, account) {
+        Ok(url) => url.join("system_stats"),
+        Err(why) => return Ok(KeyCheck::Unverifiable(why)),
+    };
+    send(&COMFY, &url, key, host.http.as_ref()).await?;
+    // Short, so both requests fit in the time a caller waits for one check.
+    let bare = HttpRequest::get(&url).timeout_ms(BARE_TIMEOUT_MS).max_response_bytes(MAX_REPLY_BYTES);
+    Ok(match host.http.send_no_redirect(bare).await {
+        Ok(response) if matches!(response.status, 401 | 403) => KeyCheck::Verified,
+        Ok(response) if response.is_success() => KeyCheck::Unverifiable(COMFY_OPEN),
+        _ => KeyCheck::Unverifiable(COMFY_UNSURE),
+    })
+}
+
 /// Checks `key`, stored for `account`, over `http`. Costs nothing: a provider with no free check
 /// is answered unverifiable without a request.
 pub async fn check(account: &Account, key: &Secret, http: &dyn Http) -> Result<KeyCheck, Error> {
@@ -123,7 +208,19 @@ pub async fn check(account: &Account, key: &Secret, http: &dyn Http) -> Result<K
         Ok(probe) => probe,
         Err(why) => return Ok(KeyCheck::Unverifiable(why)),
     };
-    let mut request = HttpRequest::get(probe.url)
+    send(&probe, probe.url, key, http).await
+}
+
+/// Checks `key` at the custom base URL `base` its account is set up for (#962), as a run sends
+/// it there. The key goes to that server only, as in a run; [`REDIRECTED`] when there is no such
+/// check for the account.
+pub async fn check_at(account: &Account, key: &Secret, base: &nodecraft_providers::base_url::BaseUrl, http: &dyn Http) -> Result<KeyCheck, Error> {
+    let Some((probe, url)) = plan_at(account, base) else { return Ok(KeyCheck::Unverifiable(REDIRECTED)) };
+    send(&probe, &url, key, http).await
+}
+
+async fn send(probe: &Probe, url: &str, key: &Secret, http: &dyn Http) -> Result<KeyCheck, Error> {
+    let mut request = HttpRequest::get(url)
         .timeout_ms(TEST_TIMEOUT_MS)
         .max_response_bytes(MAX_REPLY_BYTES)
         .secret_header(probe.header, format!("{}{}", probe.scheme, key.expose()));
@@ -136,7 +233,7 @@ pub async fn check(account: &Account, key: &Secret, http: &dyn Http) -> Result<K
         let why: String = e.message.replace(key.expose(), "…").chars().take(200).collect();
         Error::new(kind, format!("couldn't reach {}: {why}", probe.provider))
     })?;
-    classify(&probe, &response)
+    classify(probe, &response)
 }
 
 /// What an answer says about the key, from its status (and Google's reason for a 400).
@@ -212,7 +309,7 @@ mod tests {
             ("replicate", "https://api.replicate.com/v1/account", "authorization", format!("Bearer {KEY}")),
             ("stability", "https://api.stability.ai/v1/user/balance", "authorization", format!("Bearer {KEY}")),
             ("elevenlabs", "https://api.elevenlabs.io/v2/voices?page_size=1&include_total_count=false", "xi-api-key", KEY.to_owned()),
-            ("tripo", "https://api.tripo3d.ai/v2/openapi/user/balance", "authorization", format!("Bearer {KEY}")),
+            ("tripo", "https://openapi.tripo3d.ai/v3/account/balance", "authorization", format!("Bearer {KEY}")),
             ("meshy", "https://api.meshy.ai/openapi/v1/balance", "authorization", format!("Bearer {KEY}")),
             ("higgsfield", "https://api.higgsfield.ai/v1/custom-references/list?page=1&page_size=1", "authorization", format!("Key {KEY}")),
             ("openrouter", "https://openrouter.ai/api/v1/key", "authorization", format!("Bearer {KEY}")),
@@ -235,6 +332,33 @@ mod tests {
         assert!(http.sent.lock().unwrap()[0].headers.contains(&("anthropic-version".into(), "2023-06-01".into())));
     }
 
+    /// A key set up for a custom base URL is checked at that server's model list (#962), with the
+    /// header its dialect takes, and nowhere else.
+    #[test]
+    fn a_key_for_a_custom_server_is_checked_there() {
+        let base = nodecraft_providers::base_url::BaseUrl::parse("https://gateway.example/v1").unwrap();
+        for (account, url, header) in
+            [("openai", "https://gateway.example/v1/models", "authorization"), ("anthropic", "https://gateway.example/v1/models?limit=1", "x-api-key")]
+        {
+            let http = Fixture::status(200, r#"{"data": []}"#);
+            let checked = futures::executor::block_on(check_at(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap(), &base, &http));
+            assert_eq!(checked, Ok(KeyCheck::Verified), "{account}");
+            let sent = http.sent.lock().unwrap();
+            let [request] = sent.as_slice() else { panic!("{account}") };
+            assert_eq!(request.url, url);
+            assert!(request.secret_headers.contains(&header.to_owned()), "{account}");
+        }
+        // A rejection names the server, not the provider's own API.
+        let http = Fixture::status(401, "{}");
+        let rejected = futures::executor::block_on(check_at(&Account::new("openai").unwrap(), &Secret::new(KEY).unwrap(), &base, &http)).unwrap_err();
+        assert!(rejected.message.contains("the custom server"), "{rejected:?}");
+        // An account none of whose providers take a base URL isn't sent anywhere.
+        let http = Fixture::status(200, "{}");
+        let other = futures::executor::block_on(check_at(&Account::new("replicate").unwrap(), &Secret::new(KEY).unwrap(), &base, &http));
+        assert_eq!(other, Ok(KeyCheck::Unverifiable(REDIRECTED)));
+        assert!(http.sent.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn a_provider_without_a_free_check_is_unverifiable() {
         // Nothing is sent where there is nothing free to ask.
@@ -246,6 +370,10 @@ mod tests {
             ("kling", NO_CHECK),
             // bedrock-runtime has no OpenAI model list, and its other routes need a Region (#46).
             ("bedrock", NO_CHECK),
+            // AWS access keys only sign requests (#1163); nothing free checks them.
+            ("bedrock:aws-access-key-id", NO_CHECK),
+            ("bedrock:aws-secret-access-key", NO_CHECK),
+            ("bedrock:aws-session-token", NO_CHECK),
             ("google-cloud", NO_CHECK),
             ("comfyui:gpu-box:8188", NO_CHECK),
         ] {
@@ -255,6 +383,113 @@ mod tests {
         }
         assert_eq!(KeyCheck::Verified.to_json(), json!({"result": "verified"}));
         assert_eq!(KeyCheck::Unverifiable(NO_CHECK).to_json()["result"], "unverifiable");
+    }
+
+    /// A ComfyUI server (or the proxy in front of it): takes `accepts`, and answers requests
+    /// without a token with `bare`.
+    struct ComfyFake {
+        accepts: &'static str,
+        bare: u16,
+        sent: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl Http for ComfyFake {
+        fn send(&self, _: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            panic!("a key check must never follow redirects")
+        }
+        fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            let status = match request.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
+                Some((_, value)) if *value == format!("Bearer {}", self.accepts) => 200,
+                Some(_) if self.bare == 200 => 200,
+                Some(_) => 401,
+                None => self.bare,
+            };
+            self.sent.lock().unwrap().push(request);
+            Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body: br#"{"system": {}}"#.to_vec() }) })
+        }
+    }
+
+    struct NoRuntime;
+    impl Runtime for NoRuntime {
+        fn spawn(&self, _: nodecraft_exec::driver::TaskFuture<()>) {}
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn sleep(&self, _: u64) -> nodecraft_exec::driver::TaskFuture<()> {
+            Box::pin(async {})
+        }
+    }
+
+    /// Checks `account`'s token against one configured server, and returns what was asked.
+    fn comfy(account: &str, server: crate::settings::ComfyServer, accepts: &'static str, bare: u16) -> (Result<KeyCheck, Error>, Vec<HttpRequest>) {
+        comfy_views(account, vec![vec![server]], accepts, bare)
+    }
+
+    /// As [`comfy`], with the servers of each view of the settings.
+    fn comfy_views(
+        account: &str,
+        views: Vec<Vec<crate::settings::ComfyServer>>,
+        accepts: &'static str,
+        bare: u16,
+    ) -> (Result<KeyCheck, Error>, Vec<HttpRequest>) {
+        let http = Arc::new(ComfyFake { accepts, bare, sent: Mutex::default() });
+        let views: Vec<_> = views.into_iter().map(|comfyui| crate::settings::ProviderSettings { comfyui, ..Default::default() }).collect();
+        let host = KeyTestHost { runtime: Arc::new(NoRuntime), http: http.clone(), providers: Some(Arc::new(move || views.clone())) };
+        let checked = futures::executor::block_on(check_comfy(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap(), &host));
+        let sent = http.sent.lock().unwrap().clone();
+        (checked, sent)
+    }
+
+    #[test]
+    fn a_comfyui_token_is_checked_at_its_own_server() {
+        use crate::settings::ComfyServer;
+        let server = || ComfyServer::new("studio", "https://gpu.example:8188/comfy");
+        let account = "comfyui:gpu.example:8188";
+        let (checked, sent) = comfy(account, server(), KEY, 401);
+        assert_eq!(checked, Ok(KeyCheck::Verified));
+        assert!(sent.iter().all(|request| request.url == "https://gpu.example:8188/comfy/system_stats"), "{sent:?}");
+        assert!(sent[0].secret_headers.contains(&"authorization".to_owned()));
+        assert_eq!(sent.iter().filter(|request| request.headers.iter().any(|(_, value)| value.contains(KEY))).count(), 1);
+        // Refused, and nothing else asked.
+        let (checked, sent) = comfy(account, server(), "another", 401);
+        let error = checked.unwrap_err();
+        assert!(error.kind == ErrorKind::Authentication && error.message.contains("the ComfyUI server"), "{error:?}");
+        assert_eq!(sent.len(), 1);
+        // A stock ComfyUI takes any token, so accepting one says nothing.
+        assert_eq!(comfy(account, server(), KEY, 200).0, Ok(KeyCheck::Unverifiable(COMFY_OPEN)));
+        assert_eq!(comfy(account, server(), KEY, 502).0, Ok(KeyCheck::Unverifiable(COMFY_UNSURE)));
+        // No server has that address any more.
+        let (checked, sent) = comfy("comfyui:old.example:8188", server(), KEY, 401);
+        assert_eq!((checked, sent.len()), (Ok(KeyCheck::Unverifiable(COMFY_GONE)), 0));
+    }
+
+    #[test]
+    fn a_comfyui_token_check_never_sends_it_in_the_clear() {
+        use crate::settings::ComfyServer;
+        let server = ComfyServer::new("studio", "http://gpu.example:8188");
+        let (checked, sent) = comfy("comfyui:gpu.example:8188", server.clone(), KEY, 401);
+        assert_eq!((checked, sent.len()), (Ok(KeyCheck::Unverifiable(COMFY_IN_CLEAR)), 0));
+        let allowed = ComfyServer { allow_insecure_token: true, ..server };
+        assert_eq!(comfy("comfyui:gpu.example:8188", allowed, KEY, 401).0, Ok(KeyCheck::Verified));
+        assert_eq!(comfy("comfyui:192.168.1.5:8188", ComfyServer::new("lan", "http://192.168.1.5:8188"), KEY, 401).0, Ok(KeyCheck::Verified));
+    }
+
+    /// The settings the app runs with and the file as it is now can differ: the token goes out only
+    /// when both let it.
+    #[test]
+    fn a_comfyui_token_check_needs_every_view_of_the_settings_to_allow_it() {
+        use crate::settings::ComfyServer;
+        let refused = ComfyServer::new("studio", "http://gpu.example:8188");
+        let allowed = ComfyServer { allow_insecure_token: true, ..refused.clone() };
+        let secure = ComfyServer::new("studio", "https://gpu.example:8188");
+        let check = |views| comfy_views("comfyui:gpu.example:8188", views, KEY, 401);
+        for views in [vec![vec![refused.clone()], vec![allowed.clone()]], vec![vec![allowed.clone()], vec![refused.clone()]], vec![vec![secure], vec![refused]]]
+        {
+            let (checked, sent) = check(views);
+            assert_eq!((checked, sent.len()), (Ok(KeyCheck::Unverifiable(COMFY_IN_CLEAR)), 0));
+        }
+        assert_eq!(check(vec![vec![allowed.clone()], vec![allowed.clone()]]).0, Ok(KeyCheck::Verified));
+        assert_eq!(check(vec![vec![allowed], vec![]]).0, Ok(KeyCheck::Verified), "a server only one view has is checked there");
     }
 
     #[test]

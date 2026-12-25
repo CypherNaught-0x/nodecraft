@@ -3,6 +3,8 @@ use nodecraft_types::{AssetRef, MediaMeta, Value};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+mod settling;
+
 const CANVAS: CanvasId = CanvasId::from_bytes([1; 16]);
 const SOURCE: NodeId = NodeId::from_bytes([10; 16]);
 const BLUR: NodeId = NodeId::from_bytes([11; 16]);
@@ -130,6 +132,60 @@ fn a_text_chain_settles_in_one_round() {
     let joined = s.document().canvases().get(&CANVAS).unwrap().nodes().get(&join).unwrap();
     let active = joined.history.iter().find(|g| Some(g.id) == joined.active).unwrap();
     assert_eq!(active.outputs, vec![Value::Text("a+b+c".into())]);
+}
+
+/// Cards that meet busy storage in a live round neither lose the others' results nor each wait in
+/// turn: the round takes what needs no file first and shares one short wait (#1256).
+#[test]
+fn a_round_that_meets_busy_storage_still_makes_the_rest() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    s.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    let hash = s.import_asset(&png(20, 10)).unwrap();
+    assert!(s.assets().get(&hash).is_none(), "it is on disk");
+    let asset = AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() };
+    s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": SOURCE, "name": "asset", "value": Value::Media(asset)})).unwrap();
+    let id = |n: u8| NodeId::from_bytes([n; 16]);
+    let wire = |s: &mut Session, n: u8, kind: &str, from: NodeId, port: &str| {
+        s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id(n), "kind": kind, "pos": {"x": 400, "y": 100 * i32::from(n)}})).unwrap();
+        let edge = nodecraft_types::EdgeId::from_bytes([n; 16]);
+        s.dispatch(
+            "edge.connect",
+            &json!({"canvas": CANVAS, "edge": {"id": edge, "from": {"node": from, "port": "out"}, "to": {"node": id(n), "port": port}, "order": 0}}),
+        )
+        .unwrap();
+    };
+    // Planned before the text card.
+    let pictures = [1, 2, 3];
+    for n in pictures {
+        wire(&mut s, n, "image.resize", SOURCE, "image");
+    }
+    let (words, text) = (id(20), id(21));
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": words, "kind": "source.text", "pos": {"x": 0, "y": 900}})).unwrap();
+    wire(&mut s, 21, "text.replace", words, "text");
+    for (node, name, value) in [(words, "text", "a fox"), (text, "find", "fox"), (text, "replacement", "hen")] {
+        s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": node, "name": name, "value": Value::Text(value.into())})).unwrap();
+    }
+
+    let hold = crate::export::busy::Hold::new(s.assets());
+    let mut round = LiveRound::new(pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap());
+    let outcome = loop {
+        if let Some(outcome) = round.step() {
+            break outcome.unwrap();
+        }
+        let Stage::Running(stepping) = &round.state else { panic!("it goes on") };
+        assert!(stepping.failed.is_empty() || stepping.finished.contains_key(&text), "the text card comes before the wait");
+    };
+    drop(hold);
+    let made: Vec<_> = outcome.results.iter().map(|(node, made)| (*node, made.outputs.clone())).collect();
+    assert_eq!(made, [(text, vec![Value::Text("a hen".into())])]);
+    let failed: Vec<_> = outcome.failed.iter().map(|(node, reason, _)| (*node, crate::action_exec::is_storage_busy(reason))).collect();
+    assert_eq!(failed, pictures.map(|n| (id(n), true)));
+    assert!(apply(&mut s, outcome).unwrap());
+    // The storage is free again: the next round makes the pictures.
+    assert!(settle(&mut s));
+    let canvas = s.document().canvases().get(&CANVAS).unwrap();
+    assert!(pictures.iter().all(|n| canvas.nodes()[&id(*n)].active.is_some()));
 }
 
 #[test]
@@ -316,6 +372,7 @@ mod techniques {
     const VERSION: CanvasId = CanvasId::from_bytes([42; 16]);
     const PLACED: NodeId = NodeId::from_bytes([43; 16]);
     const FEED: NodeId = NodeId::from_bytes([44; 16]);
+    const AFTER: NodeId = NodeId::from_bytes([50; 16]);
 
     fn create(s: &mut Session, id: NodeId, kind: &str, x: f32) {
         s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id, "kind": kind, "pos": {"x": x, "y": 600}})).unwrap();
@@ -335,6 +392,11 @@ mod techniques {
     /// Brief → a text model, as a version put straight into a project that knows the builtin
     /// catalog's models (publishing would want a provider route), placed and fed.
     fn placed_with_model() -> Session {
+        placed_with(false)
+    }
+
+    /// [`placed_with_model`], with the model `bypassed` and a card after it that replaces words.
+    fn placed_with(bypassed: bool) -> Session {
         use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Technique, TechniquePort};
         let catalog = crate::generation_catalog::GenerationCatalog::builtin().unwrap();
         let kinds = catalog.registry().unwrap();
@@ -343,9 +405,22 @@ mod techniques {
         let brief =
             kinds.get("source.text").unwrap().instantiate_instance(BRIEF, Default::default(), &[("text".into(), Value::Text("a cat".into()))].into()).unwrap();
         let model = [("model".into(), Value::Text("anthropic.claude-opus-5-5".into()))].into();
-        let writer = kinds.get(nodecraft_nodes::generation::TEXT_KIND).unwrap().instantiate_instance(INNER, Default::default(), &model).unwrap();
+        let mut writer = kinds.get(nodecraft_nodes::generation::TEXT_KIND).unwrap().instantiate_instance(INNER, Default::default(), &model).unwrap();
+        let words = [("find".into(), Value::Text("a ".into())), ("replacement".into(), Value::Text("one ".into()))].into();
+        let after = kinds.get("text.replace").unwrap().instantiate_instance(AFTER, Default::default(), &words).unwrap();
+        if bypassed {
+            writer.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), Value::Bool(true));
+        }
         let port = |node: &nodecraft_graph::Node| node.outputs.first().map(|p| (p.name.clone(), p.port_type)).unwrap();
-        let ((brief_out, brief_type), (writer_out, writer_type)) = (port(&brief), port(&writer));
+        let ((brief_out, brief_type), (writer_out, _)) = (port(&brief), port(&writer));
+        let last = if bypassed { &after } else { &writer };
+        let (last_out, last_type) = port(last);
+        let read = Edge {
+            id: nodecraft_types::EdgeId::from_bytes([49; 16]),
+            from: Endpoint { node: INNER, port: writer_out },
+            to: Endpoint { node: AFTER, port: "text".into() },
+            order: 0,
+        };
         let edge = Edge {
             id: nodecraft_types::EdgeId::from_bytes([45; 16]),
             from: Endpoint { node: BRIEF, port: brief_out.clone() },
@@ -359,13 +434,14 @@ mod techniques {
             description: String::new(),
             category: String::new(),
             tags: Vec::new(),
-            inputs: vec![TechniquePort { name: "Brief".into(), description: String::new(), node: BRIEF, port: brief_out, port_type: brief_type }],
-            outputs: vec![TechniquePort { name: "Answer".into(), description: String::new(), node: INNER, port: writer_out, port_type: writer_type }],
+            inputs: vec![TechniquePort { name: "Brief".into(), description: String::new(), node: BRIEF, port: brief_out, port_type: brief_type, key: None }],
+            outputs: vec![TechniquePort { name: "Answer".into(), description: String::new(), node: last.id, port: last_out, port_type: last_type, key: None }],
             params: Vec::new(),
             source: None,
             retired: false,
         };
-        let version = Canvas::technique(VERSION, "Write v1", technique, vec![brief, writer], vec![edge]).unwrap();
+        let (nodes, edges) = if bypassed { (vec![brief, writer, after], vec![edge, read]) } else { (vec![brief, writer], vec![edge]) };
+        let version = Canvas::technique(VERSION, "Write v1", technique, nodes, edges).unwrap();
         Change::AddCanvas { canvas: version }.apply(&mut project).unwrap();
         let mut resources = crate::commands::Resources::default();
         resources.insert(catalog.clone());
@@ -438,6 +514,17 @@ mod techniques {
         text(&mut s, FEED, "a cow");
         settle_all(&mut s);
         assert_eq!(output(&s, PLACED), None);
+    }
+
+    /// A bypass is part of the version: its model is never called, so what is left is local work.
+    #[test]
+    fn a_technique_whose_only_model_is_bypassed_updates_live() {
+        let mut s = placed_with(true);
+        settle_all(&mut s);
+        assert_eq!(output(&s, PLACED), Some(Value::Text("one dog".into())), "the text went past the model");
+        text(&mut s, FEED, "a cow");
+        settle_all(&mut s);
+        assert_eq!(output(&s, PLACED), Some(Value::Text("one cow".into())));
     }
 
     #[test]
@@ -602,6 +689,31 @@ fn closing_a_round_before_its_worker_starts_cancels_only_that_round() {
     assert!(compute(other).is_ok());
 }
 
+/// An ordinary effect on an ordinary photo fits a live round: only the browser, which has no
+/// worker for it, keeps the small quota.
+#[test]
+fn the_default_blur_of_a_photo_and_a_strong_one_after_it_run_live() {
+    let mut s = session_sized(2400, 1600);
+    connect(&mut s);
+    let strong = NodeId::from_bytes([13; 16]);
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": strong, "kind": "image.blur", "pos": {"x": 800, "y": 0}})).unwrap();
+    s.dispatch(
+        "node.param_set",
+        &json!({"canvas": CANVAS, "id": strong, "name": "sigma", "value": Value::Number(nodecraft_types::Number::new(40.0).unwrap())}),
+    )
+    .unwrap();
+    s.dispatch(
+        "edge.connect",
+        &json!({"canvas": CANVAS, "edge": {"id": nodecraft_types::EdgeId::from_bytes([14; 16]), "from": {"node": BLUR, "port": "out"}, "to": {"node": strong, "port": "image"}, "order": 0}}),
+    )
+    .unwrap();
+    let outcome = compute(pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap()).unwrap();
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    assert_eq!(outcome.results.len(), 2);
+    assert!(apply(&mut s, outcome).unwrap());
+    assert!(result(&s).is_some());
+}
+
 #[test]
 fn repeated_pdf_page_work_is_bounded_and_waits_for_changed_inputs_before_retrying() {
     let content = "q Q ".repeat(512);
@@ -616,7 +728,9 @@ fn repeated_pdf_page_work_is_bounded_and_waits_for_changed_inputs_before_retryin
     session.dispatch("node.create", &json!({"canvas": CANVAS, "id": BLUR, "kind": nodecraft_nodes::document::TEXT, "pos": {"x":400,"y":0}})).unwrap();
     session.dispatch("edge.connect", &json!({"canvas": CANVAS,"edge":{"id":nodecraft_types::EdgeId::from_bytes([110;16]),"from":{"node":SOURCE,"port":"out"},"to":{"node":BLUR,"port":"document"},"order":0}})).unwrap();
     let before = session.document().clone();
-    let job = pending(&session, CANVAS, &BTreeMap::new()).unwrap().unwrap();
+    let mut job = pending(&session, CANVAS, &BTreeMap::new()).unwrap().unwrap();
+    // The browser's quota, whatever this host's: the desktop's would take a PDF 20 times as long.
+    job.units = 100_000_000;
     let outcome = compute(job).unwrap();
     assert!(outcome.results.is_empty());
     assert_eq!(outcome.failed.len(), 1);
@@ -677,4 +791,40 @@ fn an_equal_document_and_revision_do_not_authorize_another_sessions_outcome() {
     assert_eq!(replacement.revision(), original.revision());
     assert!(!apply(&mut replacement, outcome).unwrap());
     assert_eq!(replacement.document(), &document);
+}
+
+/// A round taken a job at a time (#1072, the browser's way) gives back control after every job,
+/// ends with what [`compute`] makes, and once cancelled ends at its next step with the same
+/// error as a cancelled worker; stepping an ended round is an error, not a panic.
+#[test]
+fn a_round_taken_a_job_at_a_time_ends_as_compute_does_and_stops_when_cancelled() {
+    let mut s = session();
+    connect(&mut s);
+    let job = pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap();
+    let mut round = LiveRound::new(job);
+    let mut steps = 0usize;
+    let outcome = loop {
+        steps += 1;
+        assert!(steps < 100, "the round never ended");
+        if let Some(outcome) = round.step() {
+            break outcome.unwrap();
+        }
+    };
+    // Starting, the source, the blur, then ending: control came back between each.
+    assert!(steps >= 3, "{steps} steps");
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    let stepped = outcome.results.iter().map(|(id, g)| (*id, g.outputs.clone())).collect::<Vec<_>>();
+    let whole = compute(pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap()).unwrap();
+    assert_eq!(stepped, whole.results.iter().map(|(id, g)| (*id, g.outputs.clone())).collect::<Vec<_>>(), "same results either way");
+    assert!(round.step().is_some_and(|ended| ended.is_err()), "an ended round doesn't run again");
+    assert!(apply(&mut s, outcome).unwrap());
+
+    // Cancelled part-way, it ends at the next step and records nothing.
+    s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": BLUR, "name": "sigma", "value": Value::Number(nodecraft_types::Number::new(3.0).unwrap())}))
+        .unwrap();
+    let mut round = LiveRound::new(pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap());
+    assert!(round.step().is_none(), "started");
+    round.cancel_handle().cancel();
+    let ended = round.step().expect("a cancelled round ends at once");
+    assert_eq!(ended.err().map(|e| e.kind), Some(ErrorKind::Conflict));
 }

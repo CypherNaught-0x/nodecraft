@@ -8,8 +8,8 @@
 //! automatically: a template's idempotency header is the publisher's claim, which the host can't
 //! check, so the job ends with a possible charge recorded and the person decides.
 //!
-//! The template's `limits.concurrency` bounds what it is sent at once twice: the most of one
-//! run's jobs it holds ([`Provider::max_jobs_at_once`], the scheduler lane's cap), and the most
+//! The template's `limits.concurrency` bounds what it is sent at once twice: the most jobs it
+//! holds over every run ([`Provider::max_jobs_at_once`], the scheduler lane's cap), and the most
 //! requests in flight to it from every run and restored job together ([`RequestGate`]).
 
 use std::sync::Arc;
@@ -21,8 +21,8 @@ use super::plan::{authorize, plan_cancel, plan_poll, plan_submit, read_poll, rea
 use super::template::Template;
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
-    SubmitContext,
+    BoxFuture, Completed, ErrorKind, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob,
+    Submission, SubmitContext,
 };
 
 /// The most bytes one output download may hold. A plugin's service is the publisher's, so this
@@ -37,6 +37,11 @@ pub const MAX_PACKAGE_BYTES: usize = 2 * MAX_JOB_BYTES;
 const DOWNLOAD_TIMEOUT_MS: u64 = 300_000;
 const REDACTED: &str = "[redacted]";
 
+/// `error` for a status check or cancel: whatever it was told, the service already took the job.
+fn still_billed(mut error: ProviderError) -> ProviderError {
+    error.message.push_str("; the job may still run and be billed");
+    error
+}
 fn unsupported(message: impl Into<String>) -> ProviderError {
     ProviderError::new(ErrorKind::UnsupportedInput, message)
 }
@@ -167,7 +172,15 @@ impl Broker {
     /// An error for a non-2xx reply. A reply that echoes the credential is not quoted at all, so
     /// not even the part of it an excerpt would cut keeps.
     fn status_error(&self, reply: &HttpResponse) -> ProviderError {
-        let mut error = ProviderError::from_status(reply.status, if self.echoes(&reply.body) { b"" } else { &reply.body });
+        let echoed = self.echoes(&reply.body);
+        let mut error = ProviderError::from_status(reply.status, if echoed { b"" } else { &reply.body });
+        // The reply is the service's own text: quote it as such (#174 review), unless it repeated
+        // the key, when none of it is quoted.
+        error.message = if echoed {
+            format!("HTTP {}: its reply repeated your key, so it isn't quoted", reply.status)
+        } else {
+            format!("HTTP {}: {}", reply.status, super::plan::untrusted(&crate::error::excerpt(&reply.body)))
+        };
         if (300..400).contains(&reply.status) {
             error = ProviderError::new(
                 ErrorKind::Malformed,
@@ -244,17 +257,21 @@ impl Broker {
         }
     }
 
-    async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
+    /// What the service says of the job, its output links not fetched.
+    async fn status(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
         if self.leaks(&handle.remote_id) {
             return Err(malformed("the job's id carries the credential"));
         }
-        let reply = self.api(plan_poll(&self.template, handle)?).await?;
+        let reply = self.api(plan_poll(&self.template, handle)?).await.map_err(still_billed)?;
         if !reply.is_success() {
-            return Err(self.status_error(&reply));
+            return Err(still_billed(self.status_error(&reply)));
         }
-        match read_poll(&self.template, &reply.body, self.key()).map_err(|e| self.scrub(e))? {
+        read_poll(&self.template, &reply.body, self.key()).map_err(|e| self.scrub(e))
+    }
+
+    async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
+        match self.status(handle).await? {
             JobProgress::Done(done) => {
-                drop(reply);
                 // The job is billed: a download that may work next time (the next poll may hand
                 // out a fresh link) is retried; one whose output is wrong is not.
                 self.fetch(done).await.map(JobProgress::Done).map_err(|e| {
@@ -376,9 +393,19 @@ impl Provider for Broker {
             let Some(request) = plan_cancel(&self.template, handle)? else {
                 return Err(unsupported("this plugin provider can't cancel a job; it runs to the end and is billed"));
             };
-            let reply = self.api(request).await?;
+            // Deleting a job that has finished may delete its result with it.
+            if request.method == HttpMethod::Delete {
+                match self.status(handle).await {
+                    Ok(JobProgress::Done(_)) => return Err(unsupported("the job has already finished and is billed; cancelling it could delete its result")),
+                    Ok(JobProgress::Failed(_)) => return Ok(()),
+                    Err(error) if error.kind == ErrorKind::NotFound => return Ok(()),
+                    Ok(_) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            let reply = self.api(request).await.map_err(still_billed)?;
             if !reply.is_success() {
-                return Err(self.status_error(&reply));
+                return Err(still_billed(self.status_error(&reply)));
             }
             // A cancel the service accepts is no promise of a refund.
             Ok(())

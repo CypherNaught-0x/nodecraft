@@ -41,6 +41,9 @@ fn settings_are_read_and_checked_before_any_video_is_imported() {
     assert_eq!(job(WATERMARK, &image, 2), Ok(Job::Watermark { mark: Mark::Image { width: 125 }, spot: (1, 0), margin: 40, opacity: 700 }));
     assert!(job(WATERMARK, &image, 1).unwrap_err().contains("mark input"));
     assert!(job(WATERMARK, &planned(WATERMARK, &[("mark_text", text("  "))]), 1).unwrap_err().contains("text"));
+    // Named before the video is read, rather than drawn as a box over every frame.
+    let refused = job(WATERMARK, &planned(WATERMARK, &[("mark_text", text("\u{a9} \u{3053}"))]), 1).unwrap_err();
+    assert!(refused.contains("\u{3053}") && refused.contains("U+3053") && !refused.contains("\u{a9}"), "{refused}");
     assert_eq!(job(DUPLICATE, &planned(DUPLICATE, &[]), 1), Ok(Job::Duplicate(2)));
     for id in [GRADE, FILTER, KEY, WATERMARK, DUPLICATE] {
         assert!(job(id, &planned(id, &[]), 0).unwrap_err().contains("connect a video"), "{id}");
@@ -114,8 +117,8 @@ fn duplicate_repeats_the_reference_and_the_others_need_the_tools() {
 #[test]
 #[ignore = "runs a real ffmpeg"]
 fn each_look_changes_the_picture_as_it_says() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut assets = AssetStore::default();
     let mut clip = |color: &str| {
@@ -144,7 +147,7 @@ fn each_look_changes_the_picture_as_it_says() {
         }
         let frames = actions.execute(nodecraft_nodes::video_frames::FRAMES, &planned_frames(), std::slice::from_ref(video)).unwrap();
         let Value::List(frames) = frames else { panic!("frames") };
-        actions.raster(frames.first()).unwrap()
+        actions.raster(frames.first(), &Step::new(nodecraft_exec::run::Watch::quiet(&|| false))).unwrap()
     };
     let at = |picture: &nodecraft_actions::image::Raster, x: u32, y: u32| {
         let i = ((y * picture.width() + x) * 4) as usize;

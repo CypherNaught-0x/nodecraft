@@ -1,5 +1,5 @@
 //! The Library's Assets, History and Styles tabs (#96), driven through real pointer events.
-use super::tests::harness;
+use super::tests::{click_nth_shown, harness};
 use super::*;
 use egui_kittest::{
     Harness,
@@ -19,8 +19,7 @@ fn canvas<'a>(h: &'a Harness<'static, NodeCraftApp>) -> &'a nodecraft_graph::Can
 
 /// Opens the Library on `tab`.
 fn open(h: &mut Harness<'static, NodeCraftApp>, tab: &str) {
-    crate::app::topbar_tests::reveal(h, "Techniques");
-    h.get_by_label("Techniques").click();
+    crate::app::topbar_tests::open_entry(h, "Techniques");
     h.run();
     h.get_by_label(tab).click();
     h.run();
@@ -40,7 +39,7 @@ fn wait_for(h: &mut Harness<'static, NodeCraftApp>, label: &str) -> bool {
 }
 
 /// An image card titled "Holiday photo", far from the view's middle, holding a small PNG.
-fn with_photo(h: &mut Harness<'static, NodeCraftApp>) -> AssetRef {
+pub(super) fn with_photo(h: &mut Harness<'static, NodeCraftApp>) -> AssetRef {
     let png = nodecraft_media::encode_png(6, 4, &[120; 6 * 4 * 4], &Default::default()).unwrap();
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
@@ -76,6 +75,7 @@ fn the_assets_tab_shows_a_thumbnail_filters_by_kind_and_inserts_the_asset_in_one
     assert!(wait_for(&mut h, "Thumbnail of Holiday photo"));
 
     let before = h.state().session.document().clone();
+    let expected = h.state().view.to_world(h.state().viewport.min, h.state().usable_canvas(h.state().theme.tokens()).center());
     h.get_by_label("Insert").click();
     h.run();
     let cards = holding(&h, &asset);
@@ -84,9 +84,7 @@ fn the_assets_tab_shows_a_thumbnail_filters_by_kind_and_inserts_the_asset_in_one
     assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [inserted]);
     let node = canvas(&h).nodes().get(&inserted).unwrap();
     assert_eq!(node.kind, "source.image");
-    let expected = h.state().view.to_world(h.state().viewport.min, h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).center());
-    let rect = payload_rect(&h.state().session, node, h.state().theme.tokens());
-    assert!((rect.center() - expected).length() < 1.0, "centred in the view: {:?} vs {expected:?}", rect.center());
+    super::free_spot::assert_placed(h.state(), node, expected);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().session.document(), &before, "inserting is one undo step");
 }
@@ -116,8 +114,7 @@ fn the_history_tab_restores_an_older_result_and_places_one_as_a_card() {
     // The newest is in use; the older one's "Use this result" makes it active.
     let uses: Vec<_> = h.query_all_by_label("Use this result").collect();
     assert_eq!(uses.len(), 2);
-    uses[1].click();
-    h.run();
+    click_nth_shown(&mut h, "Use this result", 1);
     assert_eq!(canvas(&h).nodes().get(&TEXT).unwrap().active, Some(g(1)), "{:?}", h.state().notice);
 
     let before = canvas(&h).nodes().len();
@@ -138,7 +135,7 @@ fn the_history_tab_restores_an_older_result_and_places_one_as_a_card() {
 }
 
 /// A Train style card holding a trained style of `family` kept by `provider`.
-fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, title: &str, provider: &str, family: &str, trigger: &str) {
+pub(super) fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, title: &str, provider: &str, family: &str, trigger: &str) {
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
     session.dispatch("node.create", &json!({"canvas": on, "id": id, "kind": nodecraft_nodes::generation::STYLE_KIND, "pos": {"x": 900, "y": 900}})).unwrap();
@@ -189,8 +186,7 @@ fn the_styles_tab_marks_soul_ids_and_the_provider_and_uses_a_style_on_the_select
     assert!(!uses[1].accesskit_node().is_disabled(), "the card takes FLUX styles");
     assert!(uses[2].accesskit_node().is_disabled(), "SOUL 2 identities aren't wired into a FLUX card");
     let before = h.state().session.document().clone();
-    uses[1].click();
-    h.run();
+    click_nth_shown(&mut h, "Use on selected card", 1);
     let wired: Vec<NodeId> = canvas(&h).edges().values().filter(|e| e.to.node == card && e.to.port == "style").map(|e| e.from.node).collect();
     assert_eq!(wired, [NEON], "the neon style replaced the ink one: {:?}", h.state().notice);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
@@ -208,7 +204,7 @@ fn the_styles_tab_marks_soul_ids_and_the_provider_and_uses_a_style_on_the_select
 const PAINTER: NodeId = NodeId::from_bytes([90; 16]);
 
 /// An image card titled "Painter", far from the view's middle, with two image results.
-fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
     let mut node = session.kinds().get("generation.image").unwrap().descriptor().instantiate(PAINTER, &BTreeMap::new()).unwrap();
@@ -222,6 +218,14 @@ fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
         let results = json!([{"node": PAINTER, "generation": {"id": g(10 + i), "outputs": [Value::Media(asset)]}}]);
         session.dispatch("run.record", &json!({"canvas": on, "results": results})).unwrap();
     }
+    h.run();
+}
+
+const MORE: &str = "More for the ticked";
+
+/// Opens or closes the menu with the rest of what can be done with the ticked entries.
+fn more(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_label(MORE).click();
     h.run();
 }
 
@@ -261,11 +265,12 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert!(wait_for(&mut h, "Thumbnail of Holiday photo"));
     h.get_by_label("Holiday photo").click();
     h.run();
+    more(&mut h);
     assert!(h.get_by_label("Export…").accesskit_node().is_disabled(), "a card's own asset is not a result to export");
+    more(&mut h);
     let painted: Vec<_> = h.query_all_by_label("Painter").collect();
     assert_eq!(painted.len(), 2);
-    painted[0].click();
-    h.run();
+    click_nth_shown(&mut h, "Painter", 0);
     assert!(h.query_by_label("2 ticked").is_some());
     let count = canvas(&h).nodes().len();
     h.get_by_label("Place on canvas").click();
@@ -273,12 +278,13 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert_eq!(canvas(&h).nodes().len(), count + 2, "{:?}", h.state().notice);
     assert_eq!(holding(&h, &photo).len(), 2, "the photo again, from the project's stored bytes");
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
-    h.query_all_by_label("Painter").next().unwrap().click();
-    h.run();
-    assert!(!h.get_by_label("Export…").accesskit_node().is_disabled());
+    click_nth_shown(&mut h, "Painter", 0);
+    more(&mut h);
+    assert!(!h.get_by_label("Export…").accesskit_node().is_disabled(), "to a folder, or as a ZIP where folders can't be written");
+    more(&mut h);
     h.get_by_label("Clear ticks").click();
     h.run();
-    assert!(h.query_by_label("Export…").is_none());
+    assert!(h.query_by_label(MORE).is_none());
 }
 
 #[test]
@@ -294,12 +300,13 @@ fn ticked_results_export_through_the_workflow_result_save_after_a_folder_is_chos
     h.run();
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
+    more(&mut h);
     h.get_by_label("Export…").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Save workflow results").is_some(), "{:?}", h.state().notice);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some(), "{:?}", h.state().notice);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
-    assert!(h.query_by_label("2 media files; 2 ready").is_some());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written before Save files");
+    assert!(h.query_by_label("2 files, all ready").is_some());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written before a folder is chosen");
     h.get_by_label("Cancel").click();
     h.run_steps(2);
 }
@@ -339,10 +346,11 @@ fn a_ticked_asset_is_saved_to_my_library_placed_from_it_and_removed() {
     open(&mut h, "Assets");
     h.get_by_label("Holiday photo").click();
     h.run();
+    more(&mut h);
     h.get_by_label("Save to My library").click();
     h.run();
     assert_eq!(h.state().notice.as_deref(), Some("1 saved to My library"));
-    assert!(h.query_by_label("Save to My library").is_none(), "the ticks were cleared");
+    assert!(h.query_by_label(MORE).is_none(), "the ticks were cleared");
 
     h.get_by_label("My library").click();
     h.run();

@@ -60,6 +60,8 @@ pub struct Config {
     pub webhooks: Option<Webhooks>,
     /// The most every run together may spend while the server runs, in micros of one currency.
     pub max_total: Option<(String, u64)>,
+    /// The caps saved in the app, which every run is held to as well.
+    pub spend: Spend,
 }
 
 /// A running server: its address and token. Dropping it doesn't stop it; [`Self::wait`] blocks
@@ -161,10 +163,10 @@ pub fn micros(amount: &str) -> Option<u64> {
 /// requests; the token file is written by then.
 pub fn start(config: Config, load: impl FnOnce() -> Result<Loaded, Error> + Send + 'static) -> Result<Server, Error> {
     let token = Token::generate()?;
-    let spend = Spend::default();
+    let spend = config.spend;
     if let Some((code, micros)) = config.max_total {
         let currency = Currency::try_from(code).map_err(|_| Error::new(ErrorKind::InvalidInput, "`--max-total` needs a three-letter currency"))?;
-        spend.budgets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).project = Some(Money { currency, micros });
+        spend.cap_launch(Money { currency, micros });
     }
     let (jobs, queue) = mpsc::sync_channel(MAX_QUEUED);
     let runs = Arc::new(worker::Runs::default());

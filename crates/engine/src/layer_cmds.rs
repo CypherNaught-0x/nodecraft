@@ -5,6 +5,8 @@
 //! listed (and not drawn) until it is deleted or its image is wired in again. Editing stores the automatic image layers too,
 //! so each keeps its place in the stack from then on. Nothing here runs.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::timeline_cmds::{about, object, only, props};
+use crate::wired_media::wired_media;
 use nodecraft_actions::layers::{self, Content, Frame, Layer, Layers};
 use nodecraft_graph::{Change, Changeset, Node};
 use nodecraft_nodes::layers::{CONFIG, ID, INPUT};
@@ -16,7 +18,7 @@ fn not_found(what: &str) -> Error {
     Error::new(ErrorKind::NotFound, format!("{what} does not exist"))
 }
 
-fn unusable(e: nodecraft_actions::image::ImageError) -> Error {
+pub(crate) fn unusable(e: nodecraft_actions::image::ImageError) -> Error {
     Error::new(ErrorKind::InvalidInput, format!("the layers aren't valid: {e}"))
 }
 
@@ -53,41 +55,8 @@ const MAX_INPUTS: usize = 4 * layers::MAX_LAYERS;
 pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(String, Option<AssetRef>)>, Error> {
     let canvas = c.document.canvases().get(&canvas).ok_or_else(|| not_found("canvas"))?;
     let incoming = nodecraft_exec::routing::incoming(canvas, c.kinds)?;
-    let feeds = incoming.feeds.get(&id).into_iter().flatten().filter(|(port, ..)| *port == INPUT);
-    let mut out = Vec::new();
-    for (_, _, from, from_port) in feeds {
-        let images = canvas.nodes().get(from).map(|node| shown(node, from_port)).unwrap_or_else(|| vec![None]);
-        out.extend(images.into_iter().map(|image| (from.to_string(), image.cloned())));
-        if out.len() > MAX_INPUTS {
-            out.truncate(MAX_INPUTS);
-            break;
-        }
-    }
-    Ok(out)
-}
-
-/// The images `node` sends on `port` now, one per value a run receives: each item of a list (a
-/// batch's per-item lists flattened, as the planner collects them), and one None without a result.
-fn shown<'a>(node: &'a Node, port: &str) -> Vec<Option<&'a AssetRef>> {
-    if node.kind == "source.image" {
-        return vec![crate::split::image_of(node)];
-    }
-    let result = node.outputs.iter().position(|p| p.name == port).and_then(|index| Some((node.history.iter().find(|g| Some(g.id) == node.active)?, index)));
-    let Some(value) = result.and_then(|(result, index)| result.outputs.get(index).map(|v| (v, !result.items.is_empty()))) else {
-        return vec![None];
-    };
-    match value {
-        (Value::List(items), fanned) => items
-            .iter()
-            .flat_map(|item| match item {
-                Value::List(inner) if fanned => inner.iter().collect::<Vec<_>>(),
-                single => vec![single],
-            })
-            .take(MAX_INPUTS.saturating_add(1))
-            .map(crate::split::image)
-            .collect(),
-        (single, _) => vec![crate::split::image(single)],
-    }
+    let wired = wired_media(canvas, c.kinds, (&incoming, id), INPUT, MAX_INPUTS, &crate::split::image);
+    Ok(wired.into_iter().take(MAX_INPUTS).map(|(origin, image, _)| (origin, image)).collect())
 }
 
 /// Every layer the node shows, stored and automatic, bottom first.
@@ -124,11 +93,56 @@ fn list(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: NodeParams = params(value)?;
     let node = editor(c, p.canvas, p.id)?;
     let frame = frame(c, node)?;
-    let layers = listed(c, p.canvas, node)?;
-    let layers = serde_json::to_value(&layers.layers).map_err(|_| invalid("the layers can't be listed"))?;
+    let shown = listed(c, p.canvas, node)?;
+    let layers = serde_json::to_value(&shown.layers).map_err(|_| invalid("the layers can't be listed"))?;
     let inputs: Vec<Json> = inputs(c, p.canvas, p.id)?.into_iter().map(|(origin, image)| json!({"origin": origin, "image": image})).collect();
     let fonts = fonts::listed(node);
-    Ok(Effect::None { result: json!({"width": frame.width, "height": frame.height, "layers": layers, "inputs": inputs, "fonts": fonts}) })
+    let mut result = json!({"width": frame.width, "height": frame.height, "layers": layers, "inputs": inputs, "fonts": fonts});
+    let (missing, borrowed) = beyond_own_fonts(c, node, &shown);
+    if let Some(result) = result.as_object_mut() {
+        for (name, entries) in [("missing_characters", missing), ("borrowed_fonts", borrowed)] {
+            if !entries.is_empty() {
+                result.insert(name.into(), entries.into());
+            }
+        }
+    }
+    Ok(Effect::None { result })
+}
+
+/// For each text layer that shows, the characters no font here has, which its picture leaves out,
+/// and this computer's fonts it borrows for others.
+fn beyond_own_fonts(c: &Context<'_>, node: &Node, shown: &Layers) -> (Vec<Json>, Vec<Json>) {
+    // Lato has every ASCII character, so most text needs no font read at all.
+    let texts: Vec<(&Layer, &str)> = shown
+        .layers
+        .iter()
+        .filter(|layer| layer.visible && layer.opacity > 0.0)
+        .filter_map(|layer| match &layer.content {
+            Content::Text { text, font, .. } if !text.is_ascii() => Some((layer, font.as_str())),
+            _ => None,
+        })
+        .collect();
+    if texts.is_empty() {
+        return Default::default();
+    }
+    let held: Vec<(String, Vec<u8>)> = fonts::held(node)
+        .into_iter()
+        .filter(|(name, _)| texts.iter().any(|(_, font)| layers::same_name(font, name)))
+        .filter_map(|(name, asset)| Some((name, fonts::bytes(c.assets, &asset).ok()?)))
+        .collect();
+    let fonts = crate::action_exec::layers::drawable(&held);
+    let (mut missing, mut borrowed) = (Vec::new(), Vec::new());
+    for (layer, _) in texts {
+        // A font too damaged to look through fails the run, which says so.
+        let report = layers::text_report(layer, &fonts).unwrap_or_default();
+        if !report.missing.is_empty() {
+            missing.push(json!({"layer": layer.id, "characters": report.missing}));
+        }
+        if !report.fallback.is_empty() {
+            borrowed.push(json!({"layer": layer.id, "fonts": report.fallback}));
+        }
+    }
+    (missing, borrowed)
 }
 
 #[derive(Deserialize)]
@@ -302,10 +316,6 @@ fn align(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     })
 }
 
-fn uuid() -> Json {
-    json!({"type": "string", "format": "uuid"})
-}
-
 fn layer_id() -> Json {
     json!({"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"})
 }
@@ -314,68 +324,60 @@ fn color() -> Json {
     json!({"type": "string", "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"})
 }
 
+fn number(min: f64, max: f64) -> Json {
+    // Whole ones are written without a point.
+    let plain = |n: f64| if n.fract() == 0.0 { json!(n as i64) } else { json!(n) };
+    json!({"type": "number", "minimum": plain(min), "maximum": plain(max)})
+}
+
 fn content_schema() -> Json {
-    let size = json!({"type": "number", "minimum": 1, "maximum": 1000});
+    let words = |most: usize| json!({"type": "string", "maxLength": most});
+    let content = |kind: &str, required: &[&str], mut properties: Json| {
+        properties["kind"] = json!({"const": kind});
+        only(required, properties)
+    };
+    let text = json!({
+        "text": words(layers::MAX_TEXT_BYTES),
+        "font": about(words(128), "The font's name; unknown fonts draw in the built-in one (\"lato\")."),
+        "size": number(1.0, 1000.0),
+        "line_spacing": number(0.5, 5.0),
+        "tracking": about(number(-1.0, 2.0), "Extra space after each character, in em."),
+        "align": {"enum": ["left", "center", "right"]},
+        "color": color()});
+    let shape = json!({"shape": {"enum": ["rectangle", "ellipse", "triangle"]}, "fill": color(), "stroke": color(), "stroke_width": number(0.0, 1000.0)});
+    let source = json!({
+        "origin": about(words(64), "The id of the node the image comes from."),
+        "nth": {"type": "integer", "minimum": 0, "description": "Which of that node's images, from 0."},
+        "fit": about(flag(), "Keep the image's proportions, centred in the box.")});
     json!({"oneOf": [
-        {"type": "object", "additionalProperties": false, "required": ["kind", "text", "size", "color"], "properties": {
-            "kind": {"const": "text"},
-            "text": {"type": "string", "maxLength": layers::MAX_TEXT_BYTES},
-            "font": {"type": "string", "maxLength": 128, "description": "The font's name; unknown fonts draw in the built-in one (\"lato\")."},
-            "size": size,
-            "line_spacing": {"type": "number", "minimum": 0.5, "maximum": 5},
-            "tracking": {"type": "number", "minimum": -1, "maximum": 2, "description": "Extra space after each character, in em."},
-            "align": {"enum": ["left", "center", "right"]},
-            "color": color()}},
-        {"type": "object", "additionalProperties": false, "required": ["kind", "shape"], "properties": {
-            "kind": {"const": "shape"},
-            "shape": {"enum": ["rectangle", "ellipse", "triangle"]},
-            "fill": color(), "stroke": color(),
-            "stroke_width": {"type": "number", "minimum": 0, "maximum": 1000}}},
-        {"type": "object", "additionalProperties": false, "required": ["kind", "origin", "nth"], "properties": {
-            "kind": {"const": "source"},
-            "origin": {"type": "string", "maxLength": 64, "description": "The id of the node the image comes from."},
-            "nth": {"type": "integer", "minimum": 0, "description": "Which of that node's images, from 0."},
-            "fit": {"type": "boolean", "description": "Keep the image's proportions, centred in the box."}}}
+        content("text", &["kind", "text", "size", "color"], text),
+        content("shape", &["kind", "shape"], shape),
+        content("source", &["kind", "origin", "nth"], source),
     ]})
 }
 
+fn flag() -> Json {
+    json!({"type": "boolean"})
+}
+
 fn layer_properties() -> Map<String, Json> {
-    let coordinate = json!({"type": "number", "minimum": -100_000, "maximum": 100_000});
+    let coordinate = number(-100_000.0, 100_000.0);
     let extent = json!({"type": "number", "exclusiveMinimum": 0, "maximum": 100_000});
-    let properties = json!({
+    props(json!({
         "name": {"type": "string", "maxLength": 128},
-        "visible": {"type": "boolean"}, "locked": {"type": "boolean"},
-        "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "visible": flag(), "locked": flag(),
+        "opacity": number(0.0, 1.0),
         "x": coordinate, "y": coordinate, "width": extent, "height": extent,
-        "rotation": {"type": "number", "minimum": -3600, "maximum": 3600, "description": "Degrees, clockwise."},
-        "flip_x": {"type": "boolean"}, "flip_y": {"type": "boolean"},
-    });
-    match properties {
-        Json::Object(map) => map,
-        _ => Map::new(),
-    }
+        "rotation": about(number(-3600.0, 3600.0), "Degrees, clockwise."),
+        "flip_x": flag(), "flip_y": flag(),
+    }))
 }
 
 fn layer_schema() -> Json {
     let mut properties = layer_properties();
     properties.insert("id".into(), layer_id());
     properties.insert("content".into(), content_schema());
-    json!({"type": "object", "additionalProperties": false, "required": ["id", "name", "x", "y", "width", "height", "content"], "properties": properties})
-}
-
-fn object(required: &[&str], mut properties: Map<String, Json>) -> Json {
-    properties.insert("canvas".into(), uuid());
-    properties.insert("id".into(), uuid());
-    let mut required: Vec<&str> = required.to_vec();
-    required.splice(0..0, ["canvas", "id"]);
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": required, "properties": properties})
-}
-
-fn props(value: Json) -> Map<String, Json> {
-    match value {
-        Json::Object(map) => map,
-        _ => Map::new(),
-    }
+    only(&["id", "name", "x", "y", "width", "height", "content"], properties.into())
 }
 
 fn list_schema() -> Json {
@@ -421,7 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{canvas, id: Layer Editor NodeId} -> {width, height, layers, inputs, fonts}; the node's frame size and every layer, bottom first: the stored ones and an automatic one for each wired image no stored layer names (content kind \"source\", fitted to the frame). x and y are the layer's centre in frame pixels; rotation is in degrees, clockwise. inputs lists each wired image in input order as {origin, image}: the node it comes from and the image it shows now (null until that node has a result); a source layer shows the nth input from its origin. fonts lists the fonts the node holds as {name, font}, in the order added (see layers.font_add).",
+            params_doc: "{canvas, id: Layer Editor NodeId} -> {width, height, layers, inputs, fonts, missing_characters?: [{layer, characters: [text]}], borrowed_fonts?: [{layer, fonts: [name]}]}; the node's frame size and every layer, bottom first: the stored ones and an automatic one for each wired image no stored layer names (content kind \"source\", fitted to the frame). x and y are the layer's centre in frame pixels; rotation is in degrees, clockwise. inputs lists each wired image in input order as {origin, image}: the node it comes from and the image it shows now (null until that node has a result); a source layer shows the nth input from its origin. fonts lists the fonts the node holds as {name, font}, in the order added (see layers.font_add). missing_characters lists the characters of each visible text layer that no font here has: the card's picture has spaces in their place, and running it doesn't fail or say so, so check here first. borrowed_fonts lists those that draw some characters with this computer's own fonts, which may look different on another; add a font to the node to make them the same everywhere.",
             enabled: always,
             run: list,
         },

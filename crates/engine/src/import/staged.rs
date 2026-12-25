@@ -91,6 +91,15 @@ pub(super) fn run(
             continue;
         };
         let plan = match plan(file, text_left) {
+            // A recipe file says how an image was made: it offers cards, and is no card itself.
+            Ok(Plan::Text(text)) if crate::recipe::is_recipe(&text) => {
+                if imported.offers.len() < MAX_OFFERS {
+                    imported.offers.extend(crate::recipe::Offer::of_text(&name, &text));
+                } else {
+                    imported.skipped.push((name, format!("at most {MAX_OFFERS} recipes are offered at once; drop it again on its own")));
+                }
+                continue;
+            }
             Ok(Plan::Text(text)) if crate::comfy_workflow_cmds::is_workflow(&text) => {
                 match crate::comfy_workflow_cmds::dropped_card(session, *id, &text, &name) {
                     // The paste carries the whole card (the workflow, its mapping and its values),
@@ -157,6 +166,16 @@ pub(super) fn run(
                 Some(hash)
             }
         };
+        if let Plan::Media { mime, bytes, .. } = &plan
+            && mime.essence() == "image/png"
+            && let Some(offer) = crate::recipe::Offer::of_png(&name, *id, bytes)
+        {
+            if imported.offers.len() < MAX_OFFERS {
+                imported.offers.push(offer);
+            } else {
+                imported.unoffered = imported.unoffered.saturating_add(1);
+            }
+        }
         plans.push((*id, plan, hash, titles.get(index)));
     }
     if plans.is_empty() {

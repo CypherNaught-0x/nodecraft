@@ -2,7 +2,6 @@
 use super::*;
 use std::{
     io::{Read, Seek},
-    path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -45,11 +44,11 @@ fn run(command: &mut Command) -> Vec<u8> {
 #[test]
 #[ignore = "needs installed ffmpeg with libvpx-vp9, and ffprobe"]
 fn actual_vp9_profiles_reach_a_playable_card_or_an_explicit_refusal() {
-    let ffmpeg = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let fixtures = tempfile::tempdir().unwrap();
     for (pixel_format, profile, expected) in
-        [("yuv420p", "Profile 0", "Video, 0:02"), ("yuv444p", "Profile 1", "Video, 0:02"), ("gbrp", "Profile 1", "This video's format isn't supported")]
+        [("yuv420p", "Profile 0", "Video, 0:02"), ("yuv444p", "Profile 1", "Video, 0:02"), ("gbrp", "Profile 1", "This video can't be played as it is")]
     {
         // The reported testsrc command chooses gbrp with installed ffmpeg 9. Explicit formats
         // keep the YUV444 and unsupported RGB cases distinct across future encoder defaults.

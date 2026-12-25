@@ -121,8 +121,8 @@ impl From<Mime> for String {
     }
 }
 
-/// What an image file says about its colour space (#393). NodeCraft decodes every image as sRGB
-/// and applies no profile yet, so this records the file's claim, not a conversion.
+/// What an image file says about its colour space (#393). This records the file's claim; whether
+/// NodeCraft converts the image's colours is [`MediaMeta::color_profile`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorSpace {
@@ -131,12 +131,68 @@ pub enum ColorSpace {
     Untagged,
     /// The file declares sRGB.
     Srgb,
-    /// The file embeds an ICC profile (or profile data that can't be read), which NodeCraft
-    /// doesn't apply yet.
+    /// The file embeds an ICC profile, or profile data that can't be read.
     IccProfile,
     /// The file declares another colour space without a profile (a PNG `cICP`, `gAMA` or `cHRM`
-    /// chunk), which NodeCraft doesn't apply yet.
+    /// chunk), which NodeCraft doesn't apply.
     Other,
+}
+
+/// The embedded RGB profile an image's colours are read with. A reference that carries one says
+/// "convert these pixels to sRGB"; one without it (every image added before profiles were applied)
+/// keeps being read as sRGB, so its pixels and what was made from them stay as they were.
+///
+/// Its serde goes through its name: a derived one is a copy per format in the browser module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum ColorProfile {
+    /// The profile is sRGB: nothing to convert.
+    Srgb,
+    DisplayP3,
+    AdobeRgb,
+    ProPhotoRgb,
+    Rec2020,
+    /// Another RGB profile made of primaries and curves, or one a newer build has a name for.
+    OtherRgb,
+    /// The file's profile was looked at and is of a kind that isn't applied (gray, CMYK, a lookup
+    /// table, HDR, or damaged): the pixels are read as sRGB, and there is nothing to offer.
+    Unsupported,
+}
+
+impl From<ColorProfile> for &'static str {
+    fn from(profile: ColorProfile) -> Self {
+        match profile {
+            ColorProfile::Srgb => "srgb",
+            ColorProfile::DisplayP3 => "display_p3",
+            ColorProfile::AdobeRgb => "adobe_rgb",
+            ColorProfile::ProPhotoRgb => "pro_photo_rgb",
+            ColorProfile::Rec2020 => "rec2020",
+            ColorProfile::OtherRgb => "other_rgb",
+            ColorProfile::Unsupported => "unsupported",
+        }
+    }
+}
+
+impl From<String> for ColorProfile {
+    fn from(name: String) -> Self {
+        let known = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb, Self::ProPhotoRgb, Self::Rec2020, Self::Unsupported];
+        known.into_iter().find(|profile| <&str>::from(*profile) == name).unwrap_or(Self::OtherRgb)
+    }
+}
+
+impl ColorProfile {
+    /// Its name as people know it; not translated.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Srgb => "sRGB",
+            Self::DisplayP3 => "Display P3",
+            Self::AdobeRgb => "Adobe RGB",
+            Self::ProPhotoRgb => "ProPhoto RGB",
+            Self::Rec2020 => "Rec. 2020",
+            Self::OtherRgb => "own color profile",
+            Self::Unsupported => "color profile can't be used",
+        }
+    }
 }
 
 /// Optional facts reported by a media probe. Integers avoid NaN/infinity; consumers must still
@@ -173,13 +229,54 @@ pub struct MediaMeta {
     /// NodeCraft doesn't all read (BMP, GIF, TIFF, or a JPEG/WebP/PNG carrying EXIF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_space: Option<ColorSpace>,
+    /// The embedded profile the image's colours are converted from when it is decoded. Part of the
+    /// reference, so of every hash made from it. Absent: the pixels are read as sRGB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_profile: Option<ColorProfile>,
 }
 
 impl MediaMeta {
+    /// Whether decoding converts the image's colours to sRGB with its embedded profile.
+    pub fn converts_colors(&self) -> bool {
+        self.color_profile.is_some_and(|profile| !matches!(profile, ColorProfile::Srgb | ColorProfile::Unsupported))
+    }
+
+    /// What of this somebody chose, without what only describes the file. The bytes say the rest, so
+    /// two references to one file that agree on this ask for the same thing. Leaving a field out
+    /// here takes a decision: a new one doesn't compile until it is listed, and one that is no more
+    /// than a description must follow from the bytes and reach no provider.
+    ///
+    /// The descriptions: sizes, lengths and counts are checked against what a model takes and used
+    /// to work out a price before anything is sent, transparency, bit depth and colour space are
+    /// shown. A provider gets the file's bytes and its MIME type, and reads them there itself.
+    pub fn choices(&self) -> Self {
+        let Self {
+            width: _,
+            height: _,
+            duration_ms: _,
+            sample_rate: _,
+            channels: _,
+            page_count: _,
+            vertices: _,
+            triangles: _,
+            has_alpha: _,
+            bits_per_channel: _,
+            color_space: _,
+            color_profile,
+        } = self;
+        // A profile that converts nothing (sRGB, or one that can't be used) reads the pixels as none does.
+        Self { color_profile: color_profile.filter(|_| self.converts_colors()), ..Self::default() }
+    }
+
     /// Whether this claims anything an image header can confirm: its size, alpha, bit depth or
     /// colour space.
     pub fn claims_image_header(&self) -> bool {
-        self.width.is_some() || self.height.is_some() || self.has_alpha.is_some() || self.bits_per_channel.is_some() || self.color_space.is_some()
+        self.width.is_some()
+            || self.height.is_some()
+            || self.has_alpha.is_some()
+            || self.bits_per_channel.is_some()
+            || self.color_space.is_some()
+            || self.color_profile.is_some()
     }
 }
 
@@ -276,5 +373,42 @@ mod tests {
         assert_eq!((old.has_alpha, old.bits_per_channel, old.color_space), (None, None, None));
         assert!(serde_json::from_value::<MediaMeta>(serde_json::json!({"color_space": "display_p3"})).is_err());
         assert!(serde_json::from_value::<MediaMeta>(serde_json::json!({"bits_per_channel": 256})).is_err());
+    }
+
+    /// Every field, by name: one added later has to be put in one list or the other.
+    #[test]
+    fn a_description_of_the_file_is_no_choice() {
+        let all = serde_json::json!({
+            "width": 4, "height": 2, "duration_ms": 9, "sample_rate": 8000, "channels": 2, "page_count": 3, "vertices": 5, "triangles": 6,
+            "has_alpha": true, "bits_per_channel": 16, "color_space": "icc_profile", "color_profile": "display_p3"
+        });
+        let meta: MediaMeta = serde_json::from_value(all.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&meta).unwrap(), all);
+        assert_eq!(serde_json::to_value(meta.choices()).unwrap(), serde_json::json!({"color_profile": "display_p3"}));
+    }
+
+    #[test]
+    fn a_profile_is_applied_only_where_the_reference_says_so() {
+        for (profile, name) in [
+            (ColorProfile::Srgb, "srgb"),
+            (ColorProfile::DisplayP3, "display_p3"),
+            (ColorProfile::AdobeRgb, "adobe_rgb"),
+            (ColorProfile::ProPhotoRgb, "pro_photo_rgb"),
+            (ColorProfile::Rec2020, "rec2020"),
+            (ColorProfile::OtherRgb, "other_rgb"),
+            (ColorProfile::Unsupported, "unsupported"),
+        ] {
+            assert_eq!(serde_json::to_value(profile).unwrap(), serde_json::json!(name));
+            assert_eq!(serde_json::from_value::<ColorProfile>(serde_json::json!(name)).unwrap(), profile);
+            let meta = MediaMeta { color_profile: Some(profile), ..Default::default() };
+            assert_eq!(meta.converts_colors(), !matches!(profile, ColorProfile::Srgb | ColorProfile::Unsupported));
+            assert_eq!(meta.choices(), if meta.converts_colors() { meta.clone() } else { MediaMeta::default() });
+            assert!(meta.claims_image_header());
+        }
+        // An image added before profiles were applied, and a profile a newer build names.
+        let old: MediaMeta = serde_json::from_value(serde_json::json!({"width": 4, "color_space": "icc_profile"})).unwrap();
+        assert!(!old.converts_colors());
+        let newer: MediaMeta = serde_json::from_value(serde_json::json!({"color_profile": "eci_rgb_v2"})).unwrap();
+        assert_eq!(newer.color_profile, Some(ColorProfile::OtherRgb));
     }
 }

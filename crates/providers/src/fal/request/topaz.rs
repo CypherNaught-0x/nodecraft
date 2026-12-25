@@ -51,7 +51,7 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits) -> Result<(Record, Vec<u8>), P
     }
     observe(0);
     drop(nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("Topaz input codec refused"))?);
-    let image_url = uri(mime, bytes, encoded_len)?;
+    let image_url = uri(mime, bytes)?;
     body.image_url = &image_url;
     let mut out = Vec::new();
     reserve(&mut out, length)?;

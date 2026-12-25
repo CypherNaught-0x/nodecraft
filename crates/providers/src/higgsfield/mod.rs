@@ -12,6 +12,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 mod training;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Clock, Completed, ErrorKind, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob,
@@ -23,6 +24,9 @@ use std::sync::{Arc, Mutex};
 
 /// SOUL 2 text to image. Higgsfield's SOUL 1 lives on another path; this is the v2 model.
 pub const SOUL: &str = "higgsfield-ai/soul/v2/standard";
+/// SOUL 2 image to image (#1043): a prompt and one scene image, optionally drawn with a Soul ID.
+/// Checked 2026-11-06 against https://open.higgsfield.ai/models/higgsfield-ai/soul/v2/image-to-image/api-reference.
+pub const SOUL_I2I: &str = "higgsfield-ai/soul/v2/image-to-image";
 /// Kling 2.5 Turbo Pro: one image animated into a 5 or 10 second clip.
 pub const KLING_I2V: &str = "kling-video/v2.5-turbo/pro/image-to-video";
 /// Genjutsu motion transfer: the source video's motion, performed by the reference images' subjects.
@@ -128,9 +132,15 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Higgsfield transport failed; the request may have been accepted and billed" } else { "Higgsfield transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Higgsfield", about.lost("the request may have been accepted and billed"))
+}
+/// The error of a create that Higgsfield didn't provably refuse.
+fn maybe_billed(mut e: ProviderError) -> ProviderError {
+    if !e.message.contains("may have been billed") {
+        e.message.push_str("; it may have been billed");
+    }
+    e
 }
 /// A request id as Higgsfield issues them (a UUID); anything else is refused before it reaches a URL.
 fn request_id(s: &str) -> Result<(), ProviderError> {
@@ -282,10 +292,10 @@ impl Higgsfield {
     pub fn with_limits(key: Secret, http: Arc<dyn Http>, limits: Limits) -> Result<Self, ProviderError> {
         Ok(Self { limits: limits.validate()?, ..Self::new(key, http) })
     }
-    /// Whether `s` holds the credential or either half of it.
+    /// Whether `s` holds the credential or either half of it, or a piece of one.
     fn leaks(&self, s: &str) -> bool {
         let key = self.key.expose();
-        s.contains(key) || key.split(':').any(|part| part.len() >= 8 && s.contains(part))
+        s.contains(key) || key.split(':').any(|part| part.len() >= 8 && crate::reason::repeats(s, part))
     }
     fn auth(&self, r: HttpRequest) -> Result<HttpRequest, ProviderError> {
         let key = self.key.expose();
@@ -297,13 +307,13 @@ impl Higgsfield {
         }
         Ok(r.secret_header("Authorization", format!("Key {key}")).max_response_bytes(self.limits.response_bytes))
     }
-    async fn send(&self, request: HttpRequest, paid: bool, refusal: Option<&crate::SubmitContext>) -> Result<HttpResponse, ProviderError> {
-        self.send_checked(request, paid, refusal, None, None).await
+    async fn send(&self, request: HttpRequest, about: About, refusal: Option<&crate::SubmitContext>) -> Result<HttpResponse, ProviderError> {
+        self.send_checked(request, about, refusal, None, None).await
     }
     async fn send_checked(
         &self,
         request: HttpRequest,
-        paid: bool,
+        about: About,
         refusal: Option<&crate::SubmitContext>,
         uploads: Option<&[Uploaded]>,
         staged_key: Option<&str>,
@@ -321,17 +331,20 @@ impl Higgsfield {
         {
             staged.dispatched = true;
         }
-        if paid && let Some(context) = refusal {
+        if about == About::Create
+            && let Some(context) = refusal
+        {
             context.paid();
         }
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, paid))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))?;
         if let Some(context) = refusal
             && reply.body.len() <= self.limits.response_bytes
             && response::refused_submit(&reply)
         {
             context.refused();
         }
-        response::check(&reply, self.limits, |s| self.leaks(s))?;
+        response::check(&reply, self.limits, about, |s| self.leaks(s))
+            .map_err(|e| if about == About::Create && !response::refused_submit(&reply) { maybe_billed(e) } else { e })?;
         Ok(reply)
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Staged>> {
@@ -463,17 +476,17 @@ impl Higgsfield {
     /// Uploads one image or video through a presigned grant; the bytes go to storage without the key.
     async fn upload(&self, mime: &'static str, bytes: &[u8]) -> Result<String, ProviderError> {
         let grant = HttpRequest::post_json(format!("{API}/files/generate-upload-url"), &serde_json::json!({"content_type": mime}))?.timeout_ms(30_000);
-        let reply = self.send(grant, false, None).await?;
+        let reply = self.send(grant, About::Free, None).await?;
         let grant = response::upload_grant(&reply.body, mime, |s| self.leaks(s))?;
         let mut put =
             HttpRequest { method: HttpMethod::Put, body: bytes.to_vec(), ..HttpRequest::get(grant.upload_url) }.timeout_ms(upload_timeout_ms(bytes.len()));
         for (name, value) in grant.headers {
             put = put.header(name, value);
         }
-        let reply = self.http.send_no_redirect(put.max_response_bytes(64 * 1024)).await.map_err(|e| transport(e, false))?;
+        let reply = self.http.send_no_redirect(put.max_response_bytes(64 * 1024)).await.map_err(|e| transport(e, About::Free))?;
         if !reply.is_success() {
             let mut error = ProviderError::new(ErrorKind::Server, format!("the Higgsfield upload failed (HTTP {}); nothing was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
+            error.retry_after_ms = crate::common::retry_after(&reply);
             return Err(error);
         }
         Ok(grant.public_url)
@@ -498,7 +511,7 @@ impl Higgsfield {
             let staged = String::from_utf8(body.to_vec()).map_err(|_| malformed("a Higgsfield request body wasn't text"))?;
             context.stage(&StagedSubmit { body: staged, data: data.clone() })?;
         }
-        let reply = self.send_checked(submit, true, context, uploads.as_deref(), Some(&job.idempotency_key)).await?;
+        let reply = self.send_checked(submit, About::Create, context, uploads.as_deref(), Some(&job.idempotency_key)).await?;
         let id = response::receipt(&reply.body)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data }))
     }
@@ -529,7 +542,7 @@ impl Higgsfield {
         submit.max_response_bytes = self.limits.response_bytes;
         context.arm();
         context.paid();
-        let reply = match self.send(submit, true, Some(context)).await {
+        let reply = match self.send(submit, About::Create, Some(context)).await {
             Ok(reply) => reply,
             Err(e) if e.is_transient() => return Err(e),
             Err(e) => {
@@ -556,7 +569,7 @@ impl Higgsfield {
                 .header("Content-Type", "application/json")
                 .timeout_ms(30_000);
         quote.max_response_bytes = self.limits.response_bytes;
-        let reply = self.send_checked(quote, false, None, Some(&assembled.uploads), None).await?;
+        let reply = self.send_checked(quote, About::Free, None, Some(&assembled.uploads), None).await?;
         response::estimate(&reply.body)
     }
     /// Refuses a Soul ID this account doesn't have, or whose training isn't done or was for
@@ -566,7 +579,7 @@ impl Higgsfield {
             return Err(invalid("a Higgsfield Soul ID is the UUID Higgsfield issued"));
         }
         let status = HttpRequest::get(format!("{API}/v1/custom-references/{id}")).timeout_ms(30_000);
-        let reply = self.send(status, false, None).await.map_err(|e| {
+        let reply = self.send(status, About::Free, None).await.map_err(|e| {
             if e.kind == ErrorKind::NotFound {
                 invalid("this Higgsfield account has no such Soul ID; Soul IDs belong to the account that trained them. Nothing was billed")
             } else {
@@ -591,7 +604,7 @@ impl Higgsfield {
         // short page may still have more after it. One page past the cap probes for more.
         for page in 1..=SOUL_PAGES.saturating_add(1) {
             let list = HttpRequest::get(format!("{API}/v1/custom-references/list?page={page}&page_size={SOUL_PAGE}")).timeout_ms(30_000);
-            let reply = self.send(list, false, None).await?;
+            let reply = self.send(list, About::Free, None).await?;
             let (ready, entries, skipped) = response::soul_page(&reply.body, SOUL_PAGE, |s| self.leaks(s))?;
             if entries == 0 {
                 return Ok(out);
@@ -611,7 +624,7 @@ impl Higgsfield {
     /// The restyle presets Higgsfield lists today. Free, and sends nothing but the key.
     pub async fn restyle_presets(&self) -> Result<Presets, ProviderError> {
         let list = HttpRequest::get(format!("{API}/models/{RESTYLE}/presets")).timeout_ms(30_000);
-        let reply = self.send(list, false, None).await?;
+        let reply = self.send(list, About::Free, None).await?;
         response::presets(&reply.body, |s| self.leaks(s))
     }
     fn handle(handle: &JobHandle) -> Result<(&'static str, u64), ProviderError> {
@@ -622,6 +635,7 @@ impl Higgsfield {
     fn record(data: &serde_json::Value) -> Result<(&'static str, u64), ProviderError> {
         let model = match data.get("model").and_then(serde_json::Value::as_str) {
             Some(SOUL) => SOUL,
+            Some(SOUL_I2I) => SOUL_I2I,
             Some(KLING_I2V) => KLING_I2V,
             Some(MOTION_TRANSFER) => MOTION_TRANSFER,
             Some(OBJECT_SWAP) => OBJECT_SWAP,
@@ -629,7 +643,7 @@ impl Higgsfield {
             Some(SOUL_TRAINER) => SOUL_TRAINER,
             _ => return Err(invalid("Higgsfield handle record refused")),
         };
-        let count = data.get("count").and_then(serde_json::Value::as_u64).filter(|n| matches!(n, 1 | 4) && (model == SOUL || *n == 1));
+        let count = data.get("count").and_then(serde_json::Value::as_u64).filter(|n| matches!(n, 1 | 4) && (model == SOUL || model == SOUL_I2I || *n == 1));
         match (data.get("v").and_then(serde_json::Value::as_u64), count) {
             (Some(1), Some(count)) => Ok((model, count)),
             _ => Err(invalid("Higgsfield handle record refused")),
@@ -641,7 +655,7 @@ impl Higgsfield {
             return self.training(&handle.remote_id).await;
         }
         let status = HttpRequest::get(format!("{API}/requests/{}/status", handle.remote_id)).timeout_ms(30_000);
-        let reply = self.send(status, false, None).await?;
+        let reply = self.send(status, About::Status, None).await?;
         match response::status(&reply.body, &handle.remote_id, model, count, |s| self.leaks(s))? {
             response::Status::Done(urls) => {
                 drop(reply);
@@ -665,15 +679,8 @@ impl Higgsfield {
     /// media the model makes.
     async fn download(&self, url: &str, model: &str) -> Result<(&'static str, Arc<[u8]>), ProviderError> {
         let request = HttpRequest::get(url).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, false))?;
-        if !reply.is_success() {
-            // Retryable whatever the status: the next poll reads the request again, so a billed
-            // result is never given up on one failed fetch.
-            let mut error =
-                ProviderError::new(ErrorKind::Server, format!("the Higgsfield result download failed (HTTP {}); the request was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
-            return Err(error);
-        }
+        let failed = |status| format!("the Higgsfield result download failed (HTTP {status}); the request was billed");
+        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, About::Status), failed).await?;
         if reply.body.is_empty() || reply.body.len() > self.limits.output_bytes {
             return Err(malformed("the Higgsfield result is empty or exceeds the download limit"));
         }
@@ -685,14 +692,14 @@ impl Higgsfield {
             return Err(invalid("Higgsfield can't stop a Soul ID's training once it is sent; it runs to the end and is billed"));
         }
         let cancel = HttpRequest { method: HttpMethod::Post, ..HttpRequest::get(format!("{API}/requests/{}/cancel", handle.remote_id)) }.timeout_ms(30_000);
-        let reply = self.http.send_no_redirect(self.auth(cancel)?).await.map_err(|e| transport(e, false))?;
+        let reply = self.http.send_no_redirect(self.auth(cancel)?).await.map_err(|e| transport(e, About::Cancel))?;
         // Higgsfield answers 400 with its reason once a request has left the queue; a 400 that
         // says it is about concurrency, or has no readable reason, goes the ordinary way.
         let too_late = reply.status == 400 && response::detail(&reply.body).is_some_and(|d| !d.to_ascii_lowercase().contains("concurrent"));
         if too_late {
             return Err(invalid("Higgsfield has already started this request, so it can't be cancelled; it runs to the end and is billed"));
         }
-        response::check(&reply, self.limits, |s| self.leaks(s))
+        response::check(&reply, self.limits, About::Cancel, |s| self.leaks(s))
     }
 }
 impl Provider for Higgsfield {

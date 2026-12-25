@@ -12,7 +12,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_cmds::RunCatalog,
-    run_host::{RunHost, RunNotice},
+    run_host::{NewsKind, RunHost, RunNews, RunNotice},
     run_journal::{JOURNAL_VERSION, Journal, JournalStore, MemoryJournal},
 };
 use nodecraft_exec::{
@@ -47,6 +47,7 @@ description = "Public deterministic test fixture"
 quality = 1
 latency_s = 0
 pricing = {{ type = "per_call", price = "0.01 USD" }}
+up_to = true
 [[model.modes]]
 id = "text-to-text"
 output = "text"
@@ -221,6 +222,8 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     assert!(!second.host.has_waiting());
     assert!(second.host.is_busy());
     assert_eq!(second.host.running().into_iter().collect::<Vec<_>>(), [(C, WRITER)]);
+    let followed: Vec<_> = second.host.jobs().iter().map(|job| (job.estimate.map(|m| m.micros), job.up_to)).collect();
+    assert_eq!(followed, [(Some(10_000), true)], "its price is still the most it can cost");
     let notices = pump_until(&mut second, "the resumed job never ended", |f| !f.host.is_busy());
     assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
     assert_eq!(mock.requests().len(), 1, "followed, never sent again");
@@ -231,6 +234,8 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     let billed: Vec<_> = history[0].settings.iter().map(|s| s.billable_units.map(|u| u.to_string())).collect();
     assert_eq!(billed, [Some("3".to_owned())], "a result recorded after a restart keeps its billed units (#437)");
     assert_eq!(history[0].settings[0].execution_ms, Some(3456));
+    let charged = second.budget.log.lock().unwrap().entries().next().unwrap().idempotency_key.clone();
+    assert_eq!(history[0].job_keys, Some(vec![charged]), "and the key its charge is found by (#1232)");
     let log = second.budget.log.lock().unwrap().clone();
     let rows: Vec<(u64, Charge)> = log.entries().map(|e| (e.cost.micros, e.status)).collect();
     assert_eq!(rows, [(10_000, Charge::Actual)], "charged once, at the estimate the mock didn't replace");
@@ -238,6 +243,94 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
     assert_eq!(saved.usage, log);
+}
+
+/// The jobs of the last session are followed together, and are one piece of news when the last of
+/// them ends (#1233); one that was stopped is none.
+#[test]
+fn the_jobs_followed_after_a_restart_end_as_one() {
+    for stopped in [false, true] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let (mut first, opened) = launch(&mock, &journal, None, 50);
+        opened.unwrap();
+        start(&mut first);
+        start(&mut first);
+        pump_until(&mut first, "the jobs' handles were never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == 2));
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        let binding = second.binding.clone();
+        second.host.resume(&second.session, &binding);
+        if stopped {
+            second.host.cancel_all();
+        }
+        let mut news = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while second.host.is_busy() {
+            second.host.pump(&mut second.session);
+            news.extend_from_slice(second.host.news());
+            assert!(Instant::now() < deadline, "the followed jobs never ended: {news:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let kind = if stopped { NewsKind::Stopped } else { NewsKind::Ended };
+        assert_eq!(news, [RunNews { run: Some(0), kind, took_ms: None }]);
+        assert_eq!(history(&second.session).len(), if stopped { 0 } else { 2 });
+    }
+}
+
+/// A job of the last session that can't be followed any more may have cost money (#1233): that is
+/// news, told with the end of those that can. One that was stopped before the restart isn't.
+#[test]
+fn a_job_that_cannot_be_followed_after_a_restart_is_news() {
+    use nodecraft_engine::run_journal::PluginGrant;
+    let now = PluginGrant { package: "io.example.acme".into(), digest: format!("blake3:{}", "1".repeat(64)), epoch: 7 };
+    for (jobs, follows, stopped, expected) in [(2, false, false, &[NewsKind::Failed][..]), (2, true, false, &[NewsKind::Failed]), (1, false, true, &[])] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let (mut first, _) = launch(&mock, &journal, None, 50);
+        for _ in 0..jobs {
+            start(&mut first);
+        }
+        pump_until(&mut first, "the jobs' handles were never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == jobs));
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        // Every job but the first was sent under a grant that is gone.
+        let mut rewritten = journal.saved().unwrap();
+        for (index, entry) in rewritten.submitted.iter_mut().enumerate() {
+            entry.plugin = Some(PluginGrant { epoch: if index == 0 { 7 } else { 6 }, ..now.clone() });
+            entry.stopped = stopped;
+        }
+        journal.save(&rewritten).unwrap();
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        second.host.abandon_other_grants(PROJECT, "mock", &now);
+        if follows {
+            let binding = second.binding.clone();
+            second.host.resume(&second.session, &binding);
+        } else {
+            second.host.abandon(PROJECT, "mock", "its plugin is no longer enabled or granted");
+        }
+        let mut news = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            second.host.pump(&mut second.session);
+            news.extend_from_slice(second.host.news());
+            if !second.host.is_busy() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the followed job never ended: {news:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        second.host.pump(&mut second.session);
+        news.extend_from_slice(second.host.news());
+        let expected: Vec<_> = expected.iter().map(|kind| RunNews { run: Some(0), kind: *kind, took_ms: None }).collect();
+        assert_eq!(news, expected, "follows: {follows}, stopped: {stopped}");
+        assert_eq!(history(&second.session).len(), usize::from(follows));
+    }
 }
 
 #[test]
@@ -296,6 +389,8 @@ fn an_estimate_left_open_without_a_handle_is_charged_as_unresolved() {
         cost: Money::new(Currency::USD, 10_000),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     };
     log.record(entry("lost")).unwrap();
     let journal = MemoryJournal::default();
@@ -498,6 +593,93 @@ fn a_resumed_result_whose_card_is_gone_is_held_until_it_can_be_recorded() {
     assert_eq!(second.budget.log.lock().unwrap().entries().count(), 1, "charged once");
 }
 
+/// A restarted job that finishes while another project is open delivers a result the provider may
+/// not keep for long: it is held at once, and recorded without asking the provider again.
+#[test]
+fn a_resumed_result_that_arrives_while_its_project_is_closed_is_held_and_recorded_later() {
+    let mock = slow_mock();
+    let journal = MemoryJournal::default();
+    let (mut first, _) = launch(&mock, &journal, None, 50);
+    start(&mut first);
+    pump_until(&mut first, "the job's handle was never saved", |_| journal.saved().is_some_and(|saved| !saved.submitted.is_empty()));
+    first.runtime.kill();
+    let project = first.session.document().clone();
+    drop(first);
+    let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+    opened.unwrap();
+    let binding = second.binding.clone();
+    second.host.resume(&second.session, &binding);
+    // Another project is opened before it finishes.
+    let mut other = Session::new(Project::new(ProjectId::from_bytes([72; 16]), "Other").unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut notices = Vec::new();
+    while second.host.is_busy() {
+        notices.extend(second.host.pump(&mut other));
+        assert!(Instant::now() < deadline, "the resumed job never ended: {notices:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let held = second.host.held_results();
+    let [view] = held.as_slice() else { panic!("the delivered result is held: {held:?} {notices:?}") };
+    assert!(view.node == WRITER && view.retry, "{view:?}");
+    assert!(
+        notices.iter().any(|n| matches!(n, RunNotice::Failed { reason, .. } if reason.contains("its project was closed") && reason.contains("held"))),
+        "{notices:?}"
+    );
+    assert!(!second.host.has_waiting(), "nothing is left to ask the provider for");
+    assert!(journal.saved().unwrap().submitted.is_empty());
+    let rows: Vec<Charge> = second.budget.log.lock().unwrap().entries().map(|e| e.status).collect();
+    assert_eq!(rows, [Charge::Actual], "charged once");
+
+    // Back in its project, it is recorded from where it is held.
+    let polls = mock.polls();
+    second.session.dispatch("run.held_retry", &json!({"id": view.id})).unwrap();
+    let notices = pump_until(&mut second, "the retry never settled", |f| f.host.held_results().is_empty());
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(history(&second.session).len(), 1);
+    assert_eq!((mock.polls(), mock.requests().len()), (polls, 1), "the provider isn't asked again");
+}
+
+/// The source's text changed and back while a run made something of the other one, over a restart (#1258): what
+/// the writer shows is still exactly right, and the paid answer joins its history without taking that place.
+/// With the text changed for good it is shown as ever.
+#[test]
+fn an_answer_to_other_words_after_a_restart_doesnt_replace_the_right_one() {
+    for back in [true, false] {
+        let mock = slow_mock();
+        let journal = MemoryJournal::default();
+        let say = |f: &mut Fixture, words: &str| {
+            let set = json!({"canvas": C, "id": SOURCE, "name": "text", "value": Value::Text(words.into())});
+            f.session.dispatch("node.param_set", &set).unwrap();
+        };
+        let (mut quick, opened) = launch(&mock, &journal, None, 0);
+        opened.unwrap();
+        start(&mut quick);
+        pump_until(&mut quick, "the first answer never came", |f| !f.host.is_busy());
+        let right = history(&quick.session).first().unwrap().id;
+        let (mut first, opened) = launch(&mock, &journal, Some(quick.session.document().clone()), 50);
+        opened.unwrap();
+        drop(quick);
+        say(&mut first, "Describe the hills");
+        start(&mut first);
+        pump_until(&mut first, "the job's handle was never saved", |_| journal.saved().is_some_and(|saved| !saved.submitted.is_empty()));
+        first.runtime.kill();
+        if back {
+            say(&mut first, "Describe the sea");
+        }
+        let project = first.session.document().clone();
+        drop(first);
+        let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+        opened.unwrap();
+        let binding = second.binding.clone();
+        second.host.resume(&second.session, &binding);
+        pump_until(&mut second, "the resumed job never ended", |f| !f.host.is_busy());
+        assert_eq!((history(&second.session).len(), mock.billed()), (2, 2));
+        let came = history(&second.session).last().unwrap().id;
+        let active = second.session.document().canvases().get(&C).unwrap().nodes().get(&WRITER).unwrap().active;
+        assert_eq!(active, Some(if back { right } else { came }));
+    }
+}
+
 /// Three variations of the writer cut off by a kill and followed after a restart (#808): they
 /// land in any order, yet end up as an uninterrupted run leaves them.
 /// Returns the session and the variations' ids in variant order, read from the saved recipes.
@@ -574,7 +756,7 @@ fn a_job_whose_provider_is_gone_is_given_up_and_charged_as_unresolved() {
     let notices = second.host.pump(&mut second.session);
     let failed: Vec<_> =
         notices.iter().filter_map(|n| if let RunNotice::Failed { node, reason, .. } = n { Some((*node, reason.clone())) } else { None }).collect();
-    assert_eq!(failed, [(WRITER, "it couldn't be followed after a restart: its plugin is no longer enabled or granted".to_owned())]);
+    assert_eq!(failed, [(WRITER, "it couldn't be followed after a restart: its plugin is no longer enabled or granted; it may have been charged".to_owned())]);
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
     assert_eq!(saved.usage.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved]);
@@ -623,3 +805,30 @@ fn a_restored_plugin_job_is_followed_only_under_the_grant_it_was_sent_under() {
         assert_eq!(mock.requests().len(), 1, "never sent again");
     }
 }
+
+/// The project's file name goes into the journal beside the charges. One that starts with a
+/// character nobody sees, then a space, must not cost the charges at the next launch.
+#[test]
+fn a_project_file_with_an_odd_name_keeps_the_journal_readable() {
+    let mock = MockProvider::new("mock", [("mock-text".to_owned(), MockModel::new(MockOutput::Text))]);
+    let journal = MemoryJournal::default();
+    let (mut first, opened) = launch(&mock, &journal, None, 0);
+    opened.unwrap();
+    first.session.attach_storage(Box::<nodecraft_format::MemoryStorage>::default()).unwrap();
+    first.session.dispatch("file.save_as", &json!({"location": "/projects/\u{200e} Harbour.ncraft"})).unwrap();
+    start(&mut first);
+    pump_until(&mut first, "the run never ended", |f| !f.host.is_busy() && !history(&f.session).is_empty());
+    let project = first.session.document().clone();
+    drop(first);
+
+    let (second, opened) = launch(&mock, &journal, Some(project), 0);
+    opened.expect("the journal is read again");
+    let log = second.budget.log.lock().unwrap();
+    assert_eq!(log.project_name(PROJECT), Some("Harbour"));
+    assert_eq!(log.spent_in("resume", Some(PROJECT)).this_project.get(&Currency::USD).unwrap().micros, 10_000);
+}
+
+#[path = "run_resume508/older.rs"]
+mod older;
+#[path = "run_resume508/shared.rs"]
+mod shared;

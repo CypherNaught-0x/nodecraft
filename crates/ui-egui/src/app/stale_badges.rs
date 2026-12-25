@@ -1,10 +1,11 @@
-//! Stale badges (#211): a card whose stored result no longer matches its inputs shows a badge,
-//! and clicking it quotes a refresh of that card with whatever upstream it needs. The set comes
+//! Which results are out of date (#211): a card whose stored result no longer matches its inputs says
+//! so in its title row, and a click there quotes a refresh of that card with whatever upstream it needs. The set comes
 //! from `canvas.stale`, asked once per document revision and canvas, never per frame.
-//! The first card whose inputs can't be hashed shows a "can't check" badge instead, with the
-//! engine's bounded reason on hover (#254).
+//! The first card whose inputs can't be hashed says "Can't check" instead, with the engine's bounded
+//! reason on hover (#254).
 use super::stale::{MAX_REASON, kind, normalized};
 use super::*;
+use crate::card::states::{Act, Kind, Mark};
 
 /// At most this many badges are kept; a larger report keeps the first ones.
 const MAX_BADGES: usize = 4096;
@@ -14,8 +15,12 @@ pub(super) struct StaleBadges {
     canvas: CanvasId,
     revision: u64,
     pub(super) nodes: BTreeSet<NodeId>,
+    /// What changed about those where that can be told.
+    changed: BTreeMap<NodeId, &'static str>,
     /// The first checked card whose inputs couldn't be hashed, and the hover text naming why.
     pub(super) unchecked: Option<(NodeId, String)>,
+    /// What can't get past a bypassed card (#1258).
+    pub(super) stuck: bypass::Stuck,
 }
 
 /// At most this many bytes of the failing card's name are shown.
@@ -91,33 +96,68 @@ impl NodeCraftApp {
             ),
             Err(_) => (BTreeSet::new(), None),
         };
-        self.stale_badges = Some(StaleBadges { session, canvas: self.canvas, revision, nodes, unchecked });
+        let changed = self.session.document().canvases().get(&self.canvas).map(|canvas| changes(canvas, &nodes)).unwrap_or_default();
+        let stuck = self.session.document().canvases().get(&self.canvas).map(|canvas| bypass::Stuck::of(canvas, self.session.kinds())).unwrap_or_default();
+        self.stale_badges = Some(StaleBadges { session, canvas: self.canvas, revision, nodes, changed, unchecked, stuck });
     }
 }
 
-/// Paints the badge under a stale card's bottom-right corner, in world space like the run
-/// status opposite it. Returns whether it was clicked.
-pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, t: &Tokens) -> bool {
-    let galley = painter.layout_no_wrap("Stale ↻".to_owned(), egui::FontId::proportional(t.label_size), t.card_fill);
-    let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
-    let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
-    painter.rect_filled(rect, size.y / 2.0, t.stale);
-    painter.galley(rect.center() - galley.size() / 2.0, galley, t.card_fill);
-    let response = ui.interact(view.rect_to_screen(viewport.min, rect), ui.id().with(("stale_badge", id)), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Stale result: refresh"));
-    response.on_hover_text("This result no longer matches its inputs. Click to refresh it.").clicked()
+impl StaleBadges {
+    /// What changed since `node`'s result was made; `None` when it still matches.
+    pub(super) fn changed(&self, node: NodeId) -> Option<&'static str> {
+        self.nodes.contains(&node).then(|| self.changed.get(&node).copied().unwrap_or("An input or a setting changed"))
+    }
 }
 
-/// Paints the "can't check" badge where a stale badge would be, with `hover` naming the failing
-/// input and why. It offers no refresh: a run would hit the same failure.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn unchecked_badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, hover: &str, t: &Tokens) {
-    let galley = painter.layout_no_wrap("Can't check".to_owned(), egui::FontId::proportional(t.label_size), t.card_fill);
-    let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
-    let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
-    painter.rect_filled(rect, size.y / 2.0, t.danger);
-    painter.galley(rect.center() - galley.size() / 2.0, galley, t.card_fill);
-    let response = ui.interact(view.rect_to_screen(viewport.min, rect), ui.id().with(("unchecked_badge", id)), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Inputs can't be checked"));
-    response.on_hover_text(hover);
+/// What changed about the stale cards `nodes`, where the canvas and what was recorded with each result
+/// say so for certain.
+fn changes(canvas: &Canvas, nodes: &BTreeSet<NodeId>) -> BTreeMap<NodeId, &'static str> {
+    use nodecraft_nodes::generation::{MODEL, PROMPT};
+    let mut changed = BTreeMap::new();
+    for (id, node) in nodes.iter().filter_map(|id| Some((id, canvas.nodes().get(id)?))) {
+        let Some(made) = node.active.and_then(|active| node.history.iter().find(|result| result.id == active)) else { continue };
+        let Some(settings) = made.settings.first() else { continue };
+        let now = |name: &str| match node.params.get(name) {
+            Some(Value::Text(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        if settings.catalog.as_ref().zip(now(MODEL)).is_some_and(|(then, now)| then.model != now) {
+            changed.insert(*id, "The model changed");
+            continue;
+        }
+        // A prompt that names Elements or cards was sent with them spelt out.
+        let sent = settings.inputs.iter().find(|input| input.role == PROMPT).map(|input| &input.value);
+        if let (Some(Value::Text(sent)), Some(now)) = (sent, now(PROMPT))
+            && sent != now
+            && !now.contains(['#', '@'])
+        {
+            changed.insert(*id, "The prompt changed");
+        }
+    }
+    for edge in canvas.edges().values().filter(|edge| nodes.contains(&edge.to.node)) {
+        if edge.to.port == PROMPT {
+            changed.remove(&edge.to.node);
+        }
+        if nodes.contains(&edge.from.node) {
+            changed.insert(edge.to.node, "A card before it is out of date");
+        }
+    }
+    changed
+}
+
+/// What a stale card says.
+pub(super) fn stale_mark() -> Mark {
+    Mark {
+        kind: Kind::Stale,
+        word: "Out of date".into(),
+        said: "Stale result: refresh".into(),
+        about: "This result no longer matches its inputs. Click to refresh it.".into(),
+        act: Some(Act::Refresh),
+    }
+}
+
+/// What a card whose inputs can't be checked says, with `why` naming the failing input and the reason.
+/// It offers no refresh: a run would hit the same failure.
+pub(super) fn unchecked_mark(why: &str) -> Mark {
+    Mark { kind: Kind::Unchecked, word: "Can't check".into(), said: "Inputs can't be checked".into(), about: why.to_owned().into(), act: None }
 }

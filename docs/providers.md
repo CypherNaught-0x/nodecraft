@@ -7,9 +7,9 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | Provider | Feature | Auth | Modes | Notes and limits |
 |---|---|---|---|---|
 | **Deepgram** | `deepgram` | API key (`Authorization: Token`), keychain account `deepgram` | English audio file → text | Nova-3, smart formatting, unknown usage cost, no uncertain replay. See below. |
-| **Black Forest Labs** | `bfl` | BFL API key in account `bfl` (`x-key`) | FLUX.2 klein 4B text → PNG | Direct queued generation with resumable cluster polling, bounded downloads and unknown usage price; no automatic ambiguous submit replay or remote cancellation. See below. |
+| **Black Forest Labs** | `bfl` | BFL API key in account `bfl` (`x-key`) | FLUX.2 klein 4B and 9B, pro, max and flex text → PNG; FLUX.1 Kontext pro and max image editing → PNG (#1060) | Direct queued generation with resumable cluster polling, bounded downloads and a quote by output megapixels (#1062); no automatic ambiguous submit replay or remote cancellation. See below. |
 | **OpenAI** (Chat Completions) | `llm` | API key (`Authorization: Bearer`) | text → text, image + text → text, streaming | No idempotency keys on chat: a retried prompt may be billed again. Builtin catalog (`assets/catalog/openai.toml`, #503): GPT-6.1 Sol, GPT-6 Luna, GPT-4.1 mini, text → text and up to 16 images + text → text (#592), quoted at the output price on `max_tokens` (input billed on top; GPT-6.1 Sol and GPT-6 Luna at their 1.5x rate for prompts over 272K tokens, so the quote stays an upper bound); only GPT-4.1 mini offers `temperature`. |
-| **OpenAI Audio** | `openai-audio` | existing `openai` API key (`Authorization: Bearer`) | text → MP3, audio file → text | Unknown upfront usage price; no automatic paid replay. Speech model shuts down January 6, 2027; Realtime is not supported. See below. |
+| **OpenAI Audio** | `openai-audio` | existing `openai` API key (`Authorization: Bearer`) | text → WAV (Realtime API) or MP3, audio file → text | No automatic paid replay. The MP3 speech model shuts down January 6, 2027; the Realtime model replaces it. See below. |
 | **Hugging Face Inference Providers** | `huggingface` | HF token with Inference Providers permission, keychain account `huggingface` | text → text, streaming | GPT OSS 120B through the explicit Groq route; direct router with the existing chat client, unknown usage price, no ambiguous replay. See below. |
 | **OpenAI Images** | `openai-images` | supplied OpenAI API key (`Authorization: Bearer`) | generate, ordered references/edit, first-image alpha-mask inpaint, sizes/quality/transparency/N | Two dated GPT Image 2.5 models; usage price unknown; no ambiguous automatic submit replay, remote cancellation or builtin browser transport. See below. |
 | **Gemini Images** | `gemini-images` | supplied Gemini API key (`x-goog-api-key`) | generation and ordered reference editing | Three stable Gemini models, unknown usage price; bounded inline JPEG outputs. |
@@ -17,6 +17,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Veo on Google Cloud** | `google-veo` | a service-account key file, kept compact in the `google-cloud` account; a signed JWT is exchanged for an hour's OAuth token (`Authorization: Bearer`) | Veo 3.1, Fast and Lite: text → video with sound. Veo 3.1 and Fast also: first/last frame, and up to three subject references | Runs in the account's own project in `us-central1`. Quoted per second by resolution before the run. Never replayed after an ambiguous submit; no remote cancellation. See below. |
 | **Google TTS** | `google-tts` | the same `google-cloud` service-account key as Veo (`Authorization: Bearer`, billed to the account's project) | text → speech (MP3): Chirp 3 HD, Neural2, WaveNet, Standard and Studio voices with speaking rate, pitch and SSML; Gemini 2.5 Pro, Flash, Flash-Lite and 3.1 Flash voices with a style prompt and two-speaker dialogue | One synchronous request per line. Classic voices are priced per character, and the cost is counted from the characters sent once the run is done; Gemini voices are billed by tokens Google doesn't report, so no price before the run. Never replayed; nothing to cancel. See below. |
 | **Gemini images on Google Cloud** | `google-gemini-images` | the same `google-cloud` service-account key as Veo (`Authorization: Bearer`, billed to the account's project) | Gemini 3.1 Flash Image, 3 Pro Image, Nano Banana 2.1, 3.1 Flash-Lite Image and 2.5 Flash Image: text → image and up to 14 reference images (3 on 2.5) → image, with aspect ratio and 1K/2K/4K size | One synchronous `generateContent` request on the global endpoint. Quoted per image by size before the run; charged by the tokens the reply measured. Never replayed; nothing to cancel. See below. |
+| **Gemini chat on Google Cloud** (Vertex AI `generateContent`) | `google-gemini-llm` | the same `google-cloud` service-account key as Veo (`Authorization: Bearer`, billed to the account's project) | Gemini 3.8 Flash: text and up to 16 PNG/JPEG/WebP images + text → text; through `LlmClient`, also PDFs, tools and streaming | rig-core's Gemini wire over our own transport (#1151); `global` endpoint unless `[providers] google_cloud_location` names a region. Thought signatures go back on their parts. Usage pricing, no up-front quote. No express-mode API keys. See below. |
 | **Replicate** | `replicate` | supplied bearer token | pinned SDXL generation, img2img, mask inpaint; pinned scalar text | Versioned resumable predictions, bounded credential-free delivery downloads; unknown usage price. See below. |
 | **Ollama** | `llm` | none (local, `http://127.0.0.1:11434`) | text, vision models, streaming | OpenAI-compatible `/v1`; models listed from `/v1/models`. Pull a model first. |
 | **LM Studio** | `llm` | none (local, `http://127.0.0.1:1234`) | text, vision models, streaming | OpenAI-compatible server. |
@@ -24,21 +25,33 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **OpenRouter** | `llm` | API key | text, vision, streaming | Model ids like `anthropic/claude-opus-5-5`. |
 | **LiteLLM** | `llm` | virtual key (bearer) | as configured on the proxy | Spend per request from `x-litellm-response-cost` (reaches budgets as the job's `Usage::cost`); a key's total spend and budget from `/key/info` (`LlmClient::litellm_key_info`); models from `/v1/models`. |
 | **Azure OpenAI** (v1 Chat Completions) | `llm` | resource API key (`Authorization: Bearer`) | text chat and streaming | Reuses `LlmClient` through `Endpoint::azure_openai`; the **Azure OpenAI deployment** card sends the configured deployment name as `model`. Unknown usage price requires explicit acceptance. No dated `api-version` or Azure SDK. |
-| **Amazon Bedrock** (OpenAI-compatible Chat Completions on `bedrock-runtime`) | `llm` | Bedrock API key (`Authorization: Bearer`), keychain account `bedrock` | text → text, streaming | Reuses `LlmClient` through `Endpoint::bedrock` with `[providers] bedrock_region`. GPT OSS 120B and 20B cards; unknown usage price requires explicit acceptance; no automatic paid replay. No SigV4, AWS SDK, Converse API or AWS credential discovery (#489). See below. |
+| **Amazon Bedrock** (OpenAI-compatible Chat Completions on `bedrock-runtime`) | `llm` | Bedrock API key (`Authorization: Bearer`), keychain account `bedrock`; or AWS access keys signed with SigV4 (`bedrock:aws-*` accounts, #1163) | OpenAI route: text → text, streaming. Converse: text, images (≤ 3.75 MB each) and PDFs (≤ 4.5 MB each) + text → text, tools, reasoning kept across turns, streaming | Reuses `LlmClient` through `Endpoint::bedrock` with `[providers] bedrock_region`. GPT OSS 120B and 20B cards; unknown usage price requires explicit acceptance; no automatic paid replay. Native Converse (`Endpoint::bedrock_converse`, #1150) for whole and streamed chat, with no card yet; its live smoke test has not been run. SigV4 from stored AWS access keys on both routes (#1163); no AWS SDK or AWS credential discovery. See below. |
 | **Anthropic** (Messages) | `llm` | API key (`x-api-key`, `anthropic-version: 2023-06-01`) | text, image + text → text, streaming | Default model `claude-opus-5-5`. Builtin catalog (`assets/catalog/anthropic.toml`, #503): Opus, Sonnet and Haiku 5.5, text → text and up to 16 images + text → text (#592), quoted at the output price on `max_tokens` (input, images included, billed on top). Each image may be at most 7.5 MB (10 MB once base64-encoded); a larger one is refused before sending. Current models reject sampling parameters, so `temperature` is only sent when set; thinking is adaptive and not configured. A `refusal` stop is reported as blocked content. |
-| **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many of a run's jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (plain `ws://`, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs. An `https://` server, the browser, or a proxy that refuses upgrades falls back to polling, and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
-| **fal.ai** | `fal` | host-supplied key (`Authorization: Key`) | FLUX image/styles, Ideogram image, Wan, Luma Ray and LTX video, Luma Photon image, Kokoro audio, Trellis 3D, ESRGAN upscale, Bria background removal | Explicit live aliases; queue polling/resume, bounded whole-output downloads and best-effort cancellation. Dated estimates for Ideogram, Trellis, style training, image-only Bria and Ray; other quotes are by usage. |
+| **DeepSeek** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `deepseek` | text → text, tools, streaming | rig's DeepSeek dialect (#1122): a reply's `reasoning_content` is kept and sent back with later turns, as its thinking models want when a request carries tools. Catalog `assets/catalog/deepseek.toml`: `deepseek-flash` and `deepseek-v4-pro`, quoted at the **peak** output rate on `max_tokens` (off-peak hours cost half; input billed on top). |
+| **Mistral** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `mistral` | text → text, tools, streaming | rig's Mistral dialect (#1122), its own content chunks. Catalog `assets/catalog/mistral.toml`: `mistral-large-4` and `mistral-small-2603`, text only for now, quoted at the output rate on `max_tokens` (prices from each model's docs page; mistral.ai/pricing draws its table in the browser). |
+| **Groq** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `groq` | text → text, tools, streaming | rig's Groq dialect (#1122). Catalog `assets/catalog/groq.toml`: `openai/gpt-oss-120b` and `openai/gpt-oss-20b`, usage pricing with no up-front quote (they reason, and Groq's docs don't say `max_tokens` caps reasoning), settled at the per-token rates. |
+| **xAI** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `xai` | text → text, tools, streaming | rig's xAI dialect on its Chat Completions route (#1122; xAI calls it legacy, the Responses API is not used). Catalog `assets/catalog/xai.toml`: `grok-4.7` and `grok-4.3`, usage pricing with no up-front quote (xAI's docs don't say `max_tokens` caps reasoning), settled at the per-token rates. xAI counts reasoning apart from `completion_tokens`; settlement counts it as reply tokens (as every OpenAI-dialect endpoint does: the larger of `completion_tokens` and `total_tokens` less `prompt_tokens`). |
+| **Together AI** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `together` | text → text, tools, streaming | rig's Together dialect (#1152). Catalog `assets/catalog/together.toml`: `zai-org/GLM-5.3` and `deepseek-ai/DeepSeek-V4.1-Flash`, quoted at the output rate on `max_tokens` (Together's reasoning guide says it caps reasoning and answer together; input billed on top). Reasoning isn't kept between turns: Together serves many models and names the field per model. |
+| **Moonshot** (Kimi, Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `moonshot` | text → text, tools, streaming | rig's Moonshot dialect (#1152), sending each earlier turn's `reasoning_content` back, as K3 and K3.1 Pro require. Base URL `https://api.moonshot.ai/v1`. Catalog `assets/catalog/moonshot.toml`: `kimi-k3.1-pro` and `kimi-k3`, quoted at the output rate on `max_tokens`, which caps reasoning and answer together (16,000 by default, as Kimi advises). |
+| **Z.AI** (GLM, Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `zai` | text → text, tools, streaming | rig's Z.AI dialect (#1152), sending earlier turns' `reasoning_content` back, as Z.AI asks with tools. Base URL `https://api.z.ai/api/paas/v4`. Catalog `assets/catalog/zai.toml`: `glm-5.3` and `glm-5.3-flash`, usage pricing with no up-front quote (they always think, and Z.AI's docs don't say `max_tokens` caps reasoning), settled at the per-token rates. |
+| **MiniMax** (text, Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `minimax` | text → text, tools, streaming | rig's MiniMax dialect (#1152), sending earlier turns' `reasoning_content` back, as MiniMax asks for multi-turn tool calls. Base URL `https://api.minimax.io/v1`. Catalog `assets/catalog/minimax-llm.toml`: `MiniMax-M4` and `MiniMax-M3.1-Flash`, quoted at the output rate on `max_tokens` (its API reference says thinking counts toward it). MiniMax's video, speech and music models still run through fal. |
+| **Perplexity** (Sonar Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `perplexity` | text → text, streaming; **no tools, images or PDFs** | rig's Perplexity dialect (#1152). A request with tools, tool turns, images or PDFs is refused before it is sent. Catalog `assets/catalog/perplexity.toml`: `sonar` and `sonar-pro` at an **unknown price** (Perplexity no longer publishes Sonar's rates, and searches cost per request), so runs need an explicit unpriced-jobs allowance. Perplexity says Sonar Chat Completions support ended on 2026-09-27 and is moving Sonar to its Agent API model by model; requests still work until a model is moved. |
+| **Hyperbolic** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `hyperbolic` | text → text, streaming; **no tools, images or PDFs** | rig's Hyperbolic dialect (#1152), at Hyperbolic's current base URL `https://api.hyperbolic.ai/inference/v1`. Tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/hyperbolic.toml`: `glm-5.3` and `deepseek-v4.1-flash`, quoted at the output rate on `max_tokens` (thinking counts against it, per its docs). |
+| **Mira** (inference service) | `llm` | API key (`Authorization: Bearer`), keychain account `mira` | text → text, streaming; **no tools, images or PDFs** | rig's Mira dialect (#1152), at `https://console.mira.network/inference/v1` (Mira's API reference; rig's default host isn't in its docs). The dialect flattens every message to a string and takes no tools, so tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/mira.toml`: `openai/gpt-4o-mini` and `anthropic/claude-sonnet-4-5` (the reference's examples) at an **unknown price** (no published rates); streamed replies report no usage. |
+| **Cohere** (native chat, `/v2/chat`) | `llm` | API key (`Authorization: Bearer`), keychain account `cohere` | text → text, tools, streaming | `Dialect::Cohere` on rig's Cohere chat wire (#1152), not Cohere's OpenAI Compatibility API: only the native reply states `usage.billed_units`, what Cohere charges, and replies settle on it (the `tokens` count includes Cohere's own template). Strict tools map to Cohere's single `strict_tools` flag, sent only when every tool asks for it. Tool plans and thinking aren't kept. Images and PDFs are refused for now. Catalog `assets/catalog/cohere.toml`: `command-a-plus-05-2026` (unknown price: Cohere's pricing page states no per-token API rate for it, so runs need an unpriced-jobs allowance) and `command-r-08-2024` (quoted at the output rate on `max_tokens`). |
+| **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. The picker hides unavailable entries, with their count, until **All** (or **Show why** below the list) shows them. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (`ws://`, or `wss://` for an `https://` address, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs, and the desktop app shows the sampler's preview pictures ([below](#comfyui-preview-pictures)). The browser, a certificate this computer doesn't trust, or a proxy that refuses upgrades falls back to polling ([HTTPS servers](#comfyui-progress-over-https)), and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
+| **fal.ai** | `fal` | host-supplied key (`Authorization: Key`) | FLUX image/styles, Ideogram image, Wan, Luma Ray and LTX video, Luma Photon image, Kokoro audio, Trellis 3D, ESRGAN upscale, Bria background removal | Explicit live aliases; queue polling/resume, bounded whole-output downloads and best-effort cancellation. Dated estimates for Ideogram, Trellis, style training, image-only Bria and Ray; FLUX, Wan and Kokoro quote the most a run can cost, ESRGAN stays by usage. |
 | **Magnific** | `magnific` | separate `magnific` key (`x-magnific-api-key`) | one image → Precision V2 photo enhancement, 2× or 4× | Native streamed project storage required. Credit-based monetary cost stays unknown and requires consent. Saved task polling, no ambiguous submit replay or remote cancellation; delivery links expire after 30 minutes. See below. |
 | **HeyGen through fal** | `fal` | the existing fal key | supplied speech and one photo → Photo Avatar4, or MP4 → Speed/Precision lip sync | Native streamed storage required. Unknown monetary price with explicit consent; supplied PCM WAV, no TTS/stock voices. See below. |
-| **Pika 2.5 through fal** | `fal` | the existing fal key | prompt and one first frame → 720p video, 5/10 seconds | Native streamed project storage required; $0.25/$0.50 estimates. Current image-to-video only; see below. |
+| **Pika 2.5 through fal** | `fal` | the existing fal key | prompt and one first frame → 720p video, 5/10 seconds; prompt and 2–5 keyframes → 720p video, 5–25 seconds | Native streamed project storage required; $0.05 a second. No text-to-video (removed by fal); see below. |
 | **Topaz Precision through fal** | `fal` | the existing fal key | one upright image → Standard V2 upscale PNG | Native streamed project storage required; integer 1–4× within one $0.08 output block. Existing queue/resume and no ambiguous paid replay; see below. |
 | **Seedream 4.5 (BytePlus ModelArk)** | `seedream` | API key (`Authorization: Bearer`) | text → one image; ordered multi-reference editing | Dated `seedream-4-5-251128`; one JPEG, 2K/4K, up to 14 references. No automatic paid replay or remote cancellation; no builtin browser no-redirect transport. |
 | **Seedance 2.5 and 2.0 (BytePlus ModelArk)** | `seedance` | the Seedream key (`Authorization: Bearer`) | text, a first (and last) frame or reference images → video with sound | 2.5, 2.0, 2.0 Fast and 2.0 Mini, dated; 4–30 s (2.5) or 4–15 s, 480p to 1080p (4K on 2.0). Quoted per second at an upper bound; billed only when a video succeeds. Cancel while queued; no automatic paid replay. See below. |
-| **Tripo** | `tripo` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multiview (front/left/back/right) → 3D | One textured PBR GLB per task on a Generate 3D card; dated per-task estimates. No remote cancellation and no automatic paid replay. See below. |
+| **Tripo** | `tripo` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multiview (front/left/back/right) → 3D | One textured PBR GLB per task on a Generate 3D card; five model versions, each with its dated per-task estimate. No remote cancellation and no automatic paid replay. See below. |
 | **Meshy** | `meshy` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multi-image → 3D, retexture and remesh a wired GLB | One GLB per task on a Generate 3D card; dated per-task estimates. Tasks can't be cancelled. No automatic paid replay. See below. |
-| **Higgsfield** | `higgsfield` | key id and secret, stored as `id:secret` (`Authorization: Key`) | SOUL 2 text → 1 or 4 images, optionally with an account Soul ID; Kling 2.5 Turbo Pro image → video; Genjutsu motion transfer and object swap (video + images → video); Soul ID training (images → identity) | Credits priced by plan, so SOUL and Kling prices are unknown; the adapter can ask Higgsfield for an estimate. Genjutsu is quoted per second of source at list price, an upper bound. Idempotent submits, replayed after a lost reply; cancel while queued. See below. |
+| **Higgsfield** | `higgsfield` | key id and secret, stored as `id:secret` (`Authorization: Key`) | SOUL 2 text, or text and one scene image, → 1 or 4 images, optionally with an account Soul ID; Kling 2.5 Turbo Pro image → video; Genjutsu motion transfer and object swap (video + images → video); Soul ID training (images → identity) | Credits priced by plan, so SOUL and Kling prices are unknown; the adapter can ask Higgsfield for an estimate. Genjutsu is quoted per second of source at list price, an upper bound. Idempotent submits, replayed after a lost reply; cancel while queued. See below. |
 | **Runway** | `runway` (feature `runway`) | API key (`Authorization: Bearer`, keychain account `runway`) | Gen-4.5 text or first frame → video; Gen-4 Turbo first frame → video | Standard MP4, 2–10 seconds. 0.12/0.05 USD per second before tax. No submission deduplication; uncertain creates are never replayed. See below. |
-| **Kling** | `kling` (feature `kling`) | API key (`Authorization: Bearer`), or access key and secret key stored as `ak:sk`, which sign a 30-minute HS256 token per request | Kling 2.5 Turbo, 2.1 Master and 1.6 text → video and start frame (+ end frame) → video; Kling 1.6 up to four references → video; Kling Image 2.1 text → image | Billed in prepaid Kling units, so no quote before the run. One create per job carrying an `external_task_id` from the idempotency key; never replayed automatically; no remote cancellation. See below. |
+| **Kling** | `kling` (feature `kling`) | API key (`Authorization: Bearer`), or access key and secret key stored as `ak:sk`, which sign a 30-minute HS256 token per request | Kling 2.5 Turbo, 2.1 Master and 1.6 text → video and start frame (+ end frame) → video; Kling 1.6 up to four references → video; Kling Image 2.1 text → image | Kling 2.5 Turbo and Kling Image 2.1 quote the most a run can cost; no price is published for the others any more. One create per job carrying an `external_task_id` from the idempotency key; never replayed automatically; no remote cancellation. See below. |
 | **Comfy Cloud** | `comfy-cloud` (feature `comfy-cloud`) | Comfy API key (`Authorization: Bearer` on v2, `X-API-Key` on `/api/object_info`) | whatever the workflow does, on Comfy-hosted GPUs | The same job shape as ComfyUI. Inputs upload as assets; one idempotency key per run, never charged twice; no automatic paid replay. Partner (API) nodes are not supported. See below. |
 | **Stability AI** | `stability` (feature `stability`) | Bearer API key, keychain account `stability` | Core text → image, Audio 3 Large text → audio, Fast 3D image → GLB | Direct first-party APIs; dated fixed-call estimates. Audio polls/resumes one accepted id; no submission deduplication or confirmed cancellation. Desktop/CLI only. See [details](#stability-ai-direct). |
 
@@ -68,12 +81,30 @@ ComfyUI and LiteLLM read their servers from `config.toml`, or the browser's per-
 panel (#721). An adapter that can't be built is reported with what
 to do, and a node routed to it is refused before planning, so no request is sent.
 
+The API keys panel shows how many models a key opens and, where the provider's documentation names one, a link to the page that
+makes keys (`engine::provider_guide::key_page`; Mira, Azure OpenAI and LiteLLM have none). A run that lacked the key is asked
+for again once it is saved. In the ComfyUI servers panel **Use the server on this computer** fills in `http://127.0.0.1:8188` and asks
+it for its nodes; the answer tells a server that isn't running from something that isn't ComfyUI. ComfyUI's desktop app listens
+at port 8000 instead.
+
 | Catalog provider | Keychain account | Also needs |
 |---|---|---|
 | `openai` (chat) | `openai` | — |
 | `anthropic` (chat) | `anthropic` | — |
+| `deepseek` (chat) | `deepseek` | — |
+| `mistral` (chat) | `mistral` | — |
+| `groq` (chat) | `groq` | — |
+| `xai` (chat) | `xai` | — |
+| `together` (chat) | `together` | — |
+| `moonshot` (chat) | `moonshot` | — |
+| `zai` (chat) | `zai` | — |
+| `minimax` (chat) | `minimax` | — |
+| `perplexity` (chat) | `perplexity` | — |
+| `hyperbolic` (chat) | `hyperbolic` | — |
+| `mira` (chat) | `mira` | — |
+| `cohere` (chat) | `cohere` | — |
 | `azure-openai` (chat) | `azure-openai` | `[providers] azure_openai_url` with an HTTPS Azure resource root or its `/openai/v1` base |
-| `bedrock` (chat) | `bedrock` (a Bedrock API key) | `[providers] bedrock_region` with an AWS Region code such as `us-east-1`, and access to the model in that Region |
+| `bedrock` (chat) | `bedrock` (a Bedrock API key), or `bedrock:aws-access-key-id` + `bedrock:aws-secret-access-key` (+ optional `bedrock:aws-session-token`, `bedrock:aws-expiration`) for SigV4 | `[providers] bedrock_region` with an AWS Region code such as `us-east-1`, and access to the model in that Region |
 | `openai-images` | `openai` | — |
 | `replicate` | `replicate` | — |
 | `seedream` | `seedream` | — |
@@ -86,17 +117,37 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-veo` | `google-cloud` (paste the whole service-account key file; it is stored compactly) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-tts` | `google-cloud` (the same key as `google-veo`) | the Cloud Text-to-Speech API enabled in the account's project; Gemini voices also need the Vertex AI User role |
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
+| `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, and recommended; or a region that serves the model, such as `northamerica-northeast1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
-| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`) and optional `max_jobs` (1–16; unset, 4), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4), optional `allow_insecure_token` ([below](#server-addresses-and-tokens)) and optional `send_comfy_key` ([below](#comfyui-partner-nodes)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+
+### Server addresses and tokens
+
+Every server address a person sets passes the same check (`base_url::ServerUrl`), on the desktop,
+in the CLI and in the browser: `http` or `https`, a host, and no user name, password, query or
+fragment. A key or token goes out over HTTPS, or over plain HTTP only to this machine or a private
+IP address (`127.0.0.1`, `192.168.1.5`, `localhost`). Any other host name counts as remote, even
+one on your own network, because its address can change.
+
+- **ComfyUI** works without a token, so any `http://` address may be used without one. With a
+  token stored for it, such a server isn't used until the address is `https://`, the token is
+  removed, or sending it is allowed for that server: **Send the token anyway** in the ComfyUI
+  panel (desktop) or the Providers panel (browser), or `allow_insecure_token = true` in its
+  `[[providers.comfyui]]` entry. Changing the address in a panel takes the permission back.
+- **LiteLLM** is held to the same rule for its virtual key, with no permission to give.
+- **Custom endpoints** always get a key, so a remote `http://` address is refused.
 
 ### Custom endpoints (base URLs)
 
 OpenAI chat, Anthropic chat and OpenAI Images can be served from another server that speaks the
 same API, such as a LiteLLM proxy, vLLM or LM Studio (#960). On the desktop and in the CLI, set
 the base URL, including the API's version path, under `[providers.base_urls]` in `config.toml`.
-The desktop app reads this table when it starts, so restart it after editing the file. In the
-browser, only OpenAI chat can take a base URL: use the Providers panel's **Custom endpoints**
-field (`providers.settings_set {base_urls}`).
+In the desktop app, the API keys panel's **Endpoints** rows show the address each provider uses
+(its default, or the one set) and set, change or reset it next to the key (#962): an address is
+checked before anything is saved, written to `config.toml` at once, and runs and **Test** follow
+it without a restart. The app reads a hand edit of the file when it starts, so restart it after
+editing the file. In the browser, only OpenAI chat can take a base URL: use the Providers panel's
+**Custom endpoints** field (`providers.settings_set {base_urls}`).
 
 ```toml
 [providers.base_urls]
@@ -113,7 +164,11 @@ openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edi
   - another adapter that reads the same account but has no base URL of its own is refused. With
     `openai` set, OpenAI Images needs its own entry, and OpenAI speech and transcription
     (`openai-audio`, which takes no base URL) can't run until the entry is removed;
-  - `keys.test` answers *unverifiable* for that account and sends nothing;
+  - `keys.test` checks the key at that server instead (#962): `GET <base>/models` with the key as
+    `Authorization: Bearer` for `openai`, `GET <base>/models?limit=1` with `x-api-key` for
+    `anthropic`, redirects not followed. If the settings disagree on one server for the account
+    (OpenAI chat and OpenAI Images set to different ones, or the file now names another address,
+    or none, than the app saved), it answers *unverifiable* and sends nothing;
   - the desktop agent panel follows the OpenAI or Anthropic base URL, or refuses. It also
     refuses until a restart if the file now names a different base URL than at startup.
 - **The address.** A base URL must be HTTPS, or plain HTTP to a local address: loopback, a
@@ -225,11 +280,51 @@ bedrock_region = "us-east-1"
 The Region must be a code such as `us-east-1` or `us-gov-west-1`; anything else, including a URL,
 refuses before a request. Partitions not on `amazonaws.com` (China, European Sovereign Cloud,
 isolated US Regions) are not supported. The key comes
-only from the keychain: NodeCraft never reads `AWS_BEARER_TOKEN_BEDROCK`, AWS profiles, access
-keys or instance metadata, and does not sign requests with SigV4. The native Converse API,
-SigV4 and other Bedrock models are deferred to the provider-layer decision in
-[#489](https://github.com/CypherNaught-0x/nodecraft/issues/489). The browser has no Bedrock
-settings panel.
+only from the keychain: NodeCraft never reads `AWS_BEARER_TOKEN_BEDROCK`, `AWS_ACCESS_KEY_ID`,
+AWS profiles, SSO caches or instance metadata. The browser has no Bedrock settings panel.
+
+**AWS access keys and SigV4 (#1163).** Instead of a Bedrock API key, store standard AWS
+credentials with `keys.set` or in the API keys panel, whose Provider menu lists them after Amazon
+Bedrock as AWS access key ID, AWS secret access key, AWS session token and AWS expiry time:
+
+| Account | What |
+|---|---|
+| `bedrock:aws-access-key-id` | The access key ID (`AKIA…`, or `ASIA…` for temporary credentials) |
+| `bedrock:aws-secret-access-key` | Its secret access key |
+| `bedrock:aws-session-token` | Temporary credentials only: the session token |
+| `bedrock:aws-expiration` | Temporary credentials only: their expiry, RFC 3339 (`2026-11-08T20:00:00Z`, the `Expiration` that `aws sts get-session-token` or `aws configure export-credentials` print) |
+
+When the `bedrock` account holds an API key it is used and the AWS accounts are not read. Without
+one, an access key ID and secret sign every request with AWS Signature Version 4 (service
+`bedrock`), on the OpenAI-compatible route (which AWS documents with SigV4 too) and on Converse,
+whole and streamed. The signature covers `host`, `x-amz-date`, `x-amz-content-sha256` (the
+body's SHA-256), `x-amz-security-token` and `content-type`, and goes only to
+`bedrock-runtime.{region}.amazonaws.com` over HTTPS. Stored credentials past their expiry (30
+seconds early) are refused before anything is sent. A refused signature, a clock more than about
+15 minutes off (`RequestTimeTooSkewed`, "Signature expired") and an expired token are
+Authentication errors that say what to fix, in NodeCraft's words: AWS's own message can quote the
+signed request. A keychain entry holds at most 1024 characters, so a longer session token can't
+be stored yet. FIPS endpoints (`bedrock-runtime-fips…`) and the China, European Sovereign Cloud
+and isolated partitions are not supported. `keys.test` can't check these accounts (no free request does). The signer is pure
+Rust (`nodecraft_providers::aws`) and builds for the browser; it passes AWS's published SigV4
+test suite. See [the decision](decisions/2026-11-08-bedrock-sigv4-aws-credentials.md).
+
+**Native Converse (#1150).** `Endpoint::bedrock_converse(region, key)` speaks Bedrock's own
+[Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) and
+[ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)
+API (`POST /model/{modelId}/converse` and `/converse-stream`) with the same key, Region rules and
+keychain account, as `Dialect::Converse`. AWS documents Bedrock API keys as
+`Authorization: Bearer` for Converse
+([API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html), checked
+2026-11-08). It carries the system prompt, text, images (PNG/JPEG/GIF/WebP, at most 3.75 MB each),
+PDFs (at most 4.5 MB each, with text beside them), tool calls and results, and the model's
+reasoning blocks back unchanged. Streamed replies are AWS event-stream frames, read by a bounded
+parser that checks both CRC32 checksums and caps each frame at 1 MiB. It is not through
+`rig-core` (which has no Bedrock provider) and needs no AWS SDK, so it builds for the browser too.
+The catalog's two GPT OSS cards keep the OpenAI-compatible route; no card uses Converse yet.
+`LlmClient::bedrock_converse(region, auth, http)` (and `bedrock_chat` for the OpenAI route) take
+either a `BedrockAuth::ApiKey` or `BedrockAuth::Aws` credentials. See
+[the decision](decisions/2026-11-08-bedrock-native-converse.md).
 
 AWS's pricing page lists these models' rates per service tier for one Region only, so the cards
 use `ByUsage`: the picker says
@@ -245,6 +340,22 @@ addition:
 ```sh
 NODECRAFT_LIVE_BEDROCK=1 BEDROCK_API_KEY=… BEDROCK_REGION=us-east-1 \
   cargo test -p nodecraft-providers --test live_llm live_bedrock46
+```
+
+The Converse smoke test (streamed, whole, and one tool call; pick the model or inference profile
+with `NODECRAFT_LIVE_BEDROCK_CONVERSE_MODEL`) was not run either:
+
+```sh
+NODECRAFT_LIVE_BEDROCK_CONVERSE=1 BEDROCK_API_KEY=… BEDROCK_REGION=us-east-1 \
+  cargo test -p nodecraft-providers --test live_llm live_bedrock_converse1150
+```
+
+The SigV4 smoke test (Converse streamed and whole, then the OpenAI-compatible route, signed with
+AWS access keys; `BEDROCK_AWS_SESSION_TOKEN` is optional) was not run either:
+
+```sh
+NODECRAFT_LIVE_BEDROCK_SIGV4=1 BEDROCK_AWS_ACCESS_KEY_ID=… BEDROCK_AWS_SECRET_ACCESS_KEY=… \
+  BEDROCK_REGION=us-east-1 cargo test -p nodecraft-providers --test live_llm live_bedrock_sigv4_1163
 ```
 
 Keys are read when an adapter is first built, which can show a keychain prompt, so hosts build
@@ -277,10 +388,13 @@ error; replies are never quoted. The answer comes from the HTTP status alone:
 - `{result: "verified", masked}`: the provider answered a request that needs a valid key. Checked
   this way: `openai` (model list), `anthropic` (model list), `gemini` (model list), `replicate`
   (account), `elevenlabs` (voice list), `tripo` (balance), `meshy` (balance), `higgsfield` (Soul ID
-  list), `openrouter` (the key's own details).
+  list), `openrouter` (the key's own details), and `comfyui:*` (`/system_stats` on the server in
+  settings with that address, when it refuses the same request without the token).
 - `{result: "unverifiable", reason, masked}`: `ollama` and `lmstudio` take no key; every other
-  account (`fal`, `seedream`, `kling`, `google-cloud`, `comfy-cloud`, `comfyui:*`) has no known free
-  check, so nothing is sent.
+  account (`fal`, `seedream`, `kling`, `google-cloud`, `comfy-cloud`) has no known free
+  check, so nothing is sent. A `comfyui:*` token is unverifiable when its server answers without
+  a token too, when no server in settings has its address, or when the token may not go to that
+  address (see [Server addresses and tokens](#server-addresses-and-tokens)).
 - **Rejected:** a 401 (or Google's `API_KEY_INVALID`) is an `Authentication` error whose message
   starts with `rejected:`. A 403 is one too, starting `rejected or not allowed:`, since a valid key
   can be refused for its region, a disabled API or scoped permissions. Rate limiting is `Busy`;
@@ -319,6 +433,27 @@ same request.
   images, and earlier replies as `assistant` text.
 - **Usage**: token counts and any reported cost are in `ChatResponse::usage`. For jobs they are in
   the `Completed` result that `run_to_completion` returns.
+
+## What every adapter does
+
+The parts that don't depend on a provider's format live in `crates/providers/src/common.rs` (the wait
+in `Retry-After`, choices and counts, data URIs, fetching a finished file) and `reason.rs` (a
+provider's words made safe to show, lost connections). `conformance_tests.rs` runs every adapter's
+fixtures through the same checks:
+
+- a documented refusal releases the charge and says what to change; any other failure of the paid
+  request stays possibly billed
+- a rate limit keeps the wait the provider asked for
+- a finished file that can't be fetched yet is fetched again after the wait its host asked for, with
+  no second job and without the key
+- cancelling a job that has finished, or finishes all the same, keeps its result. The runner sees to
+  that for every adapter: after a cancel the provider took, it asks how the job is doing
+  ([decision](decisions/2026-12-22-a-cancel-never-drops-a-result.md)). An adapter only has to leave
+  the result there: where a job is stopped by deleting it, it reads the job first and refuses once it
+  has finished
+- the key and signed links are never shown
+
+A new adapter adds a row there.
 
 ## Submission certainty
 
@@ -360,22 +495,100 @@ constructing its no-redirect HTTP future; a native builder failure there remains
 Legacy Provider and Http implementations default to unknown before their future constructors
 are called, for **all** error kinds. Comfy remains conservative because submission may query
 history/queue/catalogs, upload inputs and dispatch a prompt. A generic Auth, RateLimited or
-UnsupportedInput error is not proof of nonbilling; provider-specific refusal attestations are
-not implemented. This intentionally keeps more legacy failures charged as unresolved.
+UnsupportedInput error is not proof of nonbilling.
+
+**Documented refusals (#631).** An adapter may prove that a create was refused, which releases the
+reservation and lets a rate limit be retried with back-off. It takes both of these, from the reply
+to the paid request itself: a status the provider documents for a request it doesn't take, and
+that provider's own error body, parsed. Anything else (a 5xx, a redirect, a lost or oversized
+reply, a proxy's error page, a body that also names a task) stays possibly billed, and the message
+says so. What counts, checked 2026-12-22:
+
+| Adapter | Statuses | Body |
+|---|---|---|
+| ModelArk (Seedance, Seedream) | 400, 401, 403, 404, 429 | an `error.code` its error table lists for that status, except `Output…SensitiveContentDetected`: that content was already made |
+| Black Forest Labs | 400, 401, 402, 403, 422, 429 | `detail` or an error message |
+| Runway | 400, 401, 429 | `error` |
+| Meshy | 400, 401, 402, 403, 422, 429 | `message` |
+| fal | 401, 403, 404, 429 from the queue | `detail` as text, no `request_id` |
+| Replicate | 401, 402, 422, 429 | `detail`, no `id` |
+| Stability | the statuses its reference lists | `id`, `name` and `errors` |
+| Magnific | 400, 401 | `message`, or problem details |
+| Gemini Video, Gemini Images | 400, 401, 402, 403, 404, 429 | a code its error table lists for that status |
+| Google Cloud (Veo, speech, images) | 400, 401, 403, 404, 429 | the canonical `error.status` for that status |
+| OpenAI audio and images | 400, 401, 403, 429 | `error.type` and `error.code` from its error codes; a safety refusal is not one |
+| Tripo, Kling, Higgsfield | see their sections | their own error codes |
+
+fal's 422 is a model's own refusal of its input and may be charged, so it is explained but proves
+nothing.
+
+These replies prove a refusal only as the answer to the create. The same status and body from a
+later status check or cancel is about that request: the provider already has the job. Its message
+says so ("the Meshy status check failed (HTTP 402): …; a submitted generation may still run and be
+billed") and never asks a person to run it again (`reason::About`).
+
+**Reasons.** A provider's own words are shown when they say what to change ("num_images: must be at
+most 4"). They come only from the documented message fields, are cut to a short line, and are left
+out whole if they hold the key or a piece of it (`sk-ab***wxyz`), a signature, or anything that
+looks like a token or encoded data, broken into lines or not (`crates/providers/src/reason.rs`). Any
+other link in them, such as one to a help page, is shown as "(link)", with or without its
+`https://`. The request is never quoted back. Runway asks that a failed task's text not be shown, so
+a failed Runway task is described in NodeCraft's words.
 
 Scopes are invocation-local, monotonic and closed once finalized. Unknown or dropped child
 work cannot certify another request, and a later local failure cannot erase an earlier ambiguous
 reservation. There are no public positive proof constructors. These are audited adapter
 contracts, not a sandbox for unrelated side effects in arbitrary Rust code. Direct chat/HTTP
-Result APIs and the usage log format are unchanged. No message text, HTTP status or connection
-heuristic establishes nonbilling.
+Result APIs and the usage log format are unchanged. No message text, HTTP status alone or
+connection heuristic establishes nonbilling.
+
+## Connections that stall
+
+The native client gives a server 10 seconds to accept a connection, and a reply that has begun 2
+minutes between two pieces of it (10 minutes for a chat, streamed or not, whose model may answer at
+once and then think in silence). Before that, only the request's own total timeout applies: a
+provider that answers synchronously may take minutes to send its first byte. A server that can't be
+reached is reported as such, by its host name only, and one that stops halfway as having stopped
+responding. Adapters keep those words and add that a paid request may still be billed; any other
+transport error could quote a link, so it is shown only as failed. Neither proves that a paid
+request was not billed. The browser build has the total timeout only.
+
+## Jobs at once
+
+A run sends each provider at most 4 jobs at once. A provider with a lower or higher documented
+limit sets its own, `Provider::max_jobs_at_once`: Black Forest Labs 6 (Kontext max's limit), Meshy
+10 (its Pro plan's) and Tripo 5 (its P series' limit). A ComfyUI server's "jobs at once" and a provider
+package's `concurrency` work the same way. Such a limit is one number for the account or server,
+so it is counted over every run of the app: a job over it waits in the queue instead of being
+refused by the provider, and while two runs share a provider the one with fewer jobs there goes
+first. Jobs picked up again after a restart are not counted. See the
+[decision](decisions/2026-12-22-provider-limits-over-every-run.md).
+
+## How long a job may take
+
+A job that a provider queues has two limits (`task::RunLimits`). It may run for one hour, counted
+from when the provider first says it is running; before that it may wait in the provider's queue
+for six hours. A provider that never says a job is running is held to the longer of the two.
+Past a limit NodeCraft asks the provider to cancel, and the step fails as expired; it may already
+have been charged. A job that finishes just then keeps its result. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
+ComfyUI server has none: a long video may render for as long as it takes, and **Cancel** stops it.
+
+## Results too large to fetch
+
+A ComfyUI or Comfy Cloud run can save more than NodeCraft fetches: 256 MiB per file and per run, and
+512 files from a ComfyUI server or 256 from Comfy Cloud. What fits is recorded on the card. The
+rest stays on the server, and a warning names those files and where they are; `run.jobs` gives the
+same text as the job's `note`. A result that has to be held says it in its reason, also after a restart.
+When nothing fits, the step fails with that explanation; for Comfy Cloud it says first that the job
+may have been billed.
 
 ## Provider quotes
 
 A catalog model priced `by_usage` has no price before it runs. When its provider can say what a job
 would cost, `Provider::quote` answers with no idempotency key and spends nothing; the default
 answer is "unsupported". `run.estimate` (same params as `run.quote`) asks the run host to build
-each by-usage job exactly as the run would send it and quote it on the same provider instance; the
+each by-usage job exactly as the run would send it (a card that keeps or reuses a result sends none)
+and quote it on the same provider instance; the
 answers arrive as `RunNotice::Estimated`, carrying the request id the command returned, and are
 kept by the session for that provider routing for ten minutes. Asking sends the job's inputs, so an
 image is uploaded to the provider before anyone accepts the run; nothing is charged.
@@ -398,7 +611,12 @@ Live smoke tests are opt-in and never run in CI. Each costs a few tokens:
 NODECRAFT_LIVE_OPENAI=1 OPENAI_API_KEY=… cargo test -p nodecraft-providers --test live_llm
 NODECRAFT_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=… cargo test -p nodecraft-providers --test live_llm
 NODECRAFT_LIVE_OLLAMA=1 cargo test -p nodecraft-providers --test live_llm
+NODECRAFT_LIVE_DEEPSEEK=1 DEEPSEEK_API_KEY=… cargo test -p nodecraft-providers --test live_llm   # likewise MISTRAL, GROQ, XAI
+NODECRAFT_LIVE_COHERE=1 COHERE_API_KEY=… cargo test -p nodecraft-providers --test live_llm     # likewise TOGETHER, MOONSHOT, ZAI, MINIMAX, PERPLEXITY, HYPERBOLIC, MIRA
+NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=… cargo test -p nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151
 NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-providers --test live_comfyui   # reads /object_info only
+NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-engine --test it comfy_examples  # runs examples/comfyui, no model files
+NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-cli live_comfyui                 # the same through the command line's import and run
 ```
 
 ## OpenAI Images
@@ -460,9 +678,10 @@ Legacy providers keep their existing retry policy; genuine handles and affirmati
 retain normal resume/retry semantics. Direct clients, manual requeue/new requests, concurrent callers
 and cold reconstruction can still submit again: a matching local key is not remote deduplication.
 Hosts must disclose prior uncertainty before an explicit new paid attempt.
-HTTP 429 (rate limited) and 503 (overloaded) remain terminal for uncertain no-handle submissions.
-Retry-After is diagnostic information, not proof of nonacceptance or nonbilling. General provider
-retry recommendations do not establish that stronger guarantee. The 180-second timeout bounds
+A documented refusal with OpenAI's own error body (see "Submission certainty") made no image: it
+releases the reservation, shows OpenAI's reason, and a rate limit is tried again after its wait. A
+429 with any other body, a 503 (overloaded), a safety refusal and a lost reply stay possibly billed
+and are terminal for a submission with no handle. The 180-second timeout bounds
 local waiting; high quality or larger N can exceed it, losing a possibly paid reply. It does not
 cancel remote work. Builtin wasm refuses before fetch, but the legacy Provider boundary remains
 conservatively uncertain; that refusal carries no whole-submit positive no-send attestation. Dropping a pending future
@@ -569,7 +788,8 @@ how NodeCraft reaches Veo. It signs in as a Google Cloud **service account**:
     128 MiB. A reply with only a Cloud Storage URI is refused, since no bucket is configured.
   - No redirects are followed.
   - A video removed by Google's safety filters is reported as blocked content with the filter
-    categories, and so is an error carrying Google's support codes.
+    categories, and so is an error carrying Google's support codes. Other failures carry Google's
+    own message (see "Submission certainty").
 - **Cost:** quoted before the run, at the list price per second of video with audio:
 
   | Model | 720p | 1080p | 4K |
@@ -666,6 +886,63 @@ Contract checked 2026-10-23: [3.1 Flash Image model](https://docs.cloud.google.c
 [`generateContent`](https://cloud.google.com/vertex-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent),
 [pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
 
+## Gemini chat on Google Cloud (`google-gemini-llm` feature)
+
+`LlmClient::vertex` runs Gemini chat on Vertex AI (#1151), signed in with the same `google-cloud`
+service-account key and tokens as Veo, in the account's own project. It speaks Google's
+`generateContent` through `rig-core`'s Gemini wire over NodeCraft's own transport, as the other
+chat dialects do (`Dialect::Gemini`, `crates/providers/src/llm/gemini.rs`); the access token is a
+secret header the transport adds and never reaches the crate, logs or errors.
+
+- **Where:** `POST https://{location}-aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`,
+  or `:streamGenerateContent?alt=sse` when streamed. The `global` location, the default, is
+  served from `aiplatform.googleapis.com`, and is the one to use unless data must stay in a
+  region. Gemini 3.8 Flash is served at `global`, in the `us` and `eu` multi-regions, and in
+  `northamerica-northeast1` and `asia-northeast1` (its model page, read 2026-12-18); another
+  region answers every run with `NOT_FOUND`. Set a region in settings:
+
+  ```toml
+  [providers]
+  google_cloud_location = "northamerica-northeast1"
+  ```
+
+  A location is `global` or a region code; anything else, including the `us` and `eu`
+  multi-regions (served from other hosts), refuses before a request. `v1beta1` because Vertex AI
+  documents function-call ids there only (needed by Gemini 3).
+- **Model:** `google-gemini-llm.3.8-flash` (`gemini-3.8-flash`): text, and up to 16 images
+  (PNG, JPEG, WebP; Gemini reads no GIF) with the prompt. Through `LlmClient` (the agent, chat):
+  PDFs inline, tools, streaming. A tool's JSON Schema goes whole as `parametersJsonSchema`; Gemini
+  has no strict mode.
+- **Thought signatures:** Gemini signs its reasoning on a text or function-call part, and
+  Gemini 3 refuses a later turn whose calls lost their signature. A reply keeps each signature as
+  a `Part::Opaque` right after the part it signs, and thought summaries as `Part::Opaque`; both go
+  back unchanged on the next turn. Calls written by another model go with Google's documented
+  placeholder signature.
+- **Stop reasons and errors:** `STOP` ends the turn (`ToolUse` with calls), `MAX_TOKENS` is
+  `MaxTokens`; safety, prohibited-content, blocklist, SPII, Model Armor and recitation stops and a
+  blocked prompt are `BlockedContent`; a malformed function call is `Malformed`. Errors by
+  Google's status name: `UNAUTHENTICATED`/`PERMISSION_DENIED` are `Auth` (a 401 drops the held
+  token), `RESOURCE_EXHAUSTED` is `RateLimited` (with `Retry-After`), `INVALID_ARGUMENT` is
+  `UnsupportedInput` (a prompt past the context window as the context-limit error), `NOT_FOUND`,
+  `UNAVAILABLE` (`Busy`), `DEADLINE_EXCEEDED` (`Timeout`), `INTERNAL` (`Server`).
+- **Cost:** usage pricing. The reply's tokens are settled as input (prompt and tool-use prompt)
+  and output (answer and thoughts); Google reports no charge. Standard PayGo on the global
+  endpoint is 0.75 USD / M input and 3.75 USD / M output through 2026-12-31, then 1.50 and 7.50
+  USD; regional endpoints cost 10% more, so no single rate is assumed. Chat has no idempotency
+  key: a lost reply is never resent.
+- **Not supported:** Vertex AI express-mode API keys
+  ([decision](decisions/2026-12-18-vertex-chat.md)); Claude and other partner models on Vertex AI;
+  listing models.
+- **Not verified live:** the fixtures follow Google's documented shapes; run
+  `NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=/path/to/key.json cargo test -p
+  nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151` (optionally
+  `GOOGLE_CLOUD_LOCATION`, `NODECRAFT_LIVE_VERTEX_MODEL`) to check them. It makes a few short
+  paid chats.
+
+Contract checked 2026-12-18: [Gemini 3.8 Flash model](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash),
+[function calling reference](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/function-calling),
+[pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
+
 ## Replicate predictions
 
 The optional `replicate` adapter uses the public predictions API and two catalog-pinned model
@@ -704,7 +981,7 @@ finished prediction first publishes this handle. Polling and best-effort cancell
 validated prediction ID. Lost poll/download replies can resume that prediction; ambiguous submission
 without a handle is never automatically replayed. Explicit manual submission or a cold restart without
 a retained handle can still incur a second charge. Cancellation is not proof that execution or billing
-stopped. Partial nonempty success up to the requested count is accepted; expired outputs are reported
+stopped: the prediction is read afterwards, and one that succeeded keeps its output. Partial nonempty success up to the requested count is accepted; expired outputs are reported
 without automatic paid regeneration.
 
 If a successful create reply fails full prediction admission, a separate complete bounded JSON
@@ -733,7 +1010,9 @@ GETs have no Authorization header. API and delivery requests both refuse redirec
 same-origin redirects. Inaccessible/expired links and refused output redirects have download-specific
 diagnostics rather than API-key or create-acceptance advice. Each file is capped at 16 MiB and its actual HTTP response cap is reduced by the remaining
 48 MiB aggregate allowance. PNG/JPEG/WebP bytes are decoded and validated before publishing the whole
-Completed result. No partial result escapes after a late corrupt file. The lifetime budget includes
+Completed result. No partial result escapes after a late corrupt file. A download that fails is retried on the next
+poll, at no cost. A failed prediction reports its own `error` text, and one SDXL's safety checker
+stopped is blocked content. The lifetime budget includes
 API bytes, retained output bytes, a bounded Vec-to-Arc copy and codec allowance; this is not an RSS bound.
 
 Pricing is `ByUsage` USD with no fabricated estimate or actual cost. A paid registration with an unknown
@@ -749,8 +1028,8 @@ Replicate asks for a 2-second queued/running poll interval, subject to the host'
 interval and retry/backoff policy. Creation sends `Cancel-After` using the host's
 `RunLimits::deadline_ms` duration, rounded upward to whole seconds. Durations outside 5 seconds
 to 24 hours are rejected before sending a prediction. Direct `Provider::submit` uses the usual
-one-hour default. This is a server lifetime measured from prediction creation, whereas the local
-deadline begins when polling starts; they are separate clocks. Neither is proof of nonbilling.
+one-hour default. This is a server lifetime measured from prediction creation, queue included, whereas
+the local deadline begins when the prediction starts running; they are separate clocks. Neither is proof of nonbilling.
 Polling, restored handles, output downloads and cancellation never reset the server lifetime.
 The local deadline still requests best-effort cancellation when a handle exists.
 
@@ -774,7 +1053,7 @@ requests. The shipping RunHost resolves wired image assets for catalog editing.
 
 GeminiImages uses the stateless Gemini Interactions REST API at the fixed Google origin, with store/background/stream false. Supported stable model IDs are gemini-nano-banana-2.1, gemini-3.1-flash-lite-image and gemini-3-pro-image. Vertex and retired Imagen endpoints are not implemented. The catalog offers generation and editing with up to fourteen ordered PNG/JPEG/WebP references. Lite is not optimized for multiple-reference or sequential editing. No masks, remote URLs, conversation state, search/tools, count, quality or output-format switches. Output is explicitly inline JPEG. Lite's wire image_size is `1K` per REST enum and guide, despite its model page's conflicting `1024px` prose. Other models offer 1K/2K/4K; the documented local ten-aspect subset is in the catalog.
 
-Pass an API key as a Secret from the host's OS credential store, not a project field. The adapter uses x-goog-api-key as a secret header, generic User-Agent, no redirect following, and no automatic replay of uncertain paid requests. The local idempotency key is not a remote deduplication guarantee. A timeout, redirect, malformed response or cancellation after dispatch may still be billed. Poll has no resumable handle and cancel cannot confirm remote cancellation. Builtin browser transport explicitly refuses no-redirect requests; wasm compilation is supported with an audited host transport. No keys, prompts or provider response excerpts appear in adapter diagnostics.
+Pass an API key as a Secret from the host's OS credential store, not a project field. The adapter uses x-goog-api-key as a secret header, generic User-Agent, no redirect following, and no automatic replay of uncertain paid requests. The local idempotency key is not a remote deduplication guarantee. A timeout, redirect, malformed response or cancellation after dispatch may still be billed. Poll has no resumable handle and cancel cannot confirm remote cancellation. Builtin browser transport explicitly refuses no-redirect requests; wasm compilation is supported with an audited host transport. Keys and prompts never appear in adapter diagnostics. A documented refusal (see "Submission certainty") releases the reservation, shows Google's own reason, and a rate limit is tried again after its wait.
 
 Pricing is ByUsage USD, unknown rather than free; token counts do not become actual currency. Every finite budget cap, including zero, refuses an unknown paid registration before transport. An explicitly uncapped host may run. Missing or malformed optional usage never discards otherwise valid images; returned Usage.cost is None. Main can have no numeric ledger record when neither estimate nor actual cost is available; this provider does not repair that limitation or imply a zero bill.
 
@@ -845,19 +1124,28 @@ catalog models share it:
   frame sets the clip's shape, so the aspect ratio isn't sent with one.
 - **Flow.** One `POST /v1/videos/text2video`, `/v1/videos/image2video`,
   `/v1/videos/multi-image2video` or `/v1/images/generations` creates the task: the paid step,
-  never replayed. Video creates carry `external_task_id`, a BLAKE3 hash of the job's idempotency key,
-  so Kling refuses a second task for the same job. The task is polled every 5 s at the same path
+  never replayed. Every create carries `external_task_id`, a BLAKE3 hash of the job's idempotency
+  key. Kling documents it as unique within an account, but not what it does with a repeated one,
+  so it is a reference for tracing a task, not a promise that a second create is free. The task is
+  polled every 5 s at the same path
   plus its id; the result link is downloaded at once without the key (no redirects), must sniff as
   MP4 (video) or PNG, JPEG or WebP (image) and stay under 512 MiB. A failed download is retried on
   the next poll.
 - **Errors.** Kling's business codes map to what a person can do: 1000–1004, 1100, 1103 and
   1304 a key or account problem, 1101/1102 the account balance, 1200–1202 the request, 1203 a
   task Kling doesn't know, 1300/1301 content policy, 1302 rate limits, 1303 and 5001 busy, 5000 a
-  server error, 5002 a timeout. A message that echoes the key or a signed token is withheld. Such
+  server error, 5002 a timeout, 1305 an IP address the account doesn't allow. A message that echoes the key or a signed token is withheld. Such
   a refusal of the create proves no task was made, unless it names an existing task; a server
   error or lost reply after a create says the task may have been billed.
-- **Cost.** Kling bills prepaid resource units by model, mode and length, so the catalog lists
-  every model as by usage: no price before the run, and finite budgets refuse them.
+- **Cost.** From Kling's price pages for [video](https://kling.ai/document-api/pricing/base/video)
+  and [images](https://kling.ai/document-api/pricing/base/image), read 2026-12-22: Kling 2.5 Turbo is
+  0.042 USD a second in Standard mode and 0.07 USD in Professional, Kling Image 2.1 is 0.014 USD an
+  image. Prepaid packs can be cheaper, so quotes say "up to". Kling 2.1 Master and Kling 1.6 are no
+  longer listed there: they stay by usage, with no price before the run, and finite budgets refuse
+  them.
+- **Reported units.** A finished task's `final_unit_deduction` ("the deduction units of task") is kept
+  with its result as billable units. What a unit costs depends on the package bought, and the
+  balance deduction beside it names no currency, so the charge stays the estimate.
 - **Cancel.** Kling has no cancel endpoint; a task runs to the end and is billed.
 - **Not verified live.** The official docs refuse scripted reads; the contract follows the
   public mirrors linked below. Open: whether Kling 2.5 Turbo text to video takes Standard mode
@@ -931,8 +1219,20 @@ the real adapter behind RunHost, stored input resolution and importing the disti
 No live availability or invoice is claimed. The dedicated Image Tool menu is tracked separately
 by #740; this addition supplies the catalog mode and execution path without depending on that PR.
 
-The catalog uses ByUsage USD for FLUX, the Wan models, Kokoro and ESRGAN: unknown is not
-zero/free. Every finite budget cap refuses an unknown paid quote before invocation; an uncapped
+FLUX, the Wan models and Kokoro are quoted at the most they can cost ("up to"), from the unit prices
+on fal's model pages, read 2026-12-22:
+
+| Model | fal bills | The quote counts |
+|---|---|---|
+| FLUX Schnell | 0.003 USD per megapixel, rounded up | megapixels of 1,000,000 pixels, per image |
+| FLUX with a style | 0.035 USD per megapixel, rounded up | the same |
+| Wan 2.2 text to video | 0.04 USD per video second (480p) | started seconds at 16 frames a second |
+| Wan 2.2 image to video | 0.04, 0.06 or 0.08 USD per video second at 480p, 580p, 720p | the same |
+| Wan 2.2 speech to video | 0.10, 0.15 or 0.20 USD per video second at 480p, 580p, 720p | the same |
+| Kokoro | 0.02 USD per 1,000 characters | the prompt's UTF-8 bytes, once it is known |
+
+ESRGAN bills 0.00111 USD per compute second and nobody publishes how long an image takes, so it
+stays ByUsage USD: unknown is not zero/free. Every finite budget cap refuses an unknown paid quote before invocation; an uncapped
 host still needs actual
 run.quote/run.start partial-price consent. Trellis512 has a dated 0.25 USD per-call estimate,
 verified from the [official endpoint](https://fal.ai/models/fal-ai/trellis-2/api?platform=http).
@@ -950,7 +1250,7 @@ link on `fal.media`, and the adapter returns a style descriptor naming it (provi
 trigger word before a prompt that doesn't already contain it. It accepts only descriptors fal's
 trainer made for `flux-1` whose weights are on `fal.media`; any other is refused before the
 request. The trainer is priced 2 USD per 1000 steps (dated 2026-10-21); FLUX with a style is
-by usage (fal prices it per megapixel). Two things are not yet verified by a live run: whether fal accepts a data-URI zip
+quoted per megapixel (see above). Two things are not yet verified by a live run: whether fal accepts a data-URI zip
 for training (fal's file-input documentation says "You can pass a Base64 data URI as a file input",
 but not for this trainer's archive in particular), and whether every trained weights link is a plain `fal.media` link. A link on
 another host or with a query is refused after the training was paid for, and nothing is kept.
@@ -987,7 +1287,8 @@ but these headers and local idempotency keys do not establish remote billing ded
 NodeCraft treats only the matching HTTP/body pairs 200/OK (removed while queued), 202/CANCELLATION_REQUESTED,
 400/ALREADY_COMPLETED and 404/NOT_FOUND as successful best-effort cancel dispositions. Malformed,
 contradictory, authentication and server replies remain errors. This is an explicit NodeCraft
-policy: fal's SDK documents raising on 400/404. No disposition establishes nonbilling proof. Local poll/result/download/validation failures retain an accepted handle and unfinished
+policy: fal's SDK documents raising on 400/404. None of them says how the job ended, so its status is
+read afterwards, and a result that is there is kept. No disposition establishes nonbilling proof. Local poll/result/download/validation failures retain an accepted handle and unfinished
 run ownership; only validated remote terminal failure ends that generation. A retained handle
 cannot guarantee remote CDN retention: expired outputs can remain lost without paid replay.
 No partial Completed is published after a later output fails validation.
@@ -995,7 +1296,11 @@ No partial Completed is published after a later output fails validation.
 API and CDN requests use the explicit no-redirect transport operation. Queue origin alone gets
 auth; output requests carry none. CDN URLs must be HTTPS fal.media or DNS-label subdomains,
 without credentials/explicit ports/fragments; bounded signed queries stay opaque and out of
-errors. Other storage hosts refuse safely. Builtin browser transport refuses no-redirect
+errors. A finished FLUX job lists which pictures fal's safety filter blacked out
+(`has_nsfw_concepts`): those are dropped, and when none is left the job ends as blocked content
+instead of handing over black pictures. A list that is missing or doesn't match the pictures is
+ignored, so a paid picture is never lost over it. A download that fails is retried on the next poll,
+which costs nothing. Other storage hosts refuse safely. Builtin browser transport refuses no-redirect
 before fetch; successful wasm compilation does not imply browser fal networking support.
 
 Operation limits are lower-only: one PNG/JPEG/WebP input at most 1 MiB / 1024²; aggregate text and
@@ -1065,7 +1370,8 @@ output geometry that cannot admit server-selected shapes refuses before sending.
 All references are probed before sequential full decoding, and decoded pixels are dropped before
 encoding. Local validation/encoding refusals carry affirmative nonacceptance and release budget
 reservations. Immediately before invoking transport, delivery becomes uncertain: lost replies,
-HTTP errors, cancellation/deadlines and malformed paid responses can still incur cost. There is
+server errors, cancellation/deadlines and malformed paid responses can still incur cost. Only a
+refusal from ModelArk's error table, with its error code, proves otherwise. There is
 no documented submit deduplication or resumable handle, so automatic paid replay is disabled.
 
 Response admission deliberately requires the exact dated model ID and exactly one complete JPEG
@@ -1209,39 +1515,83 @@ spending authorization; it requests one Geometry model for about **$0.225** and 
 
 ## Tripo 3D tasks
 
-The optional `tripo` adapter drives the [Tripo v2 API](https://docs.tripo3d.ai) at the fixed base
-`https://api.tripo3d.ai/v2/openapi`. Three catalog models share it, one per task type, and appear on
-the **Generate 3D** card (`generation.mesh`, which also offers fal's Trellis):
+The optional `tripo` adapter drives [version 3 of Tripo's API](https://developers.tripo3d.ai/en/docs)
+at the fixed base `https://openapi.tripo3d.ai/v3` (Tripo takes no custom base URL in NodeCraft).
+Three catalog models share it, one per task type, and appear on the **Generate 3D** card
+(`generation.mesh`, which also offers fal's Trellis):
 
-| Catalog model | Task | Inputs | Estimate |
+| Catalog model | Endpoint | Inputs |
+|---|---|---|
+| `tripo.text-to-3d` | `generation/text-to-model` | a prompt (1–1,024 characters), optional negative prompt (255) |
+| `tripo.image-to-3d` | `generation/image-to-model` | one image |
+| `tripo.multiview-to-3d` | `generation/multiview-to-model` | a front view plus one to three of left, back, right |
+
+The **model version** sets the price of a task and the most triangles its face limit can ask for:
+
+| Version | Text | Image, multiview | Face limit |
 |---|---|---|---|
-| `tripo.text-to-3d` | `text_to_model` | a prompt (1–1,024 characters), optional negative prompt (255) | 0.20 USD |
-| `tripo.image-to-3d` | `image_to_model` | one image | 0.30 USD |
-| `tripo.multiview-to-3d` | `multiview_to_model` | a front view plus one to three of left, back, right | 0.30 USD |
+| v3.5 (`v3.5-20261108`), the default | 0.40 USD | 0.40 USD | 2,000,000 |
+| v3.1 (`v3.1-20260211`) | 0.20 USD | 0.30 USD | 1,500,000 |
+| v3.0 (`v3.0-20250812`) | 0.20 USD | 0.30 USD | 1,000,000 |
+| P2, low poly (`P2-20260801`) | 1.10 USD | 1.10 USD | 50,000 |
+| P1, low poly (`P1-20260311`) | 0.40 USD | 0.50 USD | 20,000 |
 
-Estimates were verified 2026-10-21 (1 credit = 0.01 USD) and are per task, not actual charges.
-They cover a textured PBR model at standard quality, so the adapter always sends `texture` and
-`pbr` as true and exposes no setting that would change the price (detailed textures, quad meshes,
-smart low-poly). The settings it does expose are `model_version` (v2.5, v3.0 or v3.1, dated),
-shape and texture seeds and a face limit (1,000–1,500,000).
+v3.5 is the version Tripo [recommends](https://developers.tripo3d.ai/en/docs/models-and-versions).
+Prices were read on 2026-12-23 from Tripo's [pricing page](https://developers.tripo3d.ai/en/pricing)
+(1 credit = 0.01 USD); v3.0 isn't in the page's table, only in its price calculator. They cover a
+textured PBR model at standard quality, so the adapter always sends `texture` and `pbr` as true and
+exposes no other setting that changes the price (detailed textures or geometry, quad meshes, smart
+low-poly). They are estimates: a finished task is charged the `credits_consumed` its
+[status](https://developers.tripo3d.ai/en/docs/task-query) names, at
+[0.01 USD each](https://developers.tripo3d.ai/en/docs/billing), or the estimate when it names none.
+The amount of a queued or running task is only reserved, and is ignored. A face limit over the chosen
+version's is refused on the card and in the quote, so before anything upstream of it is paid for; the
+adapter checks it once more before sending.
+
+**v2.5 is gone.** Tripo switched `v2.5-20250123` off on 2026-12-01 and refuses it. A card saved with
+it opens as it was, says so, and can't run; **Update card** (`node.migrate`) gives it v3.1, which
+costs what v2.5 was estimated at. Models made before the change, with v2.5 or another version, stay
+current and keep feeding other cards. See the [decision](decisions/2026-12-23-tripo-api-v3.md).
+
+**Tasks from before version 3.** The saved handle says which API a task belongs to: `{"v": 2, "api":
+"v3", "type": …}`, or `{"v": 1, "type": …}` from an older NodeCraft. Those are followed on version 2
+(`https://api.tripo3d.ai/v2/openapi/task/…`), with its field names (`consumed_credit`, `pbr_model`),
+to their result. Following sends nothing, so no task is created or charged a second time. Nothing is
+created on version 2.
 
 Images (PNG, JPEG or WebP whose bytes match their type, at most 20 MB each) are uploaded first;
 each upload returns a token and creates no task, so a failed upload is a proved non-acceptance.
 The task request comes next and is the paid step: from then on a lost reply may have billed, and
 there is no idempotency key, so a submit is never retried automatically. The exceptions are the
-refusals in Tripo's error table that happen before a task exists, each at its documented status:
-401 `1002`, 400 `1003`/`1004`, 429 `1007`/`2000` and 403 `2010` (too little credit "to create this
-task"). They release the reservation, and the rate limits are retried with back-off (#631).
-Polling is every three seconds and reports Tripo's queue position and percentage. Tripo has no
-cancel endpoint, so cancelling a run stops waiting but not the task.
+refusals in Tripo's [error table](https://developers.tripo3d.ai/en/docs/error-handling) that happen
+before a task exists, each at its documented status and only when the reply names no task:
 
-A finished task names short-lived (about five minutes) result links. The adapter takes the PBR
-model, then the plain or base model, and downloads it **without the key**, from public `https`
-hosts only (no IP literals, single-label or internal names such as `*.internal` or `*.local`,
-ports or credentials in the link). A failed download is retryable: the next poll hands out a
-fresh link, so an expired one never loses a billed model. The download must be a whole glTF 2.0
-binary (`glTF` magic, version 2, length matching) of at most 256 MiB; anything else is refused as
-malformed, and since the task already ran it may still have been billed. Error replies map
+| Status | Codes | What the person reads |
+|---|---|---|
+| 400 | `1003`, `1004`, `2002`, `2003`, `2004` (a request or file it can't use) | Tripo's reason |
+| 400 | `2008` (content policy) | change the prompt or the image |
+| 400 | `2015` (a version it switched off) | choose another model version on the card |
+| 401 | `2`, `1002` (the key) | Tripo's reason |
+| 403 | `2010` (too little credit "to create this task") | add credits at Tripo |
+| 404 | `4001` (no such address) | Tripo's reason |
+| 429 | `1007`, `2000` (rate and task limits) | retried with back-off |
+
+They release the reservation (#631). Every other failure of the create, a 5xx included, keeps it.
+Polling is every three seconds and reports the percentage when Tripo gives one. A state that is
+neither success nor failure (`unknown`, or a new one) keeps the task waiting as long as any job may.
+A failed task shows Tripo's `error_message`; its `error_code` has other numbers than the table above
+and is not read. Tripo documents no way to cancel a task, so cancelling a run stops waiting but not
+the task.
+
+A finished task names a short-lived result link. The adapter downloads it at once, **without the
+key**, from public `https` hosts only (no IP literals, single-label or internal names such as
+`*.internal` or `*.local`, ports or credentials in the link). A failed download is retryable: the
+next poll hands out a fresh link, so an expired one never loses a billed model, and its message says
+the task isn't bought again. Tripo deletes the files
+[7 days after the task](https://developers.tripo3d.ai/en/blog/asset-retention-policy): a task
+followed later than that ends with a message that says so, and stays charged. The download must be a
+whole glTF 2.0 binary (`glTF` magic, version 2, length matching) of at most 256 MiB; anything else is
+refused as malformed, and since the task already ran it may still have been billed. Error replies map
 Tripo's codes onto the shared kinds (auth, rate limit and quota with `Retry-After`, content
 policy, credit, input errors, server); their messages are cut short and withheld if they echo
 the key. Limits can only be lowered.
@@ -1249,6 +1599,9 @@ the key. Limits can only be lowered.
 The multiview task needs the front view and at least one other; the card accepts a front view
 alone and the adapter refuses it before anything is uploaded. Tripo is native only: the adapter
 fetches results with no-redirect requests, which the builtin browser transport refuses.
+
+**Nothing of version 3 has been verified live yet:** the adapter and its fixtures follow Tripo's
+documentation.
 
 **Not verified live yet:** the model files Tripo returns are expected to be plain GLBs. A GLB that
 needs an extension the mesh decoder doesn't read (meshopt or Draco compression, say) still
@@ -1279,7 +1632,9 @@ share it and appear on the **Generate 3D** card:
 | `meshy.remesh` | `remesh` | a wired GLB model | 0.10 USD |
 
 Estimates were verified 2026-10-21 at 0.02 USD a credit (the Pro plan's rate; other plans pay a
-little more or less per credit) and are per task, not actual charges. The adapter fixes
+little more or less per credit) and are per task, not actual charges. The credits a finished task
+says it used ([`consumed_credits`](https://docs.meshy.ai/en/api/text-to-3d)) are kept with its result
+as billable units; the charge stays the estimate, since a credit has no one price. The adapter fixes
 everything that changes the price: Text to 3D asks for the untextured preview stage (20 credits);
 image and multi-image ask for textured PBR models with 2K textures (30 credits); retexture paints
 2K PBR textures (10 credits); remesh is 5. The settings it exposes are the model (Meshy 6 or 7.1,
@@ -1300,7 +1655,7 @@ with the same checks as Tripo's (no IP literals, internal names, ports or creden
 glTF 2.0 binary of at most 256 MiB; a failed download retried on the next poll's fresh link).
 Error replies map HTTP statuses onto the shared kinds (400/422 input, 401/403 auth, 402 credit,
 404, 429 with `Retry-After`, 5xx server or busy) with Meshy's message cut short, and withheld if
-it echoes the key. A failed task reports Meshy's reason. Limits can only be lowered. Meshy is
+it echoes the key. A documented refusal of the task request releases the reservation. A failed task reports Meshy's reason. Limits can only be lowered. Meshy is
 native only for the same reason as Tripo.
 
 **Not verified live yet:** Meshy's data URI support for models is documented but untested here,
@@ -1363,6 +1718,19 @@ Preset field is a picker showing the names (#676), and `node.options` lists them
 control characters or echoes the key, are left out and counted; a list over 1,024 presets is
 refused whole. A restyle without a preset, or with one that isn't a UUID, is refused before
 anything is uploaded or paid, and a preset the latest list doesn't have is reported on the card.
+
+**SOUL 2 image to image (#1043).** **Higgsfield SOUL 2 image to image**
+(`higgsfield.soul-2-i2i`, `higgsfield-ai/soul/v2/image-to-image`, checked 2026-11-06 against its
+[API reference](https://open.higgsfield.ai/models/higgsfield-ai/soul/v2/image-to-image/api-reference))
+takes a prompt and exactly one scene image wired to **image** (PNG, JPEG or WebP, under the same
+size limit as Kling's image), plus SOUL 2's aspect ratio, resolution, 1 or 4 images, seed and
+optional Soul ID with its strength. The scene image is staged through the upload grant, without
+the key, and sent as `image_url`; a Soul ID is confirmed ready on the account first, so an
+identity that isn't is refused before any upload or payment. No scene image is refused before
+anything is sent: an identity never stands in for it. Higgsfield always reworks this model's
+prompt from the image, so it has no **Enhance prompt** switch and none is sent. The page states no
+price; like SOUL 2 it is priced in credits, so the run is estimated by Higgsfield or needs the
+unknown-price consent, and its submit is idempotent like the other queue models.
 
 **Soul IDs (#180).** A Soul ID is an identity trained on the Higgsfield account. SOUL 2's
 optional **Soul ID** field (`custom_reference_id`) names one, and **Soul ID strength**
@@ -1474,8 +1842,8 @@ NODECRAFT_LIVE_HIGGSFIELD=1 NODECRAFT_LIVE_HIGGSFIELD_ACKNOWLEDGE_COST=1 HIGGSFI
 
 The adapter tracker [#20](https://github.com/CypherNaught-0x/nodecraft/issues/20) is implemented
 across the following merged changes. Generation works in the desktop app and headless CLI.
-The desktop app and browser preview request the account voice list; streamed previews are
-desktop-only. The CLI does not request either capability. The host limits below apply.
+The desktop app and browser preview request the account voice list and streamed previews; the
+CLI requests streamed previews (#1070) but not the voice list. The host limits below apply.
 
 | Tracker requirement | Implementation and offline coverage |
 |---|---|
@@ -1550,8 +1918,11 @@ goes through the same no-redirect transport; a stream cut short is a lost reply,
 and keeps the previews already reported. Sound effects, music and the voice changer never stream.
 The audio before each chunk is previewed only once that chunk arrives, so the last chunk never
 makes a preview: a transport that can't stream hands the whole reply over as one chunk and makes
-none, rather than one equal to the result. The desktop app's runner asks for previews and its
-speech cards play them while the sound arrives (#875); the CLI's and the browser's don't.
+none, rather than one equal to the result. The desktop app's and the browser's runners ask for previews and their
+speech cards play them while the sound arrives (#875, #1070). In the browser the body is read as
+`fetch` streams it (reqwest's `bytes_stream`), under the same cap, so previews arrive there too.
+`nodecraft-cli run` asks for them as well and writes `<node>: <n> KiB of sound so far` to stderr
+as a sound grows, at most once a second per job; stdout keeps the JSON report.
 
 The ignored live tests speak one short sentence with Flash v2.5 (about 0.002 USD) and stream one
 through `/stream` with Eleven v3 as `mp3_44100_128`, checking that its previews grow and are never
@@ -1575,8 +1946,38 @@ current values survive hiding, and renamed ports keep their wires. The editor as
 before disconnecting wires or clearing history after a change of result media types. Finish or
 cancel a card's run before editing its fields.
 
+**Dynamic inputs.** Newer ComfyUI nodes have inputs that depend on other inputs: a resize node
+shows `width` or `multiplier` by its mode, and a batch node grows one more image each time one is
+connected. NodeCraft reads these from the server's node list and treats each as an input of its
+own, named as ComfyUI names it in the API format: `resize_type.width`, `images.image0`,
+`loras.0.strength`. They can be exposed, checked and sent like any other, in both file formats. A
+card using one, or a seed mode, writes workflow config version 3, which older NodeCraft builds
+refuse as unsupported.
+
+**Subgraphs and group nodes.** An editor file with subgraphs, or with the older group nodes, is
+opened up when it is imported: each one is replaced by the nodes inside it, as ComfyUI does before
+it queues a workflow, at any depth. The inner nodes are named by the path to them, so node `4`
+inside `8` inside `9` is `9:8:4`, the id ComfyUI's own API export gives it. Values set on the
+outside of a subgraph win over the ones saved inside, and a bypassed one passes its input through.
+A file that names a subgraph or group node but doesn't hold its contents is refused; open it in
+ComfyUI, save it again and import that. Subgraphs nested more than 32 deep, or that contain
+themselves, are refused too.
+
+**Seeds.** An exposed seed has a mode beside it, starting as the workflow saved it: **Fixed**,
+**Randomise** (each run draws its own), **Add 1** or **Subtract 1** (count from the seed on the
+card, going on from the last one it sent, whichever result is showing). The seed on the card stays
+the number you set. The result's settings record the seed that was sent, with the mode Fixed, so
+using them again makes the same result.
+
+- Numbers stay within what the server says the input takes, and start over at the other end.
+- A whole number ComfyUI offers the same modes for, such as the **Int** node's, has a mode too, so
+  a seed wired from it changes as it did in ComfyUI. Randomise never draws a negative number.
+- After a restart, counting goes on from the card's saved results. A Technique keeps only its own
+  result, so inside one Add 1 and Subtract 1 begin again at the seed on the card when NodeCraft is
+  restarted, and in every `nodecraft-cli` run. Use Randomise there to never repeat a seed.
+
 New imports expose image/video/audio upload inputs, prompts (including single-line prompt
-widgets), seeds, steps, CFG and dimensions. Other scalar widgets, such as reference data,
+widgets), seeds, steps, CFG, dimensions and numbers ComfyUI changed after each run. Other scalar widgets, such as reference data,
 model choices and custom settings, can be exposed in the editor. Internally linked inputs stay
 inside the workflow. Compatible core `PreviewImage` nodes become `SaveImage` nodes in the
 imported copy so PBR previews are retained as results; the source workflow file is untouched.
@@ -1589,6 +1990,82 @@ when its response supplies node ids; results without node ids retain the server'
 identified results. Older saved handles retain their previous ordering. Renaming a media list
 port writes workflow config version 2, which older NodeCraft builds refuse as unsupported.
 For programmatic editing and explicit disconnection/history flags, see [MCP](mcp.md).
+
+## ComfyUI preview pictures
+
+While a sampler works, the desktop app shows the newest picture of what it is making under the
+card, below its progress. The card keeps its size and its last result; the picture is never saved,
+recorded or used as a result, and goes when the job ends.
+
+NodeCraft asks the server to make previews for its own prompts, with the method set to automatic
+(`extra_data.preview_method`), so they appear without starting ComfyUI with `--preview-method`.
+Only nodes that send previews have any: a workflow without a sampler shows none. Pictures are read
+from the progress socket, at most one a second is shown, and one over 4 MiB, over 4096 pixels a
+side, or that isn't a JPEG, PNG or WebP is dropped. Servers that don't say which prompt a picture
+belongs to have it shown only while exactly one of NodeCraft's prompts is running there. The
+command line and the browser don't ask for pictures, and a run resumed after a restart has none.
+
+## ComfyUI progress over HTTPS
+
+A server at an `https://` address reports progress over a secure WebSocket (`wss://`), as one at
+`http://` does over a plain one. The certificate must be one this computer trusts, for that host,
+as for every other request; a private certificate authority works once it is in the system's
+certificate store. The server's token is sent only after that check. A proxy that doesn't pass
+WebSocket upgrades on leaves runs to polling, which reports the queue and the result but no
+fraction, node name or picture.
+
+## ComfyUI partner nodes
+
+Partner nodes are ComfyUI's paid nodes: they run on a model maker's service and spend the credits
+of a Comfy account. ComfyUI's own window signs in for them; a workflow sent by another program
+needs the account's API key. To run them on a server of yours from the desktop app or
+`nodecraft-cli`:
+
+1. Save the key as **comfy-cloud** in API keys (the same one Comfy Cloud uses).
+2. In the **ComfyUI servers** panel turn on **Send my Comfy key for partner nodes** for that
+   server, or set `send_comfy_key = true` in its `[[providers.comfyui]]` entry.
+
+- **Who can read it.** Whoever runs the server can read the key, and some older ComfyUI versions
+  also list it in their queue and history for everyone who can open the server. Turn it on only
+  for servers you trust. It is off for every server until you do, and changing the address in the
+  panel turns it off again.
+- **Where it goes.** Only in the `extra_data.api_key_comfy_org` of a prompt whose workflow holds a
+  partner node (`api_node` in the server's node list). It is never sent over plain HTTP outside
+  this machine or a private IP address, even where the server's own token may be, and never
+  follows a redirect. If the server repeats it in an error, it is taken out. The browser app never
+  sends it.
+- **Not in your pictures.** ComfyUI writes the workflow, and anything under
+  `extra_data.extra_pnginfo`, into the images it saves. The key is in neither, so it isn't written
+  there (checked with ComfyUI 0.49.3).
+- **What it costs.** NodeCraft can't tell the price, so the run shows its cost as unknown and
+  needs your agreement; a finite budget refuses it. If the server reports a partner node that the
+  quote didn't know about, the run stops before anything is uploaded or queued: check the server
+  in the panel, or import the workflow again, and the next quote says so.
+- **Never paid twice by itself.** A partner run that fails is not tried again automatically, even
+  where another would be (out of memory, say). When the server's answer to the prompt is lost,
+  NodeCraft asks the server whether it has the prompt and follows it if so; if not, the run fails
+  and says that credits may have been spent. While the server can't be reached, NodeCraft keeps
+  asking for the prompt, as it does for one it knows was queued, and never sends it again. Only
+  ComfyUI's own queue and history say where the prompt is, or that the server doesn't have it.
+  Anything else at its address counts as not being reached, whatever its status: a tunnel's "not
+  found" or "bad gateway" page, a sign-in page, JSON that is no queue. (An access token the server
+  refuses, HTTP 401 or 403, ends the run at once so you can correct it; the prompt is kept, for up
+  to five such answers.) A result file that isn't found, or comes back as a page, is tried a few
+  times, and the card's next run fetches it. After about three hours without an answer (three tries
+  of an hour each) the run fails, but the prompt is kept: the card's next run, or the next launch,
+  asks for it.
+- **Stopping it too late** keeps the result: a prompt that has finished by the time the server is
+  asked, at the next launch for one, is fetched and not recorded as stopped. ComfyUI stops only
+  between two steps, so one whose last step is already running finishes too, and is fetched as well.
+- **When you run the card again** after such a loss, NodeCraft looks for the old prompt first and
+  sends a new one only if the server doesn't have it. A server forgets its prompts when it is
+  restarted, so the card says that this may cost a second time. A run that was stopped before
+  anything was sent, or that ComfyUI's own check of the workflow refused, keeps no charge.
+  Removing the key, or turning the setting off, before the card runs again changes none of this for
+  a prompt that may already have been paid for.
+- **Without the key**, such a workflow is sent as before, and the server refuses its partner nodes
+  unless it has a key of its own. The error then says what to turn on. As the server may pay with
+  such a key, everything above about not paying twice holds for this run too.
 
 ## Comfy Cloud workflows
 
@@ -1631,7 +2108,8 @@ same template expansion as local servers and still require their models to exist
   file and in total (256 MiB, all NodeCraft keeps of one run) and in count (256), sniffed, and latents are skipped; an
   expired signed link is a retryable failure so the next poll fetches fresh ones, while Comfy's own
   refusal of a download (a revoked key, an expired asset, blocked content) is reported as such.
-- **Cancel** posts to `/api/v2/jobs/{id}/cancel`.
+- **Cancel** posts to `/api/v2/jobs/{id}/cancel`, which also answers for a job that has finished. The
+  job is read afterwards, and a result that is there is kept.
 - **Not sent:** the key in `extra_data`. Partner (API) nodes bill extra credits that no NodeCraft
   quote covers, so a workflow using one (`api_node` in the cloud's node list) is refused before
   anything is uploaded or run.
@@ -1706,7 +2184,8 @@ Only a bounded typed error envelope with a recognized matching status/code prove
 before transcription: auth (401/403), credits (402), invalid input (400/422) or rate limit (429).
 These release the reservation; a recognized rate limit can retry through the existing scheduler.
 Status alone, unknown codes, malformed/oversized bodies, transport loss and server errors keep
-possibly-billed evidence and never authorize an ambiguous retry. Provider error text is omitted.
+possibly-billed evidence and never authorize an ambiguous retry. A proven refusal shows Deepgram's
+own reason, made safe to show; no other reply is quoted, since it could hold transcript text.
 See the [documented error contracts](https://developers.deepgram.com/docs/errors).
 
 
@@ -1746,20 +2225,50 @@ and [pricing](https://deepgram.com/pricing).
 ## OpenAI speech and file transcription (`openai-audio`)
 
 Add an OpenAI key under **API keys → openai**. The native host binds it to the
-`openai-audio` catalog provider. Choose **OpenAI speech (ends Jan 6, 2027)** on a Generate audio
+`openai-audio` catalog provider. Choose **OpenAI Realtime speech** on a Generate audio
 card with a prompt, or connect a recording to a Generate text card and choose **OpenAI file
 transcription**. These use the same quote, acceptance, budget and result-history commands as
 other generated media. The adapter compiles for wasm, but a custom browser host must supply
 transport/routing; the shipping browser does not configure paid credentials here.
 
-Speech uses `gpt-4o-mini-tts-2025-12-15` at `/v1/audio/speech`, a built-in voice, speed from
-0.25 to 4 and an optional style instruction. Input is limited to 4,096 characters and output
-is MP3. The catalog identifies it as AI-generated speech; disclose that to listeners.
-**OpenAI has deprecated these speech models and will shut them down on January 6, 2027.**
-Migration is needed before that date. The suggested Realtime replacement is a separate API,
-not a model accepted by this endpoint, and is not implemented here. See the
-[speech guide](https://developers.openai.com/api/docs/guides/text-to-speech) and
-[deprecation notice](https://developers.openai.com/api/docs/deprecations), checked 2026-10-24.
+**OpenAI Realtime speech** (`openai-audio.realtime-mini`) runs `gpt-realtime-2.1-mini`, the
+replacement OpenAI names for its speech models, over the Realtime API: one `wss://` session per
+job, one response, 24 kHz mono audio saved as WAV. Voices are alloy, ash, ballad, cedar, coral,
+echo, marin, sage, shimmer and verse; speed is 0.25 to 1.5; instructions say how to speak. Input is
+limited to 4,096 characters.
+
+- It is a conversational model told to read the text aloud. **OpenAI says the words may not match
+  the text exactly**, so listen before publishing. Disclose to listeners that the voice is
+  AI-generated.
+- Opening the session costs nothing; the job counts as paid from the moment a response is asked
+  for. A refusal that made nothing releases the charge; anything lost after that point is kept as
+  possibly billed and never sent again by itself.
+- Sound that already arrived is kept when the speech ends early: the connection is lost, OpenAI
+  reaches its token limit or a rate limit, an hour passes, or the file reaches 256 MiB (about an
+  hour and a half). The desktop app holds the partial WAV in the queue panel and says why, where it
+  can be put on its card or the canvas or discarded; nothing after the card runs on half a reading.
+  `nodecraft-cli` has no queue to hold it in, so it records the audio and reports the step as
+  `cut_short`. The charge is the tokens OpenAI reported, or the quoted most when it reported none.
+  Speech OpenAI's content filter stops is not kept.
+- WAV takes 2.9 MB a minute. A file over 16 MiB needs a project that stores large results on disk,
+  so a window without that refuses, before anything is paid, a text over 1,000 bytes and a short one
+  slower than 0.6.
+- The quote is the most a run can cost: up to 0.094 USD for a text of at most 1,000 bytes, up to
+  0.67 USD for a longer one or one made earlier in the same run. The finished run is charged the
+  tokens OpenAI reports, at the
+  [published prices](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini).
+- The socket uses the operating system's certificates and connects directly: it does not go
+  through an HTTP proxy, and a browser cannot use it.
+
+**OpenAI speech** (`openai-audio.mini-tts`) is `gpt-4o-mini-tts-2025-12-15` at `/v1/audio/speech`,
+returning MP3. **OpenAI shuts it down on January 6, 2027.** From that day (UTC) NodeCraft no longer
+offers it and refuses a run before anything is sent, naming the replacement. A saved card keeps the
+model until you change it: **Model ending soon** (later **Model switched off**) on the card opens
+the change for review. Voice, speed and instructions carry over; the voices fable, nova and onyx,
+and speeds above 1.5, don't exist on the replacement and go back to its defaults, which the review
+says. See the [deprecation notice](https://developers.openai.com/api/docs/deprecations) and the
+[Realtime guide](https://developers.openai.com/api/docs/guides/realtime-conversations), checked
+2026-12-22.
 
 Transcription uses current `gpt-transcribe` at `/v1/audio/transcriptions`, uploading one MP3,
 WAV, FLAC, Ogg or M4A recording up to 25 MB, plus an optional context prompt. It returns plain
@@ -1767,8 +2276,8 @@ text in the card history. This initial integration does not expose WebM/video co
 translation, diarization or realtime transcription. See the
 [file transcription guide](https://developers.openai.com/api/docs/guides/speech-to-text).
 
-Both entries show **Usage based (USD)**, requiring acceptance of one unpriced job; there is
-no guaranteed price ceiling. Speech does not return billable token counts here. Transcription
+The MP3 speech model and transcription show **Usage based (USD)**, requiring acceptance of one
+unpriced job; there is no guaranteed price ceiling. The MP3 speech model does not return billable token counts. Transcription
 records [the published $0.0045/minute rate](https://developers.openai.com/api/docs/models/gpt-transcribe)
 only if its response includes valid duration usage; otherwise the cost remains unknown.
 Requests never automatically replay after an uncertain paid submission, do not follow
@@ -1785,13 +2294,37 @@ two paid requests only with separately authorized spending, `OPENAI_API_KEY`, an
 `NODECRAFT_LIVE_OPENAI_AUDIO=1` and `NODECRAFT_LIVE_OPENAI_AUDIO_ACKNOWLEDGE_COST=1`.
 No live service availability or quality claim follows from offline tests.
 
-## Black Forest Labs: direct FLUX.2 klein 4B (#33)
+## Black Forest Labs: direct FLUX.2 and Kontext (#33, #1060)
 
-In **API keys**, save your Black Forest Labs key under account `bfl`, then select
-**FLUX.2 klein 4B (BFL)** on an image generation card. This uses BFL directly, with no
-aggregator account. The built-in catalog supports one text prompt (up to 16 KiB), optional
-32-bit seed, and width/height from 64 to 1984 pixels in steps of 16. It requests one PNG.
-Image references, editing, webhooks and custom endpoints are not exposed by this adapter.
+In **API keys**, save your Black Forest Labs key under account `bfl`, then select a BFL model on
+an image generation card. This uses BFL directly, with no aggregator account.
+
+| Model | Catalog id | Input | Price ([bfl.ai/pricing](https://bfl.ai/pricing), 2026-11-06) |
+|---|---|---|---|
+| FLUX.2 klein 4B | `bfl.flux-2-klein-4b` | prompt | 0.014 USD first megapixel, 0.001 each more |
+| FLUX.2 klein 9B | `bfl.flux-2-klein-9b` | prompt | 0.015 USD first megapixel, 0.002 each more |
+| FLUX.2 pro | `bfl.flux-2-pro` | prompt | 0.03 USD first megapixel, 0.015 each more |
+| FLUX.2 max | `bfl.flux-2-max` | prompt | 0.07 USD first megapixel, 0.03 each more |
+| FLUX.2 flex | `bfl.flux-2-flex` | prompt | 0.05 USD first megapixel, 0.05 each more |
+| FLUX.1 Kontext pro | `bfl.flux-kontext-pro` | prompt and one image | 0.04 USD per image |
+| FLUX.1 Kontext max | `bfl.flux-kontext-max` | prompt and one image | 0.08 USD per image |
+
+- **FLUX.2 text-to-image** takes one text prompt (up to 16 KiB), an optional 32-bit seed, and
+  width/height from 64 to 1984 pixels in steps of 16, and requests one PNG of exactly that size.
+  For pro and max, `disable_pup` is not sent; flex's `prompt_upsampling` (on by default), steps
+  (50) and guidance (5.0) stay at BFL's defaults. None of those is exposed yet.
+- **Kontext editing** takes one text prompt and one PNG, JPEG or WebP image of at most 10 MiB,
+  whose bytes must match its type and whose header must read as a whole image of at most 8192
+  pixels a side, sent base64-encoded as the schema's `input_image` ("Base64
+  encoded image or URL"), plus an optional seed. The output's size follows the input, so the
+  request fixes none, and any PNG of at most 4,000,000 pixels and 2048 on a side is accepted.
+  Kontext's experimental extra reference images and its aspect ratio are not exposed.
+- **Why FLUX.2 editing isn't offered:** the FLUX.2 schemas describe `input_image` only as
+  "Path to the input image", their examples are HTTPS URLs, and nothing documents base64 for them.
+  NodeCraft doesn't host the person's images at a public URL, so it would have to guess an
+  encoding the API may refuse after charging. Kontext's schema documents base64, so editing goes
+  there.
+- Webhooks, custom endpoints and BFL's safety-tolerance setting are not exposed.
 
 The [official generation API](https://docs.bfl.ai/quick_start/generating_images) returns a
 job and its cluster polling URL. NodeCraft validates and saves those, polls the same task
@@ -1801,11 +2334,19 @@ credentials or redirects. Replies are capped at 64 KiB, image bytes at 32 MiB, d
 image allocation at 64 MiB, and output geometry must match the request. Native desktop
 transport is supported; the built-in browser transport returns an unsupported error.
 
-[BFL pricing](https://bfl.ai/pricing?category=flux.2) depends on pixels and credits.
-NodeCraft currently marks the cost as unknown usage pricing. Running requires explicit
-acceptance of an unpriced job; a finite budget cannot admit it. The API's credit fields
-are not recorded as dollars. Once the paid request is sent, lost replies are never retried
-automatically: BFL documents no idempotency key. Cancellation stops local waiting but
+**Price (#1062, checked 2026-11-06).** [BFL pricing](https://bfl.ai/pricing) lists FLUX.2
+[klein] 4B at "1st MP $0.014 / Add'l MP $0.001" (and $0.001/MP per reference image, which
+text-to-image doesn't send), billed in credits of $0.01
+([docs](https://docs.bfl.ai/quick_start/pricing)), with "Resolution … rounded up to the next MP"
+of 1024 × 1024 pixels. The card's width and height are known before the run, so the quote follows
+BFL's list price as checked (the invoice itself is in credits): 0.014 USD for the default 1024 × 1024, 0.001 USD more per started megapixel above the
+first (at most 0.017 USD at 1984 × 1984), through the catalog's `per_output_megapixel` pricing.
+A run needs that price accepted, and a budget counts it. A finished image is charged the `cost` in
+BFL's receipt ("Cost in credits for this request",
+[API reference](https://docs.bfl.ai/api-reference/)) at 0.01 USD a credit, or the estimate when the
+receipt names none; the saved handle carries it, so a restart keeps it. Once the paid request is sent, lost replies are never retried
+automatically: BFL documents no idempotency key. A documented refusal (bad input, no credits, too
+many active tasks) releases the reservation, with BFL's reason. Cancellation stops local waiting but
 cannot confirm a remote stop or prevent billing. A successful saved handle can be resumed
 without sending another create request.
 
@@ -1838,11 +2379,14 @@ Input safety refusals may be billed. No paid live verification was performed for
 
 One paid create returns a resumable UUID. The shared runner polls at five-second intervals.
 A lost reply may hide a billed task: Runway has no documented submission deduplication, so an
-uncertain create is not retried. A failed result download resumes the task and obtains a fresh
-link. JSON replies are limited to 64 KiB; videos to 256 MiB. The downloaded MP4 must have readable
-headers, dimensions no greater than 4096 pixels and duration no greater than 60 seconds; this
-checks the container metadata, not every encoded frame. Only public CloudFront HTTPS result
-links are admitted. API credentials never accompany downloads and redirects are refused.
+uncertain create is not retried. A create it documents as refused (400, 401, 429) made no task: it
+releases the reservation and names the field Runway rejected. The same reply to a later status check
+or cancel says nothing about the task, so its message still warns that it may be billed. A failed
+result download resumes the task and obtains a fresh link. JSON replies are limited to 64 KiB;
+videos to 256 MiB. The downloaded MP4 must have readable headers, dimensions no greater than 4096
+pixels and duration no greater than 60 seconds; this checks the container metadata, not every
+encoded frame. Only public CloudFront HTTPS result links are admitted. API credentials never
+accompany downloads and redirects are refused.
 The builtin browser transport cannot provide no-redirect requests, so it refuses this adapter;
 wasm compilation is supported for hosts with an audited transport.
 
@@ -2092,8 +2636,9 @@ budgets. Parsed documented validation, auth, credit, moderation and rate-limit r
 the reservation; unparsed replies, lost creates and server errors remain possibly billed and
 are not automatically submitted again. Transient audio poll failures retry the original id.
 Stability documents no cancellation endpoint or create idempotency guarantee, so cancellation
-cannot promise that a generation stops or is refunded. Keys and provider error bodies never
-enter the project or user-facing diagnostics.
+cannot promise that a generation stops or is refunded. An error shows Stability's own list of
+problems under the rules in "Submission certainty"; keys and whole error bodies never enter the
+project or a message.
 
 Offline contract and RunHost tests cover all three media families, cost consent, exact dated
 prices, refusal billing, lost replies and audio resume. The ignored `live_stability_one_chosen_family`
@@ -2233,10 +2778,16 @@ and [overview](https://docs.magnific.com/api-reference/image-upscaler-precision-
 were checked on **2026-10-27**. [API pricing](https://docs.magnific.com/pricing) consumes
 organizational credits even when a plan includes unlimited use in the web app. No verified
 current credit-to-currency rate is available, so the quote is **unknown**, never free or a
-fixed EUR amount. Running requires explicit acceptance of one unpriced job; finite monetary
+fixed EUR amount. Re-checked 2026-11-06 (#1062): the [pricing page](https://docs.magnific.com/pricing)
+says only that calls deduct credits, and the
+[Precision V2 overview](https://docs.magnific.com/api-reference/image-upscaler-precision-v2/overview)
+that pricing "is based on output image area in pixels … See the Pricing page for current
+rates", which states none; the detailed credit page it links refused to load. Third-party
+figures disagree and aren't a source. Running requires explicit acceptance of one unpriced job; finite monetary
 budgets cannot establish that an unknown price fits. The adapter does not invent an invoice.
 
-Submission stores a task UUID for polling after restart. Lost or ambiguous paid replies are
+Submission stores a task UUID for polling after restart. A documented 400 or 401 releases the
+reservation, with Magnific's reason. Lost or ambiguous paid replies are
 never automatically replayed, and the API has no documented remote cancellation contract.
 Cancelling locally does not promise to stop the provider or avoid credit consumption. The
 [quickstart](https://docs.magnific.com/quickstart) says output links expire **30 minutes after
@@ -2428,8 +2979,22 @@ the encoded image is bounded before decoding or base64 allocation. Resolution, n
 seed, frame rate, audio, safety and output-count controls are not exposed or sent. The service's
 other defaults apply; the absence of a safety field is not a claim about moderation.
 
-This initial integration covers **current image-to-video only**. Text-to-video, multiple
-keyframes, Pikaframes, effects, the separate native Pika API and Pika 2.2 are outside this scope.
+**Keyframes (#1061).** **Pika 2.5 keyframes (fal)** (`fal.pika25-keyframes`,
+`fal-ai/pika/v2.5/pikaframes`, checked **2026-11-06** against fal's
+[model/rates](https://fal.ai/models/fal-ai/pika/v2.5/pikaframes),
+[API](https://fal.ai/models/fal-ai/pika/v2.5/pikaframes/api) and
+[formal schema](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/pika/v2.5/pikaframes))
+takes a prompt and **2 to 5** images wired to **keyframes**, in order, under the same image
+limits as the first frame. Its one setting is the whole clip's length, **5 to 25 seconds**,
+split across the transitions in whole seconds (the first ones a second longer when it doesn't
+divide). fal bills "$0.05 for 720p" a second with a 5-second minimum; the catalog fixes 720p and
+starts at 5 seconds, so the quote of **$0.05 per second** is exact. The request has exactly
+`prompt`, `image_urls`, `transitions` (each a `duration`) and `resolution="720p"`; per-transition
+prompts, negative prompt and seed aren't sent. Results are admitted up to 26 seconds.
+
+**Not offered.** Pika text-to-video: fal's v2.2 model was removed on 2026-10-29 and v2.5 has
+none (checked 2026-11-06). Pikaframes v2.2 was removed the same day. Effects, the separate
+native Pika API and other Pika 2.2 models are outside this scope.
 The native service uses a separate credential/protocol; it is not configured with a fal key.
 
 The [fal queue contract](https://fal.ai/docs/api-reference/inference-api/queue/submit-path)
@@ -2490,7 +3055,10 @@ The three current aliases are `fal-ai/heygen/avatar4/image-to-video`,
 [Speed](https://fal.ai/models/fal-ai/heygen/v3/lipsync/speed/api) and
 [Precision](https://fal.ai/models/fal-ai/heygen/v3/lipsync/precision/api) schemas and prices
 were checked **2026-10-28**. Published rates are **USD 0.10, USD 0.05 and USD 0.10 per output
-second**, respectively. They do not establish strict output-duration or rounding guarantees.
+second**, respectively. They do not establish strict output-duration or rounding guarantees. Re-checked 2026-11-06 (#1062): each page still reads "Billed per second of output video"
+($0.1000/s, $0.0500/s, $0.1000/s), and none says how the output's length follows from the
+inputs (lip sync allows `enable_dynamic_duration` "to match the new audio") or how it is
+rounded, so the consent gate stays.
 Quotes therefore remain **unknown/by usage USD** and require explicit consent to one
 unpriced job. A measured input length is not a monetary ceiling; finite money budgets
 cannot establish that an unknown price fits. No currency invoice is invented.

@@ -91,6 +91,11 @@ list (2..=MAX_CHANGES unique IDs on the shown canvas); when supplied it frames t
 including collapsed-field headers for hidden cards, without changing the person's selection.
 Without `nodes` it frames the selection. These operations change only the view, without
 document revisions, undo entries or events. Headless control/MCP sessions remain Unsupported.
+The four `view.ui_scale.*` commands (#1107) also run through the live host: they set the
+window's interface size, which the app applies on its next frame and saves with its settings. So do
+`view.theme.set {theme}` (`dark` or `light`) and `view.motion.set {motion}` (`full` or `less`), and
+`settings.get {name?}` and `settings.set {name, value}`, which reach the settings of the Settings panel. Over this
+channel `settings.set` takes only those an agent may set ([mcp.md](mcp.md#settings)).
 The five `canvas.search_*` commands use the app's existing scoped search host: open the bar,
 set a query, step next/previous, or close it. Queries retain the 1024 UTF-8 byte bound and the
 incremental per-frame scanner; a response may report scanning before the match is framed.
@@ -99,7 +104,8 @@ search capability.
 The tag filter (`canvas.tag_filter_*`), the discussions panel (`canvas.comments_toggle`,
 `comment.open`) and Format selection (`canvas.auto_format`) reach the window the same way (#360).
 Format selection measures the cards named in its optional `nodes` list, or the selection when
-there is none. It is the one live command that edits the document, in one undoable step.
+there is none, for the card heights in its optional `card_layout` when that is given. It is the one live
+command that edits the document, in one undoable step.
 
 Classification is shared with MCP; the live host does not widen it. Human-only and unclassified
 commands stay excluded. Agent-visible `run.start` still requires engine quote/consent validation
@@ -117,9 +123,14 @@ command, and any command that would change the project, is refused as `busy` nam
 `file.cancel`; reads still answer. `file.status` (read-only) says whether a save, open or
 recovery is still running (`operation`: kind, phase, whether a cancel was asked) and how the last
 one ended (`last`: kind, `ok`, and the error when it failed, such as a full disk or a file that
-can't be read), plus `dirty`, `titled`, `read_only` and `recovery_required`. It names no path.
+can't be read), plus `dirty`, `titled`, `read_only` with its `read_only_reason` (`{code, message, …}` or null), and
+`recovery_required`. It names no path.
 Poll it after a save or open, or stop the operation with `file.cancel`. The same holds for MCP
-through the bridge. The in-canvas agent has no allowed folders, so it can't save or open at all;
+through the bridge. `file.save` (and `file.save_as` to the project's own file) fails with
+`conflict`, writing nothing, when something else changed that file since NodeCraft last read or
+wrote it; the failure shows in the reply or in `file.status`. Save elsewhere with `file.save_as`, or
+pass `overwrite: true` to replace the other version. While the window asks whether to recover unsaved
+work, everything but reads is refused as `busy` until the person has answered. The in-canvas agent has no allowed folders, so it can't save or open at all;
 it can read `file.status`. `nodecraft-cli control` below has no save thread and answers saves as
 before.
 

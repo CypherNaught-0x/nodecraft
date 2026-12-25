@@ -1,4 +1,4 @@
-//! ⌘/Ctrl+Enter and Run workflow (#965): a run of the whole canvas is quoted and confirmed like a
+//! Command+Enter and Run workflow (#965): a run of the whole canvas is quoted and confirmed like a
 //! card's own run, and a confirmed run starts exactly the cards it quoted.
 use super::*;
 
@@ -19,6 +19,7 @@ fn record_fresh(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, n: u8) {
         settings: Vec::new(),
         incomplete: None,
         source_versions: Vec::new(),
+        job_keys: None,
     };
     h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": id, "generation": generation}]})).unwrap();
     h.run();
@@ -56,7 +57,7 @@ fn ctrl_enter_quotes_what_changed_and_starts_nothing_until_confirmed() {
     let (mut h, runs) = two_cards();
     assert!(!canvas::text_input_focused(&h.ctx), "the shortcut is pressed on the canvas, not in a field");
     ctrl_enter(&mut h);
-    let confirm = h.state().run_confirm.as_ref().expect("Cmd/Ctrl+Enter asks before running");
+    let confirm = h.state().run_confirm.as_ref().expect("Command+Enter asks before running");
     assert_eq!(confirm.nodes(), [N], "the card with no result; fresh M is left alone");
     assert!(runs.lock().unwrap().is_empty(), "a quote never starts a run");
     assert!(h.query_by_label_contains("Runs 1 card: A red square.").is_some(), "the dialog names what runs");
@@ -90,6 +91,13 @@ fn run_workflow_is_in_the_palette_and_runs_every_generator_through_the_same_quot
     assert!(h.query_by_label_contains("Runs 2 cards:").is_some());
     let accept = h.get_by_label_contains("Run workflow for").accesskit_node().label().unwrap_or_default();
     assert!(accept.contains("0.08"), "both cards are priced: {accept}");
+    let dialog = h.get_by_role(Role::Dialog);
+    let edge = dialog.rect().right() - 33.0;
+    let prices: Vec<_> = ["0.04 USD", "0.08 USD"].map(|price| dialog.query_all_by_label(price).map(|node| node.rect()).collect::<Vec<_>>()).concat();
+    assert_eq!(prices.len(), 3, "each card's price and the total");
+    assert!(prices.iter().all(|rect| (rect.right() - edge).abs() < 1.0), "one edge: {prices:?} at {edge}");
+    let total = dialog.get_by_label("Total").rect();
+    assert!(prices.last().is_some_and(|sum| (sum.center().y - total.center().y).abs() < 1.0 && prices.iter().all(|rect| rect.top() <= sum.top())));
     assert!(runs.lock().unwrap().is_empty());
     press(&mut h, Role::Button, &accept);
     assert_eq!(started(&runs), vec![vec![N, M]], "the confirmed workflow starts exactly the quoted cards");
@@ -152,5 +160,37 @@ fn the_dialog_counts_every_step_past_the_listed_ones_and_says_what_waits_for_a_b
     h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
     h.run();
     assert!(h.query_by_label_contains("Runs 612 steps:").is_some(), "the count is the run's, not the listed page's");
-    assert!(h.query_by_label_contains("700 card(s) after a batch wait for this run's results").is_some());
+    // The button says that, not that an unknown part must be accepted: there is none.
+    h.run_steps(4);
+    let start = h.get_by_label_contains("Run changed for");
+    assert!(start.accesskit_node().is_disabled());
+    start.hover();
+    h.run_steps(60);
+    assert!(h.query_by_label("This run has more steps than can be reviewed here").is_some());
+    assert!(h.query_by_label("Accept the unknown part of the price first").is_none());
+    assert!(h.query_by_label_contains("700 cards after a batch wait for this run's results").is_some());
+}
+
+#[test]
+fn a_run_that_makes_nothing_leaves_the_cards_after_a_batch_out_and_they_wait_for_no_result_of_it() {
+    let (mut h, _) = two_cards();
+    ctrl_enter(&mut h);
+    let mut quote = h.state_mut().session.dispatch("run.changed", &json!({"canvas": C})).unwrap();
+    quote["waiting"] = json!([M]);
+    quote["waiting_total"] = json!(1);
+    let says = |h: &Harness<'static, NodeCraftApp>, words: &str| h.query_by_label_contains(words).is_some();
+    h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
+    h.run();
+    assert!(says(&h, "1 card after a batch waits for this run's results"), "a run that makes something says what waits for it");
+    // Everything it would make is there already.
+    quote["reused"] = json!([N]);
+    quote["steps"] = json!([]);
+    quote["steps_total"] = json!(0);
+    quote["totals"] = json!({});
+    h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Button, "Continue without generating").is_some());
+    assert!(!says(&h, "waits for this run's results"), "nothing is made, so nothing waits for it");
+    // What it leaves out is still named, or it would look done.
+    assert!(says(&h, "1 card after a batch isn't part of this: press"));
 }

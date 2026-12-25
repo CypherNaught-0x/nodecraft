@@ -13,8 +13,7 @@ fn png(shade: u8) -> Vec<u8> {
 }
 
 fn open_assets(h: &mut Harness<'static, NodeCraftApp>) {
-    crate::app::topbar_tests::reveal(h, "Techniques");
-    h.get_by_label("Techniques").click();
+    crate::app::topbar_tests::open_entry(h, "Techniques");
     h.run();
     h.get_by_label("Assets").click();
     h.run();
@@ -72,13 +71,14 @@ fn picked_files_are_imported_with_a_line_each_and_only_the_failed_ones_are_retri
     // Fix two of the failed files, then retry only those that failed.
     std::fs::write(dir.path().join("broken.png"), png(30)).unwrap();
     std::fs::write(dir.path().join("gone.png"), png(50)).unwrap();
-    h.get_by_label("Retry failed (3)").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Retry failed (3)");
     settle(&mut h);
     assert_eq!(sources(&h), ["beach.png", "broken.png", "gone.png"], "{:?}", h.state().notice);
     assert!(h.query_by_label("Retry failed (1)").is_some(), "the text file still fails");
-    h.get_by_label("Dismiss").click();
+    // The two new cards are selected, and their Shared parameters lie over the library's right half.
+    h.state_mut().selection.clear();
     h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Dismiss");
     assert!(h.query_by_label("Retry failed (1)").is_none());
     // Each import is one undo step.
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
@@ -200,8 +200,8 @@ fn retry_is_disabled_while_files_are_imported_and_keeps_the_failed_paths() {
 #[ignore = "runs explicitly configured ffmpeg and ffprobe"]
 fn an_imported_video_keeps_the_length_the_video_service_measured() {
     use nodecraft_types::Value;
-    let ffmpeg = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fragmented.mp4");
     let status = std::process::Command::new(&ffmpeg)
@@ -240,7 +240,7 @@ fn a_file_from_an_address_becomes_a_card_named_after_it_and_keeps_nothing_else_o
     h.state_mut().library.browsers.url = Some("https://192.168.1.20/photo.png".into());
     h.run();
     assert!(h.get_by_label("Import").accesskit_node().is_disabled());
-    assert!(h.query_by_label("addresses on this computer or its local network aren't imported").is_some());
+    assert!(h.query_by_label("Addresses on this computer or its local network aren't imported.").is_some());
 
     let address = "https://cdn.example.com/photos/sunset%20glow.png?sig=s3cr3t";
     h.state_mut().library.browsers.url = Some(address.into());

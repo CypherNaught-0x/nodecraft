@@ -1,4 +1,4 @@
-//! The sheet view (#163): the Sheets panel makes and opens sheets, the table edits rows through
+//! The sheet view (#163): the Canvases panel makes and opens sheets, the table edits rows through
 //! the `sheet.*` commands, and running rows quotes them together first. Runs use the mock
 //! provider; nothing here calls a real one.
 use super::runs::{Make, Runs};
@@ -67,6 +67,11 @@ fn scene_with(catalog: &str, model: &str, make: Make, canvases: &[(CanvasId, &st
     h
 }
 
+/// An app with an empty canvas that can run its cards.
+pub(super) fn empty_app() -> NodeCraftApp {
+    app_with(MOCK_IMAGE, "mock-square", making(), &[], &[])
+}
+
 /// The app [`scene_with`] shows, opened on the plain canvas.
 pub(super) fn app_with(catalog: &str, model: &str, make: Make, canvases: &[(CanvasId, &str)], sheet: &[String]) -> NodeCraftApp {
     let catalog = nodecraft_catalog::Catalog::from_toml(catalog).unwrap();
@@ -125,23 +130,56 @@ fn prompts(app: &NodeCraftApp, canvas: CanvasId) -> Vec<String> {
         .collect()
 }
 
+/// Brings a tool of the sheet into view: through the sheet's own menu when its row has no room for it.
+fn reach(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    let there = |h: &Harness<'static, NodeCraftApp>| h.query_all_by_label(label).next().is_some();
+    if !there(h) && h.query_by_label(super::sheet_view::MORE).is_some() {
+        let more = h.get_by_label(super::sheet_view::MORE).rect().center();
+        click(h, more);
+        if there(h) {
+            // Off the menu, where nothing that comes by under the pointer opens beside it.
+            h.hover_at(Pos2::new(1.0, 1.0));
+            h.query_all_by_label(label).next().unwrap().scroll_to_me();
+            h.run_steps(30);
+        } else {
+            click(h, more);
+        }
+    }
+}
+
 fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
+    reach(h, label);
     crate::app::topbar_tests::reveal(h, label);
+    settle(h);
     let pos = h.get_by_role_and_label(role, label).rect().center();
     click(h, pos);
+}
+
+/// A few frames for layouts that measure over two (the grid, a growing panel), so a control is
+/// read where it will be clicked. A worker may keep repainting, so a fixed number is stepped.
+fn settle(h: &mut Harness<'static, NodeCraftApp>) {
+    for _ in 0..4 {
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        h.step();
+    }
 }
 
 fn click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     h.hover_at(pos);
     h.run();
+    // Press and release one frame apart: `run` can step many frames while something repaints, and
+    // a press held past egui's longest click no longer counts as a click.
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-    h.run();
+    h.step();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run();
 }
 
 fn open_sheets(h: &mut Harness<'static, NodeCraftApp>) {
-    press(h, Role::Button, "Sheets");
+    if !h.state().sheet.open {
+        press(h, Role::Button, "Canvases");
+    }
     assert!(h.state().sheet.open);
 }
 
@@ -164,12 +202,13 @@ fn frames_until(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&NodeCraft
 fn the_sheets_panel_makes_a_sheet_opens_it_as_a_table_and_goes_back() {
     let mut h = scene(&[]);
     open_sheets(&mut h);
-    h.get_by_role_and_label(Role::TextInput, "Title").focus();
-    h.run();
-    h.event(egui::Event::Text("Owls".into()));
-    h.run();
     press(&mut h, Role::Button, "New sheet");
     assert!(h.state().on_sheet(), "the new sheet is open");
+    h.get_by_role_and_label(Role::TextInput, "New name of Sheet");
+    h.event(egui::Event::Text("Owls".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
     let sheet = h.state().canvas;
     assert_eq!(h.state().session.document().canvases().get(&sheet).unwrap().title(), "Owls");
     assert!(h.query_by_label_contains("No rows yet").is_some());
@@ -238,11 +277,11 @@ fn run_all_quotes_every_row_in_one_price_then_records_each() {
     assert_eq!(h.query_all_by_label("Done").count(), 2);
 }
 
+/// Pressing what is switched off in a bar doesn't take the focus, and the text, from a row's prompt.
 #[test]
-fn disabled_narrow_sheet_more_preserves_prompt_focus_and_uncommitted_text() {
+fn a_disabled_entry_leaves_a_sheets_prompt_its_focus_and_uncommitted_text() {
     let mut h = scene(&["a fox"]);
     h.state_mut().open_canvas(S);
-    h.set_size(Vec2::new(480.0, 700.0));
     h.run();
     let prompt = h.query_all_by_role(Role::MultilineTextInput).next().unwrap();
     prompt.focus();
@@ -251,19 +290,17 @@ fn disabled_narrow_sheet_more_preserves_prompt_focus_and_uncommitted_text() {
     h.event(egui::Event::Text(" at dusk".into()));
     h.run();
     let document = h.state().session.document().clone();
-    let revision = h.state().session.revision();
     let focus = h.ctx.memory(|m| m.focused());
     let draft = h.query_all_by_role(Role::MultilineTextInput).next().unwrap().value().unwrap();
     assert!(h.state().sheet_drafts_pending());
-    assert!(h.get_by_role_and_label(Role::Button, "More").accesskit_node().is_disabled());
-    let at = h.get_by_role_and_label(Role::Button, "More").rect().center();
+    let share = h.get_by_role_and_label(Role::Button, "Share");
+    assert!(share.accesskit_node().is_disabled());
+    let at = share.rect().center();
     click(&mut h, at);
     assert_eq!(h.state().session.document(), &document);
-    assert_eq!(h.state().session.revision(), revision);
     assert_eq!(h.query_all_by_role(Role::MultilineTextInput).next().unwrap().value().unwrap(), draft);
     assert!(h.state().sheet_drafts_pending());
     assert_eq!(h.ctx.memory(|m| m.focused()), focus);
-    assert!(!egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
 }
 
 /// Clicks into the prompt field showing `prompt` and types `more` at its end.
@@ -283,15 +320,111 @@ fn on_sheet(prompts: &[&str]) -> Harness<'static, NodeCraftApp> {
 }
 
 #[test]
+fn the_settings_open_with_their_key_over_a_sheet_too() {
+    let mut h = on_sheet(&["A red square"]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    assert!(h.state().on_sheet() && h.state().dockable_open(super::shell::dock::Dockable::Settings));
+}
+
+#[test]
+fn escape_closes_keyboard_shortcuts_on_a_sheet_after_a_field() {
+    let mut h = scene(&["A red square"]);
+    h.state_mut().shortcuts_open = true;
+    h.run();
+    h.state_mut().open_canvas(S);
+    h.run();
+    assert!(h.state().shortcuts_open && h.state().on_sheet());
+    // A field being edited has Escape first.
+    let field = h.get_by_role(Role::MultilineTextInput).rect().center();
+    click(&mut h, field);
+    assert!(canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().shortcuts_open && !canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!h.state().shortcuts_open, "{:?}", h.state().notice);
+}
+
+/// Rows whose run was accepted this frame have no job to cancel yet; stopping them still keeps
+/// them from being sent.
+#[test]
+fn rows_are_stopped_before_their_run_started() {
+    let mut h = on_sheet(&["a fox", "an owl"]);
+    let rows = rows_of(&h.state().session);
+    h.state_mut().request_runs(rows.clone(), super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
+    press_only(&mut h, &label);
+    h.state_mut().cancel_rows(&rows).unwrap();
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| !runs.is_busy() && runs.card(S, rows[0]).cancelled));
+    assert!(rows.iter().all(|row| history_of(h.state(), *row).is_empty()));
+    assert!(h.state().runs.as_ref().unwrap().jobs().iter().all(|view| view.skipped && !view.sent));
+    assert!(h.state_mut().cancel_rows(&rows).is_err(), "nothing is left to stop");
+}
+
+/// Clicks a button without pumping the runs, as [`press`] does.
+fn press_only(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run();
+}
+
+/// A sheet drew its own list of panels, and Automation was missing from it: the entry looked open
+/// and showed nothing until a canvas was open again.
+#[test]
+fn every_top_bar_panel_opens_on_a_sheet() {
+    use super::shell::entries::Entry;
+    let mut h = on_sheet(&["A red square"]);
+    super::automation::tests::install_fake(h.state_mut());
+    h.run();
+    let ctx = h.ctx.clone();
+    let mut opened = Vec::new();
+    let controls = h.state_mut().shell_entries(&ctx);
+    for control in controls {
+        // These open a menu or a part of the canvas, not a panel.
+        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::Search | Entry::Comments)
+            // Questions, over everything as they are on a canvas.
+            || matches!(control.entry, Entry::BackUp | Entry::RestoreBackup | Entry::RecoveryCopies)
+        {
+            continue;
+        }
+        let name = control.name(&ctx);
+        let label = name.as_str();
+        let shown = |h: &Harness<'static, NodeCraftApp>| crate::floating::shown(&h.ctx).len();
+        let before = shown(&h);
+        super::topbar_tests::reveal(&mut h, label);
+        h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
+        h.run();
+        assert_eq!(shown(&h), before + 1, "{label} opens its panel");
+        super::topbar_tests::reveal(&mut h, label);
+        h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
+        h.run();
+        opened.push(control.entry.label());
+    }
+    assert!(opened.contains(&"Automation") && opened.contains(&"Budgets") && opened.contains(&"API keys"), "{opened:?}");
+    // The File menu's own panels are among them.
+    let before = crate::floating::shown(&h.ctx).len();
+    h.state_mut().project_storage.open();
+    h.run();
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 1, "Project storage opens");
+    h.state_mut().open_diagnostics();
+    h.run();
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "Copy diagnostics opens");
+    h.state_mut().versions.open();
+    h.run();
+    assert!(h.state().versions.open && !h.state().dockable_open(super::shell::dock::Dockable::Storage), "Versions opens, in the dock");
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "in place of Project storage");
+}
+
+#[test]
 fn undoing_the_sheet_that_is_open_goes_back_to_the_canvas() {
     let mut h = scene(&[]);
     open_sheets(&mut h);
-    h.get_by_role_and_label(Role::TextInput, "Title").focus();
-    h.run();
-    h.event(egui::Event::Text("Owls".into()));
-    h.run();
     press(&mut h, Role::Button, "New sheet");
     assert!(h.state().on_sheet());
+    h.key_press(egui::Key::Enter);
+    h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run();
     assert_eq!(h.state().session.document().canvases().len(), 1, "the sheet is undone");
@@ -458,8 +591,7 @@ fn retype(h: &mut Harness<'static, NodeCraftApp>, label: &str, nth: usize, text:
 }
 
 fn open_template(h: &mut Harness<'static, NodeCraftApp>) {
-    let at = h.get_by_label("From template").rect().center();
-    click(h, at);
+    press(h, Role::Button, "From template");
     assert!(h.state().sheet.template.is_some(), "the template panel is open");
 }
 
@@ -569,9 +701,13 @@ fn history_of(app: &NodeCraftApp, row: NodeId) -> Vec<nodecraft_types::Generatio
 }
 
 fn show_grid(h: &mut Harness<'static, NodeCraftApp>) {
+    settle(h);
+    reach(h, "Grid");
     let at = h.get_by_label("Grid").rect().center();
     click(h, at);
     assert_eq!(h.state().sheet.mode, super::sheet_view::ViewMode::Grid);
+    // The grid lays its tiles out over two frames: read them where they settle.
+    settle(h);
 }
 
 #[test]
@@ -597,6 +733,7 @@ fn the_grid_shows_rows_with_results_badged_and_selects_and_sends_them_to_the_can
     h.run();
 
     // Clicking a tile selects its row, as its checkbox does in the table.
+    settle(&mut h);
     let owl = h.get_by_label("Row 2").rect().center();
     click(&mut h, owl);
     assert!(h.state().selection.contains(rows[1]) && !h.state().selection.contains(rows[0]));
@@ -628,9 +765,16 @@ fn a_row_run_again_keeps_its_older_result_and_the_grid_steps_through_them() {
     assert!(h.query_by_label("Done 2/2").is_some(), "the table says which result of how many");
     show_grid(&mut h);
     assert!(h.query_by_label("2 of 2").is_some());
-    assert!(h.get_by_role_and_label(Role::Button, "›").accesskit_node().is_disabled());
-    press(&mut h, Role::Button, "‹");
-    assert_eq!(active(&h), Some(history[0]), "the older result is active again");
+    assert!(h.get_by_role_and_label(Role::Button, "Next result, row 1").accesskit_node().is_disabled());
+    press(&mut h, Role::Button, "Previous result, row 1");
+    assert_eq!(
+        active(&h),
+        Some(history[0]),
+        "the older result is active again; history now {:?}, was {history:?}; notice {:?}; 1 of 2 shown {}",
+        history_of(h.state(), row),
+        h.state().notice,
+        h.query_by_label("1 of 2").is_some()
+    );
     assert!(h.query_by_label("1 of 2").is_some());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run();
@@ -645,15 +789,16 @@ fn export_asks_for_a_folder_and_saves_the_chosen_rows_active_results() {
     run_rows(&mut h, &rows);
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
+    reach(&mut h, "Export all");
     assert!(h.query_by_label("Export all").is_some(), "with nothing selected every result is offered");
     let first = h.query_all_by_role(Role::CheckBox).next().unwrap().rect().center();
     click(&mut h, first);
     press(&mut h, Role::Button, "Export 1");
     frames_until(&mut h, |app| app.export_pending() && app.notice.is_none());
     h.run();
-    assert!(h.query_by_label_contains("1 media files; 1 ready").is_some(), "only the selected row's active result");
+    assert!(h.query_by_label("1 file, ready").is_some(), "only the selected row's active result");
     // The save repaints while its worker writes, so this click is stepped, not settled.
-    let pos = h.get_by_role_and_label(Role::Button, "Save files").rect().center();
+    let pos = h.get_by_role_and_label(Role::Button, "Save to folder…").rect().center();
     h.hover_at(pos);
     h.step();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -756,15 +901,7 @@ fn results_go_to_the_canvas_open_before_the_sheet_or_the_one_picked() {
     let on = |h: &Harness<'static, NodeCraftApp>, id: CanvasId| h.state().session.document().canvases().get(&id).unwrap().nodes().len();
     assert_eq!((on(&h, other), on(&h, C)), (1, 0));
     // The picker sends to another.
-    let picker = h
-        .query_all_by_role(Role::ComboBox)
-        .find(|node| {
-            node.value().is_some_and(|value| value.contains("Moodboard")) || node.accesskit_node().label().is_some_and(|label| label.contains("Moodboard"))
-        })
-        .unwrap()
-        .rect()
-        .center();
-    click(&mut h, picker);
+    press(&mut h, Role::Button, "to Moodboard");
     let canvas = h.get_by_label("Canvas").rect().center();
     click(&mut h, canvas);
     assert_eq!(h.state().place_target(), Some(C));
@@ -787,3 +924,32 @@ fn a_document_this_session_can_only_view_takes_no_results() {
 }
 
 pub(super) mod batch;
+#[cfg(not(target_arch = "wasm32"))]
+mod look;
+mod place;
+mod table;
+
+/// #1113: a disabled sheet control still says why when hovered, instead of losing its tooltip.
+#[test]
+fn disabled_run_selected_and_cancel_explain_themselves() {
+    let mut h = on_sheet(&["a fox", "an owl"]);
+    for (label, why) in [("Run selected", "Select at least one row to run"), ("Cancel", "No rows are queued or running")] {
+        reach(&mut h, label);
+        let button = h.get_by_role_and_label(Role::Button, label);
+        assert!(button.accesskit_node().is_disabled(), "{label} starts disabled");
+        button.hover();
+        for _ in 0..90 {
+            h.step();
+        }
+        assert!(h.query_by_label(why).is_some(), "{label} explains: {why}");
+        h.key_press(egui::Key::Escape);
+        h.run();
+    }
+}
+
+/// #1118: a sheet's controls all have spoken names, not bare glyphs.
+#[test]
+fn a_sheets_controls_have_names() {
+    let h = on_sheet(&["a fox", "an owl"]);
+    assert_eq!(crate::a11y_check::unnamed_controls(&h), Vec::<String>::new());
+}

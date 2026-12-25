@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use nodecraft_types::{CanvasId, CommentId, EdgeId, Error, FieldId, NodeId, ProjectId, SkillId, TagId};
 
 use crate::validate::{self, MAX_CANVASES, MAX_EDGES, MAX_NODES};
-use crate::{Canvas, CanvasKind, Comment, Edge, Field, Node, Project, Skill, Tag};
+use crate::{Canvas, CanvasKind, CardLayout, Comment, Edge, Field, Node, Project, Skill, Tag};
 
 /// How many cycle-breaking passes run, each dropping one edge, before every edge left among the
 /// nodes in cycles goes at once. Honest concurrent edits close a few cycles; this bounds a hostile
@@ -20,7 +20,7 @@ const CYCLE_PASSES: usize = 64;
 /// so it is shared as one piece).
 #[derive(Clone, Debug, PartialEq)]
 pub enum CanvasPart {
-    Header { id: CanvasId, title: String, kind: CanvasKind },
+    Header { id: CanvasId, title: String, kind: CanvasKind, card_layout: CardLayout },
     Frozen(Box<Canvas>),
 }
 
@@ -47,7 +47,8 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// `project` in pieces: assembling them gives `project` back.
+    /// `project` in pieces: assembling them gives `project` back, but for its versions, which are
+    /// never shared.
     pub fn of(project: &Project) -> Self {
         let mut parts = Self { title: project.title.clone(), skills: project.skills.values().cloned().collect(), ..Self::default() };
         for (id, canvas) in &project.canvases {
@@ -55,7 +56,7 @@ impl Parts {
                 parts.canvases.push(CanvasPart::Frozen(Box::new(canvas.clone())));
                 continue;
             }
-            parts.canvases.push(CanvasPart::Header { id: *id, title: canvas.title.clone(), kind: canvas.kind });
+            parts.canvases.push(CanvasPart::Header { id: *id, title: canvas.title.clone(), kind: canvas.kind, card_layout: canvas.card_layout });
             parts.nodes.extend(canvas.nodes.values().map(|n| (*id, n.clone())));
             parts.edges.extend(canvas.edges.values().map(|e| (*id, e.clone())));
             parts.fields.extend(canvas.fields.values().map(|f| (*id, f.clone())));
@@ -98,7 +99,7 @@ pub fn assemble(id: ProjectId, parts: Parts) -> Result<Assembled, Error> {
         repaired.insert(Part::Title);
         String::new()
     };
-    let mut project = Project { id, title, canvases: BTreeMap::new(), skills: BTreeMap::new() };
+    let mut project = Project { id, title, canvases: BTreeMap::new(), skills: BTreeMap::new(), versions: BTreeMap::new() };
     let mut seen = Seen::default();
 
     // Canvases, in id order. A frozen canvas comes whole; its contents can't change, so other
@@ -122,12 +123,12 @@ pub fn assemble(id: ProjectId, parts: Parts) -> Result<Assembled, Error> {
             continue;
         }
         let canvas = match part {
-            CanvasPart::Header { title, kind, .. } => {
+            CanvasPart::Header { title, kind, card_layout, .. } => {
                 if kind == CanvasKind::Technique || validate::text(&title, 4096).is_err() {
                     dropped.insert(Part::Canvas(id));
                     continue;
                 }
-                Canvas { kind, ..Canvas::new(id, title) }
+                Canvas { kind, card_layout, ..Canvas::new(id, title) }
             }
             CanvasPart::Frozen(canvas) => {
                 if canvas.kind != CanvasKind::Technique || canvas.validate().is_err() || !seen.admit(&canvas) {

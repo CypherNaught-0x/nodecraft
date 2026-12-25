@@ -168,6 +168,7 @@ fn the_picker_offers_kinds_with_an_input_for_the_noodle_and_never_sources() {
         WATERMARK,
         SPLIT,
         EXTRACT_AUDIO,
+        nodecraft_nodes::video_convert::ID,
     ];
     want.sort();
     assert_eq!(video_one, want, "a Timeline, an Export to folder card and the video actions take a video");

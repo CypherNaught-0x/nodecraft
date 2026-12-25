@@ -45,11 +45,14 @@ fn fixture() -> (Session, Arc<Held>) {
                 provider: "mock".into(),
                 instance: None,
                 model: "original-model".into(),
+                catalog: None,
                 params: [("steps".into(), Value::Text("12".into())), ("api_key".into(), Value::Text("private-token".into()))].into(),
                 inputs: vec![JobInput { role: "prompt".into(), value: Value::Text("original prompt".into()) }],
                 item: None,
                 billable_units: None,
                 execution_ms: None,
+                cut_short: false,
+                drawn: None,
             }];
             n.active = Some(g.id);
             n.history.push(g);
@@ -101,11 +104,14 @@ fn results966_nested_mixed_duplicates_use_exact_indices_and_original_fan_setting
             provider: "mock".into(),
             instance: None,
             model: format!("original-{i}"),
+            catalog: None,
             params: Default::default(),
             inputs: vec![JobInput { role: "prompt".into(), value: Value::Text(format!("submitted-{i}")) }],
             item: Some(i),
             billable_units: None,
             execution_ms: None,
+            cut_short: false,
+            drawn: None,
         })
         .collect();
     let mut node = Node::new(id, "test.media");
@@ -214,6 +220,33 @@ fn results966_failure_continues_without_staging_or_outside_writes() {
     assert_eq!(std::fs::read(outside.path().join("sentinel")).unwrap(), b"unchanged");
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
     assert!(std::fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nodecraft")));
+}
+/// Saved results never replace a file, so a recipe under a new image's name isn't that image's.
+#[test]
+fn a_recipe_file_already_there_is_left_and_reported() {
+    let (mut s, r) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let host = ExportHost::authorize(dir.path()).unwrap();
+    let beside = dir.path().join("Take1-1.png.recipe.json");
+    std::fs::write(&beside, "{\"nodecraft_recipe\": 1}").unwrap();
+    std::fs::write(dir.path().join("Take1-2.png.recipe.json"), "my notes").unwrap();
+    let report = run(&mut s, &r, &host, &request(dir.path()));
+    let old: Vec<_> = report.entries.iter().map(|entry| entry.old_recipe).collect();
+    assert_eq!((old[0], old.iter().flatten().count()), (Some(OldRecipe::Left), 1), "{old:?}");
+    assert_eq!(std::fs::read(&beside).unwrap(), b"{\"nodecraft_recipe\": 1}");
+}
+/// The image was moved away and the same results are saved again: its recipe is still right.
+#[test]
+fn a_recipe_file_with_this_very_recipe_counts_as_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = ExportHost::authorize(dir.path()).unwrap();
+    let destination = host.pinned_destination(dir.path()).unwrap();
+    let (mine, other) = ("{\"nodecraft_recipe\": 1}", "{\"nodecraft_recipe\": 1, \"app\": \"2\"}");
+    let saved = RecipeOutcome::Sidecar { file: "fox.jpg.recipe.json".into() };
+    assert_eq!(beside(&destination, "fox.jpg", mine), saved);
+    assert_eq!(beside(&destination, "fox.jpg", mine), saved, "again");
+    assert!(matches!(beside(&destination, "fox.jpg", other), RecipeOutcome::NotSaved { .. }));
+    assert_eq!(std::fs::read_to_string(dir.path().join("fox.jpg.recipe.json")).unwrap(), mine);
 }
 #[test]
 fn results966_queued_cancel_drop_watch_and_exact_inactive_selector() {
@@ -354,14 +387,18 @@ fn results966_indexed_large_verifier_never_blocks_live_edits_or_quit_watch() {
     let plan = Plan {
         host,
         destination: chosen.clone(),
-        scope: History::All,
-        entries: vec![Entry {
-            name: Some(ExportName { stem: "Large mesh".into(), extension: Some("glb".into()) }),
-            asset: Some(AssetRef { hash, mime: "model/gltf-binary".parse().unwrap(), meta: Default::default() }),
-            source: Source { node: n.id, generation: n.active.unwrap(), port: "out".into(), item: None },
-            provenance: json!({"origin":"not_recorded"}),
-            error: None,
-        }],
+        batch: Batch {
+            scope: History::All,
+            entries: vec![Entry {
+                name: Some(ExportName { stem: "Large mesh".into(), extension: Some("glb".into()) }),
+                asset: Some(AssetRef { hash, mime: "model/gltf-binary".parse().unwrap(), meta: Default::default() }),
+                source: Source { node: n.id, generation: n.active.unwrap(), port: "out".into(), item: None },
+                provenance: json!({"origin":"not_recorded"}),
+                error: None,
+                recipe: None,
+                bytes: 0,
+            }],
+        },
     };
     let mut exports = crate::export_job::Exports::default();
     exports.set_runner(runner.clone());

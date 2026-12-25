@@ -26,8 +26,50 @@ pub fn output_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint)
     OutputResolver::new(canvas, kinds).sources(from)
 }
 
+/// The outputs whose values reach a wire from `from` now: past routers, and past cards while they are
+/// bypassed. Empty where nothing does.
+pub fn value_sources<'a>(canvas: &'a Canvas, kinds: &Registry, from: &Endpoint) -> Result<Vec<OutputSource<'a>>, Error> {
+    ValueSources::new(canvas, kinds).of(from, true)
+}
+
+/// [`value_sources`] for several wires of one canvas, which is resolved at most once for what wires
+/// carry now and once for what they carry while nothing is bypassed.
+pub struct ValueSources<'a, 'k> {
+    canvas: &'a Canvas,
+    kinds: &'k Registry,
+    now: Option<Routes<'a>>,
+    whole: Option<Routes<'a>>,
+}
+impl<'a, 'k> ValueSources<'a, 'k> {
+    pub fn new(canvas: &'a Canvas, kinds: &'k Registry) -> Self {
+        Self { canvas, kinds, now: None, whole: None }
+    }
+    /// The outputs whose values reach a wire from `from`; without `bypassing`, as if no card were
+    /// bypassed.
+    pub fn of(&mut self, from: &Endpoint, bypassing: bool) -> Result<Vec<OutputSource<'a>>, Error> {
+        let (canvas, kinds) = (self.canvas, self.kinds);
+        let own = stored(canvas, from.node, &from.port)?;
+        if own.node.kind != router::ID && !(bypassing && bypass::is_on(canvas, kinds, own.node)) {
+            return Ok(vec![own]);
+        }
+        let kept = if bypassing { &mut self.now } else { &mut self.whole };
+        let routes = match kept {
+            Some(routes) => routes,
+            None => kept.insert(routes(canvas, kinds, bypassing)?),
+        };
+        let gate = routes.gate((from.node, own.port.name.as_str()));
+        gate.into_iter().flat_map(|gate| &gate.sources).map(|((id, port), _)| stored(canvas, *id, port)).collect()
+    }
+    /// The card whose output reaches input `port` of `node` first.
+    pub fn first(&mut self, node: NodeId, port: &str, bypassing: bool) -> Option<&'a Node> {
+        let edge = self.canvas.edges().values().find(|edge| edge.to.node == node && edge.to.port == port)?;
+        Some(self.of(&edge.from, bypassing).ok()?.first()?.node)
+    }
+}
+
 /// Ephemeral metadata resolver: prepare the bounded Router index at most once for a chooser.
 /// It borrows the live canvas and is never retained by the UI across document revisions.
+/// A bypassed card counts as if it weren't: the switch is for now, a wire or a model stays.
 pub struct OutputResolver<'a, 'k> {
     canvas: &'a Canvas,
     kinds: &'k Registry,
@@ -46,32 +88,33 @@ impl<'a, 'k> OutputResolver<'a, 'k> {
             return Ok(vec![output]);
         }
         if self.routes.is_none() {
-            self.routes = Some(routes(canvas, kinds)?);
+            self.routes = Some(routes(canvas, kinds, false)?);
         }
         let routes = self.routes.as_ref().ok_or_else(|| invalid("Router output metadata is unavailable"))?;
         // Inspect every reachable Router, including empty branches hidden beside valid feeds.
         // Each Router and incident edge is visited once; the shared resolver caps retained feeds.
-        let mut pending = vec![from.node];
+        let mut pending = vec![(from.node, output.port.name.as_str())];
         let mut seen = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
+        while let Some(gate) = pending.pop() {
+            if !seen.insert(gate) {
                 continue;
             }
-            if routes.failures.contains_key(&id) {
+            let found = routes.gate(gate);
+            if found.is_some_and(|gate| gate.failure.is_some()) {
                 return Err(invalid("the connected Router has an invalid configuration or source branch"));
             }
-            if routes.memo.get(&id).is_none_or(Vec::is_empty) {
+            if found.is_none_or(|gate| gate.sources.is_empty()) {
                 return Err(invalid("the connected Router has no resolved source; connect its input and remove any Router cycle first"));
             }
-            pending.extend(routes.raw.get(&id).into_iter().flatten().filter(|feed| routes.routers.contains(&feed.2)).map(|feed| feed.2));
+            pending.extend(routes.raw.get(&gate.0).into_iter().flatten().filter(|feed| routes.routers.contains(&feed.2)).map(|feed| (feed.2, feed.3)));
         }
-        let sources = routes.memo.get(&from.node).ok_or_else(|| invalid("the connected Router could not be resolved"))?;
+        let sources = &routes.gate((from.node, output.port.name.as_str())).ok_or_else(|| invalid("the connected Router could not be resolved"))?.sources;
         if sources.len() >= MAX_FEEDS_PER_PORT {
             return Err(invalid("the connected Router exceeds the supported source count"));
         }
         let mut resolved = Vec::new();
         resolved.try_reserve_exact(sources.len()).map_err(|_| invalid("Router output metadata could not be reserved"))?;
-        for (id, port) in sources {
+        for ((id, port), _) in sources {
             let source = stored(canvas, *id, port)?;
             // Duplicate feeds remain distinct, but dynamic kinds can rebuild substantial
             // descriptors. Cache only a successful check under this immutable canvas borrow.

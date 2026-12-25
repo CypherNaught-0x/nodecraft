@@ -84,6 +84,7 @@ fn without_keys_or_a_server_every_paid_adapter_says_what_to_do_and_nothing_is_se
     assert_eq!(setup.readiness("google-veo"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
     assert_eq!(setup.readiness("google-tts"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
     assert_eq!(setup.readiness("google-gemini-images"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
+    assert_eq!(setup.readiness("google-gemini-llm"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
     assert_eq!(setup.readiness("fal"), Some(&Readiness::NeedsKey { account: "fal".into() }));
     assert_eq!(setup.readiness("tripo"), Some(&Readiness::NeedsKey { account: "tripo".into() }));
     assert_eq!(setup.readiness("meshy"), Some(&Readiness::NeedsKey { account: "meshy".into() }));
@@ -93,7 +94,7 @@ fn without_keys_or_a_server_every_paid_adapter_says_what_to_do_and_nothing_is_se
     assert!(matches!(setup.readiness("comfyui"), Some(Readiness::NotSetUp(why)) if why.contains("[[providers.comfyui]]")));
     let error = setup.routing([(NODE, "openai-images")]).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Unsupported);
-    assert_eq!(error.message, "openai-images needs an API key: add one for “openai” in API keys.");
+    assert_eq!(error.message, "OpenAI needs an API key: add one for “openai” in API keys.");
     assert_eq!(setup.routing([(NODE, "nobody")]).err().unwrap().kind, ErrorKind::NotFound);
     assert_eq!(http.0.load(Ordering::SeqCst), 0, "zero requests");
 }
@@ -107,6 +108,18 @@ fn with_keys_and_a_server_every_adapter_is_built_bound_and_selectable() {
         "azure-openai",
         "bedrock",
         "anthropic",
+        "deepseek",
+        "mistral",
+        "groq",
+        "xai",
+        "together",
+        "moonshot",
+        "zai",
+        "minimax",
+        "perplexity",
+        "hyperbolic",
+        "mira",
+        "cohere",
         "replicate",
         "runway",
         "bfl",
@@ -128,11 +141,12 @@ fn with_keys_and_a_server_every_adapter_is_built_bound_and_selectable() {
     }
     keys.set(&Account::new("google-cloud").unwrap(), &Secret::new(SERVICE_ACCOUNT).unwrap()).unwrap();
     let http = Arc::new(Wire::default());
-    let settings = ProviderSettings {
+    let mut settings = ProviderSettings {
         azure_openai_url: Some("https://demo.openai.azure.com".into()),
         bedrock_region: Some("us-east-1".into()),
         ..ProviderSettings::with_comfyui("http://gpu-box:8188", "salt")
     };
+    settings.comfyui[0].allow_insecure_token = true;
     let env = env(&keys, &http, &settings);
     let setup = build(&catalog, |adapter| make(adapter, &env));
     for (adapter, readiness) in setup.adapters() {
@@ -143,6 +157,18 @@ fn with_keys_and_a_server_every_adapter_is_built_bound_and_selectable() {
         "openai-images",
         "openai",
         "anthropic",
+        "deepseek",
+        "mistral",
+        "groq",
+        "xai",
+        "together",
+        "moonshot",
+        "zai",
+        "minimax",
+        "perplexity",
+        "hyperbolic",
+        "mira",
+        "cohere",
         "replicate",
         "runway",
         "seedream",
@@ -152,6 +178,7 @@ fn with_keys_and_a_server_every_adapter_is_built_bound_and_selectable() {
         "google-veo",
         "google-tts",
         "google-gemini-images",
+        "google-gemini-llm",
         "fal",
         "tripo",
         "meshy",
@@ -224,7 +251,11 @@ fn comfyui_sends_its_stored_token_as_a_bearer_header_and_never_shows_it() {
     let keys = MemoryStore::default();
     keys.set(&Account::new("comfyui:gpu-box:8188").unwrap(), &Secret::new(KEY).unwrap()).unwrap();
     let http = Arc::new(Wire::default());
-    let settings = ProviderSettings::with_comfyui("http://gpu-box:8188", "s");
+    // A name on the network isn't known to be private, so its plain HTTP address is opted in.
+    let mut settings = ProviderSettings::with_comfyui("http://gpu-box:8188", "s");
+    assert!(matches!(make("comfyui", &env(&keys, &http, &settings)), Err(Readiness::NotSetUp(why)) if why == INSECURE_TOKEN));
+    assert!(http.1.lock().unwrap().is_empty());
+    settings.comfyui[0].allow_insecure_token = true;
     let provider = make("comfyui", &env(&keys, &http, &settings)).unwrap();
     let job = ProviderJob { model: "w".into(), params: Default::default(), inputs: vec![], idempotency_key: "k".into() };
     let _ = futures::executor::block_on(provider.submit(&job));
@@ -237,6 +268,67 @@ fn comfyui_sends_its_stored_token_as_a_bearer_header_and_never_shows_it() {
     // Credentials in the address are refused before the keychain is read.
     let with_user = ProviderSettings::with_comfyui("http://me:pw@gpu-box:8188", "s");
     assert!(matches!(make("comfyui", &env(&keys, &http, &with_user)), Err(Readiness::NotSetUp(why)) if !why.contains("pw")));
+}
+
+/// Every address in the shared table, with and without a token, as ComfyUI, LiteLLM and a custom
+/// base URL take it.
+#[test]
+fn a_token_goes_unencrypted_only_to_local_servers() {
+    const KEY: &str = "sk-policy-not-real-0123";
+    let keys = MemoryStore::default();
+    for (url, usable, key) in nodecraft_providers::base_url::POLICY_CASES {
+        assert_eq!(crate::comfy_workflow_cmds::check_url(url).is_ok(), usable, "{url}");
+        assert_eq!(crate::browser_providers::server_url(Some(url)).is_ok(), usable, "{url}");
+        let http = Arc::new(Wire::default());
+        let comfy = ProviderSettings::with_comfyui(url, "s");
+        let litellm = ProviderSettings { litellm_url: Some(url.into()), ..Default::default() };
+        let none = MemoryStore::default();
+        assert_eq!(make("comfyui", &env(&none, &http, &comfy)).is_ok(), usable, "{url} without a token");
+        assert_eq!(make("litellm", &env(&none, &http, &litellm)).is_ok(), usable, "{url} without a key");
+        keys.set(&Account::new("litellm").unwrap(), &Secret::new(KEY).unwrap()).unwrap();
+        if let Ok(account) = Account::server("comfyui", url) {
+            keys.set(&account, &Secret::new(KEY).unwrap()).unwrap();
+        }
+        assert_eq!(make("comfyui", &env(&keys, &http, &comfy)).is_ok(), key, "{url} with a token");
+        assert_eq!(make("litellm", &env(&keys, &http, &litellm)).is_ok(), key, "{url} with a key");
+    }
+    // Saved for https, then the scheme mistyped: the same keychain account, but nothing is sent.
+    let http = Arc::new(Wire::default());
+    let settings = ProviderSettings::with_comfyui("http://gpu.example", "s");
+    let Err(Readiness::NotSetUp(why)) = make("comfyui", &env(&keys, &http, &settings)) else { panic!("the token was accepted") };
+    assert!(why.contains("https://") && why.contains("allow_insecure_token"), "{why}");
+    assert!(http.1.lock().unwrap().is_empty());
+}
+
+/// The Comfy key reaches a ComfyUI server's adapter only when that was turned on for it, there is
+/// one, and the address is encrypted or local, whatever was allowed for the server's own token.
+/// Nothing else about the server depends on it.
+#[test]
+fn the_comfy_key_goes_only_to_servers_it_was_turned_on_for() {
+    use nodecraft_providers::comfyui::partner::PartnerNodes;
+    let keys = MemoryStore::default();
+    keys.set(&Account::new("comfy-cloud").unwrap(), &Secret::new("comfyui-policy-not-real").unwrap()).unwrap();
+    let none = MemoryStore::default();
+    let http = Arc::new(Wire::default());
+    let partners = |keys: &MemoryStore, url: &str, on: bool| {
+        let mut settings = ProviderSettings::with_comfyui(url, "s");
+        settings.comfyui[0].allow_insecure_token = true;
+        settings.comfyui[0].send_comfy_key = on;
+        let env = env(keys, &http, &settings);
+        assert!(make("comfyui", &env).is_ok(), "{url}");
+        partner_nodes(&env, &settings.comfyui[0], &nodecraft_providers::base_url::ServerUrl::parse(url).unwrap())
+    };
+    for (url, usable, key) in nodecraft_providers::base_url::POLICY_CASES.into_iter().filter(|(_, usable, _)| *usable) {
+        assert!(usable && matches!(partners(&keys, url, false), PartnerNodes::Off), "{url}");
+        assert_eq!(crate::comfy_workflow_cmds::may_have_comfy_key(url), key, "{url}");
+        match partners(&keys, url, true) {
+            PartnerNodes::Key(sent) => assert!(key && sent.expose() == "comfyui-policy-not-real", "{url}"),
+            PartnerNodes::Unavailable(why) => assert!(!key && why.contains("https://") && !why.contains("not-real"), "{url}: {why}"),
+            PartnerNodes::Off => panic!("{url}: it was turned on"),
+        }
+    }
+    let PartnerNodes::Unavailable(why) = partners(&none, "http://127.0.0.1:8188", true) else { panic!("there is no key") };
+    assert!(why.contains("comfy-cloud") && why.contains("API keys"), "{why}");
 }
 
 #[test]
@@ -341,6 +433,79 @@ fn bedrock_uses_its_own_keychain_account_region_and_catalog_model() {
     assert!(!format!("{:?}", requests[0]).contains(KEY));
 }
 
+/// Gemini chat on Vertex AI (#1151) runs as the stored Google Cloud service account, on the
+/// global endpoint unless a location is set; a bad location refuses it before the key is read.
+#[test]
+fn google_gemini_llm_uses_the_service_account_and_the_set_location() {
+    let keys = MemoryStore::default();
+    let http = Arc::new(Wire::default());
+    assert_eq!(key_account("google-gemini-llm"), Some("google-cloud"));
+    for location in ["us", "eu", "US-CENTRAL1", "us-central1.evil.example", "us-central1/../x"] {
+        let settings = ProviderSettings { google_cloud_location: Some(location.into()), ..Default::default() };
+        let Err(Readiness::NotSetUp(why)) = make("google-gemini-llm", &env(&keys, &http, &settings)) else { panic!("{location} must refuse") };
+        assert_eq!(
+            why, "set google_cloud_location to global, or to a Google Cloud region that serves the model, such as northamerica-northeast1",
+            "never echoes the value"
+        );
+    }
+    for location in [None, Some(""), Some(" global "), Some("us-central1")] {
+        let settings = ProviderSettings { google_cloud_location: location.map(Into::into), ..Default::default() };
+        assert_eq!(
+            make("google-gemini-llm", &env(&keys, &http, &settings)).err(),
+            Some(Readiness::NeedsKey { account: "google-cloud".into() }),
+            "{location:?}"
+        );
+    }
+    keys.set(&Account::new("google-cloud").unwrap(), &Secret::new(SERVICE_ACCOUNT).unwrap()).unwrap();
+    let settings = ProviderSettings { google_cloud_location: Some("europe-west4".into()), ..Default::default() };
+    let provider = make("google-gemini-llm", &env(&keys, &http, &settings)).unwrap();
+    assert_eq!(provider.id(), "google-gemini-llm");
+    assert!(!provider.retry_ambiguous_submit(), "a lost chat reply may already be billed");
+    assert_eq!(http.0.load(Ordering::SeqCst), 0, "building signs nothing in and sends nothing");
+}
+
+/// With no Bedrock API key, stored AWS access keys sign the same route with SigV4 (#1163). The
+/// credentials are AWS's published examples, never real ones.
+#[test]
+fn bedrock_signs_with_stored_aws_credentials_when_there_is_no_api_key() {
+    const ACCESS: &str = "AKIDEXAMPLE";
+    const SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+    const TOKEN: &str = "public-fixture-session-token-1163";
+    let keys = MemoryStore::default();
+    let http = Arc::new(Wire::default());
+    let settings = ProviderSettings { bedrock_region: Some("us-west-2".into()), ..Default::default() };
+    let set = |name: &str, value: &str| keys.set(&Account::new(name).unwrap(), &Secret::new(value).unwrap()).unwrap();
+    set("bedrock:aws-access-key-id", ACCESS);
+    assert_eq!(make("bedrock", &env(&keys, &http, &settings)).err(), Some(Readiness::NeedsKey { account: "bedrock:aws-secret-access-key".into() }));
+    set("bedrock:aws-secret-access-key", SECRET);
+    set("bedrock:aws-session-token", TOKEN);
+    set("bedrock:aws-expiration", "2015-08-30T12:36:00Z");
+    let Err(Readiness::NotSetUp(why)) = make("bedrock", &env(&keys, &http, &settings)) else { panic!("expired credentials must refuse") };
+    assert!(why.contains("expired"), "{why}");
+    set("bedrock:aws-expiration", "9999-12-31T23:59:59Z");
+    let provider = make("bedrock", &env(&keys, &http, &settings)).unwrap();
+    assert_eq!(provider.id(), "bedrock");
+    assert!(!provider.retry_ambiguous_submit());
+    let job = ProviderJob {
+        model: "openai.gpt-oss-120b-1:0".into(),
+        params: Default::default(),
+        inputs: vec![nodecraft_providers::JobInput::Text { role: "prompt".into(), text: "hello".into() }],
+        idempotency_key: "bedrock-1163".into(),
+    };
+    let _ = futures::executor::block_on(provider.submit(&job));
+    let requests = http.1.lock().unwrap();
+    let [request] = requests.as_slice() else { panic!("one request") };
+    assert_eq!(request.url, "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1/chat/completions");
+    let header = |name: &str| request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+    let authorization = header("authorization").unwrap();
+    assert!(authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS}/")), "{authorization}");
+    assert!(authorization.contains("/us-west-2/bedrock/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token,"));
+    assert_eq!(header("x-amz-security-token"), Some(TOKEN));
+    assert!(request.secret_headers.iter().any(|name| name == "x-amz-security-token"));
+    let printed = format!("{request:?} {:?}", make("bedrock", &env(&keys, &http, &settings)).err());
+    assert!(!printed.contains(SECRET) && !printed.contains(TOKEN), "{printed}");
+}
+
 #[test]
 fn the_test_path_binds_whatever_the_maker_gives_through_the_same_routing() {
     let catalog = Catalog::builtin().unwrap();
@@ -385,7 +550,7 @@ fn a_damaged_google_cloud_key_fails_every_google_cloud_adapter_without_quoting_i
     let settings = ProviderSettings::default();
     let env = env(&keys, &http, &settings);
     let setup = build(&catalog, |adapter| make(adapter, &env));
-    for adapter in ["google-veo", "google-tts", "google-gemini-images"] {
+    for adapter in ["google-veo", "google-tts", "google-gemini-images", "google-gemini-llm"] {
         let Some(Readiness::Failed(why)) = setup.readiness(adapter) else { panic!("{adapter}: {:?}", setup.readiness(adapter)) };
         assert!(why.contains("paste the service-account key file again") && !why.contains("zzz"), "{adapter}: {why}");
     }

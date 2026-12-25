@@ -79,6 +79,7 @@ fn fixture_reason(router: bool, reason: &str) -> (Session, Arc<AtomicUsize>) {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         consumer.active = Some(g);

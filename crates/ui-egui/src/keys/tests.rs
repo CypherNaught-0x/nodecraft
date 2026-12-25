@@ -97,17 +97,39 @@ fn sync_state(store: Arc<MemoryStore>, accounts: &[&str]) -> State {
     State {
         panel: KeysPanel { open: true, ..KeysPanel::default() },
         session: session(services),
-        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect() },
+        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect(), ..Default::default() },
         changes: vec![],
         results: None,
         completed: vec![],
     }
 }
 
-fn type_into(h: &mut Harness<'static, State>, label: &str, text: &str) {
-    let role = if label == "Key" { Role::PasswordInput } else { Role::TextInput };
-    h.get_by_role_and_label(role, label).click();
+/// Brings what is called `name` into view and clicks it.
+fn click(h: &mut Harness<'static, State>, role: Role, name: &str) {
+    h.get_by_role_and_label(role, name).scroll_to_me();
     h.run();
+    h.get_by_role_and_label(role, name).click();
+    h.run();
+}
+
+/// Chooses `name` in the Provider field's menu.
+fn choose(h: &mut Harness<'static, State>, name: &str) {
+    click(h, Role::ComboBox, "Provider");
+    click(h, Role::RadioButton, name);
+}
+
+/// Whether the Provider field's menu offers `name`.
+fn offered(h: &mut Harness<'static, State>, name: &str) -> bool {
+    h.get_by_role_and_label(Role::ComboBox, "Provider").click();
+    h.run();
+    let there = h.query_by_role_and_label(Role::RadioButton, name).is_some();
+    h.key_press(egui::Key::Escape);
+    h.run();
+    there
+}
+
+fn type_into(h: &mut Harness<'static, State>, label: &str, text: &str) {
+    click(h, if label == "Key" { Role::PasswordInput } else { Role::TextInput }, label);
     h.event(egui::Event::Text(text.into()));
     h.run();
 }
@@ -116,8 +138,7 @@ fn type_into(h: &mut Harness<'static, State>, label: &str, text: &str) {
 fn runway_key_preset_is_selected_without_reading_or_sending_a_credential() {
     let mut h = harness(sync_state(Arc::new(MemoryStore::default()), &[]));
     h.run();
-    h.get_by_label("runway").click();
-    h.run();
+    choose(&mut h, "Runway");
     assert_eq!(h.state().panel.account, "runway");
     assert!(h.query_by_label("Powered by Runway").is_some());
     assert!(h.state().panel.key.is_empty() && h.state().changes.is_empty());
@@ -144,8 +165,7 @@ fn saving_a_key_stores_it_clears_the_field_and_remembers_the_account() {
     let mut h = harness(sync_state(Arc::clone(&store), &[]));
     h.run();
     assert!(h.query_by_label("No keys yet.").is_some());
-    h.get_by_label("anthropic").click();
-    h.run();
+    choose(&mut h, "Anthropic");
     type_into(&mut h, "Key", KEY);
     h.get_by_label("Save").click();
     h.run();
@@ -194,8 +214,7 @@ fn azure_quick_pick_stores_the_separate_provider_account() {
     let store = Arc::new(MemoryStore::default());
     let mut h = harness(sync_state(Arc::clone(&store), &[]));
     h.run();
-    h.get_by_label("azure-openai").click();
-    h.run();
+    choose(&mut h, "Azure OpenAI");
     type_into(&mut h, "Key", KEY);
     h.get_by_label("Save").click();
     h.run();
@@ -210,14 +229,42 @@ fn bedrock_quick_pick_stores_the_separate_provider_account() {
     let store = Arc::new(MemoryStore::default());
     let mut h = harness(sync_state(Arc::clone(&store), &[]));
     h.run();
-    h.get_by_label("bedrock").click();
-    h.run();
+    choose(&mut h, "Amazon Bedrock");
     type_into(&mut h, "Key", KEY);
     h.get_by_label("Save").click();
     h.run();
     assert!(store.get(&Account::new("bedrock").unwrap()).unwrap().is_some());
     assert!(store.get(&Account::new("openai").unwrap()).unwrap().is_none());
     assert!(h.state().panel.key.is_empty());
+    assert!(h.query_by_label_contains("abcdefghij").is_none());
+}
+
+/// AWS access keys for Bedrock (#1163) are quick picks of their own, each with a hint saying
+/// what goes there; saving one stores that account alone. They show once Bedrock is picked.
+#[test]
+fn bedrock_aws_credential_quick_picks_store_their_own_accounts() {
+    let store = Arc::new(MemoryStore::default());
+    let mut h = harness(sync_state(Arc::clone(&store), &[]));
+    h.run();
+    assert!(!offered(&mut h, "AWS access key ID"), "hidden until Bedrock is picked");
+    choose(&mut h, "Amazon Bedrock");
+    let accounts = ["bedrock:aws-access-key-id", "bedrock:aws-secret-access-key", "bedrock:aws-session-token"];
+    for (account, name) in accounts.into_iter().zip(["AWS access key ID", "AWS secret access key", "AWS session token"]) {
+        choose(&mut h, name);
+        h.run();
+        assert!(h.query_by_label_contains("Bedrock signs with it").is_some() == (account == "bedrock:aws-access-key-id"), "{account}");
+        type_into(&mut h, "Key", KEY);
+        h.get_by_label("Save").click();
+        h.run();
+        assert!(store.get(&Account::new(account).unwrap()).unwrap().is_some(), "{account}");
+        assert!(h.state().panel.key.is_empty());
+    }
+    assert!(store.get(&Account::new("bedrock").unwrap()).unwrap().is_none(), "the API key account is untouched");
+    choose(&mut h, "AWS expiry time");
+    h.run();
+    assert!(h.query_by_label_contains("RFC 3339").is_some());
+    choose(&mut h, "Amazon Bedrock");
+    assert!(h.query_by_label_contains("the API key wins").is_some());
     assert!(h.query_by_label_contains("abcdefghij").is_none());
 }
 
@@ -236,8 +283,7 @@ fn bad_input_is_reported_without_echoing_the_key() {
     // A key with a space is refused by the engine, and the message doesn't contain it.
     let mut h = harness(sync_state(Arc::new(MemoryStore::default()), &[]));
     h.run();
-    h.get_by_label("openai").click();
-    h.run();
+    choose(&mut h, "OpenAI");
     type_into(&mut h, "Key", "sk-secret with space");
     h.get_by_label("Save").click();
     h.run();
@@ -281,7 +327,7 @@ fn keychain_answers_arrive_later_from_the_worker() {
     let store = Arc::new(ControlledSaveStore { memory: Arc::clone(&memory), entered, release: std::sync::Mutex::new(releasing), exited });
     let mut h = harness_at_dt(worker_state(store, &[]), Some(1.0 / 60.0));
     h.run_steps(2);
-    h.get_by_label("openai").click();
+    choose(&mut h, "OpenAI");
     h.run_steps(2);
     h.get_by_role_and_label(Role::PasswordInput, "Key").click();
     h.run_steps(2);
@@ -313,8 +359,7 @@ fn keychain_answers_arrive_later_from_the_worker() {
 fn undo_after_save_and_closing_the_window_never_bring_the_key_back() {
     let mut h = harness(sync_state(Arc::new(MemoryStore::default()), &[]));
     h.run();
-    h.get_by_label("openai").click();
-    h.run();
+    choose(&mut h, "OpenAI");
     type_into(&mut h, "Key", KEY);
     h.get_by_label("Save").click();
     h.run();
@@ -404,7 +449,7 @@ fn worker_state(store: Arc<dyn SecretStore>, accounts: &[&str]) -> State {
     State {
         panel: KeysPanel { open: true, ..KeysPanel::default() },
         session: session(services),
-        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect() },
+        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect(), ..Default::default() },
         changes: vec![],
         results: Some(results),
         completed: vec![],
@@ -589,7 +634,7 @@ fn denied() -> nodecraft_engine::secrets::SecretError {
 
 /// Picks the `preset` account, types the key and presses Save.
 fn save_in_ui(h: &mut Harness<'static, State>, preset: &str) {
-    h.get_by_label(preset).click();
+    choose(h, super::account_name(preset));
     h.run_steps(2);
     save_again_in_ui(h);
 }
@@ -774,8 +819,7 @@ fn a_full_list_refuses_a_new_account_on_screen_before_writing() {
     );
     h.run();
     assert_eq!(h.state().panel.rows().len(), KeySettings::MAX_ACCOUNTS);
-    h.get_by_label("openai").click();
-    h.run();
+    choose(&mut h, "OpenAI");
     type_into(&mut h, "Key", KEY);
     h.get_by_label("Save").click();
     h.run();
@@ -795,7 +839,7 @@ fn a_full_list_refuses_a_new_account_on_screen_before_writing() {
 
 #[test]
 fn rows_for_accounts_that_are_not_remembered_stay_bounded() {
-    let settings = KeySettings { accounts: vec!["openai".into(), "fal".into()] };
+    let settings = KeySettings { accounts: vec!["openai".into(), "fal".into()], ..Default::default() };
     let mut panel = KeysPanel::default();
     panel.load(&settings);
     let busy = Account::new("busy").unwrap();
@@ -836,7 +880,7 @@ fn panel_track_overdue(panel: &mut KeysPanel, id: u64, account: &Account) {
 
 #[test]
 fn an_unlisted_row_found_to_have_no_key_is_dropped() {
-    let settings = KeySettings { accounts: vec!["fal".into()] };
+    let settings = KeySettings { accounts: vec!["fal".into()], ..Default::default() };
     let mut panel = KeysPanel::default();
     panel.load(&settings);
     let openai = Account::new("openai").unwrap();

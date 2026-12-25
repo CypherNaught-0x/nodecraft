@@ -440,6 +440,34 @@ impl<W: Write> BackupWriter<W> {
         Ok(())
     }
 
+    /// As [`BackupWriter::write_entry`], for bytes that are written rather than read: `fill` gets
+    /// a writer that takes exactly the bytes the manifest lists for the next entry.
+    pub fn write_entry_with(&mut self, fill: impl FnOnce(&mut dyn Write) -> Result<(), Error>) -> Result<(), Error> {
+        if self.failed {
+            return Err(invalid("an earlier entry failed; this backup can't be completed"));
+        }
+        let result = self.fill_entry(fill);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn fill_entry(&mut self, fill: impl FnOnce(&mut dyn Write) -> Result<(), Error>) -> Result<(), Error> {
+        let entry = self.entries.next().ok_or_else(|| invalid("more entries were written than the manifest lists"))?;
+        let mut out = EntryWriter { sink: &mut self.sink, hasher: blake3::Hasher::new(), left: entry.size, failure: None };
+        let filled = fill(&mut out);
+        if let Some(error) = out.failure {
+            return Err(error);
+        }
+        filled?;
+        if out.left > 0 {
+            return Err(Error::new(ErrorKind::Conflict, "a backup entry is shorter than when it was listed; it may have changed"));
+        }
+        if hex(out.hasher.finalize().as_bytes()) != entry.blake3 {
+            return Err(Error::new(ErrorKind::Conflict, "a backup entry changed since it was listed"));
+        }
+        Ok(())
+    }
+
     /// Completes the backup once every entry is written, returning the output.
     pub fn finish(self) -> Result<W, Error> {
         if self.failed {
@@ -449,6 +477,34 @@ impl<W: Write> BackupWriter<W> {
             return Err(invalid("the backup is missing entries the manifest lists"));
         }
         self.sink.finish()
+    }
+}
+
+/// Takes one entry's bytes as they are written, and no more than the manifest lists.
+struct EntryWriter<'a, W: Write> {
+    sink: &'a mut Sink<W>,
+    hasher: blake3::Hasher,
+    left: u64,
+    /// Why a write failed, which the writer's own error can't carry.
+    failure: Option<Error>,
+}
+
+impl<W: Write> Write for EntryWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.failure.is_none() {
+            self.failure = match self.left.checked_sub(bytes.len() as u64) {
+                Some(left) => {
+                    self.left = left;
+                    self.hasher.update(bytes);
+                    self.sink.write(bytes).err()
+                }
+                None => Some(Error::new(ErrorKind::Conflict, "a backup entry is longer than when it was listed; it may have changed")),
+            };
+        }
+        if self.failure.is_some() { Err(std::io::Error::other("the backup entry couldn't be written")) } else { Ok(bytes.len()) }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

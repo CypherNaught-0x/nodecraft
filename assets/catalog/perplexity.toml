@@ -1,0 +1,95 @@
+# Perplexity Sonar Chat Completions (`providers::llm`, rig's Perplexity dialect), #1152: text only, no
+# tools (rig's dialect takes none; a request with tools is refused before it is sent). Base URL:
+# https://api.perplexity.ai.
+# Perplexity is moving Sonar to its Agent API: "Sonar Chat Completions support ended on September 27,
+# 2026"; synchronous and streaming requests still work while they are moved, model by model
+# (https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview.md, read 2026-12-18). A model already
+# moved answers with an error.
+# No price: https://docs.perplexity.ai/getting-started/pricing (read 2026-12-18) no longer lists Sonar's
+# rates, and Sonar also charges per request for searching, which token counts don't capture. Runs are
+# admitted as of unknown price and need an explicit unpriced-jobs allowance; the spend is unknown.
+# No limits are stated; 32,768 is NodeCraft's own cap on the request.
+
+# sonar: web-grounded answers (maps to the Agent API's `fast` effort).
+[[model]]
+id = "perplexity.sonar"
+provider = "perplexity"
+provider_model = "sonar"
+label = "Sonar (Perplexity)"
+description = "Perplexity's web-grounded Sonar answers. Text only. Unknown price: needs an unpriced-jobs allowance."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 8
+quality = 3
+pricing = { type = "by_usage", currency = "USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "perplexity.sonar"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+# sonar-pro: web-grounded answers with more search (maps to the Agent API's `fast` effort).
+[[model]]
+id = "perplexity.sonar-pro"
+provider = "perplexity"
+provider_model = "sonar-pro"
+label = "Sonar Pro (Perplexity)"
+description = "Perplexity's web-grounded Sonar Pro answers. Text only. Unknown price: needs an unpriced-jobs allowance."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 12
+quality = 4
+pricing = { type = "by_usage", currency = "USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "perplexity.sonar-pro"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }

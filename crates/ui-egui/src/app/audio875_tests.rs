@@ -136,7 +136,8 @@ fn a_preview_plays_on_the_card_without_touching_the_document_or_its_size() {
     h.state_mut().audios.test_preview_player(N, shown.hash, shown.take);
     let key = h.state().runs.as_ref().unwrap().jobs().iter().find(|view| view.node == N).unwrap().key;
     h.state_mut().runs.as_mut().unwrap().cancel(key).unwrap();
-    frames_until(&mut h, |h| preview(h.state()).is_none() && h.query_by_label(NO_SOUND).is_some());
+    frames_until(&mut h, |h| preview(h.state()).is_none() && h.query_by_label("It was already sent").is_some());
+    assert!(h.query_by_label(crate::audio::UNCONFIGURED).is_none(), "the card says what became of its run in the sound's place");
     assert!(node(h.state()).history.is_empty(), "a cancelled sound leaves the card as it was");
     assert_eq!(h.state().audios.test_counts(), (0, 0, 0, false), "and its preview stops playing: no player, no bytes");
 }
@@ -172,12 +173,10 @@ fn save967_streaming_preview_never_saves_the_previous_finished_take() {
     h.get_by_label(crate::audio::UNCONFIGURED).click_secondary();
     h.run();
     assert!(h.get_by_label("Save as…").accesskit_node().is_disabled(), "the painted streaming take has no finished asset yet");
-    assert!(h.get_by_label("Save to folder…").accesskit_node().is_disabled());
+    assert!(h.get_by_label(crate::result_save::folder_row()).accesskit_node().is_disabled());
     h.key_press(egui::Key::Escape);
     h.run();
-    let app = h.state();
-    let rect = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
-    let pos = rect.left_top() + Vec2::splat(3.0);
+    let pos = super::tests::card_grip(h.state(), N);
     h.hover_at(pos);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });

@@ -103,6 +103,7 @@ fn a_failed_variation_keeps_the_others_and_what_comes_after_runs() {
     let [failure] = failed.as_slice() else { panic!("{failed:?}") };
     assert_eq!(failure.node, id(2));
     assert_eq!(failure.reason, "1 of 3 variations didn't finish: provider said no");
+    assert_eq!(Unfinished::read(&failure.reason), (Some(Unfinished { missing: 1, all: 3, variations: true }), "provider said no"));
     assert!(!run.has_failed(id(2)));
 }
 
@@ -210,4 +211,42 @@ fn a_variation_that_made_nothing_lets_its_paid_result_go_to_be_held() {
         assert_eq!(run.variation_jobs(id(2), result.generation.id), Some([job].into_iter().collect()));
     }
     assert_eq!(run.variation_jobs(id(3), ours[0].generation.id), None, "a step without variations names none");
+}
+
+/// A run that goes on after one that made some of them makes only as many as are missing.
+#[test]
+fn a_plan_can_be_left_with_fewer_variations_but_never_more() {
+    let p = chain();
+    let kinds = kinds();
+    let made = |most: usize| {
+        let mut plan = plan_of(&p, &[2, 3]);
+        crate::variations::limit(&mut plan, &[(id(2), most), (id(9), 1)].into());
+        let step = plan.steps.iter().find(|s| s.node == id(2)).unwrap();
+        assert_eq!(step.jobs.as_ref().map(Vec::len), Some(step.variations));
+        let (mut run, first) = Run::start(&plan, C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, RunLimits::default())).unwrap();
+        let (finished, failed, _) = drive(&mut run, &kinds, first, None);
+        assert!(failed.is_empty(), "{failed:?}");
+        finished.iter().filter(|result| result.node == id(2)).count()
+    };
+    assert_eq!([made(0), made(1), made(2), made(3), made(usize::MAX)], [1, 1, 2, 3, 3]);
+}
+
+#[test]
+fn only_a_steps_own_words_count_as_how_much_is_missing() {
+    for reason in [
+        "provider said no",
+        "a of 3 items didn't finish: x",
+        "1 or 3 items didn't finish: x",
+        "1 of 3 of 4 items didn't finish: x",
+        "1 of 3 cards didn't finish: x",
+        "4 of 3 items didn't finish: x",
+        "-1 of 3 items didn't finish: x",
+        "99999999999999999999999 of 3 items didn't finish: x",
+        "",
+        " didn't finish: x",
+    ] {
+        assert_eq!(Unfinished::read(reason), (None, reason));
+    }
+    let (count, why) = Unfinished::read("4 of 10 items didn't finish: 1 of 2 items didn't finish: x");
+    assert_eq!((count.unwrap().to_string().as_str(), why), ("4 of 10 items", "1 of 2 items didn't finish: x"));
 }

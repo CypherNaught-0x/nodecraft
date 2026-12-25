@@ -33,7 +33,7 @@ use crate::commands::{CommandSpec, Context, Effect, params};
 use nodecraft_catalog::Catalog;
 use nodecraft_exec::cost::{Budgets, Spent, StepQuote, Unpriced, UsageLog, check, format_money};
 use nodecraft_exec::planner::{Planned, RunMode, plan_waiting};
-use nodecraft_exec::run::{keep_changes, record_before_changes, record_changes};
+use nodecraft_exec::run::{fill_changes, keep_changes, record_before_changes, record_changes};
 use nodecraft_exec::variations::MAX_VARIATIONS;
 use nodecraft_graph::{Changeset, Generation};
 use nodecraft_types::{CanvasId, Error, ErrorKind, FieldId, GenerationId, Money, NodeId};
@@ -98,9 +98,17 @@ impl BudgetState {
 /// the host shares one: a project opened since the budget was last installed is checked against
 /// its own spending, not the previous project's (#847).
 fn admission_spent(c: &Context<'_>, budget: &BudgetState) -> Spent {
+    spent_so_far(budget, c.resources.get::<UsageSnapshot>(), c.resources.get::<crate::spending::Outside>(), c.document.id())
+}
+
+fn spent_so_far(budget: &BudgetState, usage: Option<&UsageSnapshot>, outside: Option<&crate::spending::Outside>, project: nodecraft_types::ProjectId) -> Spent {
     let mut spent = budget.spent.clone();
-    if let Some(usage) = c.resources.get::<UsageSnapshot>() {
-        spent.this_project = usage.0.reported_spent_in("", Some(c.document.id())).this_project;
+    if let Some(usage) = usage {
+        spent.this_project = usage.0.reported_spent_in("", Some(project)).this_project;
+    }
+    // What the computer's other programs spent counts too (#1239).
+    if let Some(outside) = outside {
+        outside.count_in(&mut spent, Some(project));
     }
     spent
 }
@@ -114,6 +122,7 @@ pub struct UsageSnapshot(pub Arc<UsageLog>);
 enum ModeParam {
     Selected,
     WithUpstream,
+    FromHere,
     Field,
     AllStale,
     Pending,
@@ -129,6 +138,12 @@ struct RunParams {
     nodes: Vec<NodeId>,
     #[serde(default)]
     field: Option<FieldId>,
+    /// At most this many variations of a card in `nodes`, made anew (see [`fewer`]).
+    #[serde(default)]
+    variations: BTreeMap<NodeId, usize>,
+    /// Those of `nodes` that keep a result that is still right (see [`reuse`]).
+    #[serde(default)]
+    if_outdated: BTreeSet<NodeId>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +162,10 @@ struct Accept {
     /// price; absent means none, never unlimited.
     #[serde(default)]
     unpriced_jobs: Option<u64>,
+    /// The most the run may cost altogether, per currency code, in micro-units: what jobs of
+    /// unknown price turn out to cost counts too, and no more is sent once it is reached.
+    #[serde(default)]
+    stop_at: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Deserialize)]
@@ -158,12 +177,19 @@ struct StartParams {
     nodes: Vec<NodeId>,
     #[serde(default)]
     field: Option<FieldId>,
+    /// At most this many variations of a card in `nodes`, made anew (see [`fewer`]).
+    #[serde(default)]
+    variations: BTreeMap<NodeId, usize>,
+    /// Those of `nodes` that keep a result that is still right (see [`reuse`]).
+    #[serde(default)]
+    if_outdated: BTreeSet<NodeId>,
     accept: Accept,
 }
 
 impl StartParams {
     fn split(self) -> (RunParams, Accept) {
-        (RunParams { canvas: self.canvas, mode: self.mode, nodes: self.nodes, field: self.field }, self.accept)
+        let Self { canvas, mode, nodes, field, variations, if_outdated, accept } = self;
+        (RunParams { canvas, mode, nodes, field, variations, if_outdated }, accept)
     }
 }
 
@@ -182,9 +208,12 @@ fn mode_of(p: &RunParams) -> Result<RunMode, Error> {
     if p.nodes.len() > MAX_REQUESTED {
         return Err(invalid(format!("a run names at most {MAX_REQUESTED} nodes")));
     }
+    fewer::check(p)?;
+    reuse::check(p)?;
     Ok(match p.mode {
         ModeParam::Selected => RunMode::Selected,
         ModeParam::WithUpstream => RunMode::WithUpstream,
+        ModeParam::FromHere => RunMode::FromHere,
         ModeParam::AllStale => RunMode::AllStale,
         ModeParam::Pending => RunMode::Pending,
         ModeParam::Workflow => RunMode::Workflow,
@@ -192,7 +221,7 @@ fn mode_of(p: &RunParams) -> Result<RunMode, Error> {
     })
 }
 
-fn money(m: Money) -> Value {
+pub(crate) fn money(m: Money) -> Value {
     json!({"currency": String::from(m.currency), "micros": m.micros, "text": format_money(m)})
 }
 
@@ -228,7 +257,7 @@ pub struct Priced {
     pub totals: BTreeMap<String, u64>,
     /// Every step priced and every job count known: the totals are the whole cost.
     pub complete: bool,
-    /// The budgets allow the run (possibly provisionally).
+    /// The budgets allow the run (possibly provisionally), and its results have room.
     pub allowed: bool,
     /// Live Session/source-generation, immutable catalog identity and canonical request.
     /// Budgets remain live rechecks; the trusted host must retain the verified execution
@@ -253,7 +282,7 @@ pub fn price(session: &crate::Session, request: &Value) -> Result<Priced, Error>
 const MAX_BINDING_BYTES: usize = 256 * 1024;
 fn binding(c: &Context<'_>, catalog: &RunCatalog, p: &RunParams, limit: usize) -> Result<String, Error> {
     let mode = mode_of(p)?;
-    let uses_nodes = matches!(mode, RunMode::Selected | RunMode::WithUpstream);
+    let uses_nodes = mode.takes_nodes();
     let requested: BTreeSet<_> = if uses_nodes { p.nodes.iter().copied().collect() } else { BTreeSet::new() };
     // Fixed fields, explicit mode/optional field and counted UUIDs. Check BEFORE hashing;
     // no project/plan serialization, recursive walk or large temporary JSON allocation.
@@ -261,6 +290,8 @@ fn binding(c: &Context<'_>, catalog: &RunCatalog, p: &RunParams, limit: usize) -
         .len()
         .checked_add(32 + 8 + 8 + 16 + 16 + 32 + 32 + 8 + 1 + 8 + if matches!(mode, RunMode::Field(_)) { 16 } else { 0 })
         .and_then(|n| requested.len().checked_mul(16).and_then(|ids| n.checked_add(ids)))
+        .and_then(|n| n.checked_add(fewer::binding_bytes(p)?))
+        .and_then(|n| n.checked_add(reuse::binding_bytes(p)?))
         .ok_or_else(|| invalid("run quote binding exceeds its byte budget"))?;
     if bytes > limit {
         return Err(invalid("run quote binding exceeds its byte budget"));
@@ -284,6 +315,7 @@ fn binding(c: &Context<'_>, catalog: &RunCatalog, p: &RunParams, limit: usize) -
         RunMode::AllStale => (3, None),
         RunMode::Pending => (4, None),
         RunMode::Workflow => (5, None),
+        RunMode::FromHere => (6, None),
     };
     hash.update(&[tag]);
     if let Some(field) = field {
@@ -293,6 +325,8 @@ fn binding(c: &Context<'_>, catalog: &RunCatalog, p: &RunParams, limit: usize) -
     for id in requested {
         hash.update(id.as_bytes());
     }
+    fewer::bind(p, &mut hash);
+    reuse::bind(p, &mut hash);
     Ok(hash.finalize().to_hex().to_string())
 }
 
@@ -306,31 +340,79 @@ fn blocked_reasons(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String>
     use nodecraft_exec::planner::{Reason, TargetReason};
     let mut bytes = 0usize;
     let mut out = Vec::new();
-    for blocker in blockers.iter().take(if blockers.len() > 100 { 99 } else { 100 }) {
+    // Cards without a provider come last: what to do about them is one thing, however many they are, and
+    // they mustn't push out what is only said here.
+    let mut ordered: Vec<_> = blockers.iter().collect();
+    ordered.sort_by_cached_key(|blocker| lacks_provider(&blocker.reason));
+    for blocker in ordered.iter().take(if blockers.len() > 100 { 99 } else { 100 }) {
         let (code, text) = match &blocker.reason {
-            Reason::NoResult => ("input_unavailable", "input result is unavailable; run its upstream node first"),
-            Reason::UnknownKind => ("unknown_kind", "node kind is not installed; install its definition"),
-            Reason::UnsupportedInputs => ("unsupported_inputs", "input types are unsupported; check the node connections"),
+            Reason::NoResult => ("input_unavailable", "an input has no result yet; run the card before it first"),
+            Reason::Bypassed => {
+                ("bypassed", "a card before it is bypassed and has nothing to pass on to an input; switch its bypass off, or wire a value of that type into it")
+            }
+            Reason::UnknownKind => ("unknown_kind", "this kind of card is not installed; install its definition"),
+            Reason::UnsupportedInputs => ("unsupported_inputs", "these inputs do not go together; check what is wired into the card"),
             Reason::Invalid(_) | Reason::PublicInvalid(_) => ("node_validation", blocker.reason.validation_message()),
             Reason::NotAnOption => ("not_an_option", "a value is not on the list the host fetched; refresh the list or pick another"),
-            Reason::ProviderTarget(TargetReason::MissingSelection) => ("endpoint_missing", "no provider endpoint is selected for this node"),
+            Reason::ProviderTarget(TargetReason::MissingSelection) => ("endpoint_missing", "no provider endpoint is selected for this card"),
             Reason::ProviderTarget(TargetReason::Mismatch) => ("endpoint_mismatch", "work does not match the selected provider endpoint"),
         };
-        let extent = 36 + code.len() + text.len() + 12;
+        // The card it waits for, by its id: which one to run, or to switch.
+        let upstream = blocker.upstream.filter(|up| *up != blocker.node && matches!(blocker.reason, Reason::NoResult | Reason::Bypassed));
+        let extent = 36 + code.len() + text.len() + 12 + if upstream.is_some() { 36 + 8 } else { 0 };
         if bytes + extent > BLOCKED_BYTES {
             break;
         }
         bytes += extent;
-        out.push(format!("node {} [{code}]: {text}", blocker.node));
+        out.push(match upstream {
+            Some(up) => format!("node {} [{code}]: {text} (node {up})", blocker.node),
+            None => format!("node {} [{code}]: {text}", blocker.node),
+        });
     }
     if out.len() < blockers.len() {
         // Pre-reserved fixed trailer space is within the conservative per-row allowance.
         if bytes + 80 <= BLOCKED_BYTES {
-            out.push(format!("[blockers_omitted]: {} additional blockers", blockers.len() - out.len()));
+            // Marked as the ones it stands for, if they all only lack a provider.
+            let same = if ordered.iter().skip(out.len()).all(|blocker| lacks_provider(&blocker.reason)) { " [endpoint_missing]" } else { "" };
+            out.push(format!("[blockers_omitted]{same}: {} additional blockers", blockers.len() - out.len()));
         }
     }
     out
 }
+
+/// Whether all that is wrong is that no provider is set up for the card.
+fn lacks_provider(reason: &nodecraft_exec::planner::Reason) -> bool {
+    use nodecraft_exec::planner::{Reason, TargetReason};
+    match reason {
+        Reason::ProviderTarget(TargetReason::MissingSelection) => true,
+        Reason::Invalid(_) | Reason::PublicInvalid(_) => reason.validation_message().ends_with(nodecraft_nodes::generation::NO_ROUTE),
+        _ => false,
+    }
+}
+
+/// What the run would read from cards it doesn't run and can't take, or takes as they are (#1258):
+/// `{node, from, state}`, where `state` is `missing` (`from` has no result), `bypassed` (it has
+/// nothing to pass on) or `outdated` (its result is used although it is out of date).
+fn read_json(node: NodeId, from: NodeId, state: &str) -> Value {
+    json!({"node": node, "from": from, "state": state})
+}
+fn unread(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<Value> {
+    use nodecraft_exec::planner::Reason;
+    let mut found: Vec<(NodeId, NodeId, &str)> = Vec::new();
+    for blocker in blockers {
+        let state = match blocker.reason {
+            Reason::NoResult => "missing",
+            Reason::Bypassed => "bypassed",
+            _ => continue,
+        };
+        // A card may read the same one at two inputs.
+        if let Some(read) = blocker.upstream.map(|from| (blocker.node, from, state)).filter(|read| !found.contains(read)) {
+            found.push(read);
+        }
+    }
+    found.into_iter().take(MAX_LISTED).map(|(node, from, state)| read_json(node, from, state)).collect()
+}
+
 fn admission_reason(error: &Error) -> &'static str {
     if error.kind == ErrorKind::Budget {
         "[admission_limit]: run exceeds admission resource limits; reduce the selection or request size"
@@ -352,7 +434,7 @@ fn run_canvas(document: &nodecraft_graph::Project, id: nodecraft_types::CanvasId
 /// Whether a run in `mode` reads the canvas's stale set: a plain selection or field doesn't pay
 /// to hash the canvas.
 fn looks_at_staleness(mode: &RunMode) -> bool {
-    matches!(mode, RunMode::WithUpstream | RunMode::AllStale | RunMode::Pending | RunMode::Workflow)
+    matches!(mode, RunMode::WithUpstream | RunMode::FromHere | RunMode::AllStale | RunMode::Pending | RunMode::Workflow)
 }
 
 /// Plans `p` on `document`, leaving out the `settled` nodes, with the technique expansion it
@@ -371,28 +453,66 @@ fn plan_on<'a>(
     let expanded = nodecraft_exec::technique::expand(document.canvases(), canvas, c.kinds)?;
     // Planning consults the option lists the host has fetched, so a value off a known list is
     // refused here: before a quote, before admission, before an idempotency key exists.
-    let (planned, waiting) =
+    let (mut planned, waiting) =
         plan_waiting(&expanded, c.kinds, &mode, &requested, settled, &stale, c.routing.routing.targets(), crate::option_cmds::lookup(c.resources))?;
+    if let Planned::Ready(plan) = &mut planned {
+        nodecraft_exec::variations::limit(plan, &p.variations);
+    }
     Ok((expanded, planned, waiting))
+}
+
+/// The results a run from chosen cards on takes as they are although they are out of date: it runs
+/// nothing before those cards, so it says which.
+fn outdated(
+    c: &Context<'_>,
+    document: &nodecraft_graph::Project,
+    p: &RunParams,
+    expanded: &nodecraft_exec::technique::Expanded<'_>,
+    plan: &nodecraft_exec::planner::RunPlan,
+) -> Result<Vec<Value>, Error> {
+    let canvas = run_canvas(document, p.canvas)?;
+    let stale = nodecraft_exec::staleness::stale(canvas, c.kinds)?;
+    let run = plan.steps.iter().map(|step| expanded.owner(step.node)).collect();
+    let found = nodecraft_exec::planner::outdated_inputs(canvas, c.kinds, &run, &stale)?;
+    Ok(found.into_iter().take(MAX_LISTED).map(|(node, from)| read_json(node, from, "outdated")).collect())
 }
 
 /// The cached results a planned run reuses (#91), if any.
 fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<reuse::Reuse>, Error> {
     match planned {
-        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan),
+        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan, |node| !p.variations.contains_key(&node), &p.if_outdated),
         Planned::Blocked(_) => Ok(None),
     }
+}
+
+/// Plans `p` as it runs: nodes whose identical result is already in the project, or whose result it
+/// names to be kept, don't run, so the run is planned again from the project with those results in
+/// place. They are kept in `kept`, which the plan borrows from, and given back.
+fn plan_reusing<'a>(c: &'a Context<'_>, p: &RunParams, kept: &'a mut Option<reuse::Reuse>) -> Result<Reusing<'a>, Error> {
+    let (expanded, planned, waiting) = plan_on(c, c.document, p, &BTreeSet::new())?;
+    *kept = reusing(c, p, &planned)?;
+    let Some(reuse) = kept.as_ref() else { return Ok(Reusing { expanded, planned, waiting, reuse: None }) };
+    let (expanded, planned, waiting) = plan_on(c, reuse.project(c.document), p, reuse.settled())?;
+    Ok(Reusing { expanded, planned, waiting, reuse: Some(reuse) })
+}
+
+/// What [`plan_reusing`] planned.
+struct Reusing<'a> {
+    expanded: nodecraft_exec::technique::Expanded<'a>,
+    planned: Planned,
+    waiting: BTreeSet<NodeId>,
+    reuse: Option<&'a reuse::Reuse>,
 }
 
 /// The steps that ask for several variations while pinning a seed (#808): a model that honours
 /// its seed returns the same result each time, at the price of all of them. `{node, variations,
 /// seeds}` per step, for the first [`MAX_LISTED`].
-fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote]) -> Vec<Value> {
+fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote], most: &BTreeMap<NodeId, usize>) -> Vec<Value> {
     steps
         .iter()
         .filter_map(|step| {
             let node = canvas.nodes().get(&step.node)?;
-            let variations = nodecraft_exec::variations::requested(node);
+            let variations = nodecraft_exec::variations::requested(node).min(most.get(&step.node).copied().unwrap_or(usize::MAX));
             if variations < 2 {
                 return None;
             }
@@ -405,34 +525,66 @@ fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote
         .collect()
 }
 
+/// The steps whose catalog price is the most they can cost, not what they will cost. With
+/// `later`, the steps fed by another one of the run: what they read isn't there to be measured
+/// yet, so a price that goes by its length is the dearest it can be.
+pub(crate) fn up_to(catalog: &Catalog, steps: &[StepQuote], later: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    let measured = |model: &nodecraft_catalog::ModelDescriptor| {
+        matches!(model.pricing, nodecraft_catalog::Pricing::ByTextLength { .. }) || model.modes.iter().any(|mode| mode.document.is_some())
+    };
+    let bounded = |step: &StepQuote, id: &String| catalog.get(id).is_some_and(|model| model.up_to || (later.contains(&step.node) && measured(model)));
+    steps.iter().filter(|step| matches!(step.per_job, Ok(Some(_))) && step.models.iter().any(|id| bounded(step, id))).map(|step| step.node).collect()
+}
+
+/// What a quote says whether or not the run can start.
+struct Told {
+    reused: Vec<NodeId>,
+    waiting: Vec<NodeId>,
+    waiting_total: usize,
+}
+
+impl Told {
+    /// The quote of a run that can't start, for these reasons.
+    fn refused(self, token: String, reasons: Vec<String>, reads: Vec<Value>, requests: Vec<Value>, requests_complete: bool) -> Priced {
+        let mut response = json!({"token": token, "blocked": reasons, "totals": {}, "reused": self.reused, "reads": reads, "waiting": self.waiting, "waiting_total": self.waiting_total, "requests": requests, "requests_complete": requests_complete});
+        if let Some(response) = response.as_object_mut() {
+            for no in ["complete", "allowed"] {
+                response.insert(no.into(), Value::Bool(false));
+            }
+            for none in ["steps", "blocks", "provisional", "estimated", "resumable", "may_pay_again", "asked_again", "quoted", "up_to"] {
+                response.insert(none.into(), Value::Array(Vec::new()));
+            }
+        }
+        Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token }
+    }
+}
+
 fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error> {
-    let document = c.document;
     let kinds = c.kinds;
     let catalog = c.resources.require::<RunCatalog>()?;
     let catalog = catalog.catalog();
     let budget = c.resources.require::<BudgetState>()?;
     let resources = c.resources;
-    let (expanded, planned, waiting) = plan_on(c, document, p, &BTreeSet::new())?;
-    // Nodes whose identical result is already in the project don't run: the run is planned again
-    // from the project with those results in place.
-    let reuse = reusing(c, p, &planned)?;
-    let (expanded, planned, waiting) = match &reuse {
-        Some(reuse) => plan_on(c, reuse.project(document), p, reuse.settled())?,
-        None => (expanded, planned, waiting),
-    };
+    let mut kept = None;
+    let Reusing { expanded, planned, waiting, reuse } = plan_reusing(c, p, &mut kept)?;
     // Nodes a whole-canvas run leaves for the next one, after a batch it feeds (#965).
     let waiting_total = waiting.len();
     let waiting: Vec<NodeId> = waiting.into_iter().take(MAX_LISTED).collect();
-    let reused = reuse.as_ref().map(reuse::Reuse::reused).unwrap_or_default();
+    let reused = reuse.map(reuse::Reuse::reused).unwrap_or_default();
+    let told = Told { reused, waiting, waiting_total };
     let run_plan = match planned {
         Planned::Ready(run_plan) => run_plan,
         Planned::Blocked(blockers) => {
             // Native hook messages stay private. Built-in/planner validation text is bounded
             // separately; at most one hundred UUID/code records share the report byte cap.
             let reasons = blocked_reasons(&blockers);
-            let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "reused": reused, "waiting": waiting, "waiting_total": waiting_total, "requests": [], "requests_complete": false});
-            return Ok(Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token });
+            let reads = unread(&blockers);
+            return Ok(told.refused(token, reasons, reads, Vec::new(), false));
         }
+    };
+    let reads = match mode_of(p)? {
+        RunMode::FromHere => outdated(c, reuse.map_or(c.document, |reuse| reuse.project(c.document)), p, &expanded, &run_plan)?,
+        _ => Vec::new(),
     };
     let canvas = &*expanded.canvas;
     crate::generation_catalog::validate_plan(resources, kinds, canvas, run_plan.steps.iter().map(|s| s.node))?;
@@ -441,7 +593,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     let oversized = media_size::oversized(&run_plan, c.assets);
     // Video past what the model sends in one request would fail in its adapter (#84).
     let video = media_size::too_much_video(&run_plan, c.assets, catalog);
-    let reshaped = crate::mask_cmds::binding::reshaped(canvas, run_plan.steps.iter().map(|s| s.node), &expanded.inner);
+    let reshaped = crate::mask_cmds::binding::reshaped(canvas, kinds, run_plan.steps.iter().map(|s| s.node), &expanded.inner);
     // Parameters and inputs that pass graph validation one by one may still be too many for one
     // model call together (#307): the same admission the call runs, over the jobs known now.
     let (requests, requests_complete) = request_size::requests(&run_plan, c.assets);
@@ -459,8 +611,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             .chain(refused)
             .take(MAX_RUN_BLOCKS_LISTED)
             .collect();
-        let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "reused": reused, "waiting": waiting, "waiting_total": waiting_total, "requests": requests_json, "requests_complete": requests_complete});
-        return Ok(Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token });
+        return Ok(told.refused(token, reasons, reads, requests_json, requests_complete));
     }
     let scratch_headroom = request_scratch(p)?;
     let mut priced = match nodecraft_exec::admission::quote_with_scratch(
@@ -472,17 +623,10 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     ) {
         Ok(priced) => priced,
         Err(error) => {
-            let reason = admission_reason(&error);
-            return Ok(Priced {
-                response: json!({"token":token,"blocked":[reason],"steps":[],"totals":{},"complete":false,"allowed":false,"blocks":[],"provisional":[],"estimated":[],"resumable":[],"quoted":[],"reused":reused,"waiting":waiting,"waiting_total":waiting_total,"requests":requests_json,"requests_complete":requests_complete}),
-                totals: BTreeMap::new(),
-                complete: false,
-                allowed: false,
-                token,
-            });
+            return Ok(told.refused(token, vec![admission_reason(&error).into()], reads, requests_json, requests_complete));
         }
     };
-    storage::check(&priced, catalog, c.assets.context().supports_large_assets())?;
+    storage::check(&priced, catalog, canvas, c.assets.context().supports_large_assets())?;
     // Prices providers quoted (#663) count against budgets like catalog prices.
     crate::comfy_partner_quotes::apply(resources, &c.routing.routing, canvas, &mut priced)?;
     let found = crate::provider_quotes::found(&run_plan, resources, c.routing.nonce)?;
@@ -490,7 +634,11 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     // A custom endpoint (#960) is never free.
     crate::custom_endpoints::apply(&c.routing.routing, &mut priced)?;
     let admission = check(&priced, &budget.budgets, &admission_spent(c, budget))?;
-    let totals: BTreeMap<String, u64> = priced.totals.iter().map(|(currency, m)| (String::from(*currency), m.micros)).collect();
+    // A paid result needs a place in the project.
+    let no_room = media_room::refusal(c, media_room::Known::of(&run_plan).with(&priced, catalog))?;
+    let allowed = admission.allowed() && no_room.is_none();
+    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    totals.extend(priced.totals.iter().map(|(currency, m)| (String::from(*currency), m.micros)));
     let mut totals_json = Map::new();
     for m in priced.totals.values() {
         totals_json.insert(String::from(m.currency), money(*m));
@@ -499,28 +647,55 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         |nodes: &mut dyn Iterator<Item = NodeId>| nodes.map(|id| expanded.owner(id)).collect::<BTreeSet<_>>().into_iter().take(MAX_LISTED).collect::<Vec<_>>();
     let estimated = owned(&mut priced.estimated());
     let resumable = owned(&mut run_plan.resumable(canvas));
+    let may_pay_again = resources
+        .get::<crate::run_host::MayPayAgain>()
+        .map(|again| again.json(that_cost(&priced).map(|step| (step, expanded.owner(step))), &c.routing.routing, MAX_LISTED))
+        .unwrap_or_else(|| json!([]));
+    let asked_again = resources
+        .get::<crate::run_host::MayPayAgain>()
+        .map(|again| again.asked_again(that_cost(&priced).map(|step| (step, expanded.owner(step))), &c.routing.routing))
+        .unwrap_or_default();
+    let asked_again: Vec<NodeId> = asked_again.into_iter().take(MAX_LISTED).collect();
+    let later = run_plan.steps.iter().filter(|step| step.jobs.is_none()).map(|step| step.node).collect();
     let provisional = owned(&mut admission.provisional.iter().copied());
     let quoted = owned(&mut quoted.into_iter());
+    let up_to = owned(&mut up_to(catalog, &priced.steps, &later).into_iter());
     let response = json!({
         "steps": priced.steps.iter().take(MAX_LISTED).map(|step| step_json(step, expanded.owner(step.node))).collect::<Vec<_>>(),
         "steps_total": priced.steps.len(),
         "totals": Value::Object(totals_json),
         "complete": priced.is_complete(),
-        "allowed": admission.allowed(),
-        "blocks": admission.blocks.iter().take(MAX_LISTED).map(|b| b.message()).collect::<Vec<_>>(),
+        "allowed": allowed,
+        "blocks": admission.blocks.iter().map(|b| b.message()).take(MAX_LISTED).collect::<Vec<_>>(),
+        "no_room": no_room,
         "provisional": provisional,
         "estimated": estimated,
         "resumable": resumable,
+        "may_pay_again": may_pay_again,
+        "asked_again": asked_again,
         "quoted": quoted,
-        "reused": reused,
-        "waiting": waiting,
-        "waiting_total": waiting_total,
-        "alike": alike(catalog, canvas, &priced.steps),
+        "up_to": up_to,
+        "usual": usual::json(
+            &priced.steps,
+            &usual::of(resources, &priced.steps),
+            |id| expanded.owner(id),
+            |id| catalog.get(id).and_then(|model| model.pricing.currency()),
+        ),
+        "reused": told.reused,
+        "reads": reads,
+        "waiting": told.waiting,
+        "waiting_total": told.waiting_total,
+        "alike": alike(catalog, canvas, &priced.steps, &p.variations),
         "requests": requests_json,
         "requests_complete": requests_complete,
         "token": token,
     });
-    Ok(Priced { response, totals, complete: priced.is_complete(), allowed: admission.allowed(), token })
+    Ok(Priced { response, totals, complete: priced.is_complete(), allowed, token })
+}
+
+/// The steps of `priced` that send something and aren't known to be free.
+fn that_cost(priced: &nodecraft_exec::cost::Quote) -> impl Iterator<Item = NodeId> + '_ {
+    priced.steps.iter().filter(|step| !step.runs_nothing() && !matches!(step.total(), Ok(None))).map(|step| step.node)
 }
 
 fn priced_in(c: &Context<'_>, p: &RunParams) -> Result<Priced, Error> {
@@ -551,14 +726,15 @@ fn enabled_quote(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 // fixed typed shells; per-node entries cover parsed Vec plus simultaneous BTreeSet.
 fn request_scratch(p: &RunParams) -> Result<usize, Error> {
     use nodecraft_exec::admission::measure::{add, mul};
-    add(16 * 1024, mul(p.nodes.len(), std::mem::size_of::<NodeId>() + std::mem::size_of::<(NodeId, ())>() + 48)?)
+    let nodes = mul(p.nodes.len(), std::mem::size_of::<NodeId>() + std::mem::size_of::<(NodeId, ())>() + 48)?;
+    let outdated = nodecraft_exec::admission::measure::entries::<NodeId, ()>(p.if_outdated.len())?;
+    add(16 * 1024, add(nodes, add(outdated, nodecraft_exec::admission::measure::entries::<NodeId, usize>(p.variations.len())?)?)?)
 }
 fn start_metadata(value: &Value) -> Result<usize, Error> {
     use nodecraft_exec::admission::measure::{add, entries, mul};
     let nodes = value.get("nodes").and_then(Value::as_array).map_or(0, Vec::len);
     let accept = value.get("accept");
     let token = accept.and_then(|a| a.get("token")).and_then(Value::as_str).map_or(0, str::len);
-    let amounts = accept.and_then(|a| a.get("amounts")).and_then(Value::as_object);
     let mut n = add(
         std::mem::size_of::<PreparedRun>()
             .checked_sub(std::mem::size_of::<nodecraft_exec::admission::AdmittedRunPlan>() + std::mem::size_of::<nodecraft_exec::cost::Quote>())
@@ -566,7 +742,10 @@ fn start_metadata(value: &Value) -> Result<usize, Error> {
             + std::mem::size_of::<Box<PreparedRun>>(),
         add(mul(nodes, std::mem::size_of::<NodeId>())?, token)?,
     )?;
-    if let Some(amounts) = amounts {
+    let fewer = value.get("variations").and_then(Value::as_object).map_or(0, Map::len);
+    n = add(n, entries::<NodeId, usize>(fewer)?)?;
+    n = add(n, entries::<NodeId, ()>(value.get("if_outdated").and_then(Value::as_array).map_or(0, Vec::len))?)?;
+    for amounts in ["amounts", "stop_at"].into_iter().filter_map(|field| accept?.get(field)?.as_object()) {
         n = add(n, entries::<String, u64>(amounts.len())?)?;
         for k in amounts.keys() {
             n = add(n, k.len())?;
@@ -594,8 +773,17 @@ pub struct PreparedRun {
     /// The binding the run was prepared under: the accepted quote's, or the one after the reused
     /// results were applied.
     bound: String,
+    /// The media files it brings into the project at least.
+    media: u64,
+    /// How many requests it buys again that an earlier run may have been charged for (`may_pay_again` of
+    /// `run.quote`).
+    pays_again: crate::run_host::Again,
+    project: nodecraft_types::ProjectId,
 }
 impl PreparedRun {
+    pub(crate) fn media(&self) -> u64 {
+        self.media
+    }
     pub(crate) fn reuses(&self) -> bool {
         self.reuse.is_some()
     }
@@ -614,19 +802,48 @@ impl PreparedRun {
         self.bound = binding(c, c.resources.require::<RunCatalog>()?, &self.run, MAX_BINDING_BYTES)?;
         Ok(())
     }
+    /// Counts the seeds of its workflow cards on in `counts`, from the results on `document`.
+    pub(crate) fn count_seeds(&mut self, counts: &nodecraft_exec::run::SeedCounts, document: &nodecraft_graph::Project) {
+        if let Some(live) = document.canvases().get(&self.run.canvas) {
+            self.admitted.count_seeds(counts, live);
+        }
+    }
     pub fn quote(&self) -> &nodecraft_exec::cost::Quote {
         &self.quote
     }
     pub fn canvas_id(&self) -> CanvasId {
         self.run.canvas
     }
-    /// The accepted amounts per currency: the most the run may reserve.
+    /// The project it was accepted in.
+    pub(crate) fn project(&self) -> nodecraft_types::ProjectId {
+        self.project
+    }
+    /// Whether the run has a step for `node`.
+    pub(crate) fn runs(&self, node: NodeId) -> bool {
+        self.admitted.planned_nodes().any(|planned| planned == node)
+    }
+    /// The most the run may reserve per currency: the accepted amount, or the one to stop at where
+    /// that is higher.
     pub fn ceiling(&self) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
-        accepted_limits(&self.accept)
+        let mut most = accepted_limits(&self.accept)?;
+        for (currency, micros) in self.accept.stop_at.as_ref().map(limits).transpose()?.into_iter().flatten() {
+            let had = most.entry(currency).or_insert(0);
+            *had = (*had).max(micros);
+        }
+        Ok(most)
     }
     /// The caller accepted a price that is partly unknown.
     pub fn partial(&self) -> bool {
         self.accept.partial
+    }
+    /// How many requests the run buys again that may already have been charged.
+    pub fn pays_again(&self) -> u64 {
+        self.pays_again.requests.into()
+    }
+
+    /// How many of them were perhaps sent from another account than the one in use: nobody knows.
+    pub fn account_unknown(&self) -> u64 {
+        self.pays_again.account_unknown.into()
     }
     /// How many jobs of unknown price the run may admit.
     pub fn unpriced_jobs(&self) -> u64 {
@@ -636,8 +853,10 @@ impl PreparedRun {
 /// The accepted amounts by currency: the run's ceiling (#366). A code that isn't a currency is
 /// refused rather than ignored, so the caller never believes it accepted an amount it didn't.
 fn accepted_limits(accept: &Accept) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
-    accept
-        .amounts
+    limits(&accept.amounts)
+}
+fn limits(amounts: &BTreeMap<String, u64>) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
+    amounts
         .iter()
         .map(|(code, micros)| {
             nodecraft_types::Currency::try_from(code.clone())
@@ -673,6 +892,12 @@ fn accept_quote(c: &Context<'_>, quote: &nodecraft_exec::cost::Quote, accept: &A
             return Err(invalid("the run costs more than was accepted"));
         }
     }
+    if let Some(stop_at) = &accept.stop_at {
+        let stop_at = limits(stop_at)?;
+        if stop_at.is_empty() || quote.totals.iter().any(|(currency, total)| stop_at.get(currency).is_none_or(|limit| *limit < total.micros)) {
+            return Err(invalid("the run would stop before it did what its known price is for; stop at that amount or a higher one"));
+        }
+    }
     Ok(())
 }
 pub(crate) fn authorize(
@@ -681,7 +906,7 @@ pub(crate) fn authorize(
     options: nodecraft_exec::run::RunOptions,
 ) -> Result<(AuthorizedRun, nodecraft_exec::run::Progress), Error> {
     let catalog = c.resources.require::<RunCatalog>()?;
-    storage::check(&prepared.quote, catalog.catalog(), c.assets.context().supports_large_assets())?;
+    storage::check(&prepared.quote, catalog.catalog(), prepared.admitted.canvas(), c.assets.context().supports_large_assets())?;
     if prepared.routing_nonce != c.routing.nonce || binding(c, catalog, &prepared.run, MAX_BINDING_BYTES)? != prepared.bound {
         return Err(invalid("the prepared run is stale; quote and prepare again"));
     }
@@ -693,6 +918,10 @@ pub(crate) fn authorize(
     crate::generation_catalog::validate_plan(c.resources, c.kinds, admitted.canvas(), admitted.planned_nodes().filter(|id| admitted.is_inlined(*id)))?;
     accept_quote(c, &prepared.quote, &prepared.accept)?;
     let ceiling = crate::run_ceiling::RunCeiling::new(accepted_limits(&prepared.accept)?, prepared.accept.unpriced_jobs.unwrap_or(0));
+    let ceiling = match &prepared.accept.stop_at {
+        Some(stop_at) => ceiling.stopping_at(limits(stop_at)?, usual::of(c.resources, &prepared.quote.steps)),
+        None => ceiling,
+    };
     let (run, progress) = nodecraft_exec::run::Run::start_admitted(prepared.admitted, c.kinds, options)?;
     // Measured usage is charged at a model's token rates only when the step runs that one model:
     // a combined price has no single set of rates to apply.
@@ -721,20 +950,16 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if token != accept.token {
         return Err(invalid("the run changed since quotation; quote again"));
     }
-    let (expanded, planned, _) = plan_on(c, c.document, &run, &BTreeSet::new())?;
-    let reuse = reusing(c, &run, &planned)?;
-    let (expanded, planned, _) = match &reuse {
-        Some(reuse) => plan_on(c, reuse.project(c.document), &run, reuse.settled())?,
-        None => (expanded, planned, BTreeSet::new()),
-    };
+    let mut kept = None;
+    let Reusing { expanded, planned, reuse, .. } = plan_reusing(c, &run, &mut kept)?;
     // Preflight ALL snapshot ownership before the single snapshot clone.
     nodecraft_exec::admission::measure::canvas(&expanded.canvas)?;
     let plan = match planned {
         Planned::Ready(plan) => plan,
         Planned::Blocked(blockers) => return Err(invalid(blocked_reasons(&blockers).join("; "))),
     };
-    let reused = reuse.as_ref().map(reuse::Reuse::all).unwrap_or_default();
-    let applied = reuse.as_ref().filter(|reuse| !reuse.changes.is_empty()).map(|reuse| Changeset::new(reuse.changes.clone()));
+    let reused = reuse.map(reuse::Reuse::all).unwrap_or_default();
+    let applied = reuse.filter(|reuse| !reuse.changes.is_empty()).map(|reuse| Changeset::new(reuse.changes.clone()));
     // Every node reuses a result: there is nothing to run, only the results to apply, if any.
     if plan.steps.is_empty() && !reused.is_empty() {
         accepted_limits(&accept)?;
@@ -753,7 +978,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if let Some(reason) = request_size::requests(&plan, c.assets).0.iter().find_map(|r| r.reason(expanded.owner(r.node))) {
         return Err(invalid(reason));
     }
-    if let Some(mask) = crate::mask_cmds::binding::reshaped(&expanded.canvas, plan.steps.iter().map(|s| s.node), &expanded.inner).first() {
+    if let Some(mask) = crate::mask_cmds::binding::reshaped(&expanded.canvas, c.kinds, plan.steps.iter().map(|s| s.node), &expanded.inner).first() {
         return Err(invalid(crate::mask_cmds::binding::reason(expanded.owner(*mask))));
     }
     #[cfg(test)]
@@ -762,6 +987,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let temporary = nodecraft_exec::admission::measure::add(metadata, request_scratch(&run)?)?;
     limits.scratch_bytes = limits.scratch_bytes.checked_sub(temporary).ok_or_else(|| invalid("run request metadata exceeds scratch limit"))?;
     // Read before admission takes the plan; applied to the admitted quote below.
+    let known = media_room::Known::of(&plan);
     let found = crate::provider_quotes::found(&plan, c.resources, c.routing.nonce)?;
     let (mut admitted, mut quote) = nodecraft_exec::admission::admit_run_with_targets(
         plan,
@@ -773,7 +999,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         c.routing.routing.targets(),
     )
     .map_err(|error| Error::new(error.kind, admission_reason(&error)))?;
-    storage::check(&quote, catalog.catalog(), c.assets.context().supports_large_assets())?;
+    storage::check(&quote, catalog.catalog(), admitted.canvas(), c.assets.context().supports_large_assets())?;
     crate::comfy_partner_quotes::apply(c.resources, &c.routing.routing, admitted.canvas(), &mut quote)?;
     crate::provider_quotes::apply(&mut quote, &found)?;
     crate::custom_endpoints::apply(&c.routing.routing, &mut quote)?;
@@ -782,9 +1008,28 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     admitted.reserve_metadata(metadata)?;
     let bindings = capture_bindings(&mut admitted, &c.routing.routing)?;
     accept_quote(c, &quote, &accept)?;
+    let media = known.with(&quote, catalog.catalog());
+    if let Some(reason) = media_room::refusal(c, media)? {
+        return Err(Error::new(ErrorKind::Conflict, reason));
+    }
     let bound = accept.token.clone();
+    let sends = that_cost(&quote).map(|step| (step, expanded.inner.get(&step).copied().unwrap_or(step)));
+    let pays_again = c.resources.get::<crate::run_host::MayPayAgain>().map(|again| again.count(sends, &c.routing.routing)).unwrap_or_default();
     Ok(Effect::PreparedRun {
-        prepared: Box::new(PreparedRun { admitted, quote, run, accept, routing_nonce: c.routing.nonce, bindings, reuse: applied, reused, bound }),
+        prepared: Box::new(PreparedRun {
+            admitted,
+            quote,
+            run,
+            accept,
+            routing_nonce: c.routing.nonce,
+            bindings,
+            reuse: applied,
+            reused,
+            bound,
+            media,
+            pays_again,
+            project: c.document.id(),
+        }),
     })
 }
 
@@ -816,6 +1061,10 @@ struct RecordResult {
     /// recorded after a restart), it goes before them and doesn't become the active result.
     #[serde(default)]
     later: Vec<GenerationId>,
+    /// Batch items that finished after a restart (#1239): the result takes the place of the partial
+    /// one with its id, which stays active if it was. Without that one it is recorded as usual.
+    #[serde(default)]
+    fill: bool,
 }
 
 #[derive(Deserialize)]
@@ -839,6 +1088,9 @@ fn run_record(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
             return Err(invalid("a node is recorded twice"));
         }
         let node = canvas.nodes().get(&result.node).ok_or_else(|| Error::new(ErrorKind::NotFound, "a recorded node is not on the canvas"))?;
+        if result.fill && (result.keep || result.card.is_some() || !result.later.is_empty()) {
+            return Err(invalid("a result that completes a partial one isn't kept by hand or a variation"));
+        }
         if result.later.len() >= MAX_VARIATIONS {
             return Err(invalid(format!("a variation has fewer than {MAX_VARIATIONS} after it")));
         }
@@ -849,6 +1101,7 @@ fn run_record(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
                 }
                 crate::variation_cmds::card_changes(p.canvas, canvas, node, card, result.generation, &mut placed)?
             }
+            None if result.fill => fill_changes(p.canvas, node, result.generation)?,
             None if result.keep => keep_changes(p.canvas, node, result.generation)?,
             None if !result.later.is_empty() => record_before_changes(p.canvas, node, result.generation, &result.later)?,
             None => record_changes(p.canvas, node, result.generation)?,
@@ -938,9 +1191,11 @@ fn enabled_export(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 fn run_schema_properties() -> Value {
     json!({
         "canvas": {"type": "string", "format": "uuid"},
-        "mode": {"type": "string", "enum": ["selected", "with_upstream", "field", "all_stale", "pending", "workflow"]},
+        "mode": {"type": "string", "enum": ["selected", "with_upstream", "from_here", "field", "all_stale", "pending", "workflow"]},
         "nodes": {"type": "array", "maxItems": MAX_REQUESTED, "items": {"type": "string", "format": "uuid"}},
-        "field": {"type": "string", "format": "uuid"}
+        "field": {"type": "string", "format": "uuid"},
+        "variations": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1, "maximum": MAX_VARIATIONS}},
+        "if_outdated": {"type": "array", "maxItems": MAX_REQUESTED, "items": {"type": "string", "format": "uuid"}}
     })
 }
 
@@ -958,7 +1213,8 @@ fn start_schema() -> Value {
                 "token": {"type": "string"},
                 "amounts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
                 "partial": {"type": "boolean"},
-                "unpriced_jobs": {"type": "integer", "minimum": 0}}}),
+                "unpriced_jobs": {"type": "integer", "minimum": 0},
+                "stop_at": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}}}),
         );
     }
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
@@ -972,7 +1228,7 @@ fn record_schema() -> Value {
             "results": {"type": "array", "minItems": 1, "maxItems": MAX_RESULTS, "items": {"type": "object", "additionalProperties": false,
                 "required": ["node", "generation"], "properties": {"node": {"type": "string", "format": "uuid"}, "generation": {"type": "object",
                     "required": ["id"], "properties": {"id": {"type": "string", "format": "uuid"}, "outputs": {"type": "array"}, "input_hash": {"type": "string"}}},
-                    "keep": {"type": "boolean"}, "card": {"type": "string", "format": "uuid"},
+                    "keep": {"type": "boolean"}, "fill": {"type": "boolean"}, "card": {"type": "string", "format": "uuid"},
                     "later": {"type": "array", "maxItems": MAX_VARIATIONS - 1, "items": {"type": "string", "format": "uuid"}}}}}}})
 }
 
@@ -982,7 +1238,7 @@ fn export_schema() -> Value {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    let [run_changed, run_workflow] = whole::specs();
+    let [run_from_here, run_changed, run_workflow] = whole::specs();
     vec![
         CommandSpec {
             id: "run.quote",
@@ -990,11 +1246,12 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: quote_schema,
-            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, provisional, estimated, resumable, quoted, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
+            params_doc: "{canvas, mode: selected|with_upstream|from_here|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId, variations?: {NodeId: count}, if_outdated?: [NodeId]} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, may_pay_again, asked_again, quoted, up_to, usual, reused, waiting, waiting_total, alike, reads, requests, requests_complete, blocked?, token}. `nodes` is used by selected, with_upstream and from_here. `from_here` (run.from_here) runs the named cards and everything after them that has to be made again, and nothing before them. `variations` runs at most that many of a card's variations, each a new result, for making only those an earlier run didn't: {NodeId: count} for cards in `nodes`, with selected and with_upstream. `if_outdated`, with the same two, names cards in `nodes` that run only when a card they read runs too, or their result is out of date, part-made or missing; otherwise they keep it and are listed in `reused`. It is for the cards between two others, which would feed the later one an old result if they were left out. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input. These two and `from_here` list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reads` lists [{node, from, state}] for results of cards the run doesn't run (first 500): `missing` (`from` has none, which blocks the run), `bypassed` (`from` is bypassed with nothing to pass on, which blocks it too) and, with from_here, `outdated` (used as it is although it is out of date). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project, and those in `if_outdated` that keep theirs: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `usual` lists [{node, model, jobs, currency, each}] for nodes without a price: `each` is the most one of the last jobs of that model cost here, or null when none did. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `may_pay_again` lists [{node, requests}] for nodes whose last run sent requests that may have been charged and brought no result, and that this run doesn't ask for again but sends anew, at a charge of their own: look for them in the provider account first, or settle them (usage.unresolved). `account_unknown`, when there, says for how many of them nobody knows whether they were sent from the account whose key is in use now. `asked_again` lists the nodes whose last run sent such requests too, but that this run asks for again under the key they had, which buys nothing twice. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
             enabled: enabled_quote,
             run: run_quote,
         },
         estimate::spec(),
+        run_from_here,
         run_changed,
         run_workflow,
         CommandSpec {
@@ -1003,7 +1260,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: start_schema,
-            params_doc: "{canvas, mode, nodes?, field?, accept: {token, amounts: {CUR: micros}, partial?: bool, unpriced_jobs?: count}}; starts the run only if it is still exactly what run.quote priced (`token`), the budgets allow it, the accepted amounts cover every currency's total, `partial` is set when part of the price isn't known, and `unpriced_jobs` covers the quote's jobs of unknown price. While it runs, the amounts are a ceiling on what it may reserve per currency and `unpriced_jobs` on how many unknown-price jobs it may admit, including deferred fan-out and retries under new keys. The cached results the quote listed in `reused` are applied first, as one undo step, and the result adds `reused`; when every planned node reuses, nothing runs and the result is {reused}.",
+            params_doc: "{canvas, mode, nodes?, field?, variations?, if_outdated?, accept: {token, amounts: {CUR: micros}, partial?: bool, unpriced_jobs?: count, stop_at?: {CUR: micros}}}; starts the run only if it is still exactly what run.quote priced (`token`), the budgets allow it, the accepted amounts cover every currency's total, `partial` is set when part of the price isn't known, and `unpriced_jobs` covers the quote's jobs of unknown price. While it runs, the amounts are a ceiling on what it may reserve per currency and `unpriced_jobs` on how many unknown-price jobs it may admit, including deferred fan-out and retries under new keys. `stop_at` is the most the run may cost altogether: what jobs of unknown price turn out to cost counts too, and no job is sent once it is reached or likely to be passed (the first job of a model never charged before goes alone, to learn what one costs; a job that costs more than any before it can still end above the amount). It must cover the totals, and never raises a budget. A job refused there fails with a reason that says so; quote again to run what is missing: a batch then runs only the items its result lacks, and for a card with several variations `variations` says how many are left to make (its reason names them). The cached results the quote listed in `reused` are applied first, as one undo step, and the result adds `reused`; when every planned node reuses, nothing runs and the result is {reused}.",
             enabled: enabled_start,
             run: run_start,
         },
@@ -1013,7 +1270,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: record_schema,
-            params_doc: "{canvas, results: [{node: NodeId, generation: graph::Generation, keep?: bool}]}; records each result as the node's new active generation, all in one undo step. A `keep` result (a partial answer kept by hand) joins the history without replacing the active generation, and becomes it only when there is none. A `card` result (an extra variation on a canvas set to canvas.set_variation_cards) goes on a new card with that id instead: a copy of the node, beside it, wired to the same inputs, holding just that result. `later` lists the variations after this one: when one of them is recorded already (this one finished after a restart), this result goes before it in the history and doesn't become the active one. For the host that ran the jobs.",
+            params_doc: "{canvas, results: [{node: NodeId, generation: graph::Generation, keep?: bool, fill?: bool}]}; records each result as the node's new active generation, all in one undo step. A `keep` result (a partial answer kept by hand) joins the history without replacing the active generation, and becomes it only when there is none. A `card` result (an extra variation on a canvas set to canvas.set_variation_cards) goes on a new card with that id instead: a copy of the node, beside it, wired to the same inputs, holding just that result. `later` lists the variations after this one: when one of them is recorded already (this one finished after a restart), this result goes before it in the history and doesn't become the active one. A `fill` result (batch items that finished after a restart) takes the place of the partial result with its id; it must have the same items and keep every value that one has. For the host that ran the jobs.",
             enabled: enabled_record,
             run: run_record,
         },
@@ -1030,15 +1287,25 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+mod ahead;
+mod caps;
 mod estimate;
+mod fewer;
+mod media_room;
 mod media_size;
 mod request_size;
 mod reuse;
 mod storage;
+mod usual;
 mod whole;
+pub(crate) use ahead::assumed;
+pub use ahead::{from_here_steps, quote_ahead};
+pub use caps::is_far_from_caps;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};
-pub use whole::{CHANGED_MODE, WORKFLOW_MODE};
+pub(crate) use media_room::of_job as media_of_job;
+pub(crate) use whole::schema_of;
+pub use whole::{CHANGED_MODE, FROM_HERE_MODE, WORKFLOW_MODE};
 
 #[cfg(test)]
 mod tests;
@@ -1072,6 +1339,10 @@ impl AuthorizedRun {
             }
         }
         Ok(limits)
+    }
+    /// Each bound target with its own cap on jobs at once, or `None` where it has none.
+    pub fn target_limits(&self) -> impl Iterator<Item = (&nodecraft_types::ProviderTarget, Option<usize>)> {
+        self.bindings.iter().map(|(_, binding)| (binding.target(), binding.limit()))
     }
     pub fn binding(&self, job: nodecraft_exec::scheduler::JobId) -> Result<&crate::provider_routing::RegisteredProvider, Error> {
         let Some(nodecraft_nodes::JobSpec::Generate { node, provider, instance, .. }) = self.run.work(job) else {
@@ -1134,6 +1405,7 @@ impl AuthorizedRun {
                     ceiling: Some(self.ceiling.clone()),
                     rates: self.rates.get(node).cloned(),
                     project: Some(self.project),
+                    up_to: step.up_to,
                 })
             }
         };
@@ -1167,16 +1439,61 @@ impl AuthorizedRun {
     pub fn job_execution_ms(&mut self, job: nodecraft_exec::scheduler::JobId, milliseconds: u64) {
         self.run.job_execution_ms(job, milliseconds)
     }
+    /// `job`'s provider cut its result short; call before `job_done`.
+    pub fn job_cut_short(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_cut_short(job)
+    }
     /// `job` may have been billed under `key` although it didn't finish (#517); call before
     /// [`Self::job_failed`].
     pub fn job_may_be_billed(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str) {
         self.run.job_may_be_billed(job, key)
+    }
+    /// Sends `job` as an earlier run's that asked for the same; see
+    /// [`nodecraft_exec::run::Run::job_again`]. Call before [`Self::queued_job`].
+    pub fn job_again(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
+        self.run.job_again(job, key, drawn)
+    }
+    /// Gives `job` what an earlier run paid for; see
+    /// [`nodecraft_exec::run::Run::job_paid_before`]. Call before the job is queued.
+    pub(crate) fn job_paid_before(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
+        self.run.job_paid_before(job, key, drawn)
+    }
+    /// Sends `job` under a key of its own; see [`nodecraft_exec::run::Run::job_afresh`]. Call
+    /// before [`Self::queued_job`].
+    pub fn job_afresh(&mut self, job: nodecraft_exec::scheduler::JobId) -> Option<String> {
+        self.run.job_afresh(job)
+    }
+    /// `job` ends without its provider having said anything about it; see
+    /// [`nodecraft_exec::run::Run::job_unanswered`]. Call before [`Self::job_failed`].
+    pub fn job_unanswered(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_unanswered(job)
+    }
+    /// Nothing was ever sent for `job`; see [`nodecraft_exec::run::Run::job_not_sent`]. Call before
+    /// [`Self::job_failed`].
+    pub fn job_not_sent(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_not_sent(job)
     }
     pub fn job_failed(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_failed(kinds, job, reason)
     }
     pub fn job_cancelled(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_cancelled(kinds, job, reason)
+    }
+    /// Stops `card`, and every card waiting on it, for the rest of the run; see
+    /// [`nodecraft_exec::run::Run::stop_card`].
+    pub fn stop_card(&mut self, card: NodeId, reason: &str) -> nodecraft_exec::run::Progress {
+        self.run.stop_card(card, reason)
+    }
+    /// Stops every card for the rest of the run.
+    pub fn stop_all(&mut self, reason: &str) -> nodecraft_exec::run::Progress {
+        self.run.stop_all(reason)
+    }
+    /// Whether cancelling `job` ends its step; see [`nodecraft_exec::run::Run::ends_step`].
+    pub(crate) fn ends_step(&self, job: nodecraft_exec::scheduler::JobId) -> bool {
+        self.run.ends_step(job)
+    }
+    pub(crate) fn spare_job_id(&mut self) -> Option<nodecraft_exec::scheduler::JobId> {
+        self.run.spare_job_id()
     }
     /// What recording `job`'s result needs once this run is gone (#508); see
     /// [`nodecraft_exec::run::ResumeRecipe`].

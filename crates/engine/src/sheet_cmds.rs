@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_ROWS: usize = 1000;
 /// Most rows one command adds.
 pub const MAX_ADD: usize = 100;
-/// Vertical distance between rows on the sheet canvas.
+/// Vertical distance between rows on the sheet canvas, which is shown as a table: a slot, not a card's height.
 pub const ROW_SPACING: f32 = 400.0;
 /// Where reference nodes sit, left of the rows.
 const REFERENCE_X: f32 = -480.0;
@@ -113,7 +113,9 @@ fn create(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if c.document.canvases().contains_key(&p.canvas) {
         return Err(Error::new(ErrorKind::Conflict, "that canvas id is taken"));
     }
-    edit(c, vec![Change::AddCanvas { canvas: Canvas::sheet(p.canvas, p.title) }], json!({"canvas": p.canvas}))
+    let changes = crate::canvas_cmds::with_room(c, vec![Change::AddCanvas { canvas: Canvas::sheet(p.canvas, p.title) }])?;
+    c.preview_changes(&changes)?;
+    Ok(Effect::Edit { changes, result: json!({"canvas": p.canvas}), gesture: None })
 }
 
 // ---- sheet.list / sheet.rows ----
@@ -298,27 +300,64 @@ fn add(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let order = rows(canvas);
     ensure_room(order.len(), p.prompts.len())?;
     let base = base(c, canvas, &order, p.after, p.kind.as_deref(), p.seed)?;
-    let mut changes = Vec::new();
-    let mut made = Vec::with_capacity(p.prompts.len());
-    for (n, prompt) in p.prompts.into_iter().enumerate() {
-        let id = NodeId::from_bytes(derive(p.seed, "row", n));
-        let mut node = blank_copy(&base.node, id);
-        node.pos = row_pos(base.insert.saturating_add(n));
+    let mut new = NewRows::new(p.canvas, p.seed, &base);
+    for prompt in p.prompts {
+        let mut node = blank_copy(&base.node, base.node.id);
         node.params.insert(generation::PROMPT.into(), Value::Text(prompt));
-        changes.push(Change::AddNode { canvas: p.canvas, node });
-        for wire in &base.wires {
+        new.push(node);
+    }
+    let (changes, made) = new.finish(canvas, &order);
+    edit(c, changes, json!({"rows": made}))
+}
+
+/// Rows a command adds one below the other where `base` says, wired into its shared references.
+struct NewRows<'a> {
+    canvas: CanvasId,
+    seed: NodeId,
+    base: &'a Base<'a>,
+    changes: Vec<Change>,
+    made: Vec<NodeId>,
+}
+
+impl<'a> NewRows<'a> {
+    fn new(canvas: CanvasId, seed: NodeId, base: &'a Base<'a>) -> Self {
+        Self { canvas, seed, base, changes: Vec::new(), made: Vec::new() }
+    }
+
+    /// Adds `node` as the next row, under an id of its own.
+    fn push(&mut self, mut node: Node) {
+        let n = self.made.len();
+        let id = NodeId::from_bytes(derive(self.seed, "row", n));
+        node.id = id;
+        node.pos = row_pos(self.base.insert.saturating_add(n));
+        self.changes.push(Change::AddNode { canvas: self.canvas, node });
+        for wire in &self.base.wires {
             let edge = Edge {
-                id: EdgeId::from_bytes(derive(p.seed, "wire", changes.len())),
+                id: EdgeId::from_bytes(derive(self.seed, "wire", self.changes.len())),
                 from: wire.from.clone(),
                 to: Endpoint { node: id, port: wire.to.port.clone() },
                 order: wire.order,
             };
-            changes.push(Change::Connect { canvas: p.canvas, edge });
+            self.changes.push(Change::Connect { canvas: self.canvas, edge });
         }
-        made.push(id);
+        self.made.push(id);
     }
-    changes.extend(reflow(p.canvas, canvas, &slots_with(&order, base.insert, &made)));
-    edit(c, changes, json!({"rows": made}))
+
+    /// Every change, with the rows below moved down, and the new rows' ids.
+    fn finish(mut self, canvas: &Canvas, order: &[&Node]) -> (Vec<Change>, Vec<NodeId>) {
+        self.changes.extend(reflow(self.canvas, canvas, &slots_with(order, self.base.insert, &self.made)));
+        (self.changes, self.made)
+    }
+}
+
+/// Whether `changes` add a node or a wire under an id the sheet already has: their seed isn't new.
+fn seed_used(canvas: &Canvas, changes: &[Change]) -> Result<(), Error> {
+    let taken = changes.iter().any(|change| match change {
+        Change::AddNode { node, .. } => canvas.nodes().contains_key(&node.id),
+        Change::Connect { edge, .. } => canvas.edges().contains_key(&edge.id),
+        _ => false,
+    });
+    if taken { Err(Error::new(ErrorKind::Conflict, "that seed was used before; use a fresh one")) } else { Ok(()) }
 }
 
 // ---- sheet.rows_duplicate ----
@@ -660,6 +699,7 @@ pub fn specs() -> Vec<CommandSpec> {
             unwire
         ),
         expand::spec(),
+        import::spec(),
         place::spec(),
         batch::spec(),
     ]
@@ -667,6 +707,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 pub mod batch;
 mod expand;
+pub mod import;
 pub mod place;
 pub mod template;
 

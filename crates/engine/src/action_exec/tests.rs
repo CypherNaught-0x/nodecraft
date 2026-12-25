@@ -56,6 +56,7 @@ fn every_action_kind_runs_with_its_defaults() {
             && !nodecraft_nodes::video_frames::IDS.contains(&id)
             && !nodecraft_nodes::video_look::IDS.contains(&id)
             && !nodecraft_nodes::video_split::IDS.contains(&id)
+            && id != nodecraft_nodes::video_convert::ID
     };
     for descriptor in kinds.descriptors().filter(|d| d.category == Category::Action && runs(&d.id)) {
         let input = if descriptor.id == nodecraft_nodes::svg::RASTERIZE {
@@ -235,6 +236,66 @@ fn actions_chain_within_a_run() {
     assert_eq!((out.meta.width, out.meta.height), (Some(20), Some(10)));
 }
 
+/// A drag preview works on a small copy, so settings counted in pixels shrink with it (blur
+/// strength, expand margins) and the preview is the full result made small.
+#[test]
+fn a_drag_preview_shows_the_full_result_made_small() {
+    let kinds = Registry::builtins().unwrap();
+    // A hard edge, whose blurred width shows the strength.
+    let (width, height) = (1536u32, 768u32);
+    let pixels: Vec<u8> = (0..width * height).flat_map(|i| if i % width < 768 { [10, 40, 80, 255] } else { [240, 200, 90, 255] }).collect();
+    let picture = nodecraft_media::encode_png(width, height, &pixels, &nodecraft_media::Limits::default()).unwrap();
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&picture).unwrap();
+    let image = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+    let mut blur = defaults(&kinds, "image.blur");
+    blur.insert("sigma".into(), Value::Number(nodecraft_types::Number::new(24.0).unwrap()));
+    let mut expand = defaults(&kinds, "image.expand");
+    for (side, margin) in [("left", 300), ("top", 0), ("right", 150), ("bottom", 96)] {
+        expand.insert(side.into(), Value::Unsigned(nodecraft_types::Unsigned(margin)));
+    }
+    // Expanded then blurred: the second action takes its scale from the first one's result.
+    let run = |actions: &LocalActions| {
+        let blurred = actions.execute("image.blur", &blur, std::slice::from_ref(&image)).unwrap();
+        let expanded = actions.execute("image.expand", &expand, std::slice::from_ref(&image)).unwrap();
+        let chained = actions.execute("image.blur", &blur, std::slice::from_ref(&expanded)).unwrap();
+        let staged = actions.take_staged();
+        [blurred, expanded, chained].map(|value| {
+            let Value::Media(out) = value else { panic!("an image") };
+            nodecraft_media::decode_image(staged.get(&out.hash).unwrap(), &nodecraft_media::Limits::default()).unwrap().1
+        })
+    };
+    let full = run(&LocalActions::new(assets.clone()));
+    let small = run(&LocalActions::new(assets).with_preview_edge(512));
+    assert_eq!((small[0].width(), small[0].height()), (512, 256));
+    assert_eq!((small[1].width(), small[1].height()), (512 + 100 + 50, 256 + 32), "a third of each margin");
+    for (at, (full, small)) in full.iter().zip(&small).enumerate() {
+        let full = nodecraft_media::thumbnail(full, small.width().max(small.height())).unwrap();
+        assert_eq!((full.width(), full.height()), (small.width(), small.height()), "result {at}");
+        let small = small.to_rgba8();
+        // Two pixels away from the canvas's new edges, where each side rounds its own way.
+        let worst = small.enumerate_pixels().filter(|(x, y, _)| at != 1 || (*x > 102 && *x < 610 && *y < 254)).map(|(x, y, p)| {
+            let i = (y as usize * small.width() as usize + x as usize) * 4;
+            // Weighted by alpha: the colour of an all but clear pixel is nobody's business.
+            let light = |p: &[u8]| [0, 1, 2].map(|c| (u32::from(p[c]) * u32::from(p[3]) / 255) as u8).into_iter().chain([p[3]]).collect::<Vec<_>>();
+            let (small, full) = (light(&p.0), light(&full.rgba()[i..i + 4]));
+            (small.iter().zip(&full).map(|(a, b)| a.abs_diff(*b)).max().unwrap(), x, y, small, full)
+        });
+        let worst = worst.max_by_key(|w| w.0).unwrap();
+        assert!(worst.0 <= 8, "result {at} differs from the full one: {worst:?}");
+    }
+}
+
+/// Dropping a strength below what the actions accept is no blur, not an error.
+#[test]
+fn a_faint_blur_on_a_much_smaller_preview_copy_is_no_blur() {
+    assert_eq!(scaled_sigma(0.005, 0.1), 0.0);
+    assert_eq!(scaled_sigma(0.0, 0.5), 0.0);
+    assert_eq!(scaled_sigma(6.0, 0.5), 3.0);
+    // At full size the setting is the setting, and one out of range stays the action's to refuse.
+    assert_eq!(scaled_sigma(0.001, 1.0), 0.001);
+}
+
 #[test]
 fn a_huge_image_is_refused_before_it_is_decoded() {
     let kinds = Registry::builtins().unwrap();
@@ -246,7 +307,109 @@ fn a_huge_image_is_refused_before_it_is_decoded() {
     let hash = assets.insert(&big).unwrap();
     let actions = LocalActions::new(assets);
     let image = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
-    assert!(actions.execute("image.blur", &defaults(&kinds, "image.blur"), &[image]).unwrap_err().contains("megapixels"));
+    let error = actions.execute("image.blur", &defaults(&kinds, "image.blur"), std::slice::from_ref(&image)).unwrap_err();
+    assert_eq!(error, "the input image has 16.8 megapixels, and this takes at most 16; reduce it first");
+    assert!(is_too_large(&error));
+    // What makes it smaller, or a part of it, takes it.
+    for (action, size) in [("image.resize", (2049, 2048)), ("image.crop", (4097, 4096))] {
+        let Value::Media(out) = actions.execute(action, &defaults(&kinds, action), std::slice::from_ref(&image)).unwrap() else { panic!("{action}") };
+        assert_eq!((out.meta.width, out.meta.height), (Some(size.0), Some(size.1)), "{action}");
+    }
+}
+
+/// An image of the store the actions work from.
+fn stored(bytes: &[u8]) -> (LocalActions, Value) {
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(bytes).unwrap();
+    (LocalActions::new(assets), Value::Media(AssetRef { hash, mime: "image/jpeg".parse().unwrap(), meta: MediaMeta::default() }))
+}
+
+/// Reading a phone's photo takes more memory than most actions may use, twice that for one held
+/// upright. What is said is how large it is, not that.
+#[test]
+fn a_large_photo_is_refused_by_its_size_whatever_its_memory() {
+    let kinds = Registry::builtins().unwrap();
+    let refused = |claimed, turned, action: &str| {
+        let (actions, image) = stored(&nodecraft_media::photo_jpeg((16, 16), claimed, turned).unwrap());
+        actions.execute(action, &defaults(&kinds, action), &[image]).unwrap_err()
+    };
+    for (claimed, turned, megapixels) in
+        [((5712, 4284), false, "24.5"), ((5712, 4284), true, "24.5"), ((8064, 6048), false, "48.8"), ((8064, 6048), true, "48.8")]
+    {
+        let error = refused(claimed, turned, "image.blur");
+        assert_eq!(error, format!("the input image has {megapixels} megapixels, and this takes at most 16; reduce it first"));
+        assert!(is_too_large(&error));
+    }
+    // Nothing here takes one this large, so there is nothing to reduce it with.
+    for action in ["image.blur", "image.resize"] {
+        for turned in [false, true] {
+            let error = refused((12000, 9000), turned, action);
+            assert_eq!(error, "the input image has 108.0 megapixels, and NodeCraft works on at most 50; use a smaller copy made in another app");
+            assert!(!is_too_large(&error) && is_too_large_to_reduce(&error));
+        }
+    }
+}
+
+#[test]
+fn a_large_photo_held_upright_can_be_made_smaller() {
+    let kinds = Registry::builtins().unwrap();
+    let (actions, image) = stored(&nodecraft_media::photo_jpeg((5712, 4284), (5712, 4284), true).unwrap());
+    let mut params = defaults(&kinds, "image.resize");
+    params.insert("factor".into(), Value::Number(nodecraft_types::Number::new(0.25).unwrap()));
+    let Value::Media(out) = actions.execute("image.resize", &params, &[image]).unwrap() else { panic!("no image") };
+    assert_eq!((out.meta.width, out.meta.height), (Some(1071), Some(1428)));
+}
+
+/// Pixels no encoder makes much smaller.
+fn noise(width: u32, height: u32) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let [r, g, b, _] = state.to_le_bytes();
+        [r, g, b, 255]
+    };
+    (0..width * height).flat_map(|_| next()).collect()
+}
+
+#[test]
+fn a_photo_whose_png_a_project_cannot_keep_is_stored_as_a_jpeg() {
+    let kinds = Registry::builtins().unwrap();
+    let photo = nodecraft_media::encode_within(2500, 2400, &noise(2500, 2400), &Default::default(), nodecraft_format::MAX_ASSET_BYTES).unwrap().unwrap();
+    assert_eq!(photo.mime, "image/jpeg");
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&photo.bytes).unwrap();
+    let actions = LocalActions::new(assets);
+    let image = Value::Media(AssetRef { hash, mime: photo.mime.parse().unwrap(), meta: MediaMeta::default() });
+    let Value::Media(out) = actions.execute("image.flip", &defaults(&kinds, "image.flip"), &[image]).unwrap() else { panic!("no image") };
+    assert_eq!((out.mime.essence(), out.meta.width, out.meta.height), ("image/jpeg", Some(2500), Some(2400)));
+    assert!(actions.staged().get(&out.hash).unwrap().len() <= nodecraft_format::MAX_ASSET_BYTES);
+}
+
+/// How long a 48-megapixel photo takes: `cargo nextest run -p nodecraft-engine --run-ignored only large_photo_timing --no-capture`.
+#[test]
+#[ignore = "timing of a 48-megapixel photo, run on demand"]
+fn large_photo_timing() {
+    let kinds = Registry::builtins().unwrap();
+    let (width, height) = (8064, 6048);
+    let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [(x / 32) as u8, (y / 24) as u8, (x * 7 + y * 3) as u8, 255])).collect();
+    let photo = nodecraft_media::encode_within(width, height, &pixels, &Default::default(), nodecraft_format::MAX_ASSET_BYTES).unwrap().unwrap();
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&photo.bytes).unwrap();
+    let image = Value::Media(AssetRef { hash, mime: photo.mime.parse().unwrap(), meta: MediaMeta::default() });
+    for action in ["image.resize", "image.crop", "image.grade", "image.filter", "image.tint", "image.key", "image.replace_color", "image.flip"] {
+        // Each on its own: together their results come to more than one run keeps.
+        let actions = LocalActions::new(assets.clone());
+        let started = std::time::Instant::now();
+        // A key makes the image transparent, which a JPEG can't hold: its PNG may be too large to keep.
+        let said = match actions.execute(action, &defaults(&kinds, action), std::slice::from_ref(&image)) {
+            Ok(Value::Media(out)) => format!("{} {:?}x{:?}", out.mime.essence(), out.meta.width, out.meta.height),
+            Err(error) if action == "image.key" && is_too_large(&error) => error,
+            other => panic!("{action}: {other:?}"),
+        };
+        println!("{action}: {:.1} s, {said}", started.elapsed().as_secs_f64());
+    }
 }
 
 #[test]
@@ -313,6 +476,35 @@ fn the_new_kinds_do_what_they_say() {
     assert!(actions.execute("text.template", &template, &[Value::Text("only one".into())]).is_err(), "a field nothing fills");
     // Overlay without its second image says so.
     assert!(actions.execute("image.overlay", &defaults(&kinds, "image.overlay"), &[media(base)]).is_err());
+}
+
+/// A picture placed much smaller than it is keeps the light of all its pixels: taking the nearest
+/// few of a fine pattern would show stripes or a flat black or white.
+#[test]
+fn an_overlay_much_smaller_than_its_picture_averages_it() {
+    let kinds = Registry::builtins().unwrap();
+    let limits = nodecraft_media::Limits::default();
+    let checks: Vec<u8> = (0..64u32 * 64).flat_map(|i| if (i % 64 + i / 64) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let mut assets = AssetStore::default();
+    let mark = assets.insert(&nodecraft_media::encode_png(64, 64, &checks, &limits).unwrap()).unwrap();
+    let base = assets.insert(&nodecraft_media::encode_png(32, 32, &[200u8, 0, 0, 255].repeat(32 * 32), &limits).unwrap()).unwrap();
+    let media = |hash| Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+    let actions = LocalActions::new(assets);
+    let mut params = defaults(&kinds, "image.overlay");
+    params.insert("size".into(), Value::Number(nodecraft_types::Number::new(0.25).unwrap()));
+    params.insert("opacity".into(), Value::Number(nodecraft_types::Number::new(1.0).unwrap()));
+    params.insert("anchor".into(), Value::Text("center".into()));
+    let Value::Media(out) = actions.execute("image.overlay", &params, &[media(base), media(mark)]).unwrap() else { panic!("an image") };
+    let staged = actions.take_staged();
+    let (_, decoded) = nodecraft_media::decode_image(staged.get(&out.hash).unwrap(), &limits).unwrap();
+    for (x, y, pixel) in decoded.to_rgba8().enumerate_pixels() {
+        if (12..20).contains(&x) && (12..20).contains(&y) {
+            // Half the light, as sRGB.
+            assert!(pixel.0[..3].iter().all(|c| c.abs_diff(188) <= 1), "{x},{y}: {pixel:?}");
+        } else {
+            assert_eq!(pixel.0, [200, 0, 0, 255], "{x},{y}");
+        }
+    }
 }
 
 #[test]
@@ -687,18 +879,22 @@ fn a_document_action_without_a_readable_pdf_is_a_message() {
     }
 }
 
-#[test]
-fn a_text_layer_draws_with_the_font_its_node_holds() {
-    let kinds = Registry::builtins().unwrap();
-    let mut assets = AssetStore::default();
-    // Lato with its em halved draws every glyph twice as large, so it shows which font was used.
+/// Lato with its em halved: it draws every glyph twice as large, so it shows which font was used.
+fn big_lato() -> Vec<u8> {
     let mut big = include_bytes!("../../../../assets/fonts/Lato-Regular.ttf").to_vec();
     let tables = u16::from_be_bytes([big[4], big[5]]) as usize;
     let head = (0..tables).map(|i| 12 + 16 * i).find(|at| &big[*at..*at + 4] == b"head").unwrap();
     let offset = u32::from_be_bytes(big[head + 8..head + 12].try_into().unwrap()) as usize;
     let em = u16::from_be_bytes([big[offset + 18], big[offset + 19]]);
     big[offset + 18..offset + 20].copy_from_slice(&(em / 2).to_be_bytes());
-    let hash = assets.insert(&big).unwrap();
+    big
+}
+
+#[test]
+fn a_text_layer_draws_with_the_font_its_node_holds() {
+    let kinds = Registry::builtins().unwrap();
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&big_lato()).unwrap();
     let actions = LocalActions::new(assets);
     let mut params = defaults(&kinds, nodecraft_nodes::layers::ID);
     let text = r##"{"layers":[{"id":"t","name":"T","x":200,"y":200,"width":360,"height":200,"content":{"kind":"text","text":"Hi","font":"Display","size":40,"color":"#000000"}}]}"##;
@@ -733,3 +929,6 @@ fn explicit_capture_jobs_and_live_actions_observe_cancellation_before_gpu_work()
         assert!(actions.execute(action, &params, &[]).unwrap_err().contains("cancelled"));
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod storage;

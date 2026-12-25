@@ -2,11 +2,19 @@
 //! server has, Higgsfield's restyle presets. Once the host has fetched the list the field is a
 //! picker showing each choice's label and storing its value, through the same parameter edit as
 //! every other control; until then it stays a text field with a hint to fetch the lists.
+use crate::controls::{self, MenuRow, Setting, setting_row};
+use crate::icons::Icon;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_types::{OptionKey, OptionList, OptionListId, OptionLists, Value};
 
 mod filter;
 use filter::Filter;
+
+/// Stands in the empty line above the choices, and is its name.
+const FILTER: &str = "Filter options";
+/// How many choices are in sight at once, where the window is tall enough.
+const ROWS: f32 = 8.0;
 
 // There is one active option popup per context. Keeping just its state bounds the cached
 // indices independently of how many cards have been opened, removed or refreshed.
@@ -53,9 +61,19 @@ impl Listed {
 /// stays true when the provider isn't set up: the refresh then says why.
 pub const UNFETCHED_HINT: &str = "Type a value, or run Refresh option lists to pick one.";
 
-/// A combo box over `choices`. A stored value off the list is shown as it is and marked, never
+/// A row whose menu lists `choices`. A stored value off the list is shown as it is and marked, never
 /// replaced; only picking a choice edits the parameter.
-pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>, overridden: bool, label: egui::Id, t: &Tokens) -> Option<Option<Value>> {
+#[allow(clippy::too_many_arguments)]
+pub fn row(
+    ui: &mut egui::Ui,
+    choices: OptionList<'_>,
+    value: Option<&Value>,
+    overridden: bool,
+    label: &str,
+    about: Option<&str>,
+    why_not: Option<&str>,
+    t: &Tokens,
+) -> Option<Option<Value>> {
     let current = match value {
         Some(Value::Text(text)) => text.as_str(),
         _ => "",
@@ -68,23 +86,23 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
         None if current.is_empty() => "Choose…".to_owned(),
         None => format!("{} (not an option)", current.chars().take(t.preview_chars).collect::<String>()),
     };
-    let text = if stale { egui::RichText::new(shown).color(t.danger) } else { egui::RichText::new(shown) };
     let mut edited = None;
-    // egui 0.36.2 ComboBox stores an IdSalt before deriving its button id; use the same salt here.
-    let id = ui.make_persistent_id(egui::IdSalt::new("option_list"));
-    let was_open = egui::ComboBox::is_open(ui.ctx(), id);
-    let width = ui.available_width();
-    let row = ui.spacing().interact_size.y;
-    let rows = (row + ui.spacing().item_spacing.y) * 12.0;
-    // Leave room for the query, Default row and status above the rows' own scroll area.
-    let popup = rows + row * 4.0 + ui.spacing().menu_margin.sum().y + ui.spacing().item_spacing.y * 8.0;
-    let response = egui::ComboBox::from_id_salt("option_list")
-        .selected_text(text)
-        .width(width)
-        .truncate()
-        .height(popup)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
+    let button = setting_row(ui, t, label, Setting::Choice { shown: &shown }, why_not);
+    if stale {
+        ui.painter().rect_stroke(button.rect, t.control_radius, egui::Stroke::new(t.stroke_medium, t.danger), egui::StrokeKind::Inside);
+    }
+    let id = button.id;
+    let popup_id = id.with("popup");
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let width = button.rect.width().max(t.card_width / 2.0);
+    let row = t.control_height;
+    // Beside the query, the Default row, the status and the menu's own edges.
+    let rest = row * 3.0 + t.space_s * 4.0 + t.space_xs;
+    let window = ui.ctx().content_rect().height() - t.navigation_margin * 2.0;
+    let rows = (row * ROWS).min(window - rest).max(row * 2.0);
+    let popup = rows + rest;
+    crate::stock::lasting_menu_popup(egui::Popup::menu(&button)).id(popup_id).width(width).show(|ui| {
+        egui::ScrollArea::vertical().max_height(popup).show(ui, |ui| {
             let slot = egui::Id::new("nodecraft.option_picker.filter");
             // Move the state out while drawing: neither clone a large index vector nor hold
             // the context data lock while widgets access the context themselves.
@@ -104,10 +122,8 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
 
             // Truncated rows cannot widen the menu when a new, longer label scrolls into view.
             ui.set_width((width - ui.spacing().menu_margin.sum().x).max(row));
-            let filter_label = ui.label(egui::RichText::new("Filter options").color(t.text_muted).small());
-            let query = ui
-                .add(egui::TextEdit::singleline(&mut state.filter.query).id_salt("query").desired_width(f32::INFINITY).char_limit(filter::MAX_QUERY_CHARS))
-                .labelled_by(filter_label.id);
+            let query = controls::search_field(ui, t, &mut state.filter.query, FILTER, filter::MAX_QUERY_CHARS, ui.available_width());
+            ui.ctx().accesskit_node_builder(query.id, |node| node.set_label(FILTER));
             if opening {
                 query.request_focus();
             }
@@ -115,15 +131,14 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
                 state.filter.query_changed();
             }
             state.filter.advance(choices);
-            if ui
-                .add_enabled(overridden, egui::Button::new("Use default").min_size(egui::vec2(ui.available_width(), row)))
-                .on_hover_text("Use the parameter's default")
-                .clicked()
-            {
+            ui.add_space(t.space_xs);
+            let default =
+                MenuRow { icon: Some(Icon::Retry), name: "Use default", why_not: (!overridden).then_some("It already uses the default"), ..Default::default() };
+            if default.show(ui, t).on_hover_text("Use the parameter's default").clicked() {
                 edited = Some(None);
                 ui.close();
             }
-            ui.separator();
+            ui.menu_line();
             let total = choices.choices().len();
             let count = state.filter.rows(total);
             let complete = state.filter.complete(total);
@@ -136,30 +151,32 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
             } else {
                 format!("{count} matches")
             };
-            ui.label(egui::RichText::new(status).color(t.text_muted).small());
+            ui.menu_note(egui::RichText::new(status).color(t.text_muted));
+            ui.add_space(t.space_xs);
             if !complete {
                 ui.ctx().request_repaint();
             }
             if count == 0 && complete {
-                ui.label("No matches");
+                ui.menu_note("No matches");
             }
+            // Whole rows, with the gap between each two: scrolled to its end, too, the first one in sight isn't cut.
+            let gap = ui.spacing().item_spacing.y;
+            let one = row + gap;
+            let rows = ((rows + gap) / one).floor().max(1.0) * one - gap;
             // Keep the virtual viewport when an incremental scan briefly has no matches;
             // otherwise the surrounding combo's scroll area can collapse it to zero height.
             let mut scroll = egui::ScrollArea::vertical().id_salt("option_rows").max_height(rows).min_scrolled_height(rows).auto_shrink([false, false]);
             if opening || replaced || query.changed() {
                 // Installed indices are bounded by MAX_OPTIONS, so this offset stays finite.
-                let offset = if state.filter.is_empty() {
-                    selected.map_or(0.0, |index| (index as f32 * (row + ui.spacing().item_spacing.y) - rows * 0.5).max(0.0))
-                } else {
-                    0.0
-                };
+                let offset =
+                    if state.filter.is_empty() { selected.map_or(0.0, |index| ((index as f32 * one - rows * 0.5) / one).floor().max(0.0) * one) } else { 0.0 };
                 scroll = scroll.vertical_scroll_offset(offset);
             }
             scroll.show_rows(ui, row, count, |ui, range| {
                 for position in range {
                     let Some(index) = state.filter.choice_index(position) else { continue };
                     let Some(choice) = choices.choices().get(index) else { continue };
-                    let response = ui.add_sized([ui.available_width(), row], egui::Button::selectable(Some(index) == selected, &choice.label).truncate());
+                    let response = MenuRow { name: &choice.label, chosen: Some(Some(index) == selected), ..Default::default() }.show(ui, t);
                     let response = if choice.label != choice.value { response.on_hover_text(&choice.value) } else { response };
                     if response.clicked() {
                         if choice.value != current {
@@ -170,11 +187,12 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
                 }
             });
             ui.ctx().data_mut(|data| data.insert_temp(slot, Some(state)));
-        })
-        .response
-        .labelled_by(label);
+        });
+    });
     if stale {
-        response.on_hover_text("This value isn't on the fetched list. Pick one, or run Refresh option lists.");
+        button.on_hover_text("This value isn't on the fetched list. Pick one, or run Refresh option lists.");
+    } else if let Some(about) = about.filter(|_| why_not.is_none()) {
+        button.on_hover_text(about);
     }
     edited
 }

@@ -1,19 +1,31 @@
 //! Browser key-service writes answer synchronously, including requests outside the keys panel.
-//! The host observes successful writes without copying or recording the secret.
+//! The host observes successful writes, and whose key it was, without copying or recording the secret.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nodecraft_engine::secrets::{Account, Secret, SecretError, SecretStore};
 
+/// The accounts whose key was stored or removed and that nobody has dealt with yet.
 #[derive(Default)]
-pub(super) struct KeyChanges(AtomicBool);
+pub(super) struct KeyChanges(Mutex<BTreeSet<String>>);
 
 impl KeyChanges {
-    pub(super) fn take(&self) -> bool {
-        self.0.swap(false, Ordering::AcqRel)
+    fn accounts(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.accounts()).into_iter().collect()
+    }
+
+    /// Those of `accounts` were dealt with.
+    pub(super) fn done(&self, accounts: &[String]) {
+        self.accounts().retain(|account| !accounts.contains(account));
+    }
+
+    fn note(&self, account: &Account) {
+        self.accounts().insert(account.as_str().to_owned());
     }
 }
 
@@ -35,13 +47,13 @@ impl SecretStore for ObservedStore {
 
     fn set(&self, account: &Account, secret: &Secret) -> Result<(), SecretError> {
         self.inner.set(account, secret)?;
-        self.changed.0.store(true, Ordering::Release);
+        self.changed.note(account);
         Ok(())
     }
 
     fn delete(&self, account: &Account) -> Result<bool, SecretError> {
         let removed = self.inner.delete(account)?;
-        self.changed.0.store(true, Ordering::Release);
+        self.changed.note(account);
         Ok(removed)
     }
 }

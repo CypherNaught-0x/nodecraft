@@ -23,6 +23,9 @@ pub const MAX_PROJECT_MEDIA_BYTES: usize = MAX_TOTAL_ASSET_BYTES;
 /// strings share a 1 MiB budget; this leaves room for the ids, kinds and media types beside it.
 pub const MAX_DROP_TEXT_BYTES: usize = 960 * 1024;
 
+/// The most files of one drop whose recipe or workflow is kept to offer rebuilding it.
+pub const MAX_OFFERS: usize = 8;
+
 /// One file to add: a name for messages (never trusted for its type) and its bytes.
 pub struct Incoming<'a> {
     pub name: &'a str,
@@ -64,6 +67,10 @@ fn enrich_movie(hash: nodecraft_types::Blake3, mime: &Mime, meta: &mut MediaMeta
 pub struct Imported {
     pub nodes: Vec<NodeId>,
     pub skipped: Vec<(String, String)>,
+    /// What the files said about how they were made, for the first [`MAX_OFFERS`] that did.
+    pub offers: Vec<crate::recipe::Offer>,
+    /// How many more pictures did, after those. They were added like any picture.
+    pub unoffered: usize,
 }
 
 impl Imported {
@@ -181,7 +188,14 @@ fn plan<'a>(file: &Incoming<'a>, text_left: usize) -> Result<Plan<'a>, String> {
             match probe_image(file.bytes, &Limits::default()) {
                 // Everything the header proves travels with the asset (#393), and is checked again
                 // whenever the reference is written.
-                Ok(probed) => meta = nodecraft_format::image_header_meta(&probed),
+                Ok(probed) => {
+                    meta = nodecraft_format::image_header_meta(&probed);
+                    // Its colours are converted from its profile wherever it is used from now on; one
+                    // that can't be is recorded as looked at, so that no card offers to use it.
+                    let embeds = meta.color_space == Some(nodecraft_types::ColorSpace::IccProfile);
+                    let unusable = embeds.then_some(nodecraft_types::ColorProfile::Unsupported);
+                    meta.color_profile = nodecraft_format::image_color_profile(file.bytes).or(unusable);
+                }
                 Err(_) if decodes_later(&sniffed) => {}
                 Err(_) => return Err("the image can't be read".into()),
             }

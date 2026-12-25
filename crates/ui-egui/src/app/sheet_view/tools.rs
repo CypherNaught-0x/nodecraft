@@ -1,7 +1,9 @@
-//! The sheet's second toolbar (#163): selecting every row, the model and settings of the selected
-//! rows (or every row), references, retrying failed rows and cancelling running ones. Each
-//! dispatches the same command a card or the canvas would.
+//! What the sheet's tools work out (#163): the references that can be wired into rows, the failed rows
+//! to retry and the running ones to cancel, and the settings of the selected rows. Each dispatches the
+//! same command a card or the canvas would.
 use super::*;
+use crate::controls::MenuRow;
+use crate::type_roles::Role;
 
 /// A node on the sheet that can be wired into rows: anything but a row, with one output.
 struct Reference {
@@ -15,80 +17,44 @@ struct Reference {
 }
 
 impl NodeCraftApp {
-    pub(super) fn sheet_tools(&mut self, ui: &mut egui::Ui, rows: &Rows, selected: &[NodeId], actions: &mut Vec<Action>) {
-        let ids: Vec<NodeId> = rows.rows.iter().map(|row| row.id).collect();
-        let some = !selected.is_empty();
-        // What the model, settings and reference controls act on: the selection, else every row.
-        let which = match selected.len() {
-            0 => "every row".to_owned(),
-            1 => "the selected row".to_owned(),
-            n => format!("the {n} selected rows"),
-        };
-        let targets = if some { selected.to_vec() } else { ids.clone() };
-        ui.horizontal(|ui| {
-            let all = !ids.is_empty() && selected.len() == ids.len();
-            if ui.add_enabled(!ids.is_empty(), egui::Button::new(if all { "Select none" } else { "Select all" })).clicked() {
-                actions.push(Action::Select(if all { Vec::new() } else { ids.clone() }));
-            }
-            if ui
-                .add_enabled(!targets.is_empty(), egui::Button::new("Model…"))
-                .on_hover_text(format!("Choose the model of {which}; settings the new model also has are kept, and the picker lists any it drops"))
-                .clicked()
-            {
-                actions.push(Action::Model(targets.clone()));
-            }
-            let settings = ui
-                .add_enabled(some, egui::Button::selectable(self.sheet.settings && some, "Settings"))
-                .on_hover_text("Edit the selected rows' settings together; a setting they don't share says Mixed")
-                .on_disabled_hover_text("Select rows to edit their settings");
-            if settings.clicked() {
-                self.sheet.settings = !self.sheet.settings;
-            }
-            ui.menu_button("References", |ui| {
-                let found = self.sheet_references(&targets);
-                if found.is_empty() {
-                    ui.label("The sheet has no sources to wire in. Drop images onto the sheet to add them.");
-                }
-                // Without a selection, wiring reaches every row: a shared reference.
-                let rows = some.then(|| targets.clone());
-                for reference in found {
-                    if !reference.all {
-                        let label = format!("Wire \"{}\" into {which}", reference.title);
-                        let wire = match &reference.misfit {
-                            None => ui.button(label),
-                            Some(why) => ui
-                                .add_enabled(false, egui::Button::new(format!("{label} (the model can't take it)")))
-                                .on_disabled_hover_text(format!("No mode of the row's model would take it: {why}")),
-                        };
-                        if wire.clicked() {
-                            actions.push(Action::Wire(reference.id, rows.clone()));
-                            ui.close();
-                        }
+    /// The rows of the References menu: each source on the sheet, to wire into `targets` or unwire.
+    /// `some`: they are the selection, called `which`; otherwise wiring reaches every row, a shared
+    /// reference.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reference_rows(&self, ui: &mut egui::Ui, t: &Tokens, targets: &[NodeId], some: bool, which: &str, actions: &mut Vec<Action>) {
+        let mut rows = Vec::new();
+        let to = some.then(|| targets.to_vec());
+        for reference in self.sheet_references(targets) {
+            if !reference.all {
+                let name = format!("Wire \"{}\" into {which}", reference.title);
+                rows.push(match &reference.misfit {
+                    None => (Icon::Plus, name, None, Action::Wire(reference.id, to.clone())),
+                    Some(why) => {
+                        let why = format!("No mode of the row's model would take it: {why}");
+                        (Icon::Plus, format!("{name} (the model can't take it)"), Some(why), Action::Wire(reference.id, to.clone()))
                     }
-                    if reference.any && ui.button(format!("Unwire \"{}\" from {which}", reference.title)).clicked() {
-                        actions.push(Action::Unwire(reference.id, rows.clone()));
-                        ui.close();
-                    }
+                });
+            }
+            if reference.any {
+                rows.push((Icon::Close, format!("Unwire \"{}\" from {which}", reference.title), None, Action::Unwire(reference.id, to.clone())));
+            }
+        }
+        // As wide as its longest row, where the window has room for that.
+        let longest = rows.iter().map(|(_, name, ..)| controls::width_of(ui, name, Role::Name.weight(500.0))).fold(0.0, f32::max);
+        let room = (ui.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height);
+        let wide = (longest.ceil() + t.icon_size + t.space_s * 4.0).clamp(t.file_menu_width.min(room), room);
+        ui.set_min_width(wide);
+        ui.set_max_width(wide);
+        if rows.is_empty() {
+            ui.menu_note("The sheet has no sources to wire in. Drop images onto the sheet to add them.");
+        }
+        egui::ScrollArea::vertical().max_height(t.card_preview_height).show(ui, |ui| {
+            for (icon, name, why_not, action) in rows {
+                let row = MenuRow { icon: Some(icon), name: &name, why_not: why_not.as_deref(), ..Default::default() };
+                if row.show(ui, t).clicked() {
+                    actions.push(action);
+                    ui.close();
                 }
-            });
-            ui.separator();
-            let (retry, running, left) = self.retry_and_running(rows);
-            let label = if retry.is_empty() { "Retry failed".to_owned() } else { format!("Retry {} failed", retry.len()) };
-            let mut hint = "Quote and run again only the rows whose last run failed or left a partial result".to_owned();
-            if left > 0 {
-                hint.push_str(&format!(
-                    ". {left} failed {} left out: a held result to place or discard in the queue, or a run that may already have been charged; run {} by hand if you mean to pay again",
-                    if left == 1 { "row is" } else { "rows are" },
-                    if left == 1 { "it" } else { "them" }
-                ));
-            }
-            if ui.add_enabled(!retry.is_empty(), egui::Button::new(label)).on_hover_text(hint.as_str()).on_disabled_hover_text(hint.as_str()).clicked()
-            {
-                actions.push(Action::Retry(retry));
-            }
-            let label = if running.is_empty() { "Cancel".to_owned() } else { format!("Cancel {}", running.len()) };
-            if ui.add_enabled(!running.is_empty(), egui::Button::new(label)).on_hover_text("Stop the rows that are queued or running").clicked() {
-                actions.push(Action::Cancel(running));
             }
         });
     }
@@ -96,7 +62,7 @@ impl NodeCraftApp {
     /// The rows "Retry failed" runs (`sheet_cmds::batch::retry_failed`), the rows queued or
     /// running, and how many failed rows it leaves for the person: a held paid result, or a job
     /// that may already have been charged.
-    fn retry_and_running(&self, rows: &Rows) -> (Vec<NodeId>, Vec<NodeId>, usize) {
+    pub(super) fn retry_and_running(&self, rows: &Rows) -> (Vec<NodeId>, Vec<NodeId>, usize) {
         let Some(runs) = &self.runs else { return (Vec::new(), Vec::new(), 0) };
         // One pass over the jobs and held results, not one per row.
         let holds = nodecraft_engine::sheet_cmds::batch::RetryHolds::of(self.canvas, runs.jobs(), runs.held(), runs.possibly_charged());
@@ -155,31 +121,14 @@ impl NodeCraftApp {
         crate::app::generate::misfit(&self.session, sheet, &contract, row, Some(port))
     }
 
-    /// Asks every queued or running job of `rows` on the open sheet to stop.
-    pub(super) fn cancel_rows(&mut self, rows: &[NodeId]) -> Result<(), Error> {
+    /// Stops `rows` on the open sheet for the rest of their runs: their queued and running jobs are
+    /// asked to stop, and nothing more of them is sent.
+    pub(in crate::app) fn cancel_rows(&mut self, rows: &[NodeId]) -> Result<(), Error> {
         let canvas = self.canvas;
         let Some(runs) = self.runs.as_mut() else { return Err(Error::new(ErrorKind::Unsupported, "nothing is running")) };
         let rows: BTreeSet<NodeId> = rows.iter().copied().collect();
-        let keys: Vec<_> = runs
-            .jobs()
-            .iter()
-            .filter(|job| job.canvas == canvas && rows.contains(&job.node) && !job.state.is_final() && !job.cancel_requested)
-            .map(|job| job.key)
-            .collect();
-        if keys.is_empty() {
-            return Err(Error::new(ErrorKind::NotFound, "those rows have nothing queued or running"));
-        }
-        let mut first = None;
-        for key in keys {
-            // A job that ended meanwhile has nothing to cancel; the rest still are.
-            if let Err(error) = runs.cancel(key) {
-                first.get_or_insert(error);
-            }
-        }
-        match first {
-            Some(error) if runs.jobs().iter().all(|job| !(job.canvas == canvas && rows.contains(&job.node) && job.cancel_requested)) => Err(error),
-            _ => Ok(()),
-        }
+        // A row that ended meanwhile has nothing to stop; the rest still are.
+        if runs.stop_cards(canvas, &rows) { Ok(()) } else { Err(Error::new(ErrorKind::NotFound, "those rows have nothing queued or running")) }
     }
 
     /// The row settings panel for the selected rows, while it is open: the canvas's bulk
@@ -191,7 +140,7 @@ impl NodeCraftApp {
         if !self.sheet.settings || ids.is_empty() {
             return;
         }
-        let place = crate::bulk::Place::SHEET;
+        let place = crate::bulk::Place::sheet(self.sheet_area(ui.ctx().content_rect(), t).top() + t.control_height + t.space_s);
         let (_, request) = self.bulk.show_as(ui, &self.session, self.canvas, &ids, enabled, &place, t);
         let Some(request) = request.filter(|_| enabled) else { return };
         let result = match request {
@@ -208,7 +157,7 @@ impl NodeCraftApp {
             Ok(()) => self.notice = None,
             Err(error) => {
                 self.bulk.failed(error.message.clone());
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
         }
     }

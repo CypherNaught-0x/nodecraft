@@ -45,6 +45,10 @@ pub struct Strokes {
     /// while nothing is painted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over: Option<Painted>,
+    /// The margins around the image the strokes are placed in, when those aren't the ones the
+    /// Expand card before the mask adds: the strokes were painted while that card was bypassed (#1258).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margins: Option<Margins>,
 }
 
 /// The image a mask was painted over: its content hash (64 lowercase hex digits) and size in
@@ -110,6 +114,9 @@ impl Strokes {
             && (over.hash.len() != 64 || !over.hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) || over.width == 0 || over.height == 0)
         {
             return Err(parameter("mask.over"));
+        }
+        if self.margins.is_some_and(|m| m.sides().iter().any(|side| *side > MAX_MARGIN)) {
+            return Err(parameter("mask.margins"));
         }
         if self.strokes.len() > MAX_STROKES {
             return Err(parameter("mask.strokes"));
@@ -303,9 +310,14 @@ impl Margins {
         self == Self::default()
     }
 
+    /// Left, top, right, bottom.
+    pub fn sides(self) -> [u32; 4] {
+        [self.left, self.top, self.right, self.bottom]
+    }
+
     /// The expanded size of a `width` × `height` image, within `limits`.
     pub fn size(self, width: u32, height: u32, limits: ImageLimits) -> Result<(u32, u32), ImageError> {
-        if [self.left, self.top, self.right, self.bottom].iter().any(|m| *m > MAX_MARGIN) {
+        if self.sides().iter().any(|m| *m > MAX_MARGIN) {
             return Err(parameter("expand.margin"));
         }
         let w = width.checked_add(self.left).and_then(|w| w.checked_add(self.right)).ok_or(ImageError::Dimensions)?;

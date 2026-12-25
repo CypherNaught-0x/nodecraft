@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use nodecraft_types::{
     BillableUnits, Blake3, CanvasId, CommentId, EdgeId, Error, FieldId, GenerationId, ItemId, NodeId, ParamValues, PortType, ProjectId, ProviderInstanceId,
-    SkillId, TagId, Value,
+    SkillId, TagId, Value, VersionId,
 };
 
-use crate::Skill;
+use crate::{Skill, Version, validate};
 use serde::{Deserialize, Serialize};
 
 /// World coordinates, independent of the UI toolkit. Validation rejects non-finite values.
@@ -52,9 +52,9 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemTag>,
     /// What each of its provider jobs was asked to do (#162), in job order: the provider,
-    /// model, parameters and inputs it was submitted with. The catalog version of the model is
-    /// not recorded yet, so a model that changes behind the same id can't be told apart. Empty for a result made without a provider, one
-    /// recorded before settings were kept, or one whose settings were too large to keep.
+    /// model, its catalog version, parameters and inputs it was submitted with. Empty for a result
+    /// made without a provider, one recorded before settings were kept, or one whose settings were
+    /// too large to keep.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<JobSettings>,
     /// Content versions used by named parts of a local render (#578). A role is the clip's
@@ -62,6 +62,13 @@ pub struct Generation {
     /// Empty on older results and kinds that do not record source provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_versions: Vec<SourceVersion>,
+    /// The idempotency keys of every model call made for it, in job order, so that its charges are
+    /// found in the usage log: also the calls inside a Technique, and those of the earlier runs
+    /// whose items or lost jobs it completes. Empty for a Technique that called no model. Absent
+    /// when that isn't known (an older result, a copy of another card's, too many to keep) and for
+    /// a result of a local card, which calls none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_keys: Option<Vec<String>>,
     /// A fanned result some of whose items have no value (#480): which, and why each is
     /// missing. `None` for a complete result. A partial result never stands in for a
     /// complete one: it is stale, and nothing downstream reads it.
@@ -79,13 +86,26 @@ pub struct SourceVersion {
     pub item: Option<u32>,
 }
 
+/// Most keys kept in [`Generation::job_keys`].
+pub const MAX_JOB_KEYS: usize = 4096;
+
 /// Bounds source provenance independently of serialized node bytes (which also apply).
 pub const MAX_SOURCE_VERSIONS: usize = 65_536;
 
 impl Generation {
+    /// Forgets what the calls behind it were charged, for a copy of it on another card: that isn't the
+    /// copy's own. One made without a model still says so.
+    pub fn without_charges(mut self) -> Self {
+        self.job_keys = self.job_keys.filter(Vec::is_empty);
+        for job in &mut self.settings {
+            (job.billable_units, job.execution_ms) = (None, None);
+        }
+        self
+    }
+
     /// A result with no recorded input hash.
     pub fn new(id: GenerationId, outputs: Vec<Value>) -> Self {
-        Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), incomplete: None }
+        Self { id, outputs, input_hash: None, items: Vec::new(), settings: Vec::new(), source_versions: Vec::new(), job_keys: None, incomplete: None }
     }
 
     /// Whether some of its items have no value.
@@ -130,10 +150,23 @@ pub struct SentKey {
     pub job: u32,
     /// Opaque ASCII, at most [`MAX_SENT_KEY`] long: nothing about the account or the provider.
     pub key: String,
+    /// The numbers the run chose for the job's seeds, by parameter name as its settings would
+    /// record them. The provider may answer with the result they made, so the job is sent with
+    /// them again. Empty when the run chose none, or in a file from before they were kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seeds: ParamValues,
 }
+
+/// Most seed numbers kept with one [`SentKey`].
+pub const MAX_SENT_SEEDS: usize = 256;
 
 /// The longest idempotency key a job is sent under.
 pub const MAX_SENT_KEY: usize = 64;
+
+/// Whether `key` is one NodeCraft sends jobs under: short visible ASCII, `nodecraft:…`.
+pub fn is_sent_key(key: &str) -> bool {
+    key.len() <= MAX_SENT_KEY && key.starts_with("nodecraft:") && key.bytes().all(|b| b.is_ascii_graphic())
+}
 
 /// Why an item of a partial result has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +187,11 @@ pub struct JobSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<ProviderInstanceId>,
     pub model: String,
+    /// The catalog's entry for the model when the job was made, so a model whose definition
+    /// changes behind the same id can be told apart. Absent on older results, and for a card
+    /// whose model isn't chosen from the catalog (an imported ComfyUI workflow).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<CatalogEntry>,
     #[serde(default)]
     pub params: ParamValues,
     /// The inputs the job was given, in submission order. Media are recorded by reference.
@@ -171,7 +209,30 @@ pub struct JobSettings {
     /// Never interpreted as money; absent for old results or when the provider does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_ms: Option<u64>,
+    /// The provider said it stopped before the end, so these settings made only part of what
+    /// they ask for. Absent for a whole result, and for one recorded before this was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_short: bool,
+    /// The names of those `params` the run chose itself, because the card asked for a new number
+    /// each time. Absent on a result recorded before this was kept: whether its seed was the
+    /// card's own is then unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Vec<String>>,
 }
+
+/// Which catalog entry a job's model came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogEntry {
+    /// NodeCraft's id for the model (`fal.flux-dev`), which a card selects.
+    pub model: String,
+    /// A digest of what the catalog said the model takes: its modes, settings and provider name.
+    /// Equal versions mean the same definition; it says nothing about the provider's own changes.
+    pub version: String,
+}
+
+/// The longest [`CatalogEntry::version`].
+pub const MAX_CATALOG_VERSION: usize = 64;
 
 /// One input a provider job was given, in a role such as `prompt` or `image`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +251,10 @@ pub struct ItemKey {
 /// Which items of which batches one value of a fanned result comes from: one key per batch,
 /// ordered by batch id.
 pub type ItemTag = Vec<ItemKey>;
+
+/// The node `config` key of the bypass switch (#1258): `true` while the card is bypassed, absent
+/// otherwise. It is kept in `config` because every build keeps keys there it doesn't know.
+pub const BYPASS_CONFIG: &str = "nodecraft.bypass";
 
 /// A detached node is editable data. Once stored, document edits go through changesets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,6 +300,12 @@ impl Node {
             tag: *tag,
             field: *field,
         }
+    }
+
+    /// Whether the card's bypass switch is on. What it means depends on the kind: a run asks
+    /// `nodecraft_nodes::bypass::is_on`, which knows the kinds and canvases the switch is for.
+    pub fn bypass_switch(&self) -> bool {
+        matches!(self.config.get(BYPASS_CONFIG), Some(Value::Bool(true)))
     }
 
     /// Validate all payload limits before a kind clones or interprets detached instance data.
@@ -422,6 +493,39 @@ impl CanvasKind {
     }
 }
 
+/// How tall the cards of a canvas may be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardLayout {
+    /// No card reaches lower than it did before cards took the height of what they show, so nothing on
+    /// a canvas arranged for those heights comes to lie on something else.
+    #[default]
+    Compact,
+    /// Every card is as tall as what it shows.
+    Roomy,
+}
+
+impl CardLayout {
+    pub fn is_compact(&self) -> bool {
+        *self == Self::Compact
+    }
+
+    /// Reads a canvas's layout. One a newer version wrote that this one doesn't know is the default: how
+    /// tall cards are is no reason to refuse a project.
+    pub fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Known(CardLayout),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Saved::deserialize(deserializer)? {
+            Saved::Known(layout) => layout,
+            Saved::Other(_) => Self::default(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Canvas {
     pub(crate) id: CanvasId,
@@ -449,9 +553,50 @@ pub struct Canvas {
     /// its history (#808).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) variation_cards: bool,
+    /// How tall its cards may be. Not written while it is the default, so a project from before it is
+    /// saved as it was.
+    #[serde(default, skip_serializing_if = "CardLayout::is_compact", deserialize_with = "CardLayout::read")]
+    pub(crate) card_layout: CardLayout,
+}
+
+/// What a canvas holds, for making one whole ([`Canvas::holding`]).
+#[derive(Clone, Debug, Default)]
+pub struct CanvasContents {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub fields: Vec<Field>,
+    pub comments: Vec<Comment>,
+    pub tags: Vec<Tag>,
+    pub private: bool,
+    pub variation_cards: bool,
+    pub card_layout: CardLayout,
 }
 
 impl Canvas {
+    /// A plain canvas or a sheet that already holds `contents`. Refused when two of them share an
+    /// id, or when together they aren't a canvas a project may hold.
+    pub fn holding(id: CanvasId, title: impl Into<String>, kind: CanvasKind, contents: CanvasContents) -> Result<Self, Error> {
+        let CanvasContents { nodes, edges, fields, comments, tags, private, variation_cards, card_layout } = contents;
+        let counts = [nodes.len(), edges.len(), fields.len(), comments.len(), tags.len()];
+        let canvas = Self {
+            kind,
+            nodes: nodes.into_iter().map(|node| (node.id, node)).collect(),
+            edges: edges.into_iter().map(|edge| (edge.id, edge)).collect(),
+            fields: fields.into_iter().map(|field| (field.id, field)).collect(),
+            comments: comments.into_iter().map(|comment| (comment.id, comment)).collect(),
+            tags: tags.into_iter().map(|tag| (tag.id, tag)).collect(),
+            private,
+            variation_cards,
+            card_layout,
+            ..Self::new(id, title)
+        };
+        if counts != [canvas.nodes.len(), canvas.edges.len(), canvas.fields.len(), canvas.comments.len(), canvas.tags.len()] {
+            return Err(validate::invalid("two things on the canvas have the same id"));
+        }
+        canvas.validate()?;
+        Ok(canvas)
+    }
+
     pub fn new(id: CanvasId, title: impl Into<String>) -> Self {
         Self {
             id,
@@ -465,15 +610,21 @@ impl Canvas {
             technique: None,
             private: false,
             variation_cards: false,
+            card_layout: CardLayout::Compact,
         }
     }
 
+    /// A canvas nothing was arranged on yet, whose cards are as tall as what they show.
+    pub fn roomy(id: CanvasId, title: impl Into<String>) -> Self {
+        Self { card_layout: CardLayout::Roomy, ..Self::new(id, title) }
+    }
+
     /// Whether `self` and `other` differ at most in where things are and how they are grouped:
-    /// node positions and fields, the canvas's fields and comments, and whether it is private. Nothing a run plans or
+    /// node positions and fields, the canvas's fields and comments, how tall its cards may be, and whether it is private. Nothing a run plans or
     /// reads differs, so work derived from one canvas holds for the other (#549). Every other
     /// field counts; a new one does too until it is listed here as layout.
     pub fn same_but_layout(&self, other: &Canvas) -> bool {
-        let Canvas { id, title, kind, nodes, edges, fields: _, comments: _, tags, technique, private: _, variation_cards } = self;
+        let Canvas { id, title, kind, nodes, edges, fields: _, comments: _, tags, technique, private: _, variation_cards, card_layout: _ } = self;
         let same_node = |a: &Node, b: &Node| {
             let Node { id, kind, title, pos: _, params, config, inputs, outputs, history, active, tag, field: _ } = a;
             *id == b.id
@@ -502,7 +653,7 @@ impl Canvas {
     /// hashes and assembles against (#254). A run reads no other generation, and the history is
     /// most of what a large canvas weighs, so a run doesn't carry it. Never stored.
     pub fn active_only(&self) -> Self {
-        let Canvas { id, title, kind, nodes, edges, fields, comments, tags, technique, private, variation_cards } = self;
+        let Canvas { id, title, kind, nodes, edges, fields, comments, tags, technique, private, variation_cards, card_layout } = self;
         Self {
             id: *id,
             title: title.clone(),
@@ -515,6 +666,7 @@ impl Canvas {
             technique: technique.clone(),
             private: *private,
             variation_cards: *variation_cards,
+            card_layout: *card_layout,
         }
     }
 
@@ -550,6 +702,10 @@ impl Canvas {
     pub fn variation_cards(&self) -> bool {
         self.variation_cards
     }
+    /// How tall its cards may be.
+    pub fn card_layout(&self) -> CardLayout {
+        self.card_layout
+    }
     pub fn nodes(&self) -> &BTreeMap<NodeId, Node> {
         &self.nodes
     }
@@ -578,6 +734,10 @@ pub struct Project {
     /// The project's own agent skills (#168), which travel with the file.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) skills: BTreeMap<SkillId, Skill>,
+    /// The states of this project someone chose to keep, by id. They are this person's own: a
+    /// project shared live leaves them out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) versions: BTreeMap<VersionId, Version>,
 }
 
 #[derive(Deserialize)]
@@ -589,12 +749,14 @@ struct ProjectData {
     canvases: BTreeMap<CanvasId, Canvas>,
     #[serde(default)]
     skills: BTreeMap<SkillId, Skill>,
+    #[serde(default)]
+    versions: BTreeMap<VersionId, Version>,
 }
 
 impl TryFrom<ProjectData> for Project {
     type Error = Error;
     fn try_from(data: ProjectData) -> Result<Self, Self::Error> {
-        let project = Self { id: data.id, title: data.title, canvases: data.canvases, skills: data.skills };
+        let project = Self { id: data.id, title: data.title, canvases: data.canvases, skills: data.skills, versions: data.versions };
         project.validate()?;
         Ok(project)
     }
@@ -602,17 +764,17 @@ impl TryFrom<ProjectData> for Project {
 
 impl Project {
     pub fn new(id: ProjectId, title: impl Into<String>) -> Result<Self, Error> {
-        let project = Self { id, title: title.into(), canvases: BTreeMap::new(), skills: BTreeMap::new() };
+        let project = Self { id, title: title.into(), canvases: BTreeMap::new(), skills: BTreeMap::new(), versions: BTreeMap::new() };
         project.validate()?;
         Ok(project)
     }
 
-    /// A copy holding only the canvases `keep` admits, and no skills: for work on part of the
+    /// A copy holding only the canvases `keep` admits, and no skills or versions: for work on part of the
     /// project (a drag preview, #88) that shouldn't copy the rest. It may not validate as a
     /// whole: staging a change on it checks the copy, not the project.
     pub fn subset(&self, keep: impl Fn(&Canvas) -> bool) -> Project {
         let canvases = self.canvases.iter().filter(|(_, canvas)| keep(canvas)).map(|(id, canvas)| (*id, canvas.clone())).collect();
-        Self { id: self.id, title: self.title.clone(), canvases, skills: BTreeMap::new() }
+        Self { id: self.id, title: self.title.clone(), canvases, skills: BTreeMap::new(), versions: BTreeMap::new() }
     }
 
     pub fn id(&self) -> ProjectId {
@@ -626,5 +788,20 @@ impl Project {
     }
     pub fn skills(&self) -> &BTreeMap<SkillId, Skill> {
         &self.skills
+    }
+    pub fn versions(&self) -> &BTreeMap<VersionId, Version> {
+        &self.versions
+    }
+    /// This project with `other`'s versions in place of its own: a version never holds versions,
+    /// so one that is restored takes on those the project has now.
+    pub fn with_versions_of(mut self, other: &Project) -> Project {
+        self.versions = other.versions.clone();
+        self
+    }
+    /// This project without its versions: what one version keeps of it, and what a project shared
+    /// live shows the others.
+    pub fn without_versions(&self) -> Project {
+        let Self { id, title, canvases, skills, versions: _ } = self;
+        Self { id: *id, title: title.clone(), canvases: canvases.clone(), skills: skills.clone(), versions: BTreeMap::new() }
     }
 }

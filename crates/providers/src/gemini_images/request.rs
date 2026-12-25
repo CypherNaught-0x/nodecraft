@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::NotAChoice;
 use crate::{HttpMethod, HttpRequest, JobInput};
 use base64::Engine;
 use std::io::Write;
@@ -18,14 +19,10 @@ pub(super) struct Prepared<'a> {
     length: usize,
 }
 fn choice<'a>(job: &'a ProviderJob, key: &str, default: &'a str, choices: &[&str]) -> Result<&'a str, ProviderError> {
-    let s = match job.params.get(key) {
-        None => default,
-        Some(v) => v.as_str().ok_or_else(|| invalid("Gemini option must be text"))?,
-    };
-    if !choices.contains(&s) {
-        return Err(invalid("Gemini option is unsupported for this model"));
-    }
-    Ok(s)
+    crate::common::choice_or(job.params.get(key), default, choices).map_err(|why| match why {
+        NotAChoice::WrongType => invalid("Gemini option must be text"),
+        NotAChoice::Unknown => invalid("Gemini option is unsupported for this model"),
+    })
 }
 // Selected Nano/Pro 1K tuples; the official 2K and 4K tables are exactly ×2/×4.
 // https://ai.google.dev/gemini-api/docs/image-generation (checked 2026-10-18).

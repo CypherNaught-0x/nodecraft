@@ -18,7 +18,8 @@
 //! Two properties are the contract, and everything below exists to keep them true:
 //!
 //! * **Nothing is half-written over an existing file.** Overwrite replaces only a complete file.
-//! * **Nothing is invented.** What is written is the stored result, byte for byte, and the export
+//! * **Nothing is invented.** What is written is the stored result, byte for byte (a PNG takes one text chunk more when
+//!   the person includes its recipe, and is otherwise the same file), and the export
 //!   reports that it was a pass-through. Conversion, vectorisation, cloud destinations and
 //!   timeline interchange (#166) are refused with an actionable error rather than approximated.
 //!
@@ -85,7 +86,7 @@ pub mod reasons {
     pub const ITEM_OUT_OF_RANGE: &str = "this output has no item with that index";
     /// The name the template asked for could not be formed for this result.
     pub const NAME_FAILED: &str =
-        "no safe file name could be formed; remove path separators and '..' from the node title or output, or choose a simpler template";
+        "no safe file name could be formed; remove path separators and '..' from the card's title or output, or choose a simpler template";
     /// The stored asset is not in the project's asset store.
     pub const READING_ASSET: &str = "the project no longer holds this result's bytes";
     /// The `numbered` policy ran out of suffixes.
@@ -410,7 +411,7 @@ impl Template {
         // Names derived from a document are untrusted too. Refuse path syntax before any
         // sanitization, rather than silently turning a traversal-like name into a file.
         if [fields.kind, fields.title, fields.output].iter().any(|value| value.contains(['/', '\\']) || value.contains("..")) {
-            return Err(invalid("a result name contains a path separator or '..'; rename the node or output before exporting"));
+            return Err(invalid("a result name contains a path separator or '..'; rename the card or output before exporting"));
         }
         let mut out = String::new();
         for part in &self.0 {
@@ -472,14 +473,18 @@ pub fn sanitize(value: &str, max_bytes: usize) -> String {
 
 /// Names Windows refuses to create at all. Without this, a template that happens to render one
 /// would fail every export on that platform.
-fn is_reserved_windows_name(name: &str) -> bool {
+pub fn is_reserved_windows_name(name: &str) -> bool {
     let upper: String = name.chars().flat_map(char::to_uppercase).take(12).collect();
-    let stem = upper.split('.').next().unwrap_or_default();
+    // Windows looks past spaces before the dot, and reads a raised 1, 2 or 3 as the digit.
+    let stem = upper.split('.').next().unwrap_or_default().trim_end();
     if matches!(stem, "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
     let tail = stem.get(3..).unwrap_or_default();
-    (stem.starts_with("COM") || stem.starts_with("LPT")) && !tail.is_empty() && tail.len() <= 3 && tail.bytes().all(|b| b.is_ascii_digit())
+    (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && !tail.is_empty()
+        && tail.chars().count() <= 3
+        && tail.chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
 }
 
 /// The extension a stored MIME type is written with. Known types have a fixed spelling; anything
@@ -524,7 +529,16 @@ pub enum PlannedEntry {
     /// A file to write, with its name, its stored MIME type and the operation it will get. `asset`
     /// is a reference into the project's asset store: `history.export`'s writer streams it out
     /// verified, so a planned entry is never a second copy of the result's bytes.
-    Ready { source: ExportSource, name: ExportName, mime: String, bytes: u64, action: FormatAction, asset: nodecraft_types::AssetRef },
+    Ready {
+        source: ExportSource,
+        name: ExportName,
+        mime: String,
+        bytes: u64,
+        action: FormatAction,
+        asset: nodecraft_types::AssetRef,
+        /// The recipe to store with an image, when the person includes it.
+        recipe: Option<Box<ExportRecipe>>,
+    },
     /// A source that cannot become a file. It is reported, never dropped, so the count of results
     /// always matches the count of requests. `reason` is one of [`reasons`] or the message the
     /// shared document reader gave — the same words `history.export` (#557) would have said.
@@ -588,6 +602,51 @@ pub struct EntryOutcome {
     /// `passthrough`, or absent when nothing was written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<FormatAction>,
+    /// What became of the recipe, when one was asked for and the entry is an image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<RecipeOutcome>,
+    /// What became of a recipe file that was there already, under this image's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_recipe: Option<OldRecipe>,
+}
+
+/// The recipe an image export stores: how the image was made, or why nothing can be said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportRecipe {
+    Text(String),
+    Unavailable(String),
+}
+
+/// What became of a recipe the person asked to include. The image itself is written either way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RecipeOutcome {
+    /// Inside the image file.
+    Embedded,
+    /// In a file beside the image, whose format can't hold it.
+    Sidecar { file: String },
+    /// The result has none, and why.
+    NotRecorded { reason: String },
+    /// It couldn't be written, and why.
+    NotSaved { reason: String },
+}
+
+/// A recipe file that stood under an exported image's name already and isn't the new image's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldRecipe {
+    /// Removed with the image it described.
+    Removed,
+    /// Still there beside the replacement: it couldn't be removed.
+    Kept,
+    /// No image was replaced, so it was left: it may be all that is left of another image's.
+    Left,
+}
+impl RecipeOutcome {
+    /// Whether the recipe is with the exported image.
+    pub fn stored(&self) -> bool {
+        matches!(self, Self::Embedded | Self::Sidecar { .. })
+    }
 }
 
 /// The whole export's outcome: one entry per request, in the requested order.

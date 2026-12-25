@@ -289,6 +289,14 @@ fn a_poll_maps_states_and_keeps_outputs_on_its_origins() {
     let read = |v: Value| read_poll(&t, v.to_string().as_bytes(), "");
     assert_eq!(read(json!({"status": "queued"})).unwrap(), JobProgress::Queued { position: None });
     assert!(matches!(read(json!({"status": "something new"})).unwrap(), JobProgress::Running { .. }));
+    // A job that was cancelled is over, though the template doesn't say so.
+    for status in ["cancelled", "canceled", "CANCELED", "Aborted"] {
+        assert!(matches!(read(json!({"status": status})).unwrap(), JobProgress::Failed(e) if e.kind == ErrorKind::Cancelled), "{status}");
+    }
+    // One that is being cancelled may still finish, and what the template says goes first.
+    assert!(matches!(read(json!({"status": "cancelling"})).unwrap(), JobProgress::Running { .. }));
+    let listed = decode(&with("/poll/states/running", json!(["running", "canceled"]))).unwrap();
+    assert!(matches!(read_poll(&listed, br#"{"status": "canceled"}"#, "").unwrap(), JobProgress::Running { .. }));
     let JobProgress::Done(done) =
         read(json!({"status": "succeeded", "output": {"images": ["https://cdn.acme.example/a.png", "https://api.acme.example/b.png"]}})).unwrap()
     else {
@@ -318,7 +326,10 @@ fn a_poll_maps_states_and_keeps_outputs_on_its_origins() {
         panic!("failed")
     };
     assert_eq!(e.kind, ErrorKind::JobFailed);
-    assert!(e.message.len() <= 300 && !e.message.contains('\u{7}'));
+    // The service's words are quoted as its own, cut to 300 bytes, with no control characters.
+    let label = super::plan::untrusted("");
+    assert!(e.message.starts_with(label.trim_end_matches('"')), "{}", e.message);
+    assert!(e.message.len() <= 300 + label.len() && !e.message.contains('\u{7}'));
     assert!(read(json!({"state": "succeeded"})).is_err(), "no status");
 }
 

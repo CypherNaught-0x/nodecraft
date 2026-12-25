@@ -127,6 +127,8 @@ pub(crate) struct Publication {
     phase: AtomicU8,
     wire: Wire,
     bytes: u64,
+    /// Frames written in one piece with the checkpoint.
+    appended: u64,
 }
 struct PublicationClaim<'a> {
     publication: &'a Publication,
@@ -238,7 +240,7 @@ impl SharedJournal {
         }
         Ok(())
     }
-    pub(crate) fn prepare(self: &Arc<Self>, bytes: u64, wire: Wire) -> Result<Arc<Publication>, Error> {
+    pub(crate) fn prepare(self: &Arc<Self>, bytes: u64, wire: Wire, appended: u64) -> Result<Arc<Publication>, Error> {
         if bytes > crate::frame_plan::MAX_STREAM_JOURNAL_BYTES {
             return Err(invalid("checkpoint exceeds journal limit"));
         }
@@ -249,7 +251,7 @@ impl SharedJournal {
             }
         }
         let generation = Generation::pending(&self.quota, &self.lock, bytes)?;
-        Ok(Arc::new(Publication { owner: self.clone(), generation, phase: AtomicU8::new(PENDING), wire, bytes }))
+        Ok(Arc::new(Publication { owner: self.clone(), generation, phase: AtomicU8::new(PENDING), wire, bytes, appended }))
     }
     pub(super) fn fail(&self) -> Result<(), Error> {
         if let Some(current) = &self.state()?.current {
@@ -282,7 +284,7 @@ impl SharedJournal {
         if bytes.len() > MAX_JOURNAL_BYTES {
             return Err(invalid("legacy recovery exceeds size limit"));
         }
-        let plan = self.prepare(bytes.len() as u64, Wire::Legacy)?;
+        let plan = self.prepare(bytes.len() as u64, Wire::Legacy, 0)?;
         self.publish(workspace, &plan, |file| file.write_all(bytes).map_err(|_| io_error("cannot write recovery checkpoint")))
     }
     pub(super) fn checkpoint_plan(
@@ -319,7 +321,7 @@ impl SharedJournal {
             .compare_exchange(PENDING, IN_FLIGHT, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| io_error("checkpoint publication plan is already used, failed or in flight"))?;
         let mut claim = PublicationClaim { publication, rollback: FAILED };
-        match workspace.publish_file(&stage, &self.recovery, publication.bytes, true, &publication.generation.file, write) {
+        match workspace.publish_file(&stage, &self.recovery, publication.bytes, true, &publication.generation.file, &mut |_| Ok(()), write) {
             Ok(()) => {
                 // Every field and handle already exists. Poison cannot turn an actual
                 // rename into an error; later fallible operations still refuse poison.
@@ -327,7 +329,7 @@ impl SharedJournal {
                 let old = state.current.replace(publication.generation.clone());
                 state.bytes = publication.bytes;
                 state.generation = ordinal;
-                state.appended = 0;
+                state.appended = publication.appended;
                 state.durable = 0;
                 state.wire = publication.wire.clone();
                 state.admitted = true;
@@ -352,9 +354,9 @@ impl SharedJournal {
         self.append_with(bytes.len() as u64, None, |file| file.write_all(bytes).map_err(|_| io_error("cannot append legacy recovery frame")))
     }
     pub(super) fn append_plan(&self, plan: &crate::FramePlan, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<(), Error> {
-        self.append_with(plan.byte_len(), Some(plan), |file| plan.write_to(file, cancel, metrics))
+        self.append_with(plan.byte_len(), Some(plan), |file| plan.append_to(file, cancel, metrics))
     }
-    fn append_with(&self, bytes: u64, plan: Option<&crate::FramePlan>, write: impl FnOnce(&mut dyn Write) -> Result<(), Error>) -> Result<(), Error> {
+    fn append_with(&self, bytes: u64, plan: Option<&crate::FramePlan>, write: impl FnOnce(&mut AppendWriter<'_>) -> Result<(), Error>) -> Result<(), Error> {
         let _operation = self.operation()?;
         self.check_association()?;
         let (current, sequence, before, next_recorded) = {
@@ -388,10 +390,12 @@ impl SharedJournal {
         let end = before.checked_add(bytes).ok_or_else(|| invalid("recovery extent overflow"))?;
         current.grow(end)?; // High water remains charged even after a partial/failed write.
         let written = current.file.with_file(|file| {
-            file.seek(SeekFrom::End(0)).map_err(|_| io_error("cannot seek recovery append boundary"))?;
-            let mut bounded = AppendWriter { file, left: bytes };
+            if file.seek(SeekFrom::End(0)).map_err(|_| io_error("cannot seek recovery append boundary"))? != before {
+                return Err(io_error("recovery extent changed; preserve evidence and checkpoint"));
+            }
+            let mut bounded = AppendWriter { file, start: before, at: before, end, high: before };
             write(&mut bounded)?;
-            if bounded.left != 0 {
+            if bounded.high != end {
                 return Err(io_error("recovery frame did not fill its admitted extent"));
             }
             Ok(())
@@ -529,21 +533,40 @@ impl SharedJournal {
         Ok(())
     }
 }
+/// The admitted extent of one frame: nothing before `start` or past `end` can be written.
 struct AppendWriter<'a> {
     file: &'a mut File,
-    left: u64,
+    start: u64,
+    at: u64,
+    end: u64,
+    /// The furthest byte written.
+    high: u64,
 }
 impl Write for AppendWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() as u64 > self.left {
+        if bytes.len() as u64 > self.end.saturating_sub(self.at) {
             return Err(std::io::Error::other("recovery output exceeds its admitted extent"));
         }
         let n = self.file.write(bytes)?;
-        self.left = self.left.checked_sub(n as u64).ok_or_else(|| std::io::Error::other("recovery extent overflow"))?;
+        self.at = self.at.checked_add(n as u64).ok_or_else(|| std::io::Error::other("recovery extent overflow"))?;
+        self.high = self.high.max(self.at);
         Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()
+    }
+}
+impl Seek for AppendWriter<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => self.end.checked_add_signed(by),
+        }
+        .filter(|at| (self.start..=self.high).contains(at))
+        .ok_or_else(|| std::io::Error::other("recovery output left its admitted extent"))?;
+        self.at = self.file.seek(SeekFrom::Start(at))?;
+        Ok(self.at)
     }
 }
 
@@ -581,7 +604,7 @@ mod tests {
             let (entered_tx, entered) = mpsc::channel();
             let (release, release_rx) = mpsc::channel();
             let lock_path = dir.path().join("recovery.lock");
-            let lock_file = lock_file(&lock_path, "test lock").unwrap();
+            let lock_file = lock_file(&lock_path, "test lock", &crate::project_locks::Native).unwrap();
             let workspace = crate::NativeAssetWorkspace::new(dir.path(), DiskQuota::default()).unwrap();
             let journal = Arc::new(
                 SharedJournal::with_syncer(
@@ -713,7 +736,7 @@ mod tests {
             let state = f.journal.lock().unwrap();
             (state.generation, state.appended, state.durable)
         };
-        let pending = f.journal.prepare(16, Wire::Legacy).unwrap();
+        let pending = f.journal.prepare(16, Wire::Legacy, 0).unwrap();
         assert!(
             f.journal
                 .publish(&f.workspace, &pending, |file| {
@@ -738,7 +761,7 @@ mod tests {
     fn publication_is_owner_bound_single_use_and_clean_failure_alone_is_retryable() {
         let f = Fixture::new();
         let other = Fixture::new();
-        let plan = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let plan = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         let clone = plan.clone();
         assert_eq!(f.workspace.quota().usage().unwrap().journals, 13);
         assert!(other.journal.publish(&other.workspace, &plan, |_| panic!("foreign plan must refuse before writing")).is_err());
@@ -763,7 +786,7 @@ mod tests {
     #[test]
     fn concurrent_claim_refuses_without_waiting_or_publishing_a_second_generation() {
         let f = Fixture::new();
-        let plan = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let plan = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         let (entered_tx, entered) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let owner = f.journal.clone();
@@ -791,7 +814,7 @@ mod tests {
     #[test]
     fn failed_temp_delete_permanently_fails_claim_and_keeps_exact_debt_charge() {
         let f = Fixture::new();
-        let plan = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let plan = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         f.workspace.fail_removals(1);
         assert!(
             f.journal
@@ -837,7 +860,7 @@ mod tests {
         f.journal.append(&f.path, b"old").unwrap();
         let old_bytes = f.workspace.quota().usage().unwrap().journals;
         let sync = f.syncing();
-        let prepared = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let prepared = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         f.journal.publish(&f.workspace, &prepared, |file| file.write_all(b"new").map_err(|_| io_error("test write"))).unwrap();
         let while_pinned = f.workspace.quota().usage().unwrap().journals;
         let while_backings = f.workspace.quota().backing_count().unwrap();

@@ -1,9 +1,12 @@
-//! Base URLs a person sets for a provider whose API another server can serve (#960): a LiteLLM
-//! proxy, vLLM, LM Studio or a gateway in front of OpenAI or Anthropic.
+//! The one policy for server addresses a person sets: ComfyUI and LiteLLM servers, and the base
+//! URLs of a provider whose API another server can serve (#960), on the desktop and the web.
 //!
-//! [`BaseUrl::parse`] is the one check every such address passes before a key is attached to a
-//! request for it:
-//! - HTTPS, or plain HTTP only when the host is local ([`BaseUrl::is_local`]). Local is a
+//! [`ServerUrl::parse`] says whether an address is usable at all, whether its host is local, and
+//! whether a key may be sent there ([`ServerUrl::may_send_key`]): over HTTPS, or over plain HTTP
+//! only to a local host. A server that works without a key (ComfyUI) may be used over HTTP
+//! anywhere, without one. [`BaseUrl`] is an address that always gets a key, so it must pass that
+//! check too.
+//! - Local ([`ServerUrl::is_local`]) is a
 //!   positive list: loopback (`127.0.0.0/8`, `::1`), the RFC 1918 private ranges, link-local
 //!   (`169.254.0.0/16`, `fe80::/10`), unique local IPv6 (`fc00::/7`), the IPv4-mapped forms of
 //!   the IPv4 ones, and exactly `localhost`. Everything else is remote, including carrier NAT
@@ -28,17 +31,32 @@ pub const MAX_BASE_URL_BYTES: usize = 2048;
 pub const INVALID_BASE_URL: &str = "use an HTTPS base URL, or HTTP for a local or private IP address or localhost, \
      with no user name, password, query or fragment; keep keys in API keys";
 
-/// A checked base URL, including any version path (such as `https://proxy.example/v1`), without
-/// a trailing slash.
+/// What [`ServerUrl::parse`] says of an address it refuses; it never contains the address itself.
+pub const INVALID_SERVER_URL: &str = "use an HTTP or HTTPS server address without a user name, password, query or fragment; keep tokens in API keys";
+
+/// A checked server address, without a trailing slash. Whether a key may go there is
+/// [`Self::may_send_key`]'s to say: ask before attaching one.
 #[derive(Clone, PartialEq, Eq)]
-pub struct BaseUrl {
+pub struct ServerUrl {
     url: String,
     local: bool,
+    encrypted: bool,
 }
+
+impl std::fmt::Debug for ServerUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerUrl").field("url", &crate::http::redact_url(&self.url)).field("local", &self.local).field("encrypted", &self.encrypted).finish()
+    }
+}
+
+/// A checked base URL, including any version path (such as `https://proxy.example/v1`), without
+/// a trailing slash: a [`ServerUrl`] a key may always be sent to.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BaseUrl(ServerUrl);
 
 impl std::fmt::Debug for BaseUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BaseUrl").field("url", &crate::http::redact_url(&self.url)).field("local", &self.local).finish()
+        f.debug_struct("BaseUrl").field("url", &crate::http::redact_url(self.as_str())).field("local", &self.is_local()).finish()
     }
 }
 
@@ -71,9 +89,10 @@ fn local_host(host: url::Host<&str>) -> bool {
     }
 }
 
-impl BaseUrl {
+impl ServerUrl {
     /// Checks and normalises `value` (surrounding space and a trailing slash are dropped).
     pub fn parse(value: &str) -> Result<Self, ProviderError> {
+        let invalid = || ProviderError::new(ErrorKind::UnsupportedInput, INVALID_SERVER_URL);
         let value = value.trim();
         if value.is_empty() || value.len() > MAX_BASE_URL_BYTES || value.chars().any(char::is_control) {
             return Err(invalid());
@@ -81,23 +100,29 @@ impl BaseUrl {
         let url = url::Url::parse(value).map_err(|_| invalid())?;
         let Some(host) = url.host() else { return Err(invalid()) };
         let local = local_host(host);
-        let scheme_ok = match url.scheme() {
+        let encrypted = match url.scheme() {
             "https" => true,
-            "http" => local,
-            _ => false,
+            "http" => false,
+            _ => return Err(invalid()),
         };
-        if !scheme_ok || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
             return Err(invalid());
         }
         let url = url.as_str().trim_end_matches('/').to_owned();
         if url.len() > MAX_BASE_URL_BYTES {
             return Err(invalid());
         }
-        Ok(Self { url, local })
+        Ok(Self { url, local, encrypted })
     }
 
     pub fn as_str(&self) -> &str {
         &self.url
+    }
+
+    /// Whether a key may be sent here without the person's say-so: the connection is encrypted,
+    /// or stays on this machine or a private network.
+    pub fn may_send_key(&self) -> bool {
+        self.encrypted || self.local
     }
 
     /// The host is a non-public IP literal or `localhost`.
@@ -110,6 +135,55 @@ impl BaseUrl {
         format!("{}/{}", self.url, path.trim_start_matches('/'))
     }
 }
+
+impl BaseUrl {
+    /// Checks and normalises `value` (surrounding space and a trailing slash are dropped).
+    pub fn parse(value: &str) -> Result<Self, ProviderError> {
+        ServerUrl::parse(value).ok().filter(ServerUrl::may_send_key).map(Self).ok_or_else(invalid)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The host is a non-public IP literal or `localhost`.
+    pub fn is_local(&self) -> bool {
+        self.0.is_local()
+    }
+
+    /// `path` under this base, such as `chat/completions`.
+    pub fn join(&self, path: &str) -> String {
+        self.0.join(path)
+    }
+}
+
+/// Addresses and what the policy says of them, for the tests of every place that takes one:
+/// whether it is usable at all, and whether a key may be sent there without the person's say-so.
+#[cfg(any(test, feature = "testkit"))]
+pub const POLICY_CASES: [(&str, bool, bool); 22] = [
+    ("https://proxy.example", true, true),
+    ("https://proxy.example:8443/path", true, true),
+    ("https://gpu-box:8188", true, true),
+    ("http://127.0.0.1:8188", true, true),
+    ("http://localhost:8188", true, true),
+    ("http://[::1]:8188", true, true),
+    ("http://192.168.1.5:8188", true, true),
+    ("http://10.0.0.5:8188/comfy", true, true),
+    ("http://[fd00::1]:8188", true, true),
+    ("http://gpu-box:8188", true, false),
+    ("http://gpu-box.local:8188", true, false),
+    ("http://gpu.example", true, false),
+    ("http://203.0.113.5:8188", true, false),
+    ("http://100.64.0.1:8188", true, false),
+    ("http://0.0.0.0:8188", true, false),
+    ("ftp://127.0.0.1", false, false),
+    ("127.0.0.1:8188", false, false),
+    ("http://", false, false),
+    ("https://user@proxy.example", false, false),
+    ("https://user:hunter2@proxy.example", false, false),
+    ("https://proxy.example/?token=hunter2", false, false),
+    ("http://127.0.0.1:8188/#hunter2", false, false),
+];
 
 #[cfg(test)]
 mod tests {
@@ -193,6 +267,16 @@ mod tests {
             assert_eq!(error.kind, ErrorKind::UnsupportedInput, "{value}");
             assert_eq!(error.message, INVALID_BASE_URL);
             assert!(!error.message.contains(secret) && !error.message.contains("proxy.example"));
+        }
+    }
+
+    #[test]
+    fn the_shared_table_holds_for_server_and_base_urls() {
+        for (value, usable, key) in POLICY_CASES {
+            assert_eq!(ServerUrl::parse(value).map(|url| url.may_send_key()).ok(), usable.then_some(key), "{value}");
+            assert_eq!(BaseUrl::parse(value).is_ok(), key, "{value}");
+            let shown = ServerUrl::parse(value).map_or_else(|e| e.to_string(), |url| format!("{url:?}"));
+            assert!(!shown.contains("hunter2"), "{shown}");
         }
     }
 

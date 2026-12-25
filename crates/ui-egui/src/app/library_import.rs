@@ -21,6 +21,7 @@ use super::folder_import::{clean, read_bounded};
 use super::library_browsers::{ImportLine, ImportReport};
 use crate::video::import::{Probe, WAIT};
 use crate::{ids, theme::Tokens};
+use egui::Vec2;
 use nodecraft_engine::import::{FileState, Incoming, MAX_FILES, MAX_PROJECT_MEDIA_BYTES, ProbedMovie, import_library};
 use nodecraft_engine::url_import::Fetched;
 use nodecraft_graph::Position;
@@ -144,7 +145,7 @@ impl LibraryImport {
 struct Repaint(egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -180,7 +181,7 @@ impl NodeCraftApp {
     /// Opens the system's file picker for files to import into the library.
     pub(super) fn pick_library_files(&mut self) {
         if self.library.browsers.import.busy() {
-            self.notice = Some("Files are already being imported; wait for them or cancel.".into());
+            self.notice = self.notices.warning("Files are already being imported; wait for them or cancel.");
             return;
         }
         #[cfg(not(test))]
@@ -199,7 +200,7 @@ impl NodeCraftApp {
     /// Starts reading `paths` on their own thread; `false` (with a notice) when it can't start.
     pub(super) fn read_library_files(&mut self, paths: Vec<PathBuf>) -> bool {
         if self.library.browsers.import.reading.is_some() || self.library.browsers.import.probing.is_some() {
-            self.notice = Some("Files are already being imported; wait for them or cancel.".into());
+            self.notice = self.notices.warning("Files are already being imported; wait for them or cancel.");
             return false;
         }
         if paths.is_empty() {
@@ -227,7 +228,7 @@ impl NodeCraftApp {
             let _ = send.send(outcome);
         });
         if spawned.is_err() {
-            self.notice = Some("File reading is unavailable; restart the app to try again.".into());
+            self.notice = self.notices.error("File reading is unavailable; restart the app to try again.");
             return false;
         }
         self.notice = None;
@@ -239,13 +240,13 @@ impl NodeCraftApp {
     /// can't start. The address is checked first, so a refused one starts nothing.
     pub(super) fn fetch_library_url(&mut self, address: String) -> bool {
         if self.library.browsers.import.busy() {
-            self.notice = Some("A file is already being imported; wait for it or cancel.".into());
+            self.notice = self.notices.warning("A file is already being imported; wait for it or cancel.");
             return false;
         }
         let host = match nodecraft_engine::url_import::check(&address) {
             Ok(checked) => checked.host(),
             Err(error) => {
-                self.notice = Some(format!("That address isn't imported: {}.", error.message));
+                self.notice = self.notices.error(format!("That address isn't imported: {}.", error.message));
                 return false;
             }
         };
@@ -269,7 +270,7 @@ impl NodeCraftApp {
             let _ = send.send(outcome);
         });
         if spawned.is_err() {
-            self.notice = Some("Downloading is unavailable; restart the app to try again.".into());
+            self.notice = self.notices.error("Downloading is unavailable; restart the app to try again.");
             return false;
         }
         self.notice = None;
@@ -312,7 +313,7 @@ impl NodeCraftApp {
             Err(error) => {
                 let line = ImportLine { name: format!("From {}", sheet_line(&host)), state: error.message.clone(), failed: true };
                 self.library.browsers.report = Some(ImportReport { summary: "1 failed".into(), lines: vec![line], retry: Vec::new() });
-                self.notice = Some(format!("Nothing was imported: {}.", error.message));
+                self.notice = self.notices.error(format!("Nothing was imported: {}.", error.message));
             }
         }
         true
@@ -333,7 +334,7 @@ impl NodeCraftApp {
                     self.read_library_files(paths);
                 }
                 Ok(Poll::Ready(None)) => {}
-                Err(_) => self.notice = Some("The file picker could not be opened; try again.".into()),
+                Err(_) => self.notice = self.notices.error("The file picker could not be opened; try again."),
             }
         }
         if let Some(mut probing) = self.library.browsers.import.probing.take() {
@@ -362,11 +363,11 @@ impl NodeCraftApp {
                 return;
             }
             Ok(Err(message)) => {
-                self.notice = Some(message);
+                self.notice = self.notices.error(message);
                 return;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.notice = Some("Reading the files failed unexpectedly; nothing was added.".into());
+                self.notice = self.notices.error("Reading the files failed unexpectedly; nothing was added.");
                 return;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -393,14 +394,14 @@ impl NodeCraftApp {
         if project != self.session.document().id() || canvas != self.canvas {
             let why = "the project or canvas changed while it was read";
             self.library.browsers.report = Some(failed_all(read, why));
-            self.notice = Some("The project or canvas changed while the files were read; nothing was added. Retry to import them here.".into());
+            self.notice = self.notices.warning("The project or canvas changed while the files were read; nothing was added. Retry to import them here.");
             return;
         }
         let centre = match self.browse_centre(t) {
             Ok(centre) => centre,
             Err(error) => {
                 self.library.browsers.report = Some(failed_all(read, &error.message));
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         };
@@ -420,24 +421,28 @@ impl NodeCraftApp {
             }
         }
         if !allocated {
-            self.library.browsers.report = Some(failed_all(read, "couldn't allocate node ids; retry"));
-            self.notice = Some("Couldn't allocate node ids; nothing was added. Retry the import.".into());
+            self.library.browsers.report = Some(failed_all(read, "couldn't make IDs for the new cards; retry"));
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; nothing was added. Retry the import.");
             return;
         }
         let incoming: Vec<Incoming<'_>> =
             read.iter().filter_map(|file| file.bytes.as_ref().ok().map(|bytes| Incoming { name: &file.name, bytes: &bytes[..] })).collect();
-        let at = Position { x: centre.x, y: centre.y };
         let step = t.card_width + t.card_padding * 4.0;
+        // `at` is the first card's centre and the others follow to its right, in a clear row.
+        let along = Vec2::new(step * incoming.len().saturating_sub(1) as f32 * 0.5, 0.0);
+        let first = self.free_spot(centre + along, Vec2::new(step * incoming.len().max(1) as f32, self.source_step(step))) - along;
+        let at = Position { x: first.x, y: first.y };
+        let heights = self.card_heights();
         let imported = if incoming.is_empty() {
             Ok(Default::default())
         } else {
-            import_library(&mut self.session, self.canvas, at, step, &incoming, &fresh, movies, &|node, kinds| Self::creation_position(node, kinds, t))
+            import_library(&mut self.session, self.canvas, at, step, &incoming, &fresh, movies, &|node, kinds| Self::creation_position(node, kinds, heights, t))
         };
         let imported = match imported {
             Ok(imported) => imported,
             Err(error) => {
                 drop(incoming);
-                self.notice = Some(error.message.clone());
+                self.notice = self.notices.error(error.message.clone());
                 self.library.browsers.report = Some(failed_all(read, &error.message));
                 return;
             }
@@ -477,6 +482,7 @@ impl NodeCraftApp {
         };
         let nodes = imported.nodes();
         if !nodes.is_empty() {
+            self.bring_into_view(&nodes);
             self.selection.replace(nodes.into_iter().collect());
         }
         self.notice = None;
@@ -502,25 +508,9 @@ fn fetch(address: &str, cancel: &AtomicBool) -> Result<Fetched, nodecraft_types:
     runtime.block_on(nodecraft_engine::url_import::fetch(&http, address, cancel))
 }
 
-/// The import's progress panel at the bottom left, with Cancel; whether Cancel was pressed.
+/// The import's progress, with Cancel; whether Cancel was pressed.
 fn progress(ctx: &egui::Context, t: &Tokens, text: &str, ratio: Option<f32>) -> bool {
-    egui::Area::new(egui::Id::new("library_import_reading"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding * 6.0))
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(t.panel_fill)
-                .inner_margin(t.card_padding)
-                .show(ui, |ui| {
-                    ui.label(text);
-                    if let Some(ratio) = ratio {
-                        ui.add(egui::ProgressBar::new(ratio).desired_width(t.card_width));
-                    }
-                    ui.button("Cancel import").clicked()
-                })
-                .inner
-        })
-        .inner
+    super::notices::working(ctx, t, "library_import_reading", text.to_owned(), ratio, "Cancel import")
 }
 
 #[cfg(test)]

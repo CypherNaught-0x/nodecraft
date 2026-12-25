@@ -77,8 +77,70 @@ fn physical_damage_reports_exact_prefix_offset_reason_and_never_replays_later_fr
     }
 }
 
+/// The file stops at a whole frame that can't be used: what stands before it comes back exactly,
+/// with neither a part of that change nor the media it brought.
+fn stopped_before_a_change(bytes: &[u8], expected: &Snapshot, offset: usize, applied: u64) {
+    let recovered = journal::recover(bytes).unwrap();
+    assert_eq!((recovered.applied, recovered.truncated_tail), (applied, true));
+    assert_eq!(recovered.snapshot.project, expected.project);
+    assert_eq!(recovered.snapshot, journal::recover(&bytes[..offset]).unwrap().snapshot, "as if the file ended there");
+    let damage = recovered.damage.unwrap();
+    assert_eq!((damage.offset, damage.reason), (offset as u64, journal::RecoveryDamageReason::UnreadableChange));
+}
+
+/// The first frame after the checkpoint was refused as unreadable, and nothing was applied.
+pub(crate) fn first_change_is_unreadable(bytes: &[u8]) -> bool {
+    let recovered = journal::recover(bytes).unwrap();
+    recovered.applied == 0 && recovered.damage.is_some_and(|damage| damage.reason == journal::RecoveryDamageReason::UnreadableChange)
+}
+
 #[test]
-fn invalid_checkpoints_and_checksum_valid_semantic_violations_stay_hard_errors() {
+fn a_small_checkpoint_of_unsaved_work_says_so_too() {
+    let snapshot = snapshot();
+    let (cancel, metrics) = (Default::default(), Default::default());
+    let plan = |changes| {
+        let archive = nodecraft_format::ArchivePlan::prepare(&snapshot, nodecraft_format::StorageCapability::SmallV1, &cancel, &metrics).unwrap();
+        nodecraft_format::CheckpointPlan::of_unsaved(archive, changes).unwrap()
+    };
+    for (changes, counted) in [(0, 1), (7, 7), (u64::MAX, u64::MAX)] {
+        let plan = plan(changes);
+        let bytes = plan.small_bytes().unwrap();
+        assert_eq!(bytes.len() as u64, plan.byte_len());
+        let recovered = journal::recover(bytes).unwrap();
+        assert_eq!((recovered.checkpoint, recovered.applied, recovered.changes), (plan.identity(), 1, counted));
+        assert_eq!(recovered.snapshot.project, snapshot.project);
+    }
+}
+
+#[test]
+fn edits_before_an_unreadable_change_come_back_whole() {
+    let mut expected = snapshot();
+    let checkpoint = journal::checkpoint(&expected).unwrap();
+    let mut bytes = checkpoint.bytes.clone();
+    bytes.extend(title(&checkpoint, 1, "First", &expected.assets));
+    bytes.extend(title(&checkpoint, 2, "Second", &expected.assets));
+    let offset = bytes.len();
+    // A kind of change from a newer NodeCraft, and one that is half applied before it is refused.
+    let newer = json!({"checkpoint":checkpoint.identity,"sequence":3,"changes":{"changes":[{"type":"set_something_new","value":1}]}});
+    let half = json!({"checkpoint":checkpoint.identity,"sequence":3,"changes":{"changes":[
+        {"type":"set_project_title","title":"Half"},
+        {"type":"remove_node","canvas":canvas(),"id":NodeId::from_bytes([9;16])},
+    ]}});
+    Change::SetProjectTitle { title: "Second".into() }.apply(&mut expected.project).unwrap();
+    for record in [newer, half] {
+        let record = serde_json::to_vec(&record).unwrap();
+        let mut payload = (record.len() as u64).to_le_bytes().to_vec();
+        payload.extend(record);
+        payload.extend(0u64.to_le_bytes());
+        let mut journal = bytes.clone();
+        journal.extend(physical_frame(&payload));
+        journal.extend(title(&checkpoint, 4, "Later", &expected.assets));
+        stopped_before_a_change(&journal, &expected, offset, 2);
+    }
+}
+
+#[test]
+fn invalid_checkpoints_stay_hard_errors_and_an_unreadable_change_ends_the_replay_before_it() {
     let snapshot = snapshot();
     let checkpoint = journal::checkpoint(&snapshot).unwrap();
     for len in [0, 8, 16, checkpoint.bytes.len() - 1] {
@@ -97,7 +159,7 @@ fn invalid_checkpoints_and_checksum_valid_semantic_violations_stay_hard_errors()
         let mut bytes = checkpoint.bytes.clone();
         bytes.extend(frame);
         bytes.extend(title(&checkpoint, 2, "Cannot repair an invalid frame", &snapshot.assets));
-        assert!(journal::recover(&bytes).is_err());
+        stopped_before_a_change(&bytes, &snapshot, checkpoint.bytes.len(), 0);
     }
     // An authenticated outer frame cannot disguise malformed inner framing as a
     // power-loss tail. Asset payload checks are semantic even with a valid outer hash.
@@ -113,7 +175,7 @@ fn invalid_checkpoints_and_checksum_valid_semantic_violations_stay_hard_errors()
     for payload in [inner_length, bad_asset] {
         let mut bytes = checkpoint.bytes.clone();
         bytes.extend(physical_frame(&payload));
-        assert!(journal::recover(&bytes).is_err());
+        stopped_before_a_change(&bytes, &snapshot, checkpoint.bytes.len(), 0);
     }
 }
 
@@ -132,6 +194,7 @@ fn invalid_asset_frame_cannot_be_hidden_by_a_later_removal_in_any_asset_bearing_
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     let mut added_canvas = Canvas::new(CanvasId::from_bytes([6; 16]), "Incoming");
@@ -157,7 +220,7 @@ fn invalid_asset_frame_cannot_be_hidden_by_a_later_removal_in_any_asset_bearing_
             )
             .unwrap(),
         );
-        assert!(journal::recover(&bytes).is_err());
+        stopped_before_a_change(&bytes, &snapshot, checkpoint.bytes.len(), 0);
     }
     // Add/restore payloads must be checked too, including generation outputs.
     let empty = Snapshot { project: Project::new(ProjectId::from_bytes([1; 16]), "Empty").unwrap(), ..snapshot };
@@ -169,7 +232,7 @@ fn invalid_asset_frame_cannot_be_hidden_by_a_later_removal_in_any_asset_bearing_
     {
         let mut bytes = checkpoint.bytes.clone();
         bytes.extend(forged(&checkpoint, serde_json::to_value(vec![change]).unwrap()));
-        assert!(journal::recover(&bytes).is_err());
+        stopped_before_a_change(&bytes, &empty, checkpoint.bytes.len(), 0);
     }
 }
 
@@ -196,6 +259,6 @@ fn changed_asset_metadata_is_validated_before_a_later_move_or_removal() {
             )
             .unwrap(),
         );
-        assert!(journal::recover(&bytes).is_err());
+        stopped_before_a_change(&bytes, &snapshot, checkpoint.bytes.len(), 0);
     }
 }

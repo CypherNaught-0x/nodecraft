@@ -2,6 +2,11 @@
 //! outpainting, and wire the edit card. It edits the Mask and Expand cards `mask.create` adds,
 //! only through commands: each finished stroke is one `node.mask_set`, so one undo step.
 use super::NodeCraftApp;
+use super::editor_frame::{self, Asked, Does, Head, Tool, choice, pair, switch};
+use crate::controls::{self, Look, MenuRow, Setting, Size, note, number_row, part_head, section_head, setting_row};
+use crate::icons::Icon;
+use crate::stock::StockUi as _;
+use crate::type_roles::Role;
 use crate::{card, ids, theme::Tokens};
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_actions::image::{ImageLimits, Raster};
@@ -14,8 +19,8 @@ use nodecraft_graph::{Canvas, Endpoint, Node};
 use nodecraft_types::{AssetRef, CanvasId, Modality, NodeId, Value};
 use serde_json::json;
 
-const SIDES: [&str; 4] = ["left", "top", "right", "bottom"];
-const SIDE_LABELS: [&str; 4] = ["Left", "Top", "Right", "Bottom"];
+/// The sides as they stand in rows: each with its place among [`Margins::sides`](nodecraft_actions::mask::Margins::sides).
+const SIDE_ROWS: [[(usize, &str); 2]; 2] = [[(0, "Left"), (2, "Right")], [(1, "Top"), (3, "Bottom")]];
 /// Longest side of the overlay raster, in pixels: enough to see, cheap to redraw per stroke.
 const OVERLAY_EDGE: u32 = 384;
 /// Brush sizes offered, as a fraction of the longer side.
@@ -35,7 +40,20 @@ pub(super) struct MaskEditor {
     pub(super) overlay: Option<(OverlayKey, egui::TextureHandle)>,
     /// Why the last stroke wasn't kept.
     warning: Option<String>,
+    /// A field had focus or a menu was open last frame, so an Escape now only leaves that (see the Layer
+    /// Editor's `typing`).
+    typing: bool,
 }
+
+/// What the row at the top is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    Erase(bool),
+    UndoStroke,
+    Clear,
+}
+
+type Commands = Vec<(&'static str, serde_json::Value)>;
 
 impl MaskEditor {
     pub(super) fn new(canvas: CanvasId, mask: NodeId) -> Self {
@@ -51,6 +69,7 @@ impl MaskEditor {
             model: None,
             overlay: None,
             warning: None,
+            typing: false,
         }
     }
 }
@@ -85,7 +104,7 @@ fn flag(node: &Node, name: &str) -> bool {
     matches!(node.params.get(name), Some(Value::Bool(true)))
 }
 
-fn target(canvas: &Canvas, id: NodeId) -> Option<Target> {
+fn target(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, id: NodeId) -> Option<Target> {
     let node = canvas.nodes().get(&id).filter(|n| n.kind == nodecraft_nodes::mask::ID)?;
     let strokes = mask_cmds::strokes(node).ok()?;
     let stamp = {
@@ -95,14 +114,10 @@ fn target(canvas: &Canvas, id: NodeId) -> Option<Target> {
         hasher.finish()
     };
     let options = MaskOptions { transparent: flag(node, "transparent"), invert: flag(node, "invert") };
-    let source = binding::source(canvas, id);
-    let margins = source.expand.map_or([0; 4], |n| {
-        SIDES.map(|side| match n.params.get(side) {
-            Some(Value::Unsigned(v)) => u32::try_from(v.0).unwrap_or(mask::MAX_MARGIN).min(mask::MAX_MARGIN),
-            _ => 0,
-        })
-    });
-    let binding = binding::binding(canvas, node);
+    let mut wires = nodecraft_exec::routing::ValueSources::new(canvas, kinds);
+    let source = binding::source(&mut wires, id).now;
+    let margins = source.margins().sides();
+    let binding = binding::binding(&mut wires, node);
     Some(Target { strokes, stamp, options, expand: source.expand.map(|n| n.id), margins, image: source.image.cloned(), binding, pos: node.pos })
 }
 
@@ -149,7 +164,7 @@ impl NodeCraftApp {
             return;
         };
         let Some(port) = image_output(source) else {
-            self.notice = Some("This card has no single image to paint over.".into());
+            self.notice = self.notices.warning("This card has no single image to paint over.");
             return;
         };
         let revision = self.session.revision();
@@ -159,7 +174,7 @@ impl NodeCraftApp {
             ids::edge_id(document, ("mask-edge", node, revision, 0)),
             ids::edge_id(document, ("mask-edge", node, revision, 1)),
         ) else {
-            self.notice = Some("Couldn't allocate node ids; try again.".into());
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return;
         };
         let pos = mask_cmds::beside(source.pos, 1.0);
@@ -171,7 +186,7 @@ impl NodeCraftApp {
                 self.selection.only(mask);
                 self.mask_editor = Some(MaskEditor::new(self.canvas, mask));
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -182,7 +197,7 @@ impl NodeCraftApp {
                 true
             }
             Err(error) => {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 false
             }
         }
@@ -193,8 +208,9 @@ impl NodeCraftApp {
         let Some(mut editor) = self.mask_editor.take() else {
             return false;
         };
-        let target =
-            (editor.canvas == self.canvas).then(|| self.session.document().canvases().get(&self.canvas).and_then(|c| target(c, editor.mask))).flatten();
+        let target = (editor.canvas == self.canvas)
+            .then(|| self.session.document().canvases().get(&self.canvas).and_then(|c| target(c, self.session.kinds(), editor.mask)))
+            .flatten();
         let Some(target) = target else {
             // The mask went (undo, another canvas): nothing left to edit.
             return false;
@@ -204,93 +220,67 @@ impl NodeCraftApp {
         let image_size = target.image.as_ref().and_then(|a| Some([a.meta.width?, a.meta.height?])).filter(|[w, h]| *w > 0 && *h > 0);
         let preview = target.image.as_ref().map(|asset| {
             let assets = self.session.assets();
-            let edge = t.viewer_width * ctx.pixels_per_point();
-            self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(asset))
+            let edge = (ctx.content_rect().size().max_elem() * ctx.pixels_per_point()).min(2048.0);
+            self.previews.request_asset(&ctx, asset, edge, || assets.preview_read(asset))
         });
-        let models = self.session.generation_catalog().map(mask_cmds::inpaint_models).unwrap_or_default();
-        let mut commands: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        // Each by its id, with what it is called.
+        let models: Vec<(String, String)> = self
+            .session
+            .generation_catalog()
+            .map(|catalog| {
+                let called = |id: &str| catalog.run_catalog().catalog().get(id).map_or_else(|| id.to_owned(), |model| model.label.clone());
+                mask_cmds::inpaint_models(catalog).into_iter().map(|id| (id.clone(), called(&id))).collect()
+            })
+            .unwrap_or_default();
+        let name = self.session.document().canvases().get(&self.canvas).and_then(|c| c.nodes().get(&editor.mask)).map(|n| n.title.clone()).unwrap_or_default();
+        let mut commands = Commands::new();
         let mut close = false;
         let mut create = false;
-        let canvas = self.canvas;
-        let id = editor.mask;
-        let modal = egui::Modal::new(egui::Id::new("mask_editor")).show(&ctx, |ui| {
-            ui.set_width(t.viewer_width);
-            ui.heading("Mask");
-            drift_banner(ui, &target, canvas, id, &t, &mut commands);
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut editor.erase, false, "Brush");
-                ui.selectable_value(&mut editor.erase, true, "Eraser");
-                ui.add(egui::Slider::new(&mut editor.size, BRUSH).logarithmic(true).text("Size"));
-                ui.add(egui::Slider::new(&mut editor.hardness, 0.0..=1.0).text("Hardness"));
-                if ui.add_enabled(!target.strokes.strokes.is_empty(), egui::Button::new("Undo stroke")).clicked() {
+        let (canvas, id) = (self.canvas, editor.mask);
+        editor_frame::window(&ctx, &t, "mask_editor", |ui| {
+            match editor_frame::head(ui, &t, &head(&editor, &target, &name)) {
+                Some(Asked::Undo) => commands.push(("edit.undo", json!({}))),
+                Some(Asked::Redo) => commands.push(("edit.redo", json!({}))),
+                Some(Asked::Done) => close = true,
+                Some(Asked::Tool(Ask::Erase(erase))) => editor.erase = erase,
+                Some(Asked::Tool(Ask::UndoStroke)) => {
                     let mut fewer = target.strokes.strokes.clone();
                     fewer.pop();
                     commands.push(("node.mask_set", json!({"canvas": canvas, "id": id, "strokes": fewer})));
                 }
-                if ui.add_enabled(!target.strokes.strokes.is_empty(), egui::Button::new("Clear")).clicked() {
-                    commands.push(("node.mask_set", json!({"canvas": canvas, "id": id, "strokes": []})));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (name, label, on) in [("transparent", "Include transparent areas", target.options.transparent), ("invert", "Invert", target.options.invert)]
-                {
-                    let mut value = on;
-                    if ui.checkbox(&mut value, label).changed() {
-                        commands.push(("node.param_set", json!({"canvas": canvas, "id": id, "name": name, "value": param_json(Value::Bool(value))})));
-                    }
-                }
-            });
-            if let Some(expand) = target.expand {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Expand canvas").color(t.text_muted));
-                    // Held while a control is in use; the document's margins otherwise.
-                    let mut margins = editor.margins.unwrap_or(target.margins);
-                    let (mut apply, mut held) = (false, false);
-                    for (side, value) in SIDE_LABELS.iter().zip(margins.iter_mut()) {
-                        let label = ui.label(*side);
-                        let r = ui.add(egui::DragValue::new(value).range(0..=mask::MAX_MARGIN).speed(4.0).suffix(" px")).labelled_by(label.id);
-                        apply |= r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus());
-                        held |= r.dragged() || r.has_focus();
-                    }
-                    if apply && margins != target.margins {
-                        let [left, top, right, bottom] = margins;
-                        let margins = json!({"left": left, "top": top, "right": right, "bottom": bottom});
-                        commands.push(("mask.margins_set", json!({"canvas": canvas, "id": expand, "margins": margins})));
-                    }
-                    editor.margins = (held && !apply).then_some(margins);
+                Some(Asked::Tool(Ask::Clear)) => commands.push(("node.mask_set", json!({"canvas": canvas, "id": id, "strokes": []}))),
+                None => {}
+            }
+            drift_banner(ui, &target, canvas, id, &t, &mut commands);
+            if let Some(warning) = &editor.warning {
+                editor_frame::say(ui, &t, |ui| {
+                    controls::standing(ui, &t, Icon::Error, t.danger, warning);
                 });
             }
+            let panes = editor_frame::panes(ui, &t, [], "Paint", editor.margins.map(|_| 0));
+            editor_frame::settings(ui, &t, "mask_settings", panes.settings, |ui| {
+                create = settings(ui, &mut editor, &target, &models, &t, &mut commands);
+            });
+            let Some(place) = panes.stage else {
+                // A window that got narrow under a stroke drops it.
+                editor.stroke = None;
+                return;
+            };
+            ui.painter().rect_filled(place, 0.0, t.canvas_bg);
+            let mut ui = ui.new_child(egui::UiBuilder::new().id(ui.id().with("stage")).max_rect(place));
             let shown = editor.margins.unwrap_or(target.margins);
             match image_size {
-                Some(size) => paint_area(ui, &mut editor, &target, size, shown, preview.as_ref(), &t, &mut commands),
+                Some(size) => paint_area(&mut ui, &mut editor, &target, size, shown, preview.as_ref(), &t, &mut commands),
                 None => {
-                    ui.label("Run the image card first: the mask is painted over its result.");
+                    editor.stroke = None;
+                    let high = (t.object_picture * 4.0).min(place.height());
+                    ui.add_space((place.height() - high) / 2.0);
+                    controls::empty(&mut ui, &t, Icon::Image, "No image yet", "Run the image card first: the mask is painted over its result.", None);
                 }
             }
-            if let Some(warning) = &editor.warning {
-                ui.label(egui::RichText::new(warning).color(t.danger));
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut editor.prompt).hint_text("Describe the change").desired_width(t.viewer_width * 0.5));
-                let chosen = editor.model.clone().filter(|m| models.contains(m)).or_else(|| models.first().cloned());
-                let label = ui.label(egui::RichText::new("Model").color(t.text_muted));
-                egui::ComboBox::from_id_salt("mask_model")
-                    .selected_text(chosen.as_deref().unwrap_or("No model takes a mask"))
-                    .show_ui(ui, |ui| {
-                        for model in &models {
-                            if ui.selectable_label(chosen.as_ref() == Some(model), model).clicked() {
-                                editor.model = Some(model.clone());
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                let ready = !editor.prompt.trim().is_empty() && chosen.is_some();
-                create = ui.add_enabled(ready, egui::Button::new("Create edit")).on_hover_text("Add a generation card that redraws the masked area").clicked();
-                close |= ui.button("Close").clicked();
-            });
         });
-        close |= modal.should_close();
+        close |= keys(ui, editor.typing, &mut commands);
+        editor.typing = crate::canvas::text_input_focused(&ctx) || egui::Popup::is_any_open(&ctx);
         for (command, params) in commands {
             if !self.mask_dispatch(command, &params) {
                 break;
@@ -305,7 +295,7 @@ impl NodeCraftApp {
         true
     }
 
-    fn create_mask_edit(&mut self, editor: &MaskEditor, models: &[String], at: nodecraft_graph::Position) -> bool {
+    fn create_mask_edit(&mut self, editor: &MaskEditor, models: &[(String, String)], at: nodecraft_graph::Position) -> bool {
         let document = self.session.document();
         let revision = self.session.revision();
         let (Some(id), Some(first), Some(second)) = (
@@ -313,10 +303,10 @@ impl NodeCraftApp {
             ids::edge_id(document, ("mask-edit-edge", editor.mask, revision, 0)),
             ids::edge_id(document, ("mask-edit-edge", editor.mask, revision, 1)),
         ) else {
-            self.notice = Some("Couldn't allocate node ids; try again.".into());
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return false;
         };
-        let model = editor.model.clone().filter(|m| models.contains(m)).or_else(|| models.first().cloned());
+        let model = chosen_model(editor, models).map(|(id, _)| id);
         let params = json!({"canvas": editor.canvas, "mask": editor.mask, "id": id, "edges": [first, second], "pos": mask_cmds::beside(at, 1.0), "prompt": editor.prompt.trim(), "model": model});
         let created = self.mask_dispatch("mask.edit", &params);
         if created {
@@ -326,27 +316,171 @@ impl NodeCraftApp {
     }
 }
 
+/// The row of tools: what the pointer does, and taking strokes back.
+fn head<'a>(editor: &MaskEditor, target: &Target, name: &'a str) -> Head<'a, Ask> {
+    let none = target.strokes.strokes.is_empty().then_some("Nothing is painted yet");
+    let tool = |icon, name, about, why_not, does| Tool { icon, name, about, why_not, does };
+    Head {
+        title: "Mask",
+        name,
+        note: "",
+        make: vec![
+            vec![
+                tool(None, "Brush", "Paint where the image should change", None, Does::Be(Ask::Erase(false), !editor.erase)),
+                tool(None, "Eraser", "Take paint away again", None, Does::Be(Ask::Erase(true), editor.erase)),
+            ],
+            vec![
+                tool(None, "Undo stroke", "Take the last stroke away", none, Does::Act(Ask::UndoStroke)),
+                tool(Some(Icon::Trash), "Clear", "Take every stroke away", none, Does::Act(Ask::Clear)),
+            ],
+        ],
+        give: Vec::new(),
+        close: editor_frame::CLOSE,
+    }
+}
+
+/// Undo and redo as on the canvas, and Escape to close; not while a field has focus. `typing`: one had it last
+/// frame, or a menu was open, so an Escape now only leaves that.
+fn keys(ui: &egui::Ui, typing: bool, commands: &mut Commands) -> bool {
+    use egui::{Key, Modifiers};
+    if typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        return false;
+    }
+    if crate::canvas::text_input_focused(ui.ctx()) {
+        return false;
+    }
+    ui.input_mut(|i| {
+        for (id, shortcut) in [("edit.redo", "Command+Shift+Z"), ("edit.redo", "Command+Y"), ("edit.undo", "Command+Z")] {
+            if super::consume_shortcut(i, shortcut) {
+                commands.push((id, json!({})));
+            }
+        }
+        i.consume_key(Modifiers::NONE, Key::Escape)
+    })
+}
+
+/// The model for the edit, by its id and name: the one that was picked, or the first.
+fn chosen_model<'a>(editor: &MaskEditor, models: &'a [(String, String)]) -> Option<&'a (String, String)> {
+    models.iter().find(|(id, _)| editor.model.as_ref() == Some(id)).or_else(|| models.first())
+}
+
+/// The brush, the mask and its canvas, and the edit it is for. Whether that is to be made.
+fn settings(ui: &mut egui::Ui, editor: &mut MaskEditor, target: &Target, models: &[(String, String)], t: &Tokens, commands: &mut Commands) -> bool {
+    let (canvas, id) = (editor.canvas, editor.mask);
+    part_head(ui, t, "Stroke", &[]);
+    setting_row(ui, t, "Size", Setting::Slider { value: &mut editor.size, range: BRUSH, step: 0.005 }, None);
+    setting_row(ui, t, "Hardness", Setting::Slider { value: &mut editor.hardness, range: 0.0..=1.0, step: 0.01 }, None);
+    section_head(ui, t, "Painted area", "");
+    for (name, label, on) in [("transparent", "Include transparent areas", target.options.transparent), ("invert", "Invert", target.options.invert)] {
+        let mut value = on;
+        if switch(ui, t, label, &mut value) {
+            commands.push(("node.param_set", json!({"canvas": canvas, "id": id, "name": name, "value": param_json(Value::Bool(value))})));
+        }
+    }
+    if let Some(expand) = target.expand {
+        section_head(ui, t, "Expand canvas", "");
+        margins(ui, editor, target, expand, t, commands);
+    }
+    section_head(ui, t, "Change", "");
+    ui.add_field(egui::TextEdit::multiline(&mut editor.prompt).hint_text("Describe the change").desired_rows(3).desired_width(f32::INFINITY));
+    let chosen = chosen_model(editor, models).cloned();
+    let row = choice(ui, t, "Model", chosen.as_ref().map_or("No model takes a mask", |(_, name)| name), |ui| {
+        if models.is_empty() {
+            ui.menu_note("None of the models can redraw a masked area");
+        }
+        for model in models {
+            let (id, name) = model;
+            if (MenuRow { name, chosen: Some(chosen.as_ref() == Some(model)), ..Default::default() }).show(ui, t).on_hover_text(id).clicked() {
+                editor.model = Some(id.clone());
+            }
+        }
+    });
+    if let Some((id, _)) = &chosen {
+        row.on_hover_text(id);
+    }
+    let why_not = (editor.prompt.trim().is_empty() || chosen.is_none()).then_some("Describe the edit and choose a model first");
+    let wide = ui.available_width();
+    ui.add_space(t.space_xs);
+    let create = controls::button("Create edit").look(Look::Primary).size(Size::Panel).at_least(wide).enabled(why_not).show(ui, t);
+    note(ui, t, "Adds a card that redraws the painted area. Nothing runs yet.");
+    create.on_hover_text("Add a generation card that redraws the masked area").clicked()
+}
+
+/// How far the canvas reaches past the image. A margin applies when its control lets go.
+fn margins(ui: &mut egui::Ui, editor: &mut MaskEditor, target: &Target, expand: NodeId, t: &Tokens, commands: &mut Commands) {
+    // Held while a control is in use; the document's margins otherwise.
+    let mut margins = editor.margins.unwrap_or(target.margins);
+    let (mut apply, mut held) = (false, false);
+    for row in SIDE_ROWS {
+        pair(ui, t, row, |ui, (side, label)| {
+            let Some(value) = margins.get_mut(side) else { return };
+            let r = number_row(ui, t, label, egui::DragValue::new(value).range(0..=mask::MAX_MARGIN).speed(4.0).suffix(" px"));
+            apply |= r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus());
+            held |= r.dragged() || r.has_focus();
+        });
+    }
+    if apply && margins != target.margins {
+        let [left, top, right, bottom] = margins;
+        let margins = json!({"left": left, "top": top, "right": right, "bottom": bottom});
+        commands.push(("mask.margins_set", json!({"canvas": editor.canvas, "id": expand, "margins": margins})));
+    }
+    editor.margins = (held && !apply).then_some(margins);
+}
+
 /// Says when the image under the mask changed since the strokes were painted, and offers to keep
 /// the strokes as they are or (when its shape changed) fit them onto the new image: one
 /// `mask.refit` either way.
-fn drift_banner(ui: &mut egui::Ui, target: &Target, canvas: CanvasId, id: NodeId, t: &Tokens, commands: &mut Vec<(&'static str, serde_json::Value)>) {
-    let (text, colour, fit) = match target.binding {
+fn drift_banner(ui: &mut egui::Ui, target: &Target, canvas: CanvasId, id: NodeId, t: &Tokens, commands: &mut Commands) {
+    let (text, short, icon, colour, fit) = match target.binding {
         Binding::Unbound | Binding::Current => return,
-        Binding::Changed => ("The image changed since this mask was painted. Check the strokes still cover the right area.", t.stale, false),
+        Binding::Changed => {
+            let text = "The image changed since this mask was painted. Check the strokes still cover the right area.";
+            (text, "The image has changed.", Icon::Warning, t.stale, false)
+        }
         Binding::Reshaped => (
             "The image changed shape since this mask was painted, so the strokes would stretch. Runs that use this mask wait until you keep or fit them; choose before painting more, since fitting moves every stroke.",
+            "The image has a new shape.",
+            Icon::Error,
             t.danger,
             true,
         ),
     };
-    ui.label(egui::RichText::new(text).color(colour));
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Keep strokes").on_hover_text("Use the strokes as they are on the new image").clicked() {
-            commands.push(("mask.refit", json!({"canvas": canvas, "id": id, "fit": false})));
+    // In a low window it is one row with short words, said in full on hover: the picture needs the room.
+    let low = ui.ctx().content_rect().height() < t.app_form_width / 2.0;
+    let mut offer = |ui: &mut egui::Ui, name: &str, brief: &str, about: &str, fit: bool| {
+        let button = if low { controls::button(brief).name(name) } else { controls::button(name) };
+        if button.size(Size::Card).show(ui, t).on_hover_text(about).clicked() {
+            commands.push(("mask.refit", json!({"canvas": canvas, "id": id, "fit": fit})));
         }
-        if fit && ui.button("Fit to new image").on_hover_text("Scale the strokes so the old image fits inside the new one, centred").clicked() {
-            commands.push(("mask.refit", json!({"canvas": canvas, "id": id, "fit": true})));
+    };
+    let mut offers = |ui: &mut egui::Ui| {
+        offer(ui, "Keep strokes", "Keep", "Use the strokes as they are on the new image", false);
+        if fit {
+            offer(ui, "Fit to new image", "Fit", "Scale the strokes so the old image fits inside the new one, centred", true);
         }
+    };
+    if low {
+        editor_frame::say_briefly(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_xs;
+                controls::mark(ui, t, icon, colour, t.card_row_height);
+                let said = ui.add(egui::Label::new(Role::Hint.text(short, t.text)).truncate()).on_hover_text(text);
+                ui.ctx().accesskit_node_builder(said.id, |node| node.set_description(text));
+                ui.add_space(t.space_xs);
+                offers(ui);
+            });
+        });
+        return;
+    }
+    editor_frame::say(ui, t, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = t.space_xs;
+            controls::standing(ui, t, icon, colour, text);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_s;
+                offers(ui);
+            });
+        });
     });
 }
 
@@ -361,22 +495,20 @@ fn paint_area(
     [left, top, right, bottom]: [u32; 4],
     preview: Option<&crate::preview::Preview>,
     t: &Tokens,
-    commands: &mut Vec<(&'static str, serde_json::Value)>,
+    commands: &mut Commands,
 ) {
     let frame_w = f64::from(w) + f64::from(left) + f64::from(right);
     let frame_h = f64::from(h) + f64::from(top) + f64::from(bottom);
-    let width = ui.available_width();
-    let tallest = (ui.ctx().content_rect().height() * 0.6).max(1.0);
-    let scale = (f64::from(width) / frame_w).min(f64::from(tallest) / frame_h);
+    let area = ui.available_rect_before_wrap();
+    let room = area.shrink(t.space_l.min(area.size().min_elem() / 8.0));
+    let scale = (f64::from(room.width()) / frame_w).min(f64::from(room.height()) / frame_h);
     if !scale.is_finite() || scale <= 0.0 {
         return;
     }
     let size = Vec2::new((frame_w * scale) as f32, (frame_h * scale) as f32);
-    let (area, _) = ui.allocate_exact_size(Vec2::new(width, size.y), Sense::hover());
-    let frame = Rect::from_center_size(area.center(), size);
+    let frame = Rect::from_center_size(room.center(), size);
     let at = |px: f64, py: f64| Pos2::new(frame.min.x + (px * scale) as f32, frame.min.y + (py * scale) as f32);
     let image_rect = Rect::from_min_max(at(f64::from(left), f64::from(top)), at(f64::from(left) + f64::from(w), f64::from(top) + f64::from(h)));
-    ui.painter().rect_filled(frame, 0.0, t.canvas_bg);
     ui.painter().rect_stroke(frame, 0.0, egui::Stroke::new(t.handle_stroke, t.panel_stroke), egui::StrokeKind::Outside);
     if let Some(preview) = preview {
         card::show_image(ui, image_rect, preview, None, t);
@@ -437,7 +569,7 @@ fn paint_area(
     // The stroke in progress, and the brush under the pointer.
     let painter = ui.painter().with_clip_rect(frame);
     if let Some(stroke) = &editor.stroke {
-        let colour = if stroke.erase { t.canvas_bg.gamma_multiply(0.6) } else { t.mask_overlay };
+        let colour = if stroke.erase { t.canvas_bg.gamma_multiply(t.dim) } else { t.mask_overlay };
         let points: Vec<Pos2> = stroke.points.iter().map(|p| at(p[0] * frame_w, p[1] * frame_h)).collect();
         for pair in points.windows(2) {
             if let [a, b] = pair {

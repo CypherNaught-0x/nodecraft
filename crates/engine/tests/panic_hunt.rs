@@ -14,6 +14,11 @@ fn panic_hunt() {
     let original = common::project();
     let mut session = Session::new(original.clone()).unwrap();
     plugins::register(&mut session);
+    // The window's interface size (#1107), so its commands reach their real checks.
+    nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
+    nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
+    // Likewise whether the app checks for updates at startup.
+    nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(true)).unwrap();
     // The generic corpus also reaches actual result-service parameter/identity checks.
     let mut result_services = nodecraft_engine::commands::Services::default();
     let worker = nodecraft_engine::plugin_cmds::PluginWorker::spawn(
@@ -48,6 +53,13 @@ fn panic_hunt() {
         deep,
         json!("x".repeat(1024 * 1024 + 1)),
         json!(vec![Value::Null; 16_385]),
+        // Sizes (#1107): zero, huge, negative, fractional and NaN (which JSON writes as null).
+        json!({"percent":0}),
+        json!({"percent":1e9}),
+        json!({"percent":-1}),
+        json!({"percent":0.5}),
+        json!({"percent":f64::NAN}),
+        json!({"percent":f64::MAX}),
     ];
     // Exercise typed parameter decoding and graph validation, not only top-level JSON errors.
     for raw in [json!("not-an-id"), Value::Null, json!(u64::MAX), json!({}), json!([])] {
@@ -102,7 +114,7 @@ fn panic_hunt() {
     for id in ids {
         let session = if matches!(id, "plugins.result" | "plugins.forget") {
             &mut results
-        } else if matches!(id, "run.jobs" | "run.cancel") {
+        } else if matches!(id, "run.jobs" | "run.cancel" | "run.cancel_all") {
             &mut runs_session
         } else {
             &mut session
@@ -175,8 +187,10 @@ fn template(id: &str) -> (Session, Value) {
     if id == "run.start" {
         document = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([0; 16]), "Run corpus").unwrap();
         nodecraft_graph::Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(canvas(), "Canvas") }.apply(&mut document).unwrap();
-        let source = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(1), &std::collections::BTreeMap::new()).unwrap();
-        nodecraft_graph::Change::AddNode { canvas: canvas(), node: source }.apply(&mut document).unwrap();
+        for n in [1, 2] {
+            let source = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(n), &std::collections::BTreeMap::new()).unwrap();
+            nodecraft_graph::Change::AddNode { canvas: canvas(), node: source }.apply(&mut document).unwrap();
+        }
     }
     if id == "edge.connect" {
         nodecraft_graph::Change::Disconnect { canvas: canvas(), id: edge().id }.apply(&mut document).unwrap();
@@ -233,6 +247,28 @@ fn template(id: &str) -> (Session, Value) {
     if matches!(id, "image.tools" | "image.tool") {
         let mut seed = Session::new(document.clone()).unwrap();
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(5),"kind":"source.image","pos":{"x":0,"y":0}})).unwrap();
+        document = seed.document().clone();
+    }
+    if id == "image.reduce" {
+        // A photo of 48 megapixels wired into a blur, by what its reference says.
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.image"), (7, "image.blur")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let meta = nodecraft_types::MediaMeta { width: Some(8064), height: Some(6048), ..Default::default() };
+        let photo = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([0x74; 32]), mime: "image/jpeg".parse().unwrap(), meta };
+        seed.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(5),"name":"asset","value":nodecraft_types::Value::Media(photo)})).unwrap();
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"image"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
+    if id == "video.convert" {
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.video"), (7, "video.trim")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"video"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
         document = seed.document().clone();
     }
     if id.starts_with("shader.") {
@@ -319,6 +355,44 @@ fn template(id: &str) -> (Session, Value) {
             let generation = nodecraft_graph::Generation::new(gen_id(n), vec![nodecraft_types::Value::Text(format!("take {n}"))]);
             nodecraft_graph::Change::AddGeneration { canvas: canvas(), id: node_id(1), index: usize::from(n - 0x21), generation }.apply(&mut document).unwrap();
         }
+        if matches!(id, "history.settings" | "history.compare_settings" | "history.restore_settings") {
+            // A model card with a recorded result, so a hunt reaches the reading, the fitting and
+            // the new card's wiring rather than stopping at a result without settings.
+            let asset = nodecraft_types::AssetRef {
+                hash: nodecraft_types::Blake3::from_bytes([0x74; 32]),
+                mime: "image/png".parse().unwrap(),
+                meta: Default::default(),
+            };
+            let (kinds, _) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+            let kind = kinds.get(nodecraft_nodes::generation::KIND).unwrap();
+            let values =
+                [("model".into(), nodecraft_types::Value::Text("comfyui.flux-dev".into())), ("prompt".into(), nodecraft_types::Value::Text("a cat".into()))]
+                    .into();
+            let mut card = kind.instantiate_instance(node_id(0x23), Default::default(), &values).unwrap();
+            let mut result = nodecraft_graph::Generation::new(gen_id(0x23), vec![nodecraft_types::Value::Media(asset.clone())]);
+            result.settings.push(nodecraft_graph::JobSettings {
+                provider: "fal".into(),
+                instance: None,
+                model: "gone".into(),
+                catalog: Some(nodecraft_graph::CatalogEntry { model: "comfyui.flux-dev".into(), version: "old".into() }),
+                params: [("seed".into(), nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(7))), ("odd".into(), nodecraft_types::Value::Bool(true))]
+                    .into(),
+                inputs: vec![
+                    nodecraft_graph::JobInput { role: "prompt".into(), value: nodecraft_types::Value::Text("a red fox".into()) },
+                    nodecraft_graph::JobInput { role: "image".into(), value: nodecraft_types::Value::Media(asset) },
+                ],
+                item: None,
+                billable_units: None,
+                execution_ms: Some(u64::MAX),
+                cut_short: true,
+                drawn: Some(vec!["seed".into()]),
+            });
+            // Keys come from the file too: no run, a number past any job, and nothing after the prefix.
+            result.job_keys = Some(["nodecraft:", "nodecraft:zz:1", "nodecraft:07070707070707070707070707070707:99999999999"].map(str::to_owned).into());
+            card.active = Some(result.id);
+            card.history.push(result);
+            nodecraft_graph::Change::AddNode { canvas: canvas(), node: card }.apply(&mut document).unwrap();
+        }
         let active = if id == "history.next" { 0x21 } else { 0x22 };
         nodecraft_graph::Change::SetActiveGeneration { canvas: canvas(), id: node_id(1), generation: Some(gen_id(active)) }.apply(&mut document).unwrap();
     }
@@ -334,6 +408,14 @@ fn template(id: &str) -> (Session, Value) {
         let mut session = Session::with_storage(snapshot, Box::new(storage)).unwrap();
         session.dispatch("file.save_as", &json!({"location":"template.ncraft"})).unwrap();
         session
+    } else if id == "sheet.rows_import" {
+        // Its cells are read by the model's settings, which come with the catalog.
+        let (kinds, catalog) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+        let mut resources = nodecraft_engine::commands::Resources::default();
+        resources.insert(catalog.run_catalog());
+        resources.insert(catalog);
+        let commands = nodecraft_engine::commands::Registry::builtins().unwrap();
+        Session::with_registries(document, commands, kinds).unwrap().with_resources(resources)
     } else {
         Session::new(document).unwrap()
     };
@@ -358,6 +440,18 @@ fn template(id: &str) -> (Session, Value) {
             nodecraft_graph::Position::default(),
             0.0,
             &[nodecraft_engine::import::Incoming { name: "public.pdf", bytes: &bytes }],
+            &[node_id(5)],
+        )
+        .unwrap();
+    }
+    if id == "image.use_profile" {
+        let bytes = nodecraft_media::display_p3_png(4, 4, [200, 100, 50]).unwrap();
+        nodecraft_engine::import::import_files(
+            &mut session,
+            canvas(),
+            nodecraft_graph::Position::default(),
+            0.0,
+            &[nodecraft_engine::import::Incoming { name: "p3.png", bytes: &bytes }],
             &[node_id(5)],
         )
         .unwrap();
@@ -415,6 +509,11 @@ fn template(id: &str) -> (Session, Value) {
         let log = std::sync::Mutex::new(log);
         session.register_host_service(RESOLUTION_SERVICE, move |request| resolve(&mut log.lock().unwrap(), request, 0)).unwrap();
     }
+    if id == "usage.summary" {
+        // One charge, so adversarial periods, offsets and limits reach the adding up.
+        session.swap_resource(Some(nodecraft_engine::run_cmds::UsageSnapshot(std::sync::Arc::new(unresolved_charge()))));
+        session.swap_resource(Some(nodecraft_engine::run_cmds::RunCatalog::new(nodecraft_catalog::Catalog::builtin().unwrap()).unwrap()));
+    }
     if id == "usage.unresolved" || id == "usage.resolve_unresolved" {
         use nodecraft_engine::billing_cmds::*;
         // One unresolved charge, so adversarial params reach the token, amount and note checks.
@@ -444,6 +543,10 @@ fn template(id: &str) -> (Session, Value) {
         }));
         session.register_host_service(nodecraft_engine::tag_filter_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
     }
+    if id == "canvas.remove" {
+        // The last canvas is refused, so the one to go needs company.
+        session.dispatch("canvas.create", &json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])})).unwrap();
+    }
     // A Batch Generate sheet with two rows and a text source to wire into them.
     let sheet = nodecraft_types::CanvasId::from_bytes([0x51; 16]);
     let sheet_rows: Vec<Value> = if id.starts_with("sheet.") && id != "sheet.create" {
@@ -460,6 +563,7 @@ fn template(id: &str) -> (Session, Value) {
     };
     // A text source on the canvas, and a published technique version of it.
     let technique_canvas = nodecraft_types::CanvasId::from_bytes([0x61; 16]);
+    let second_technique = nodecraft_types::CanvasId::from_bytes([0x6b; 16]);
     let technique = nodecraft_types::TechniqueId::from_bytes([0x62; 16]);
     if id.starts_with("library.") {
         nodecraft_engine::library::install(&mut session, Box::new(nodecraft_engine::library::MemoryLibrary::default())).unwrap();
@@ -504,11 +608,16 @@ fn template(id: &str) -> (Session, Value) {
             session.dispatch("skill.create", &json!({"scope":"project","id":skill,"name":"Storyboard","instructions":"Six panels."})).unwrap();
         }
     }
+    let version = nodecraft_types::VersionId::from_bytes([0x71; 16]);
+    if id.starts_with("version.") && !matches!(id, "version.save" | "version.list") {
+        session.dispatch("version.save", &json!({"id":version,"name":"First","at_ms":1})).unwrap();
+        session.dispatch("node.move", &json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":9,"y":9}})).unwrap();
+    }
     let app_form = matches!(id, "app.form" | "app.input_set");
     if id.starts_with("technique.") || id.starts_with("library.") || app_form {
         let note = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(0x63), &std::collections::BTreeMap::new()).unwrap();
         session.dispatch("node.add", &json!({"canvas":canvas(),"node":note})).unwrap();
-        if !matches!(id, "technique.check" | "technique.publish" | "technique.list") {
+        if !matches!(id, "technique.publish" | "technique.list") {
             let mut publish = json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
             if app_form {
                 // A technique with an input: the note feeding a replace.
@@ -526,9 +635,13 @@ fn template(id: &str) -> (Session, Value) {
             session.dispatch("library.add", &json!({"canvas":technique_canvas})).unwrap();
             session.dispatch("library.list", &json!({})).unwrap();
         }
-        if matches!(id, "technique.upgrade" | "technique.detach") || app_form {
+        if matches!(id, "technique.upgrade" | "technique.upgrade_all" | "technique.detach") || app_form {
             let place = json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}});
             session.dispatch("technique.place", &place).unwrap();
+            if id == "technique.upgrade_all" {
+                let again = json!({"canvas":canvas(),"published":second_technique,"seed":node_id(0x6a),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
+                session.dispatch("technique.publish", &again).unwrap();
+            }
         }
     }
     if matches!(id, "comfy.workflow.import" | "comfy.workflow.mapping" | "comfy.workflow.mapping_set") {
@@ -555,6 +668,28 @@ fn template(id: &str) -> (Session, Value) {
     let plugin_old =
         if id.starts_with("plugins.") && !matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register(&mut session)) } else { None };
     let pending = if matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register_results(&mut session)) } else { None };
+    if id == "app.open_log_folder" {
+        let log = nodecraft_engine::diagnostics::Diagnostics::default();
+        log.keep_files(Some(&export_destination()));
+        nodecraft_engine::diagnostics_cmds::install(&mut session, log);
+        session.register_host_service(nodecraft_engine::diagnostics_cmds::SERVICE, |_| Ok(json!({"opened": true}))).unwrap();
+    }
+    if id.starts_with("view.ui_scale.") {
+        nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
+    }
+    if matches!(id, "view.theme.set" | "view.motion.set") {
+        nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
+    }
+    if id.starts_with("settings.") {
+        // As a window has it: with every setting there is.
+        let desk = nodecraft_engine::settings_cmds::Desk::new(Default::default(), Default::default());
+        desk.offer(|_| true);
+        nodecraft_engine::settings_cmds::install(&mut session, desk).unwrap();
+    }
+    if id.starts_with("app.update_checks_") {
+        let on = id == "app.update_checks_off";
+        nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
+    }
     let movement = json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":12,"y":0}});
     let params = match id {
         "tag.put" => json!({"canvas":canvas(),"tag":{"id":nodecraft_types::TagId::from_bytes([9;16]),"title":"After","color":"blue"}}),
@@ -601,10 +736,17 @@ fn template(id: &str) -> (Session, Value) {
         // The fixture's inputs take one noodle each, so this is refused; the hunt checks it never panics.
         "edge.reorder" => json!({"canvas":canvas(),"to":{"node":node_id(2),"port":"in"},"edges":[edge().id]}),
         "canvas.stale" => json!({"canvas":canvas()}),
+        "canvas.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x51; 16]),"title":"Second"}),
+        "canvas.rename" => json!({"canvas":canvas(),"title":"Renamed"}),
+        "canvas.duplicate" => json!({"canvas":canvas(),"copy":nodecraft_types::CanvasId::from_bytes([0x52; 16]),"title":"Copy"}),
+        "canvas.remove" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])}),
         "sheet.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x50; 16]),"title":"Sheet"}),
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
         "sheet.rows_add" => json!({"canvas":sheet,"seed":node_id(0x54),"prompts":["three"],"after":sheet_rows[0]}),
+        "sheet.rows_import" => json!({"canvas":sheet,"seed":node_id(0x58),"after":sheet_rows[0],"template":"a {{colour}} fox","skip_unusable":true,
+            "columns":[{"to":"variable","name":"colour"},{"to":"model"},{"to":"setting","name":"seed"}],
+            "rows":[["red","",""],["blue","no such model",7],[null,true,"1,500"]]}),
         "sheet.rows_duplicate" => json!({"canvas":sheet,"seed":node_id(0x54),"rows":[sheet_rows[0]]}),
         "sheet.rows_remove" => json!({"canvas":sheet,"rows":[sheet_rows[0], sheet_rows[1]]}),
         "sheet.row_move" => json!({"canvas":sheet,"row":sheet_rows[1],"index":0}),
@@ -617,13 +759,28 @@ fn template(id: &str) -> (Session, Value) {
         "sheet.expand" => {
             json!({"canvas":sheet,"seed":node_id(0x56),"template":"a {{colour}} fox","variables":[{"name":"colour","text":["red","blue"]}],"copies":2})
         }
-        "technique.check" => json!({"canvas":canvas(),"outputs":[{"node":node_id(0x63)}]}),
+        // Against the version already published, so both compare with it.
+        "technique.draft" => json!({"canvas":canvas(),"nodes":[node_id(0x63)],"technique":technique}),
+        "technique.check" => json!({"canvas":canvas(),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63),"name":"Text"}]}),
         "technique.publish" => {
             json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]})
         }
         "technique.list" => json!({}),
         "technique.show" | "technique.remove" => json!({"canvas":technique_canvas}),
         "technique.place" => json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}}),
+        "file.versions" => json!({}),
+        "file.restore_version" => json!({"id":"1-2-1","discard_dirty":true}),
+        "file.forget_versions" => json!({"confirm":true}),
+        "recovery.list" => json!({}),
+        "recovery.open_copy" => json!({"id":"1-2-3","discard_dirty":true}),
+        "recovery.delete" => json!({"id":"1-2-3","confirm":true}),
+        "version.list" => json!({}),
+        "version.save" => json!({"id":version,"name":"First","note":"Before the client call","at_ms":1}),
+        "version.compare" => json!({"id":version,"with":version}),
+        "version.restore" => json!({"id":version,"keep_current":true,"at_ms":2}),
+        "version.open" => json!({"id":version,"discard_dirty":true}),
+        "version.rename" => json!({"id":version,"name":"Draft"}),
+        "version.delete" => json!({"id":version}),
         "skill.list" => json!({"query":"story"}),
         "skill.read" | "skill.export" => json!({"id":skill}),
         "skill.create" => json!({"scope":"user","id":skill,"name":"Storyboard","instructions":"Six panels.","requires":{"commands":["node.add"]}}),
@@ -658,6 +815,8 @@ fn template(id: &str) -> (Session, Value) {
         "library.place" => {
             json!({"canvas":canvas(),"technique":technique,"version":1,"id":node_id(0x65),"pos":{"x":0,"y":0},"copy":nodecraft_types::CanvasId::from_bytes([0x66; 16])})
         }
+        // A second version, for the card on the first one.
+        "technique.upgrade_all" => json!({"version":second_technique}),
         "technique.upgrade" => json!({"canvas":canvas(),"node":node_id(0x65),"version":technique_canvas}),
         "technique.detach" => json!({"canvas":canvas(),"node":node_id(0x65),"seed":node_id(0x66)}),
         "app.form" => json!({"canvas":canvas(),"id":node_id(0x65)}),
@@ -692,29 +851,46 @@ fn template(id: &str) -> (Session, Value) {
         }
         "providers.settings_get" => json!({}),
         "providers.settings_set" => {
-            json!({"comfyui_url":"http://127.0.0.1:8188","litellm_url":"https://proxy.example","base_urls":{"openai":"http://127.0.0.1:4000/v1"}})
+            json!({"comfyui_url":"http://127.0.0.1:8188","comfyui_allow_insecure_token":true,"litellm_url":"https://proxy.example","base_urls":{"openai":"http://127.0.0.1:4000/v1"}})
         }
         // The updates service isn't registered here: the check must be refused cleanly.
-        "app.check_updates" | "app.update_status" | "app.install_update" | "app.restart_to_update" => json!({}),
+        "app.check_updates" | "app.update_checks_on" | "app.update_checks_off" | "app.update_status" | "app.install_update" | "app.restart_to_update" => {
+            json!({})
+        }
+        // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
+        "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.details" | "view.viewer" | "view.api_keys" | "view.comfyui"
+        | "view.providers" | "view.automation" | "view.settings" | "view.plugins" | "view.agent" => json!({}),
+        "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
         "automation.mcp_server_status" => json!({}),
+        // Interface size (#1107): the hunt's session has the frontend's scale installed.
+        "view.ui_scale.increase" | "view.ui_scale.decrease" | "view.ui_scale.reset" => json!({}),
+        "view.ui_scale.set" => json!({"percent": 150}),
+        // And the frontend's theme and motion.
+        "view.theme.set" => json!({"theme": "light"}),
+        "view.motion.set" => json!({"motion": "less"}),
+        "settings.get" => json!({"name": "canvas.zoom_speed"}),
+        "settings.set" => json!({"name": "canvas.zoom_speed", "value": 2}),
         "edge.rewire" => {
             let moved = nodecraft_graph::Edge { id: nodecraft_types::EdgeId::from_bytes([9; 16]), ..edge() };
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
         }
         "canvas.paste" => json!({"canvas":canvas(),"nodes":[node(3)],"edges":[]}),
-        "run.quote" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
-        "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
+        "run.quote" | "run.estimate" => {
+            json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1),node_id(2)],"variations":{(node_id(1).to_string()):2},"if_outdated":[node_id(2)]})
+        }
         "run.changed" | "run.workflow" => json!({"canvas":canvas()}),
+        "run.from_here" => json!({"canvas":canvas(),"nodes":[node_id(1)]}),
         "run.start" => {
-            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]});
+            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1),node_id(2)],"variations":{(node_id(1).to_string()):2},"if_outdated":[node_id(2)]});
             let quote = session.dispatch("run.quote", &request).unwrap();
-            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true});
+            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"stop_at":{"USD":250_000}});
             request
         }
         "run.record" => {
-            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]}}]})
+            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]},"fill":true}]})
         }
         "usage.export_csv" => json!({}),
         // A real folder plus the fixture's own node, so a hunt reaches name rendering, collision
@@ -725,14 +901,35 @@ fn template(id: &str) -> (Session, Value) {
             "destination":export_destination().display().to_string(),
             "template":"{title}-{index}",
             "on_collision":"numbered",
-            "format":{"mode":"original"}
+            "format":{"mode":"original"},
+            "recipe":true
         }),
-        "export.node_plan" | "export.node_run" => json!({"canvas":canvas(),"node":node_id(0x75)}),
+        "export.node_plan" | "export.node_run" => json!({"canvas":canvas(),"node":node_id(0x75),"recipe":true}),
+        "export.node_zip_plan" | "export.node_zip" => json!({
+            "canvas":canvas(),"node":node_id(0x75),"recipe":true,"path":export_destination().join("card.zip"),"overwrite":true
+        }),
+        "export.results_zip_plan" | "export.results_zip" => json!({
+            "canvas":canvas(),"nodes":[node_id(1)],"history":"all","template":"{title}-{generation}-{index}","recipe":true,
+            "path":export_destination().join("results.zip"),"overwrite":true
+        }),
+        "export.recipe_preview" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "recipe.read" => json!({"asset":"0b".repeat(32)}),
+        // A whole recipe, so mutations reach the catalog lookup, the settings and the wiring.
+        "recipe.rebuild" => json!({"canvas":canvas(),"id":node_id(0x7a),"at":{"x":0,"y":0},"recipe":json!({
+            "nodecraft_recipe":1,"app":"0.6.0","jobs":[{"kind":"generation.image","provider":"comfyui","model":"comfyui.flux-dev",
+            "catalog_version":"0","params":{"seed":7,"aspect_ratio":"1:1","steps":1.5},
+            "inputs":[{"role":"prompt","text":"a fox"},{"role":"image","blake3":"0b".repeat(32),"type":"image/png"}]}]}).to_string()}),
         "export.results_plan" | "export.results_start" => json!({
             "canvas":canvas(),"nodes":[node_id(1)],"history":"all",
-            "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}"
+            "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}","recipe":true
         }),
         "perf.start" | "perf.clear" | "perf.report" => json!({}),
+        "project.storage" => json!({}),
+        // With something to remove, so the hunt gets past the check for it.
+        "project.remove_unused_media" => {
+            session.import_asset(b"media nothing shows").unwrap();
+            json!({"confirm":true})
+        }
         // Stop needs a running capture; the hunt checks the refusal never panics.
         "perf.stop" => json!({}),
         "usage.ownership" => json!({"session":"a","currency":"USD","offset":0,"limit":1}),
@@ -745,6 +942,7 @@ fn template(id: &str) -> (Session, Value) {
             let token: String = legacy.ownership_group("a", nodecraft_types::Currency::USD).unwrap().token.iter().map(|b| format!("{b:02x}")).collect();
             json!({"session":"a","currency":"USD","token":token,"holder":"earlier","except":[{"provider":"t","key":"old"}],"only":[{"provider":"t","key":"old"}],"dry_run":false})
         }
+        "usage.summary" => json!({"by":"day","from_ms":0,"to_ms":1,"utc_offset_minutes":120,"limit":1}),
         "usage.unsettled" => json!({"offset":0,"limit":1}),
         "usage.resolve_charge" => {
             // A real token for the fixture's reconciled charge; not a dry run, so the service's
@@ -764,13 +962,24 @@ fn template(id: &str) -> (Session, Value) {
         "history.extract" => {
             json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"node":node_id(7),"pos":{"x":1,"y":2}})
         }
+        "history.continue" => json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":gen_id(0x21),"port":"out"}],
+            "id":node_id(7),"at":{"x":1,"y":2},"step":320}),
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "history.settings" => json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0}),
+        "history.compare_settings" => {
+            let result = json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0});
+            json!({"first":result,"second":result})
+        }
+        "history.restore_settings" => {
+            json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0,"what":"both","node":node_id(0x24),"pos":{"x":1,"y":2}})
+        }
         // A text result never writes, so the hunt leaves no files behind.
-        "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png"}),
+        "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png","recipe":true}),
         "export.status" => json!({}),
         "export.cancel" => json!({"id":1}),
         "run.jobs" => json!({}),
         "run.cancel" => json!({"run":1,"job":1}),
+        "run.cancel_all" => json!({"accept_loss":false}),
         "node.create" => json!({"canvas":canvas(),"id":node_id(7),"kind":"source.text","pos":{"x":1,"y":2}}),
         "node.create_connected" => json!({"canvas":canvas(),"id":node_id(7),"kind":"structure.router","pos":{"x":1,"y":2},
             "from":{"node":node_id(1),"port":"out"},"edge":nodecraft_types::EdgeId::from_bytes([0x77; 16])}),
@@ -791,9 +1000,10 @@ fn template(id: &str) -> (Session, Value) {
         // The keys service isn't registered here: dispatch must fail cleanly, never panic.
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
+        "file.new" => json!({"discard_dirty":true}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
-        "file.save" => Value::Null,
-        "file.save_as" => json!({"location":"new.ncraft"}),
+        "file.save" => json!({"background":false,"overwrite":true}),
+        "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
         "file.cancel" | "file.focus_owner" | "file.status" => json!({}),
         // Real memory store and private package files, never caller-selected filesystem paths.
         "plugins.list" | "plugins.prune" => json!({}),
@@ -806,6 +1016,7 @@ fn template(id: &str) -> (Session, Value) {
         "plugins.result" | "plugins.forget" => json!({"pending":pending.unwrap()}),
         "run.reuse" => json!({"canvas":canvas()}),
         "run.held" => json!({}),
+        "run.held_place_all" => json!({}),
         "run.held_retry" | "run.held_place" | "run.held_discard" => json!({"id":1}),
         "share.links" => json!({}),
         "share.link_create" => json!({"role":"comment","name":"Ana"}),
@@ -814,13 +1025,16 @@ fn template(id: &str) -> (Session, Value) {
         "canvas.set_private" => json!({"canvas":canvas(),"private":true}),
         "share.start" => json!({"relay":"ws://127.0.0.1:9"}),
         "share.join" => json!({"link":format!("ws://127.0.0.1:9/#room={}", "0".repeat(64))}),
-        "share.stop" | "share.status" => json!({}),
+        "share.set_name" => json!({"name":"Ana"}),
+        "share.stop" | "share.status" | "share.resume" => json!({}),
         "node.shader_set" => json!({"canvas":canvas(),"id":node_id(1),"source":"fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color; }"}),
         "shader.write" => json!({"canvas":canvas(),"node":node_id(0x5a),"id":node_id(0x5b),"request":"Blur the image a little"}),
         "shader.apply" => json!({"canvas":canvas(),"id":node_id(0x5a),"from":node_id(1)}),
         "node.cache_set" => json!({"canvas":canvas(),"id":node_id(1),"enabled":true}),
+        "node.bypass_set" => json!({"canvas":canvas(),"nodes":[node_id(1)],"bypassed":true}),
         "node.variations_set" => json!({"canvas":canvas(),"id":node_id(1),"count":3}),
         "canvas.set_variation_cards" => json!({"canvas":canvas(),"cards":true}),
+        "canvas.set_card_layout" => json!({"canvas":canvas(),"layout":"roomy"}),
         "node.mask_set" => json!({"canvas":canvas(),"id":node_id(1),"strokes":[{"size":0.1,"hardness":0.5,"points":[[0.5,0.5]]}]}),
         "mask.create" => json!({"canvas":canvas(),"from":{"node":node_id(1),"port":"out"},"expand":node_id(7),"mask":node_id(8),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16]),nodecraft_types::EdgeId::from_bytes([0x78; 16])],"pos":{"x":1,"y":2}}),
@@ -830,6 +1044,13 @@ fn template(id: &str) -> (Session, Value) {
         "image.tools" => json!({"canvas":canvas(),"from":{"node":node_id(5),"port":"out"}}),
         "image.tool" => json!({"canvas":canvas(),"tool":"grade","from":{"node":node_id(5),"port":"out"},"id":node_id(7),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16])],"pos":{"x":1,"y":2}}),
+        "image.reduce" => {
+            json!({"canvas":canvas(),"id":node_id(7),"resize":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "video.convert" => {
+            json!({"canvas":canvas(),"id":node_id(5),"convert":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "image.use_profile" => json!({"canvas":canvas(),"id":node_id(5),"apply":false}),
         "mask.refit" => json!({"canvas":canvas(),"id":node_id(1),"fit":true}),
         "mask.status" => json!({"canvas":canvas()}),
         "layers.list" => json!({"canvas":canvas(),"id":node_id(9)}),
@@ -855,7 +1076,12 @@ fn template(id: &str) -> (Session, Value) {
         "deck.slide_remove" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1"}),
         "deck.slide_move" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","index":3}),
         "deck.layer_update" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","layer":"t1","set":{"x":10,"content":{"text":"Hello"}}}),
-        "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf"}),
+        "file.save_copy" => json!({"path":"/nodecraft-panic-hunt/copy.ncraft"}),
+        "backup.create" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","passphrase":"correct horse battery","libraries":false}),
+        "backup.inspect" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","passphrase":"correct horse battery"}),
+        "backup.restore" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","folder":"/nodecraft-panic-hunt","libraries":false}),
+        "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf","background":true}),
+        "deck.export_images" => json!({"canvas":canvas(),"id":node_id(9),"slides":["s1"],"folder":"/nodecraft-panic-hunt","name":"Talk","background":true}),
         "timeline.list" => json!({"canvas":canvas(),"id":node_id(9)}),
         "timeline.interchange" => json!({"canvas":canvas(),"id":node_id(9)}),
         "timeline.export_interchange" => json!({"canvas":canvas(),"id":node_id(9),"path":"/nodecraft-panic-hunt/cut.zip"}),
@@ -869,6 +1095,8 @@ fn template(id: &str) -> (Session, Value) {
         "timeline.caption_add" => json!({"canvas":canvas(),"id":node_id(9),"text":"Hello","start_us":0,"end_us":500_000,"stroke_width":2}),
         "timeline.caption_update" => json!({"canvas":canvas(),"id":node_id(9),"caption":"c1","set":{"text":"Bye","position":"top"}}),
         "timeline.caption_remove" => json!({"canvas":canvas(),"id":node_id(9),"caption":"c1"}),
+        "timeline.font_add" => json!({"canvas":canvas(),"id":node_id(9),"font":{"hash":"00".repeat(32),"mime":"font/ttf"}}),
+        "timeline.font_remove" => json!({"canvas":canvas(),"id":node_id(9),"name":"Lato"}),
         "element.create" => json!({"canvas":canvas(),"id":node_id(6),"name":"hero","category":"character","guidelines":"red scarf",
             "from":[{"node":node_id(5),"port":"out"}],"edges":[nodecraft_types::EdgeId::from_bytes([0x76; 16])],"pos":{"x":1,"y":2}}),
         "element.sheet" => json!({"canvas":canvas(),"element":node_id(6),"id":node_id(7),
@@ -969,6 +1197,11 @@ fn typed_template_panic_hunt() {
             "/tags/0",
             "/rows/0",
             "/rows/1",
+            "/rows/0/0",
+            "/rows/0/1",
+            "/rows/0/2",
+            "/columns/0/to",
+            "/columns/2",
             "/prompts/0",
         ] {
             if valid.pointer(path).is_some() {
@@ -1002,15 +1235,24 @@ fn typed_template_panic_hunt() {
             }
             // The font commands need a font file the template's project doesn't hold; their own
             // tests cover a valid add and remove.
-            let needs_font = matches!(id, "layers.font_add" | "layers.font_remove");
+            let needs_font = matches!(id, "layers.font_add" | "layers.font_remove" | "timeline.font_add" | "timeline.font_remove");
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
+            }
+            if id.starts_with("image.") && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the edit: {result:?}");
+            }
+            if id == "usage.summary" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the adding up: {result:?}");
             }
             // The interchange commands need media the template's Timeline doesn't have; their
             // own tests cover a valid export.
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
-            if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media {
+            if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the clip code: {result:?}");
+            }
+            if id == "sheet.rows_import" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the cells: {result:?}");
             }
             match result {
                 Err(error) => {
@@ -1048,9 +1290,34 @@ fn typed_template_panic_hunt() {
                             | "comfy.models.list"
                             | "comfy.models.preview"
                             | "app.check_updates"
+                            | "app.update_checks_on"
+                            | "app.update_checks_off"
+                            | "app.diagnostics"
+                            | "app.open_log_folder"
                             | "app.update_status"
                             | "app.install_update"
                             | "app.restart_to_update"
+                            | "view.palette"
+                            | "view.shortcuts"
+                            | "view.project_menu"
+                            | "view.sheets"
+                            | "view.techniques"
+                            | "view.elements"
+                            | "view.app"
+                            | "view.queue"
+                            | "view.share"
+                            | "view.budgets"
+                            | "view.spending"
+                            | "view.versions"
+                            | "view.details"
+                            | "view.viewer"
+                            | "view.settings"
+                            | "view.api_keys"
+                            | "view.comfyui"
+                            | "view.providers"
+                            | "view.automation"
+                            | "view.plugins"
+                            | "view.agent"
                             | "node.model_preview"
                             | "canvas.search_open"
                             | "canvas.search_query"
@@ -1060,6 +1327,7 @@ fn typed_template_panic_hunt() {
                             | "run.quote"
                             | "run.changed"
                             | "run.workflow"
+                            | "run.from_here"
                             | "run.estimate"
                             // Applies cached results first (#91); the fixture has none to reuse.
                             | "run.start"
@@ -1068,8 +1336,10 @@ fn typed_template_panic_hunt() {
                             | "perf.stop"
                             | "perf.clear"
                             | "perf.report"
+                            | "project.storage"
                             | "usage.ownership"
                             | "usage.reconcile_ownership"
+                            | "usage.summary"
                             | "usage.unsettled"
                             | "usage.resolve_charge"
                             | "usage.unresolved"
@@ -1095,6 +1365,12 @@ fn typed_template_panic_hunt() {
                     if id == "canvas.paste" {
                         assert_ne!(after, before, "a successful paste is a document edit");
                         assert_eq!(session.revision(), revision + 1);
+                    }
+                    if id == "file.new" {
+                        // The one that puts another project in this one's place, with nothing to undo.
+                        assert_ne!(after.id(), before.id());
+                        assert!(!session.can_undo() && !session.can_redo());
+                        continue;
                     }
                     if id.starts_with("file.") || id.starts_with("export.") {
                         // File and export commands write outside the project; neither edits it.
@@ -1219,6 +1495,8 @@ fn unresolved_charge() -> nodecraft_exec::cost::UsageLog {
         cost,
         idempotency_key: "lost".into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log.settle("t", "lost", cost, Charge::Unresolved).unwrap();

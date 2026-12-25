@@ -50,7 +50,7 @@ fn open(h: &mut Harness<'static, NodeCraftApp>) {
     h.run_steps(2);
 }
 
-fn opened() -> Harness<'static, NodeCraftApp> {
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
     let mut h = harness();
     with_timeline(&mut h, &webm(), &webm());
     open(&mut h);
@@ -250,6 +250,8 @@ fn fields_change_the_selected_clip_and_the_output_frame() {
     assert!(h.query_by_label("Output frame").is_some());
     h.get_by_label(&clip_label(&h, TWO)).click();
     h.run_steps(2);
+    h.get_by_label("Mute").scroll_to_me();
+    h.run_steps(12);
     h.get_by_label("Mute").click();
     h.run_steps(2);
     assert_eq!(list(&mut h)[1]["muted"], json!(true));
@@ -263,6 +265,8 @@ fn fields_change_the_selected_clip_and_the_output_frame() {
 
 /// Types `text` into the number field labelled `label` and lets it apply.
 fn set_number(h: &mut Harness<'static, NodeCraftApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).scroll_to_me();
+    h.run_steps(12);
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).click();
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).type_text(text);
@@ -301,6 +305,18 @@ fn a_clip_is_sped_up_placed_and_turned_and_the_render_quality_picked() {
     let canvas = h.state().canvas;
     let node = h.state().session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&EDITOR)).cloned().unwrap();
     assert_eq!(node.params.get("quality"), Some(&Value::Text("draft".into())), "{:?}", h.state().notice);
+    // And the kind of file it makes, in one undo step.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Render file type").click();
+    h.run_steps(2);
+    h.get_by_label("MP4 (H.264 and AAC)").click();
+    h.run_steps(3);
+    let format = |h: &Harness<'_, NodeCraftApp>| {
+        let canvas = h.state().canvas;
+        h.state().session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&EDITOR)).unwrap().params.get("format").cloned()
+    };
+    assert_eq!(format(&h), Some(Value::Text("mp4".into())), "{:?}", h.state().notice);
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_ne!(format(&h), Some(Value::Text("mp4".into())));
 }
 
 #[test]
@@ -349,8 +365,8 @@ fn tracks_are_added_hold_clips_dragged_onto_them_and_remove_once_empty() {
 #[test]
 #[ignore = "needs installed ffmpeg and ffprobe"]
 fn measured_videos_show_their_lengths_and_trim_to_their_ends() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let make = |seconds: &str| {
         let path = std::env::temp_dir().join(format!("nodecraft-timeline-editor-{}-{seconds}.webm", std::process::id()));
         let status = std::process::Command::new(&ffmpeg)
@@ -533,4 +549,48 @@ fn captions_are_added_at_the_playhead_edited_and_deleted_as_undo_steps() {
     h.run_steps(3);
     assert!(h.state().timeline_editor.as_ref().unwrap().draft.is_none());
     assert!(h.query_by_label("Delete caption").is_some());
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_caption_says_which_characters_no_font_has_and_takes_a_font_file() {
+    let mut h = opened();
+    let text = "Hello \u{3053}\u{3093}";
+    dispatch(&mut h, "timeline.caption_add", json!({"caption": "a", "text": text, "start_us": 0, "end_us": 2_000_000, "size": 120}));
+    dispatch(&mut h, "timeline.caption_add", json!({"caption": "b", "text": "Plain", "start_us": 0, "end_us": 10}));
+    h.get_by_label("Plain").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("No font here has").is_none());
+    h.get_by_label(text).click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("No font here has \u{201c}\u{3053}\u{201d} (U+3053) or").is_some());
+    assert!(h.query_by_label_contains("won't render until then").is_some());
+    shot(&mut h, "timeline-caption-missing-characters");
+
+    // A font file picked for the caption is added to the card, then set on the caption.
+    let lineage = h.state().session.document_lineage();
+    let editor = h.state_mut().timeline_editor.as_mut().unwrap();
+    editor.picking = Some(super::layer_fonts::Picking::ready(Some("a".into()), super::deck_fonts_tests::lito()));
+    editor.picking_lineage = Some(lineage);
+    h.run_steps(4);
+    assert_eq!(captions(&mut h)[0]["font"], json!("Lito"), "{:?}", h.state().notice);
+    assert_eq!(captions(&mut h)[1]["font"], json!("lato"), "only the caption it was picked for");
+    shot(&mut h, "timeline-caption-fonts");
+    // Removed from the card, the caption keeps the name and says what it draws with.
+    h.get_by_label("Remove Lito").scroll_to_me();
+    h.run_steps(12);
+    h.get_by_label("Remove Lito").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Lito").is_none());
+    assert!(h.query_by_label_contains("Lito isn't held by this card").is_some());
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Lito").is_some());
+}
+
+/// A picture of the app, when `NODECRAFT_SCREENSHOT_DIR` asks for them.
+fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    if let Ok(dir) = std::env::var("NODECRAFT_SCREENSHOT_DIR") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
 }

@@ -27,7 +27,8 @@ fn open_palette(h: &mut Harness<'static, NodeCraftApp>, query: &str) {
 
 fn offers(h: &mut Harness<'static, NodeCraftApp>, id: &'static str) -> bool {
     let ctx = h.ctx.clone();
-    h.state_mut().live_palette_entries(&ctx).iter().any(|entry| entry.target == palette::Target::Command(id))
+    // Offered to run: one that can't run now is listed greyed with its reason (#1121).
+    h.state_mut().live_palette_entries(&ctx).iter().any(|entry| entry.target == palette::Target::Command(id) && entry.available())
 }
 
 #[test]
@@ -93,7 +94,7 @@ fn palette_fit_uses_current_selection_and_preserves_existing_history() {
     let document = h.state().session.document().clone();
     let revision = h.state().session.revision();
     let events = h.state().session.events_since(0).unwrap();
-    open_palette(&mut h, "Fit selected nodes");
+    open_palette(&mut h, "Fit selected cards");
     assert!(!offers(&mut h, "canvas.fit_selection"));
     h.state_mut().selection.only(id);
     h.run();

@@ -97,7 +97,9 @@ fn a_failing_action_is_reported_once_and_not_retried_until_an_edit() {
         .unwrap();
     let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     settle(&mut h, |app| app.live.failed.contains_key(&split));
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("separator")));
+    let said = h.state().notice.clone().unwrap();
+    assert!(said.contains("separator"));
+    assert!(said.starts_with(char::is_uppercase), "it is a sentence: {said}");
     let revision = h.state().session.revision();
     for _ in 0..20 {
         h.step();
@@ -578,6 +580,8 @@ fn pdf_work_scene(builder: egui_kittest::HarnessBuilder<NodeCraftApp>, palette: 
     session.dispatch("edge.connect", &json!({"canvas":canvas,"edge":{"id":EdgeId::from_bytes([120;16]),"from":{"node":PDF_WORK_SOURCE,"port":"out"},"to":{"node":PDF_WORK_TEXT,"port":"document"},"order":0}})).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.theme = palette;
+    // The browser's limit: the desktop's takes minutes of an unoptimized build to use up.
+    app.live.work_limit = Some(100_000_000);
     let mut h = builder.with_size(egui::Vec2::new(1400.0, 1000.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     crate::theme::apply(&h.ctx, palette);
     let ctx = h.ctx.clone();
@@ -642,10 +646,13 @@ impl nodecraft_engine::save_runner::SaveRunner for Gate367 {
 #[test]
 fn a_live_result_waits_for_a_background_save_and_frames_go_on() {
     let dir = tempfile::tempdir().unwrap();
-    let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), open: None };
+    let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
     let (session, canvas, _, _) = NodeCraftApp::storage_session(setup).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
-    let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
+    let source = NodeId::from_bytes([3; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": canvas, "id": source, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+    let words = Value::Text("A quiet forest at dawn, soft light through the trees.".into());
+    app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": source, "name": "text", "value": words})).unwrap();
     app.session.dispatch("node.create", &json!({"canvas": canvas, "id": REPLACE, "kind": "text.replace", "pos": {"x": 420, "y": 0}})).unwrap();
     for (name, value) in [("find", "forest"), ("replacement", "sea")] {
         app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": REPLACE, "name": name, "value": Value::Text(value.into())})).unwrap();
@@ -672,4 +679,250 @@ fn a_live_result_waits_for_a_background_save_and_frames_go_on() {
     settle(&mut h, |app| output(app).is_some());
     assert!(output(h.state()).unwrap().contains("sea"));
     assert!(h.state().session.file_status().location.is_some(), "the save published");
+}
+
+/// Taken in the frame, as the browser does (#1072), a round with no time to spare runs one job a
+/// frame: frames come back between its jobs, and it records what a worker would.
+#[test]
+fn a_round_taken_in_the_frame_lets_frames_through_and_records_its_result() {
+    let mut app = app();
+    app.live.in_frame = true;
+    app.live.set_budget(std::time::Duration::ZERO);
+    let ctx = egui::Context::default();
+    let job = live_actions::pending(&app.session, app.canvas, &BTreeMap::new()).unwrap().unwrap();
+    app.live_spawn(&ctx, job);
+    assert!(app.live.stepping(), "nothing ran yet: the round waits for the frames");
+    let mut frames_while_stepping = 0usize;
+    for _ in 0..100 {
+        app.live_recompute(&ctx);
+        if app.live.stepping() {
+            frames_while_stepping += 1;
+        }
+        if output(&app).is_some() && app.live.running.is_none() {
+            break;
+        }
+    }
+    assert!(frames_while_stepping >= 2, "the round spread over frames: {frames_while_stepping}");
+    let result = output(&app).expect("recorded");
+    assert!(result.contains("sea") && !result.contains("forest"), "{result}");
+}
+
+/// A round taken in the frame that an edit makes out of date is cancelled at its next step and
+/// never recorded; the next round, from the edited document, is.
+#[test]
+fn an_edit_cancels_a_round_taken_in_the_frame() {
+    let mut app = app();
+    app.live.in_frame = true;
+    app.live.set_budget(std::time::Duration::ZERO);
+    let canvas = app.canvas;
+    let ctx = egui::Context::default();
+    let job = live_actions::pending(&app.session, canvas, &BTreeMap::new()).unwrap().unwrap();
+    let superseded = job.cancel_handle();
+    app.live_spawn(&ctx, job);
+    app.live_recompute(&ctx);
+    assert!(app.live.stepping(), "part-way through");
+    app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": REPLACE, "name": "replacement", "value": Value::Text("lake".into())})).unwrap();
+    app.live_recompute(&ctx);
+    assert!(superseded.is_cancelled(), "the edit cancelled the round it made out of date");
+    for _ in 0..100 {
+        app.live_recompute(&ctx);
+        if output(&app).is_some_and(|o| o.contains("lake")) && app.live.running.is_none() {
+            break;
+        }
+    }
+    let result = output(&app).expect("the round from the edited document recorded");
+    assert!(result.contains("lake") && !result.contains("sea"), "{result}");
+    let node = app.session.document().canvases().get(&canvas).unwrap().nodes().get(&REPLACE).unwrap().clone();
+    assert_eq!(node.history.len(), 1, "only the round from the edited document recorded");
+}
+
+/// Runs frames until live recompute has looked at the document as it is and has nothing running,
+/// then a few more: how many results `node` gained meanwhile. A canvas that never settles makes
+/// one more each round, so this stops at the first few rather than waiting [`PATIENCE`] out.
+fn results_until_settled(h: &mut Harness<'static, NodeCraftApp>, node: NodeId) -> usize {
+    let made = |app: &NodeCraftApp| app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&node).unwrap().history.len();
+    let at_rest = |app: &NodeCraftApp| app.live.running.is_none() && app.live.checked == Some((app.canvas, app.session.revision()));
+    let before = made(h.state());
+    assert!(until(h, |app| at_rest(app) || made(app) > before + 4), "live recompute didn't settle");
+    let gained = made(h.state()) - before;
+    assert!(at_rest(h.state()), "still recomputing after {gained} results");
+    let revision = h.state().session.revision();
+    h.run_steps(10);
+    assert_eq!(h.state().session.revision(), revision, "a settled document stays as it is");
+    gained
+}
+
+/// The two ways a round is taken: on a worker, and in the frame as the browser does.
+fn both_ways(app: impl Fn() -> NodeCraftApp, check: impl Fn(&mut Harness<'static, NodeCraftApp>)) {
+    for in_frame in [false, true] {
+        let mut app = app();
+        app.live.in_frame = in_frame;
+        let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        check(&mut h);
+    }
+}
+
+fn set_text(h: &mut Harness<'static, NodeCraftApp>, node: NodeId, name: &str, value: &str) {
+    let canvas = h.state().canvas;
+    h.state_mut().session.dispatch("node.param_set", &json!({"canvas": canvas, "id": node, "name": name, "value": Value::Text(value.into())})).unwrap();
+}
+
+/// A run that included the text card left it a result of its own. Editing that text used to leave
+/// the cards after it out of date for good: they were recomputed without end, and since every round
+/// is a new revision, a run was never still the one that was quoted.
+#[test]
+fn cards_on_an_edited_source_that_ran_before_settle() {
+    both_ways(app, |h| {
+        settle(h, |app| output(app).is_some());
+        let canvas = h.state().canvas;
+        let graph = h.state().session.document().canvases().get(&canvas).unwrap();
+        let source = graph.nodes().values().find(|node| node.kind == "source.text").unwrap().id;
+        let hash = nodecraft_exec::staleness::input_hash(graph, h.state().session.kinds(), source).unwrap();
+        let generation = json!({"id": nodecraft_types::GenerationId::from_bytes([79; 16]), "input_hash": hash, "outputs": [Value::Text("as it ran".into())]});
+        h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": source, "generation": generation}]})).unwrap();
+        results_until_settled(h, REPLACE);
+        set_text(h, source, "text", "a forest in the rain");
+        assert_eq!(results_until_settled(h, REPLACE), 1, "one edit, one new result");
+        assert_eq!(output(h.state()).unwrap(), "a sea in the rain");
+        assert!(h.state().live.settled(), "and the app knows it: later frames don't look again");
+    });
+}
+
+/// A batch hands on the results that exist; it never runs what feeds it. A card behind one waits
+/// for the card before it, here one that fails, instead of making the same result again.
+#[test]
+fn a_card_behind_a_batch_settles_while_the_card_before_it_fails() {
+    const SPLIT: NodeId = NodeId::from_bytes([80; 16]);
+    const BATCH: NodeId = NodeId::from_bytes([81; 16]);
+    let app = || {
+        let mut app = app();
+        let canvas = app.canvas;
+        let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().iter().find(|(_, node)| node.kind == "source.text").unwrap().0;
+        for (id, kind) in [(SPLIT, "text.split"), (BATCH, nodecraft_nodes::batch::ID)] {
+            app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": {"x": 420, "y": 400}})).unwrap();
+        }
+        app.session.dispatch("edge.disconnect", &json!({"canvas": canvas, "id": nodecraft_types::EdgeId::from_bytes([78; 16])})).unwrap();
+        for (n, from, out, to, port) in [(82u8, source, "out", SPLIT, "text"), (83, SPLIT, "out", BATCH, "in"), (84, BATCH, "item", REPLACE, "text")] {
+            let edge =
+                json!({"id": nodecraft_types::EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": out}, "to": {"node": to, "port": port}, "order": 0});
+            app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+        }
+        app
+    };
+    both_ways(app, |h| {
+        results_until_settled(h, REPLACE);
+        set_text(h, SPLIT, "separator", "");
+        assert_eq!(results_until_settled(h, REPLACE), 0, "nothing it reads changed");
+        // The next edit, whatever it is, has the canvas looked at again.
+        let canvas = h.state().canvas;
+        h.state_mut().session.dispatch("node.move", &json!({"canvas": canvas, "id": SPLIT, "pos": {"x": 420, "y": 440}})).unwrap();
+        assert_eq!(results_until_settled(h, REPLACE), 0, "and still nothing did");
+        set_text(h, SPLIT, "separator", " ");
+        assert_eq!(results_until_settled(h, REPLACE), 1, "the split works again, and it follows");
+    });
+}
+
+/// An Element whose reference sheet card has never run is made from its images. A card out of date
+/// before the sheet card used to have the Element made again from the same images without end.
+#[test]
+fn an_element_settles_while_what_its_unrun_sheet_card_reads_waits_for_a_run() {
+    use nodecraft_nodes::{element, generation};
+    let [picture, words, sheet, hero] = [85, 86, 87, 88].map(|n| NodeId::from_bytes([n; 16]));
+    let app = || {
+        let mut app = app();
+        let canvas = app.canvas;
+        let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().iter().find(|(_, node)| node.kind == "source.text").unwrap().0;
+        let png = nodecraft_media::encode_png(8, 6, &[90; 8 * 6 * 4], &nodecraft_media::Limits::default()).unwrap();
+        let hash = app.session.import_asset(&png).unwrap();
+        let asset = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+        for (id, kind) in [(picture, "source.image"), (sheet, generation::KIND), (hero, element::ID)] {
+            app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": {"x": 420, "y": 400}})).unwrap();
+        }
+        app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": picture, "name": "asset", "value": asset})).unwrap();
+        let model = app.session.generation_catalog().unwrap().models(generation::TEXT_KIND).next().unwrap().id.clone();
+        let supplied = [("model".to_owned(), Value::Text(model))].into();
+        let writer = app.session.kinds().get(generation::TEXT_KIND).unwrap().instantiate_instance(words, Default::default(), &supplied).unwrap();
+        app.session.dispatch("node.add", &json!({"canvas": canvas, "node": writer})).unwrap();
+        for (n, from, to, port) in [
+            (89u8, source, words, generation::PROMPT),
+            (90, words, sheet, generation::PROMPT),
+            (91, picture, hero, element::IMAGES),
+            (92, sheet, hero, element::SHEET),
+        ] {
+            let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": 0});
+            app.session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+        }
+        // The text model card ran before; its result matches the text it reads now.
+        let hash = nodecraft_exec::staleness::input_hash(app.session.document().canvases().get(&canvas).unwrap(), app.session.kinds(), words).unwrap();
+        let generation = json!({"id": nodecraft_types::GenerationId::from_bytes([93; 16]), "input_hash": hash, "outputs": [Value::Text("a sheet".into())]});
+        app.session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": words, "generation": generation}]})).unwrap();
+        app
+    };
+    both_ways(app, |h| {
+        results_until_settled(h, hero);
+        let graph = h.state().session.document().canvases().get(&h.state().canvas).unwrap();
+        assert_eq!(graph.nodes().get(&hero).unwrap().history.len(), 1, "made from its picture");
+        let source = graph.nodes().values().find(|node| node.kind == "source.text").unwrap().id;
+        set_text(h, source, "text", "a forest in the rain");
+        assert_eq!(results_until_settled(h, hero), 0, "it doesn't read that text");
+        assert_eq!(output(h.state()).unwrap(), "a sea in the rain", "the cards that do follow it");
+    });
+}
+
+/// Storage in use says nothing about a card (#1256): it is worked out again in the next round, and
+/// what it said goes once it has a result.
+#[test]
+fn a_card_that_met_busy_storage_is_tried_again() {
+    let mut app = app();
+    let canvas = app.canvas;
+    let failed = [(REPLACE, nodecraft_engine::action_exec::STORAGE_BUSY.to_owned(), Some(nodecraft_types::Blake3::from_bytes([3; 32])))];
+    app.live_failures(&failed);
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("storage")) && app.live.failure(canvas, REPLACE).is_some());
+    app.notice = None;
+    app.live_failures(&failed);
+    assert!(app.notice.is_none(), "said once");
+    assert!(!app.live.failed.contains_key(&REPLACE));
+    // Nor is a card remembered that only got nothing from it, or said instead of it.
+    let after = NodeId::from_bytes([88; 16]);
+    let skipped = format!("{}: “Replace” didn't produce a result", nodecraft_exec::run::SKIPPED);
+    let [busy] = failed;
+    app.live_failures(&[busy, (after, skipped, Some(nodecraft_types::Blake3::from_bytes([4; 32])))]);
+    assert!(app.notice.is_none() && !app.live.failed.contains_key(&after));
+    let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    settle(&mut h, |app| output(app).is_some());
+    assert_eq!(h.state().live.failure(canvas, REPLACE), None);
+}
+
+/// A run whose picture step gave up on busy storage leaves the card and a notice saying so. The result
+/// live recompute makes a moment later is what the card shows, so neither says "failed" beside it. What
+/// may have been charged isn't settled by that, so its notice stays.
+#[test]
+fn a_card_whose_run_gave_up_says_so_until_it_is_worked_out_live() {
+    let charged = "the connection was lost; the job may have been charged";
+    for (reason, stays) in [(nodecraft_engine::action_exec::STORAGE_BUSY, false), (charged, true)] {
+        let mut app = app();
+        let canvas = app.canvas;
+        let make: super::super::runs::Make = Box::new(|_, _| Err(nodecraft_engine::provider_setup::Readiness::NotSetUp("not in this test".into())));
+        let runs = app.runs.insert(super::super::runs::Runs::with_inline_maker(&mut nodecraft_engine::commands::Services::default(), make).unwrap());
+        let other = NodeId::from_bytes([89; 16]);
+        runs.test_failed(canvas, REPLACE, reason);
+        runs.test_failed(canvas, other, "this one still has none");
+        let mut say = |text: &str, cards: &[NodeId], work| {
+            let failed: Vec<_> = cards.iter().map(|card| ((canvas, *card), work)).collect();
+            app.notice = app.notices.failure(super::super::notices::NoticeKind::Error, text, failed, None);
+        };
+        use super::super::notices::Work;
+        say("Replace failed", &[REPLACE], Work::Run);
+        say("Replace failed after an edit", &[REPLACE], Work::Live);
+        say("Two cards failed", &[REPLACE, other], Work::Run);
+        let failure = |app: &NodeCraftApp, node| app.runs.as_ref().unwrap().failure(canvas, node).is_some();
+        let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        settle(&mut h, |app| output(app).is_some());
+        assert!(!failure(h.state(), REPLACE), "it has a result");
+        assert!(failure(h.state(), other));
+        let told = |text| h.state().notices.kind_of(text).is_some();
+        assert_eq!(told("Replace failed"), stays, "{reason}");
+        assert!(!told("Replace failed after an edit"));
+        assert!(told("Two cards failed"), "the other one still has none");
+    }
 }

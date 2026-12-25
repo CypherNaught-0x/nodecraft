@@ -32,21 +32,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
 use nodecraft_format::{AssetStore, SealedAsset};
 use nodecraft_graph::{CanvasKind, Change, Changeset, Node, Project, diff};
-use nodecraft_sync::{CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
+use nodecraft_sync::{AccessToken, Agreed, CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
 use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, ProjectId};
 
 use crate::access::Access;
 use crate::session::Session;
 
+mod asks;
 mod join;
 mod links;
 mod parts;
+#[cfg(not(target_arch = "wasm32"))]
+mod rooms;
 
-pub use join::{JoinLink, Key, MAX_RELAY_BYTES, relay_address};
+use asks::Asks;
+pub use join::{JoinLink, Key, MAX_RELAY_BYTES, on_this_machine, relay_address, relay_to_share, sent_in_the_open};
 pub use links::{LINKS_SERVICE, Links};
 use parts::Incoming;
 pub use parts::{Arrival, MemorySpool, Seal, Spool, Stretch};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rooms::{KeptRoom, NOT_FROM_HERE, Rooms};
 
+/// The revision a resumed session counts as published: none it ever has, so its first turn looks
+/// for what was changed while it wasn't shared.
+const NEVER: u64 = u64::MAX;
 /// The most assets sent whole kept waiting for the edit that needs them.
 const MAX_ARRIVED_BYTES: usize = 256 << 20;
 /// The most times sealing one asset is tried while the storage is full or taken by another
@@ -67,6 +76,9 @@ const MAX_PEOPLE: usize = 64;
 /// The most of a relay's reason shown to the person.
 const MAX_REASON_BYTES: usize = 200;
 
+/// The largest refusal looked at; a relay's are a short line.
+const MAX_REFUSAL_BYTES: usize = 4096;
+
 /// How this session comes into the room.
 enum Entry {
     Room(RoomId),
@@ -76,17 +88,24 @@ enum Entry {
 pub struct Collab {
     mirror: Mirror,
     entry: Entry,
+    /// For whoever shares the project: what the relay may ask of who opens a room on it, or that
+    /// they have none. `None` for whoever joins.
+    token: Option<AccessToken>,
     /// What this session may do in the room: the owner's from the start, a link's once the
     /// relay has said what it is.
     role: Option<Role>,
     /// The name a link was made for: whose discussions this session writes.
     name: Option<String>,
+    /// What this person calls themselves in a room they own; the relay passes it on unchecked.
+    called: Option<String>,
     /// The session revision last published; a later one may hold local edits.
     published: Option<u64>,
     /// Something came in that the session hasn't taken yet.
     unsettled: bool,
     /// Assets asked of the others, and those that arrived before the edit that needs them.
     asked: BTreeSet<Blake3>,
+    /// Those still to be asked for, a few at a time.
+    asks: Asks,
     arrived: BTreeMap<Blake3, Arrival>,
     /// Assets coming in parts, kept across connections so a new one asks only for the rest.
     incoming: BTreeMap<Blake3, Incoming>,
@@ -146,6 +165,35 @@ pub struct Collab {
     presence: Option<Presence>,
     /// Where the others in the room are, by peer.
     people: BTreeMap<u64, Person>,
+    newer: NeedsNewer,
+    /// It changed since the person was last told.
+    newer_unsaid: bool,
+}
+
+/// What a newer NodeCraft made in the room that this one can't take in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NeedsNewer {
+    /// Parts (cards, settings, comments) this version can't read. The room keeps them.
+    pub parts: usize,
+    /// This version would damage the project by writing it, so this session only reads.
+    pub read_only: bool,
+}
+
+impl NeedsNewer {
+    /// For the person to read; `None` when this version is new enough.
+    pub fn said(&self) -> Option<String> {
+        let parts = match self.parts {
+            0 => None,
+            1 => Some("1 part of this project was made with a newer NodeCraft and isn't shown here".to_owned()),
+            n => Some(format!("{n} parts of this project were made with a newer NodeCraft and aren't shown here")),
+        };
+        match (parts, self.read_only) {
+            (None, false) => None,
+            (None, true) => Some("This project was changed with a newer NodeCraft, so you can only look at it. Update NodeCraft to edit it.".into()),
+            (Some(parts), true) => Some(format!("{parts}. You can only look at the project; update NodeCraft to see all of it and to edit it.")),
+            (Some(parts), false) => Some(format!("{parts}. The shared project keeps them; a copy saved here leaves them out. Update NodeCraft to see them.")),
+        }
+    }
 }
 
 /// What [`Collab::plan`] reads of a session: its document at `revision`, and which assets it
@@ -273,7 +321,24 @@ impl Collab {
     /// sharing away from the session (#714) shares a copy.
     pub fn share_project(project: &Project, revision: u64, room: RoomId) -> Result<Self, Error> {
         let (mirror, _) = Mirror::share(&*shared(project)?)?;
-        Ok(Self::with(mirror, Entry::Room(room), Some(revision)))
+        let mut collab = Self::with(mirror, Entry::Room(room), Some(revision));
+        collab.token = Some(AccessToken::none());
+        Ok(collab)
+    }
+
+    /// Shares a project again in `room`, going on from what was put away when it was last shared
+    /// there ([`Self::agreed`]). The first plan sends what the session changed since then, and
+    /// takes in what the room did meanwhile. A relay that has forgotten the room gets it back.
+    pub fn resume(room: RoomId, agreed: &Agreed) -> Result<Self, Error> {
+        let mut collab = Self::with(Mirror::resume(agreed)?, Entry::Room(room), Some(NEVER));
+        collab.token = Some(AccessToken::none());
+        Ok(collab)
+    }
+
+    /// What this session and its room last agreed on, to put away for [`Self::resume`]; `None`
+    /// for a joiner that hasn't taken the project in.
+    pub fn agreed(&self) -> Result<Option<Agreed>, Error> {
+        self.mirror.agreed()
     }
 
     /// Joins `room` as its owner. Once [`Self::project_id`] knows the project, the host opens
@@ -292,11 +357,14 @@ impl Collab {
         Self {
             mirror,
             entry,
+            token: None,
             role,
             name: None,
+            called: None,
             published,
             unsettled: false,
             asked: BTreeSet::new(),
+            asks: Asks::default(),
             arrived: BTreeMap::new(),
             incoming: BTreeMap::new(),
             spool: Box::new(MemorySpool::default()),
@@ -323,6 +391,8 @@ impl Collab {
             lingering: Vec::new(),
             presence: None,
             people: BTreeMap::new(),
+            newer: NeedsNewer::default(),
+            newer_unsaid: false,
         }
     }
 
@@ -332,6 +402,21 @@ impl Collab {
             self.spool.discard(hash);
         }
         self.spool = spool;
+        self
+    }
+
+    /// Opens the room with `token`, for a relay that asks for one. Only for whoever shares.
+    pub fn with_access(mut self, token: AccessToken) -> Self {
+        if self.token.is_some() {
+            self.token = Some(token);
+        }
+        self
+    }
+
+    /// Goes into the room as `name`, which the others see beside what this session does. Only
+    /// for whoever comes in by the room id: a share link says who it is for.
+    pub fn called(mut self, name: Option<String>) -> Self {
+        self.called = name.filter(|name| matches!(self.entry, Entry::Room(_)) && nodecraft_graph::validate_author(name).is_ok());
         self
     }
 
@@ -428,20 +513,24 @@ impl Collab {
     /// How many assets this session waits for before it can take in what the others did.
     pub fn waiting_for_assets(&self) -> usize {
         let sealing = self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Range(_))).count();
-        self.asked.len().saturating_add(self.put_off.len()).saturating_add(sealing)
+        self.asked.len().saturating_add(self.asks.waiting()).saturating_add(self.put_off.len()).saturating_add(sealing)
     }
 
-    /// Whether assets the spool couldn't keep, or asks the storage was too busy to answer,
-    /// wait for [`Self::retry_put_off`].
+    /// Whether assets the spool couldn't keep, asks the storage was too busy to answer, or
+    /// assets not asked for yet wait for [`Self::retry_put_off`].
     pub fn puts_off(&self) -> bool {
-        !self.put_off.is_empty() || !self.busy_asks.is_empty()
+        !self.put_off.is_empty() || !self.busy_asks.is_empty() || self.asks.waiting() > 0
     }
 
     /// Asks again, at the next plan, for the assets the spool had no file for, and for those it
     /// had no room for once it has, and answers again the asks the storage was too busy for;
-    /// the host calls it after a while. Whether it asks or answers any.
+    /// when nothing asked for has come for some time, asks the relay whether anything is on its
+    /// way, and for more if not. The host calls it every
+    /// couple of seconds while [`Self::puts_off`]. Whether it asks or answers any.
     pub fn retry_put_off(&mut self) -> bool {
-        let answers = !self.busy_asks.is_empty();
+        let more = self.asks.quiet();
+        self.unsettled |= more;
+        let answers = !self.busy_asks.is_empty() || more;
         for (hash, stretch) in std::mem::take(&mut self.busy_asks) {
             self.want(hash, stretch);
         }
@@ -516,6 +605,44 @@ impl Collab {
         self.clash_said.take()
     }
 
+    /// What a newer NodeCraft made in the room that this one can't take in, as of the last plan.
+    pub fn needs_newer(&self) -> NeedsNewer {
+        self.newer
+    }
+
+    /// [`Self::needs_newer`], for the person to read, once each time it changes to something.
+    pub fn take_needs_newer(&mut self) -> Option<String> {
+        std::mem::take(&mut self.newer_unsaid).then(|| self.newer.said()).flatten()
+    }
+
+    fn found_newer(&mut self, newer: NeedsNewer) {
+        if self.newer != newer {
+            self.newer = newer;
+            self.newer_unsaid = true;
+        }
+    }
+
+    /// What this session may do with the document: what its role lets it, or only read when this
+    /// version would damage it.
+    fn may(&self) -> Result<Option<Role>, Error> {
+        let Some(role) = self.role else { return Ok(None) };
+        Ok(Some(if self.mirror.needs_newer()? { Role::View } else { role }))
+    }
+
+    /// Ends the sharing when the room can no longer take what was changed in `view` and not sent:
+    /// bringing the session up to the room would undo it. The session keeps it, for the person to
+    /// save, or to send once a newer version goes back into the room ([`Self::agreed`]).
+    fn check_unsent(&self, view: &View<'_>) -> Result<(), Error> {
+        let mine = self.role.is_some_and(Role::comments) && self.published.is_some_and(|revision| revision != view.revision);
+        if mine && self.mirror.needs_newer()? && self.mirror.differs(&*shared(view.document)?)? {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the project was changed with a newer NodeCraft, so what you changed here last can't go to the others. It is still in this window: save it, and update NodeCraft before you share again",
+            ));
+        }
+        Ok(())
+    }
+
     /// The first frame on each new connection. Assets asked for on an earlier one are asked
     /// for again, the owner's links are sent again, and a commenter's unanswered changes go
     /// again once the relay has welcomed it.
@@ -523,6 +650,7 @@ impl Collab {
     /// until the relay says again.
     pub fn hello(&mut self) -> Frame {
         self.asked.clear();
+        self.asks = Asks::default();
         // The relay knows only this connection's reports.
         self.reported.clear();
         self.unsettled = true;
@@ -531,7 +659,7 @@ impl Collab {
         let hello = match &self.entry {
             Entry::Room(room) => {
                 self.outbox = self.links.again();
-                Frame::Hello { protocol: PROTOCOL, room: room.clone() }
+                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone(), name: self.called.clone(), links: true }
             }
             Entry::Link(link) => {
                 // The link's terms may have changed while away.
@@ -559,7 +687,7 @@ impl Collab {
         Ok(Some(Frame::Presence(presence)))
     }
 
-    /// The others in the room who have said where they are, by peer.
+    /// The others in the room, by peer.
     pub fn people(&self) -> impl Iterator<Item = &Person> {
         self.people.values()
     }
@@ -603,10 +731,12 @@ impl Collab {
             out.extend(self.pending.iter().map(|(seq, change)| Out::Frame(put(*seq, change))));
             self.sent_pending = true;
         }
+        let role = self.may()?.unwrap_or(role);
         // A joiner has nothing of its own to publish until it has taken the project in.
         if self.published.is_none_or(|revision| revision == view.revision) {
             return Ok(out);
         }
+        self.check_unsent(view)?;
         match role {
             Role::Edit | Role::Owner => {
                 if let Some(update) = self.mirror.publish(&*shared(view.document)?)? {
@@ -640,11 +770,30 @@ impl Collab {
     /// Takes one frame from the relay. An error ends the sharing: the host closes the
     /// connection and tells the person why.
     pub fn receive(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
+        // The relay sends nobody else's document as this frame: it answers this session's ask.
+        let answer = matches!(frame, Frame::Step2(_));
+        let mut out = self.take_in(frame)?;
+        if answer {
+            self.asks.document_came();
+        }
+        // What came may have made room for the next asset to be asked for.
+        out.extend(self.ask_more()?);
+        Ok(out)
+    }
+
+    /// Part of a frame came that isn't here whole yet: a large asset over a slow connection isn't
+    /// taken for one nobody has. For a host that sees frames come in; one that doesn't (the
+    /// browser) needn't say.
+    pub fn arriving(&mut self) {
+        self.asks.arriving();
+    }
+
+    fn take_in(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
         match frame {
             // The relay asks what this peer has when it joins: answer, and ask back. Only an
             // editor's document is asked for.
             Frame::Step1(state_vector) if self.role.is_some_and(Role::edits) => {
-                Ok(vec![Frame::Step2(self.mirror.update_for(&state_vector)?), Frame::Step1(self.mirror.state_vector()?)])
+                Ok(vec![Frame::Step2(self.mirror.update_for(&state_vector)?), self.ask_for_document()?])
             }
             Frame::Step2(update) | Frame::Update(update) if self.role.is_some() => {
                 self.mirror.receive(&update)?;
@@ -654,9 +803,12 @@ impl Collab {
             }
             Frame::AssetPut { hash, bytes } => {
                 let hash = Blake3::from_bytes(hash);
-                let held: u64 = self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Bytes(_))).map(Arrival::byte_len).sum();
-                if self.asked.remove(&hash) && held.saturating_add(bytes.len() as u64) <= MAX_ARRIVED_BYTES as u64 {
-                    self.arrived.insert(hash, Arrival::Bytes(bytes));
+                if self.landed(&hash) {
+                    self.asks.heard(Some(bytes.len()));
+                    // One there is no room for is asked for again at the next plan.
+                    if self.held().saturating_add(bytes.len() as u64) <= MAX_ARRIVED_BYTES as u64 {
+                        self.arrived.insert(hash, Arrival::Bytes(bytes));
+                    }
                     self.unsettled = true;
                 }
                 Ok(Vec::new())
@@ -695,7 +847,7 @@ impl Collab {
                 self.name = name;
                 self.unsettled = true;
                 // Nobody asks a viewer or commenter for its document: it asks for the project.
-                if role.edits() { Ok(Vec::new()) } else { Ok(vec![Frame::Step1(self.mirror.state_vector()?)]) }
+                if role.edits() { Ok(Vec::new()) } else { Ok(vec![self.ask_for_document()?]) }
             }
             Frame::CommentDone { seq, refused } if self.role == Some(Role::Comment) => {
                 self.pending.retain(|(sent, _)| *sent > seq);
@@ -716,6 +868,8 @@ impl Collab {
                 Ok(Vec::new())
             }
             Frame::Refused(reason) => Err(Error::new(ErrorKind::Conflict, format!("the relay ended the shared session: {}", shown(&reason)))),
+            // A host that comes back by itself takes this up before it gets here.
+            Frame::RefusedForNow(reason) => Err(Error::new(ErrorKind::Busy, format!("the relay can't take this session now: {}", shown(&reason)))),
             Frame::Step1(_)
             | Frame::Step2(_)
             | Frame::Update(_)
@@ -750,6 +904,50 @@ impl Collab {
         frames
     }
 
+    /// The bytes of the assets that came whole and wait for the edit that needs them.
+    fn held(&self) -> u64 {
+        self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Bytes(_))).map(Arrival::byte_len).sum()
+    }
+
+    /// Asks for the next assets that wait their turn, as many as may be on their way at once:
+    /// for the rest of one that was coming on an earlier connection, else for all of it. None
+    /// while those that came wait to be taken in, so none need be dropped. When nothing has come
+    /// for a while, asks the relay whether anything is on its way ([`Asks`]).
+    fn ask_more(&mut self) -> Result<Vec<Frame>, Error> {
+        if self.asks.waiting() == 0 || self.held() >= MAX_ARRIVED_BYTES as u64 / 2 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        if self.asks.doubts() {
+            out.push(self.ask_for_document()?);
+        }
+        let mut whole = Vec::new();
+        while let Some(hash) = self.asks.next(|hash| self.incoming.contains_key(hash)) {
+            self.asked.insert(hash);
+            match self.incoming.get_mut(&hash) {
+                Some(incoming) => out.push(incoming.resume(&hash)),
+                None => whole.push(*hash.as_bytes()),
+            }
+        }
+        if !whole.is_empty() {
+            out.push(Frame::AssetGet(whole));
+        }
+        Ok(out)
+    }
+
+    /// Asks the relay for what this session lacks of the document.
+    fn ask_for_document(&mut self) -> Result<Frame, Error> {
+        let ask = Frame::Step1(self.mirror.state_vector()?);
+        self.asks.asked_document();
+        Ok(ask)
+    }
+
+    /// `hash` is no longer on its way. Whether it was asked for.
+    fn landed(&mut self, hash: &Blake3) -> bool {
+        self.asks.landed(hash);
+        self.asked.remove(hash)
+    }
+
     /// Notes an ask for `stretch` of an asset, answered at the next publish.
     fn want(&mut self, hash: Blake3, stretch: Stretch) {
         if self.wanted.len() < MAX_WANTED {
@@ -776,7 +974,7 @@ impl Collab {
             }
             // Over budget, it waits for the others to be taken and is asked for again.
             if spooled.saturating_add(total) > self.spool.budget() {
-                self.asked.remove(&hash);
+                self.landed(&hash);
                 self.put_off.insert(hash);
                 self.room_for.insert(hash, total);
                 return Ok(Vec::new());
@@ -797,12 +995,13 @@ impl Collab {
             return Ok(Vec::new());
         }
         incoming.take(bytes);
+        self.asks.heard(None);
         if !incoming.whole() {
             return Ok(incoming.more(&hash).into_iter().collect());
         }
         let checks = incoming.checks(&hash);
         self.incoming.remove(&hash);
-        self.asked.remove(&hash);
+        self.landed(&hash);
         match checks.then(|| self.spool.finish(&hash)) {
             Some(Ok(range)) => {
                 self.arrived.insert(hash, Arrival::Range(range));
@@ -832,6 +1031,7 @@ impl Collab {
             self.spool.discard(&hash);
         }
         self.asked.insert(hash);
+        self.asks.again(hash);
         vec![Frame::AssetBad(*hash.as_bytes())]
     }
 
@@ -848,7 +1048,7 @@ impl Collab {
         if self.incoming.remove(&hash).is_some() {
             self.spool.discard(&hash);
         }
-        self.asked.remove(&hash);
+        self.landed(&hash);
         self.put_off.insert(hash);
     }
 
@@ -857,7 +1057,7 @@ impl Collab {
         if self.incoming.remove(&hash).is_some() {
             self.spool.discard(&hash);
         }
-        self.asked.remove(&hash);
+        self.landed(&hash);
         self.unusable.insert(hash);
     }
 
@@ -889,15 +1089,18 @@ impl Collab {
     pub fn plan(&mut self, view: &View<'_>) -> Result<(Vec<Out>, Plan), Error> {
         let mut out = self.publish_view(view)?;
         let mut plan = Plan { base: view.revision, access: None, imports: Vec::new(), sets: None };
-        let Some(role) = self.role else { return Ok((out, plan)) };
-        plan.access = Some(match role {
-            Role::Owner => Access::owner(),
-            role => Access::new(role, self.name.clone())?,
-        });
+        let Some(role) = self.may()? else { return Ok((out, plan)) };
+        plan.access = match self.role {
+            None => None,
+            Some(Role::Owner) => Some(Access::owner()),
+            Some(role) => Some(Access::new(role, self.name.clone())?),
+        }
+        .map(|access| if self.role == Some(role) { access } else { access.outdated() });
         if !self.unsettled || self.held || self.clash == Some(view.revision) {
             return Ok((out, plan));
         }
-        let Some(Materialized { mut project, repairs, .. }) = self.mirror.materialize()? else { return Ok((out, plan)) };
+        let Some(Materialized { mut project, repairs, newer, .. }) = self.mirror.materialize()? else { return Ok((out, plan)) };
+        self.found_newer(NeedsNewer { parts: newer, read_only: self.mirror.needs_newer()? });
         // Only an editor writes the shared document; the others' copies take what an editor's
         // repair brings.
         if let Some(repairs) = repairs.filter(|_| role.edits()) {
@@ -909,6 +1112,8 @@ impl Collab {
         for (_, change) in &self.pending {
             project = overlaid(project, change);
         }
+        // The versions this session kept are its own: the room never hears of them.
+        project = project.with_versions_of(view.document);
         // The session's private canvases stay as it has them. One the shared document still
         // holds (made private as someone changed it) is taken out of it again once taken.
         let mut lingering = Vec::new();
@@ -976,23 +1181,17 @@ impl Collab {
         for hash in unneeded {
             self.incoming.remove(&hash);
             self.spool.discard(&hash);
-            self.asked.remove(&hash);
+            self.landed(&hash);
         }
-        // Ask once for each asset still missing, or for the rest of one that was coming on an
-        // earlier connection; the cards that use one wait for it, and the rest goes in now.
-        let mut ask = Vec::new();
-        for hash in missing.iter().filter(|hash| !self.unusable.contains(hash) && !self.put_off.contains(hash) && !self.arrived.contains_key(hash)) {
-            if !self.asked.insert(*hash) {
-                continue;
-            }
-            match self.incoming.get_mut(hash) {
-                Some(incoming) => out.push(Out::Frame(incoming.resume(hash))),
-                None => ask.push(*hash.as_bytes()),
-            }
-        }
-        if !ask.is_empty() {
-            out.push(Out::Frame(Frame::AssetGet(ask)));
-        }
+        // Ask once for each asset still missing, a few at a time; the cards that use one wait
+        // for it, and the rest goes in now.
+        let ask = missing
+            .iter()
+            .filter(|hash| !self.unusable.contains(hash) && !self.put_off.contains(hash) && !self.arrived.contains_key(hash) && !self.asked.contains(hash))
+            .copied()
+            .collect();
+        self.asks.queue(ask, &missing);
+        out.extend(self.ask_more()?.into_iter().map(Out::Frame));
         let project = if missing.is_empty() { project } else { waiting_without(view.document, project, &missing)? };
         // Only a joiner that never took anything starts from the empty placeholder.
         let start = self.published.is_none() && *view.document == joining(view.document.id())?;
@@ -1017,7 +1216,7 @@ impl Collab {
         }
         let mut out = Vec::new();
         let room = shared(document)?;
-        if lingering.is_empty() || !self.role.is_some_and(Role::edits) {
+        if lingering.is_empty() || !self.may()?.is_some_and(Role::edits) {
             self.mirror.adopt(&room);
         } else {
             let mut held = room.clone().into_owned();
@@ -1059,6 +1258,20 @@ fn overlaid(project: Project, change: &CommentChange) -> Project {
     if Changeset::new(vec![set]).apply(&mut next).is_ok() { next } else { project }
 }
 
+/// Why the relay can't go on with a connection for now, if `frame` (as it came) says so: the host
+/// drops the connection, keeps the [`Collab`] and connects again after a while, as when a
+/// connection is lost.
+pub fn refused_for_now(frame: &[u8]) -> Option<String> {
+    // Only a refusal is this small and says so; an asset needn't be read to tell.
+    if frame.len() > MAX_REFUSAL_BYTES {
+        return None;
+    }
+    match Frame::decode(frame) {
+        Ok(Frame::RefusedForNow(reason)) => Some(shown(&reason)),
+        _ => None,
+    }
+}
+
 /// A relay's reason, as the person may read it: one line, not too long.
 fn shown(reason: &str) -> String {
     let mut text: String = reason.chars().filter(|c| !c.is_control()).collect();
@@ -1072,14 +1285,15 @@ fn shown(reason: &str) -> String {
     text
 }
 
-/// `project` as the room sees it: without the canvases kept private.
+/// `project` as the room sees it: without the canvases kept private, and without the named
+/// versions, which are whoever kept them's.
 fn shared(project: &Project) -> Result<Cow<'_, Project>, Error> {
     let private: Vec<Change> =
         project.canvases().values().filter(|canvas| canvas.is_private()).map(|canvas| Change::RemoveCanvas { id: canvas.id() }).collect();
-    if private.is_empty() {
+    if private.is_empty() && project.versions().is_empty() {
         return Ok(Cow::Borrowed(project));
     }
-    let mut room = project.clone();
+    let mut room = project.without_versions();
     Changeset::new(private).apply(&mut room)?;
     Ok(Cow::Owned(room))
 }

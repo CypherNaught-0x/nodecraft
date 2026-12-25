@@ -34,7 +34,7 @@ fn layout_is_listed_as_live_only_and_refused_headless_without_mutation() {
 fn headless_usage_readers_advertise_the_missing_real_log() {
     let session = blank_session(ProjectId::from_bytes([78; 16]), CanvasId::from_bytes([79; 16])).unwrap();
     let mut server = McpServer::new(session, Box::new(|| [80; 16]));
-    for id in ["usage.export_csv", "usage.ownership", "usage.unsettled", "usage.unresolved"] {
+    for id in ["usage.export_csv", "usage.ownership", "usage.summary", "usage.unsettled", "usage.unresolved"] {
         let listed = call(&mut server, "command_list", json!({"query":id}));
         let commands = listed["structuredContent"]["commands"].as_array().unwrap();
         assert_eq!(commands.len(), 1, "{id}");
@@ -84,7 +84,7 @@ fn headless_run_job_commands_say_where_jobs_run() {
     let jobs = commands.iter().find(|c| c["id"] == "run.jobs").unwrap();
     assert_eq!(jobs["ready"], false);
     assert!(jobs["not_ready_because"].as_str().unwrap().contains("nodecraft-cli mcp --bridge"), "{jobs}");
-    for (id, params) in [("run.jobs", json!({})), ("run.cancel", json!({"run":1,"job":1}))] {
+    for (id, params) in [("run.jobs", json!({})), ("run.cancel", json!({"run":1,"job":1})), ("run.cancel_all", json!({"accept_loss":true}))] {
         let result = call(&mut server, "command_run", json!({"id":id,"params":params}));
         assert_eq!(result["isError"], true, "{id}");
         let text = result["content"][0]["text"].as_str().unwrap();

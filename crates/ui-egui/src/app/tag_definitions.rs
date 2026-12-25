@@ -1,6 +1,8 @@
 //! Deliberate tag definition edits through the existing persistent commands.
 use super::*;
+use crate::controls::{self, Look, MenuRow};
 use nodecraft_graph::Tag;
+use nodecraft_types::TagId;
 
 pub(super) struct Editor {
     canvas: CanvasId,
@@ -18,32 +20,35 @@ impl Editor {
     }
 }
 
-/// The exact ID stays visible above the title, independent of sorting and rename.
-pub(super) fn row_text(ui: &egui::Ui, tag: &Tag, state: &str, t: &theme::Tokens) -> egui::WidgetText {
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &format!("{}\n", tag.id),
-        0.0,
-        egui::TextFormat { font_id: egui::FontId::monospace(t.tag_identity_size), color: t.text_muted, ..Default::default() },
-    );
-    job.append(
-        &format!("{}{state}", crate::tags::label(&tag.title)),
-        0.0,
-        egui::TextFormat { font_id: egui::TextStyle::Body.resolve(ui.style()), color: t.tag_color(tag.color.as_deref()), ..Default::default() },
-    );
-    // Lay out explicitly: the list's single-line truncation must not hide the identity.
-    job.wrap = egui::text::TextWrapping {
-        max_width: (ui.available_width() - ui.spacing().icon_width - ui.spacing().icon_spacing - ui.spacing().button_padding.x * 2.0).max(1.0),
-        max_rows: 2,
-        ..Default::default()
-    };
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    galley.into()
+/// What the row of a tag says: its title, and its whole identity to a screen reader.
+pub(super) struct Words {
+    title: String,
+    say: String,
+    detail: String,
 }
 
-/// `show_rows` virtualizes using this exact height; natural text height is smaller.
-pub(super) fn row(ui: &mut egui::Ui, enabled: bool, widget: impl egui::Widget, t: &theme::Tokens) -> egui::Response {
-    ui.add_enabled_ui(enabled, |ui| ui.add_sized([ui.available_width(), t.tag_definition_row_height], widget)).inner
+impl Words {
+    /// `order` lists the tags by title, so one that reads the same as `order[at]` stands beside it: only
+    /// then does the row show the end of its id too. `state` is what else there is to know.
+    pub(super) fn of(canvas: &Canvas, order: &[TagId], at: usize, tag: &Tag, state: &str) -> Self {
+        let beside = [at.checked_sub(1), at.checked_add(1)];
+        let title = crate::tags::label(&tag.title);
+        let twin = beside.into_iter().flatten().filter_map(|at| canvas.tags().get(order.get(at)?)).any(|other| crate::tags::label(&other.title) == title);
+        let id = tag.id.to_string();
+        let end: String = if twin { id.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect() } else { String::new() };
+        let detail = [state, end.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        Self { say: format!("{id}\n{title}"), title, detail }
+    }
+
+    pub(super) fn row(&self, t: &theme::Tokens, tag: &Tag) -> MenuRow<'_> {
+        MenuRow {
+            dot: Some(t.tag_color(tag.color.as_deref())),
+            name: &self.title,
+            say: Some(&self.say),
+            detail: (!self.detail.is_empty()).then_some(self.detail.as_str()),
+            ..Default::default()
+        }
+    }
 }
 
 pub(super) fn match_cue(ui: &mut egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, rect: Rect, id: NodeId, t: &theme::Tokens) {
@@ -72,22 +77,38 @@ impl NodeCraftApp {
         }
         let current = self.session.document().canvases().get(&editor.canvas).and_then(|c| c.tags().get(&editor.original.id));
         if current != Some(&editor.original) {
-            self.notice = Some("The tag changed or was removed. Open its controls again.".into());
+            self.notice = self.notices.warning("The tag changed or was removed. Open its controls again.");
             return false;
         }
+        let namesake = self
+            .session
+            .document()
+            .canvases()
+            .get(&editor.canvas)
+            .is_some_and(|canvas| canvas.tags().values().any(|tag| tag.id != editor.original.id && tag.title == editor.original.title));
         let t = self.theme.tokens();
         let mut submit = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::new("tag_definition")).show(ui.ctx(), |ui| {
-            ui.set_max_width(t.viewer_width);
-            ui.heading(if editor.deleting { "Delete tag?" } else { "Rename tag" });
-            ui.label(crate::tags::label(&editor.original.title));
-            ui.label(egui::RichText::new(editor.original.id.to_string()).small().color(t.text_muted));
+        let title = if editor.deleting { "Delete tag?" } else { "Rename tag" };
+        let modal = crate::floating::ask(ui.ctx(), egui::Id::new("tag_definition"), title, t, |ui| {
+            crate::floating::facts(ui, t, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = t.icon_size;
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(t.icon_size), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), t.space_xs, t.tag_color(editor.original.color.as_deref()));
+                    let name = ui.add(egui::Label::new(crate::type_roles::Role::Name.text(crate::tags::label(&editor.original.title), t.text)).wrap());
+                    name.on_hover_text(editor.original.id.to_string());
+                });
+                // Another tag here is called the same: only this tells them apart.
+                if namesake {
+                    ui.label(crate::type_roles::Role::Hint.text(editor.original.id.to_string(), t.text_muted));
+                }
+            });
             if editor.deleting {
                 ui.label("This removes the tag from every card in this canvas.");
                 ui.label("Undo restores the tag and its cards. Select it again to restore its filter choice.");
             } else {
-                let response = ui.add(egui::TextEdit::singleline(&mut editor.title).hint_text("Tag name").char_limit(4096));
+                let response = ui.add_field(egui::TextEdit::singleline(&mut editor.title).hint_text("Tag name").char_limit(4096));
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tag name"));
                 if editor.focus {
                     response.request_focus();
@@ -101,16 +122,13 @@ impl NodeCraftApp {
                 }
             }
             if let Some(error) = &editor.error {
-                ui.label(egui::RichText::new(error).color(t.danger));
+                crate::feedback::inline_error(ui, t, error);
             }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(editor.deleting || editor.title.len() <= 4096, egui::Button::new(if editor.deleting { "Delete tag" } else { "Save tag name" }))
-                    .clicked()
-                {
-                    submit = true;
-                }
-                cancel = ui.button("Cancel tag edit").clicked();
+            crate::floating::answers(ui, t, |ui| {
+                let (words, look) = if editor.deleting { ("Delete tag", Look::DangerFinal) } else { ("Save tag name", Look::Primary) };
+                let why_not = (!editor.deleting && editor.title.len() > 4096).then_some("The name is too long");
+                submit |= controls::button(words).look(look).enabled(why_not).show(ui, t).clicked();
+                cancel = controls::button("Cancel").name("Cancel tag edit").look(Look::Quiet).show(ui, t).clicked();
             });
         });
         if submit {
@@ -141,7 +159,6 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
-    use nodecraft_types::TagId;
 
     const TAG: TagId = TagId::from_bytes([17; 16]);
 
@@ -255,8 +272,8 @@ mod tests {
             h.run();
             assert!(!h.state().session.document().canvases().get(&h.state().canvas).unwrap().tags().contains_key(&TAG));
             assert_eq!(h.state().selection, selected);
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
             assert_eq!(h.state().session.document(), &original);
         }
     }
@@ -284,6 +301,16 @@ mod tests {
             let other = h.get_by_label(&format!("{}\nYellow", TagId::from_bytes([18; 16]))).rect();
             assert!(renamed.top() > other.top(), "rename reorders rows while their exact IDs stay stable");
             controls(&mut h, "Zinc", "Delete tag…");
+            let named = |h: &Harness<'static, NodeCraftApp>| h.get_by_role(Role::Dialog).query_by_label_contains(&TAG.to_string()).is_some();
+            assert!(!named(&h), "its name says which tag it is");
+            // Unless another one is called the same.
+            let canvas = h.state().canvas;
+            let twin = json!({"id": TagId::from_bytes([18; 16]), "title": "Zinc", "color": "yellow"});
+            h.state_mut().session.dispatch("tag.put", &json!({"canvas": canvas, "tag": twin})).unwrap();
+            h.run();
+            assert!(named(&h));
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
+            h.run();
             h.get_by_role_and_label(Role::Button, "Cancel tag edit").click();
             h.run();
             assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().tags().contains_key(&TAG));
@@ -292,11 +319,11 @@ mod tests {
             h.run();
             assert!(!h.state().tag_filter.active());
             assert_eq!(h.state().selection, selected);
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
             h.run();
             assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().tags().contains_key(&TAG));
             assert!(!h.state().tag_filter.active(), "undo restores document state, not the dropped transient filter choice");
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
             assert_eq!(h.state().session.document(), &original);
         }
     }
@@ -361,5 +388,26 @@ mod tests {
         controls(&mut h, "Blue", "Delete tag…");
         h.render().unwrap().save(folder.join("delete.png")).unwrap();
         assert_eq!(h.state().session.document(), &before, "opening definition controls never edits the document");
+    }
+
+    /// Tags that read the same show the end of their id: so do two without a title, whatever stands
+    /// where the title should be.
+    #[test]
+    fn tags_that_read_the_same_are_told_apart() {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let on = app.canvas;
+        let ids: Vec<TagId> = (1..=5).map(|n| TagId::from_bytes([n; 16])).collect();
+        for (id, title) in ids.iter().zip(["", " ", "Alike", "Alike", "Other"]) {
+            let tag = Tag { id: *id, title: title.into(), color: None };
+            app.session.dispatch("tag.put", &serde_json::json!({"canvas": on, "tag": tag})).unwrap();
+        }
+        let canvas = app.session.document().canvases().get(&on).unwrap();
+        for (at, twin) in [(0, true), (1, true), (2, true), (3, true), (4, false)] {
+            let tag = canvas.tags().get(&ids[at]).unwrap();
+            let words = Words::of(canvas, &ids, at, tag, "");
+            let id = ids[at].to_string();
+            let end = &id[id.len() - 6..];
+            assert_eq!(words.detail, if twin { end } else { "" }, "{:?}", tag.title);
+        }
     }
 }

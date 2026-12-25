@@ -11,6 +11,8 @@ pub enum ComfyError {
     InvalidSetting(String),
     /// A response or file was larger than its cap.
     TooLarge { what: &'static str, size: usize, limit: usize },
+    /// ComfyUI's own answer (what) lists more files, nodes or text than is kept.
+    OverLimit(&'static str),
     /// A response or file is not the JSON shape ComfyUI sends.
     Malformed { what: &'static str, message: String },
     /// The workflow can't be used as given.
@@ -42,6 +44,7 @@ impl fmt::Display for ComfyError {
             Self::InvalidUrl(m) => write!(f, "invalid ComfyUI server URL: {m}"),
             Self::InvalidSetting(m) => write!(f, "invalid ComfyUI server setting: {m}"),
             Self::TooLarge { what, size, limit } => write!(f, "{what} is {size} bytes, more than the {limit}-byte limit"),
+            Self::OverLimit(what) => write!(f, "{what} from ComfyUI lists more than NodeCraft keeps"),
             Self::Malformed { what, message } => write!(f, "unexpected {what} from ComfyUI: {message}"),
             Self::InvalidWorkflow(m) => write!(f, "invalid ComfyUI workflow: {m}"),
             Self::MissingNodes(classes) => {

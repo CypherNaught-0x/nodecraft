@@ -1,9 +1,9 @@
 # Local comments and Note nodes
 
 Comments are local document data. Use **Comments** to pin a discussion on the canvas or on the
-single selected node, or right-click a node and choose **Comment on this node**. **C** starts a
+single selected node, or right-click a node and choose **Comment on this card**. **C** starts a
 canvas pin at the pointer (or canvas center), yielding to text editors, popups and gestures.
-**Add Note** creates a normal `structure.note` node with a schema-generated plain-text body.
+**Add note** creates a normal `structure.note` node with a schema-generated plain-text body.
 Notes have no ports and plan no jobs; they do not send text to a provider.
 
 A discussion has a root message and ordered, flat replies. Open a numbered pin or its list entry
@@ -96,7 +96,8 @@ changes. A local project trusts its owner.
 ## Authors and roles in a shared project
 
 When a project is shared live, a share link gives its holder a role and a name
-([decision](decisions/2026-10-22-share-links.md)). Roots and replies carry an optional `author`
+([decision](decisions/2026-10-22-share-links.md)). Whoever shares the project chooses both in the
+Share panel and can change them while the person is here. Roots and replies carry an optional `author`
 (at most 128 bytes, not blank, no control characters): new messages are stamped with the
 session's share name, and an owner's own messages carry none.
 

@@ -144,6 +144,7 @@ fn technique(id: &str, title: &str, description: &str) -> Example {
         node,
         port: "out".into(),
         port_type: nodecraft_types::PortType { modality: Modality::Text, many: false },
+        key: None,
     };
     let info = Technique {
         id: TechniqueId::from_bytes(ident(id, 201)),
@@ -183,7 +184,7 @@ fn technique(id: &str, title: &str, description: &str) -> Example {
 pub fn examples() -> Vec<Example> {
     let mut out = vec![];
     for (id, title, kind, model, prompt, feature) in [
-        ("generate-text", "Generate text", "generation.text", "openai.gpt-4.1-mini", "Describe a paper boat in one sentence.", "text-generation"),
+        ("generate-text", "Generate text", "generation.text", "openai.gpt-6-luna", "Describe a paper boat in one sentence.", "text-generation"),
         ("generate-image", "Generate an image", "generation.image", "fal.flux-schnell", "A blue paper boat on a quiet pond", "image-generation"),
         ("generate-video", "Generate a video", "generation.video", "fal.wan22", "A paper boat drifting across a quiet pond", "video-generation"),
         ("generate-audio", "Generate speech", "generation.audio", "fal.kokoro", "A paper boat floats on a quiet pond.", "audio-generation"),
@@ -223,7 +224,7 @@ pub fn examples() -> Vec<Example> {
         );
         let bytes = nodecraft_media::pdf_fixture::pdf(&["BT /F1 18 Tf 20 100 Td (A paper boat) Tj ET"]);
         let source = g.media("source.document", "application/pdf", &bytes);
-        let n = g.generation("generation.text", "openai.gpt-4.1-mini", "Summarize the attached document.");
+        let n = g.generation("generation.text", "openai.gpt-6-luna", "Summarize the attached document.");
         g.wire(source, "out", n, "document", 0);
         out.push(g.finish(&["document-aware-generation"]));
     }
@@ -263,7 +264,7 @@ pub fn examples() -> Vec<Example> {
             "An image feeds a text model that writes the downstream edit prompt. The same original also feeds the edit model. Replace the source or change the text instruction; the generated text controls the connected image prompt.",
         );
         let source = g.image(120);
-        let helper = g.generation("generation.text", "openai.gpt-4.1-mini", "Write a short image-edit instruction inspired by this picture.");
+        let helper = g.generation("generation.text", "openai.gpt-6-luna", "Write a short image-edit instruction inspired by this picture.");
         let generated = g.generation("generation.image", "fal.grok-image2-edit", "");
         g.wire(source, "out", helper, "image", 0);
         g.wire(helper, "out", generated, "prompt", 0);
@@ -279,7 +280,7 @@ pub fn examples() -> Vec<Example> {
             "Edit the Batch items. CSV uses the first column after its header; a prompt list uses one line per item. The downstream text step runs once per item.",
         );
         let b = g.node("structure.batch", &[("text", t(text)), ("split", t(split))]);
-        let n = g.generation("generation.text", "openai.gpt-4.1-mini", "Write a one-sentence illustration prompt.");
+        let n = g.generation("generation.text", "openai.gpt-6-luna", "Write a one-sentence illustration prompt.");
         g.wire(b, "item", n, "prompt", 0);
         out.push(g.finish(&[id]));
     }
@@ -293,11 +294,11 @@ pub fn examples() -> Vec<Example> {
         let a = g.node("structure.batch", &[("text", t("Boat\nKite")), ("pairing", t(pairing))]);
         let b = g.node("structure.batch", &[("text", t("Blue\nOrange")), ("pairing", t(pairing))]);
         // A single-input step after each batch preserves fan-out before a list input could collect it.
-        let left = g.generation("generation.text", "openai.gpt-4.1-mini", "");
-        let right = g.generation("generation.text", "openai.gpt-4.1-mini", "");
+        let left = g.generation("generation.text", "openai.gpt-6-luna", "");
+        let right = g.generation("generation.text", "openai.gpt-6-luna", "");
         g.wire(a, "item", left, "prompt", 0);
         g.wire(b, "item", right, "prompt", 0);
-        let n = g.generation("generation.text", "openai.gpt-4.1-mini", "Combine these two ideas.");
+        let n = g.generation("generation.text", "openai.gpt-6-luna", "Combine these two ideas.");
         g.wire(left, "out", n, "prompt", 0);
         g.wire(right, "out", n, "prompt", 1);
         out.push(g.finish(&[&id]));
@@ -350,8 +351,8 @@ pub fn examples() -> Vec<Example> {
             mapping: Mapping {
                 inputs: vec![],
                 params: vec![
-                    MappedParam { node: "2".into(), input: "text".into(), spec: spec("prompt", t("A blue paper boat")) },
-                    MappedParam { node: "1".into(), input: "ckpt_name".into(), spec: spec("checkpoint", t("v1-5-pruned-emaonly.safetensors")) },
+                    MappedParam { node: "2".into(), input: "text".into(), spec: spec("prompt", t("A blue paper boat")), seed: None },
+                    MappedParam { node: "1".into(), input: "ckpt_name".into(), spec: spec("checkpoint", t("v1-5-pruned-emaonly.safetensors")), seed: None },
                 ],
                 outputs: vec![MappedOutput { node: "6".into(), label: "Saved image".into(), modality: Modality::Image }],
                 partners: vec![],
@@ -460,7 +461,11 @@ pub fn examples() -> Vec<Example> {
     for kind in ["mesh.photo", "mesh.views", "mesh.turntable"] {
         let mut g = Graph::new(
             &format!("action-{}", kind.replace('.', "-")),
-            kind,
+            match kind {
+                "mesh.photo" => "Photograph a 3D model",
+                "mesh.views" => "Lay out views of a 3D model",
+                _ => "Film a 3D model turning",
+            },
             "An original GLB triangle feeds this local 3D capture. Edit its camera and look; rendered copies preserve the original model. Native GPU required; turntable also needs configured FFmpeg.",
         );
         let source = g.media("source.mesh", "model/gltf-binary", include_bytes!("../../../providers/src/fal/fixtures/triangle.glb"));
@@ -477,6 +482,7 @@ pub fn examples() -> Vec<Example> {
     video_kinds.extend(nodecraft_nodes::video_frames::kinds().unwrap());
     video_kinds.extend(nodecraft_nodes::video_look::kinds().unwrap());
     video_kinds.extend(nodecraft_nodes::video_split::kinds().unwrap());
+    video_kinds.push(nodecraft_nodes::video_convert::video_kind());
     for kind in video_kinds {
         let d = kind.descriptor();
         let mut g = Graph::new(
@@ -558,7 +564,7 @@ pub fn examples() -> Vec<Example> {
         )
         .unwrap();
         let f = g.configured("source.folder", &[], config);
-        let n = g.generation("generation.text", "openai.gpt-4.1-mini", "Describe this scene in one sentence.");
+        let n = g.generation("generation.text", "openai.gpt-6-luna", "Describe this scene in one sentence.");
         g.wire(f, "file", n, "prompt", 0);
         out.push(g.finish(&["folder", "folder-filter", "folder-range"]));
     }
@@ -600,6 +606,30 @@ pub fn examples() -> Vec<Example> {
         out.push(g.finish(&["generation-sheet", "variations"]));
     }
     out
+}
+
+/// A model with an announced end would leave a starter refused from that day (#952).
+#[test]
+fn templates952_authored_starters_use_no_model_with_an_announced_end() {
+    let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
+    for example in examples() {
+        assert_eq!(ending_models(&example.snapshot, &catalog), Vec::<String>::new(), "{}", example.id);
+    }
+}
+
+/// The models `snapshot`'s cards use whose provider announced their end.
+pub fn ending_models(snapshot: &Snapshot, catalog: &nodecraft_catalog::Catalog) -> Vec<String> {
+    let nodes = snapshot.project.canvases().values().flat_map(|canvas| canvas.nodes().values());
+    let models = nodes.filter_map(|node| match node.params.get("model") {
+        Some(Value::Text(model)) => catalog.get(model).filter(|model| model.retires.is_some()),
+        _ => None,
+    });
+    models.map(|model| model.id.clone()).collect()
+}
+
+/// Whether a card in `snapshot` holds a choice its provider has switched off (#1221).
+pub fn needs_an_update(snapshot: &Snapshot, catalog: &GenerationCatalog) -> bool {
+    snapshot.project.canvases().values().flat_map(|canvas| canvas.nodes().values()).any(|node| catalog.retired_value(node).is_some())
 }
 
 #[test]

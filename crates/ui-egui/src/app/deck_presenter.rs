@@ -7,7 +7,8 @@
 use super::NodeCraftApp;
 use super::layer_editor::{Art, Rendered, Stage, draw_layer, render, render_key, render_scale};
 use super::layer_fonts::{FontFiles, HeldFont};
-use crate::ids;
+use crate::type_roles::Role;
+use crate::{controls, icons::Icon, ids};
 use egui::{Pos2, Rect, Sense, Vec2};
 use nodecraft_actions::deck::{self, Shown, Slide};
 use nodecraft_actions::layers::{self, Content, Frame};
@@ -19,6 +20,9 @@ use std::collections::HashMap;
 /// How far right of the selection a new Deck card goes.
 const GAP: f32 = 360.0;
 
+/// Below this width the buttons under a slide are icons.
+const BRIEF: f32 = 480.0;
+
 pub(super) struct Presenter {
     pub(super) canvas: CanvasId,
     pub(super) node: NodeId,
@@ -28,11 +32,13 @@ pub(super) struct Presenter {
     /// The current slide's rendered text and shape layers, by layer id.
     textures: HashMap<String, Rendered>,
     pub(super) font_files: FontFiles,
+    /// The characters no font here has on the slide shown, by document revision, slide and fonts.
+    gaps: Option<((u64, usize, u64), Vec<String>)>,
 }
 
 impl Presenter {
     pub(super) fn new(canvas: CanvasId, node: NodeId) -> Self {
-        Self { canvas, node, index: 0, listing: None, textures: HashMap::new(), font_files: FontFiles::default() }
+        Self { canvas, node, index: 0, listing: None, textures: HashMap::new(), font_files: FontFiles::default(), gaps: None }
     }
 }
 
@@ -127,7 +133,7 @@ impl NodeCraftApp {
         let Some(canvas) = document.canvases().get(&self.canvas) else { return };
         let picked: Vec<_> = self.selection.nodes().iter().filter_map(|id| canvas.nodes().get(id)).filter(|n| n.kind != nodecraft_nodes::deck::ID).collect();
         let (Some(right), Some(top)) = (picked.iter().map(|n| n.pos.x).reduce(f32::max), picked.iter().map(|n| n.pos.y).reduce(f32::min)) else {
-            self.notice = Some("Select cards to present.".into());
+            self.notice = self.notices.warning("Select cards to present.");
             return;
         };
         let nodes: Vec<NodeId> = picked.iter().map(|n| n.id).collect();
@@ -141,7 +147,7 @@ impl NodeCraftApp {
             })
             .collect();
         let Some(id) = ids::node_id(document, ("deck", self.session.revision())) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let params = json!({"canvas": self.canvas, "id": id, "pos": {"x": right + GAP, "y": top}, "title": "Deck", "nodes": nodes, "fields": fields});
@@ -169,7 +175,7 @@ impl NodeCraftApp {
             match listed.and_then(|v| listing(v).ok_or_else(|| "The deck's slides can't be read.".to_owned())) {
                 Ok(listing) => presenter.listing = Some((revision, listing)),
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }
@@ -190,47 +196,72 @@ impl NodeCraftApp {
             _ => {}
         }
 
-        presenter.font_files.load(self.session.assets(), &listing.fonts);
+        // What each layer of the slide shows.
+        let slide = listing.slides.get(presenter.index);
+        let drawn = slide.map(|(slide, sources)| {
+            deck::drawable(slide, listing.frame, |origin, nth| match sources.iter().find(|s| s.origin == origin && s.nth == nth) {
+                Some(Source { image: Some(image), .. }) => Shown::Image(image.clone()),
+                Some(Source { text: Some(text), .. }) => Shown::Text(text.clone()),
+                _ => Shown::Missing,
+            })
+        });
+
+        presenter.font_files.load(&ctx, self.session.assets(), &listing.fonts);
         let mut missing_fonts: Vec<&str> = Vec::new();
+        let mut waits = false;
         for layer in listing.slides.get(presenter.index).into_iter().flat_map(|(slide, _)| slide.layers.iter().filter_map(|item| item.layer())) {
             if layer.visible
                 && let Content::Text { font, .. } = &layer.content
                 && !presenter.font_files.readable(&listing.fonts, font)
                 && !missing_fonts.iter().any(|name| layers::same_name(name, font))
             {
+                waits |= presenter.font_files.waits(&listing.fonts, font);
                 missing_fonts.push(font);
             }
         }
         let font_notice = match missing_fonts.as_slice() {
             [] => None,
+            _ if waits => Some("Using Lato until the project's storage is free".to_owned()),
             [name] => Some(format!("Using Lato for {name}")),
             names => Some(format!("Using Lato for {} unavailable fonts", names.len())),
+        };
+        let fonts = presenter.font_files.fonts(&listing.fonts);
+        let fonts_key = presenter.font_files.render_key(&listing.fonts);
+        // Looked up once a slide: it reads every character.
+        let asked = (revision, presenter.index, fonts_key);
+        if presenter.gaps.as_ref().is_none_or(|(key, _)| *key != asked) {
+            let mut missing: Vec<String> = Vec::new();
+            for layer in drawn.iter().flat_map(|d| &d.layers).filter(|l| l.visible) {
+                for c in layers::text_report(layer, &fonts).unwrap_or_default().missing {
+                    if !missing.contains(&c) {
+                        missing.push(c);
+                    }
+                }
+            }
+            presenter.gaps = Some((asked, missing));
+        }
+        let missing = presenter.gaps.as_ref().map_or(&[][..], |(_, missing)| missing);
+        // What a font lacks isn't known before it is read.
+        let gaps = (!missing.is_empty() && !waits).then(|| format!("No font here has {}", layers::quoted(missing)));
+        let font_notice = match (font_notice, gaps) {
+            (Some(font), Some(gaps)) => Some(format!("{font} · {gaps}")),
+            (font, gaps) => font.or(gaps),
         };
         let t = *self.theme.tokens();
         let content = ctx.content_rect();
         let gap = t.control_gap * 2.0;
-        let footer = t.control_gap * if font_notice.is_some() { 10.0 } else { 6.0 };
+        let footer = t.control_height + if font_notice.is_some() { Role::Hint.line_height() + t.space_s } else { 0.0 };
         let frame = listing.frame;
         let (fw, fh) = (f64::from(frame.width), f64::from(frame.height));
-        let room = (content.size() - Vec2::new(gap * 2.0, gap * 2.0 + footer)).max(Vec2::splat(1.0));
+        // Between the slide and the buttons as well as round them.
+        let room = (content.size() - Vec2::new(gap * 2.0, gap * 3.0 + footer)).max(Vec2::splat(1.0));
         let scale = (f64::from(room.x) / fw).min(f64::from(room.y) / fh);
         let size = Vec2::new((fw * scale) as f32, (fh * scale) as f32);
         let slide_rect = Rect::from_center_size(Pos2::new(content.center().x, content.min.y + gap + room.y / 2.0), size);
         let stage = Stage { origin: slide_rect.min, scale };
 
-        // What each layer of the slide shows.
-        let slide = listing.slides.get(presenter.index);
-        let drawn = slide.map(|(slide, sources)| {
-            deck::drawable(slide, frame, |origin, nth| match sources.iter().find(|s| s.origin == origin && s.nth == nth) {
-                Some(Source { image: Some(image), .. }) => Shown::Image(image.clone()),
-                Some(Source { text: Some(text), .. }) => Shown::Text(text.clone()),
-                _ => Shown::Missing,
-            })
-        });
         let edge = (content.size().max_elem() * ctx.pixels_per_point()).min(2048.0);
         let render_at = render_scale(scale * f64::from(ctx.pixels_per_point()));
-        let fonts = presenter.font_files.fonts(&listing.fonts);
-        let fonts_key = presenter.font_files.render_key(&listing.fonts);
         let mut art = HashMap::new();
         for layer in drawn.iter().flat_map(|d| &d.layers) {
             let shown = match &layer.content {
@@ -238,7 +269,7 @@ impl NodeCraftApp {
                     let image = drawn.as_ref().and_then(|d| d.images.get(*input as usize));
                     let texture = image.and_then(|asset| {
                         let assets = self.session.assets();
-                        match self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(asset)) {
+                        match self.previews.request_asset(&ctx, asset, edge, || assets.preview_read(asset)) {
                             crate::preview::Preview::Ready { texture, source_size, .. } => Some((texture, source_size)),
                             _ => None,
                         }
@@ -277,7 +308,7 @@ impl NodeCraftApp {
                     slide_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     if listing.writable { "This deck has no slides yet." } else { "This deck was made by a newer NodeCraft and can't be shown here." },
-                    egui::FontId::proportional(t.control_gap * 4.0),
+                    egui::FontId::proportional(t.display_size),
                     t.text_muted,
                 );
             }
@@ -285,32 +316,51 @@ impl NodeCraftApp {
                 presenter.index = presenter.index.saturating_add(1).min(count.saturating_sub(1));
                 presenter.textures.clear();
             }
+            let shown = presenter.index.saturating_add(1);
             let bar = Rect::from_min_max(Pos2::new(content.min.x + gap, slide_rect.max.y + gap), Pos2::new(content.max.x - gap, content.max.y - gap));
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
                 if let Some(message) = &font_notice {
-                    ui.add(egui::Label::new(egui::RichText::new(message).color(t.stale)).truncate()).on_hover_text(missing_fonts.join("\n"));
+                    ui.add(egui::Label::new(Role::Hint.text(message, t.stale)).truncate()).on_hover_text(missing_fonts.join("\n"));
+                    ui.add_space(t.space_s);
                 }
-                ui.horizontal(|ui| {
-                    let name = slide.map_or("", |(s, _)| s.name.as_str());
-                    let place = if count == 0 { "0 / 0".to_owned() } else { format!("{} / {count}", presenter.index.saturating_add(1)) };
-                    ui.label(if name.is_empty() { place } else { format!("{place} · {name}") });
-                    let missing = drawn.as_ref().map_or(0, |d| d.missing.len());
-                    if missing > 0 {
-                        let what = if missing == 1 { "1 source has nothing to show".to_owned() } else { format!("{missing} sources have nothing to show") };
-                        ui.label(egui::RichText::new(what).color(t.text_muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = t.space_s;
+                    // In a narrow window the arrows go without their words.
+                    let brief = bar.width() < BRIEF;
+                    close |= controls::button("Done").show(ui, &t).on_hover_text("Esc").clicked();
+                    let last = (presenter.index.saturating_add(1) >= count).then_some("This is the last slide");
+                    let first = (presenter.index == 0).then_some("This is the first slide");
+                    let next = if brief {
+                        controls::tool_button(ui, &t, Icon::Right, "Next", None, "Show the next slide", last)
+                    } else {
+                        controls::button("Next").icon_after(Icon::Right).enabled(last).show(ui, &t)
+                    };
+                    if next.clicked() {
+                        presenter.index = presenter.index.saturating_add(1);
+                        presenter.textures.clear();
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close |= ui.button("Done").on_hover_text("Esc").clicked();
-                        if ui.add_enabled(presenter.index.saturating_add(1) < count, egui::Button::new("Next")).clicked() {
-                            presenter.index = presenter.index.saturating_add(1);
-                            presenter.textures.clear();
-                        }
-                        if ui.add_enabled(presenter.index > 0, egui::Button::new("Previous")).clicked() {
-                            presenter.index = presenter.index.saturating_sub(1);
-                            presenter.textures.clear();
-                        }
+                    let previous = if brief {
+                        controls::tool_button(ui, &t, Icon::Left, "Previous", None, "Show the slide before", first)
+                    } else {
+                        controls::button("Previous").icon(Icon::Left).enabled(first).show(ui, &t)
+                    };
+                    if previous.clicked() {
+                        presenter.index = presenter.index.saturating_sub(1);
+                        presenter.textures.clear();
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let line = |ui: &mut egui::Ui, text| ui.add(egui::Label::new(text).truncate());
                         if let Some(notice) = &notice {
-                            ui.label(egui::RichText::new(notice).color(t.danger));
+                            line(ui, Role::Hint.text(notice, t.danger));
+                        }
+                        let name = slide.map_or("", |(s, _)| s.name.as_str());
+                        let place = if count == 0 { "0 / 0".to_owned() } else { format!("{shown} / {count}") };
+                        let words = if name.is_empty() { place } else { format!("{place} · {name}") };
+                        line(ui, Role::Name.text(words, t.text));
+                        let missing = drawn.as_ref().map_or(0, |d| d.missing.len());
+                        if missing > 0 {
+                            let what = if missing == 1 { "1 source has nothing to show".to_owned() } else { format!("{missing} sources have nothing to show") };
+                            line(ui, Role::Hint.text(what, t.text_muted));
                         }
                     });
                 });

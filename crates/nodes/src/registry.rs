@@ -46,6 +46,7 @@ impl Registry {
         for kind in crate::video_split::kinds()? {
             registry.register(Box::new(kind))?;
         }
+        registry.register(Box::new(crate::video_convert::video_kind()))?;
         registry.register(Box::new(crate::shader::kind()?))?;
         registry.register(Box::new(crate::mask::kind()))?;
         registry.register(Box::new(crate::mesh::convert_kind()))?;

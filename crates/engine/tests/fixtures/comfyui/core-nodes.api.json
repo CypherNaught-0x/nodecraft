@@ -1,0 +1,158 @@
+{
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 64,
+      "height": 48,
+      "batch_size": 1,
+      "color": 12597547
+    }
+  },
+  "2": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 64,
+      "height": 48,
+      "batch_size": 1,
+      "color": 255
+    }
+  },
+  "3": {
+    "class_type": "ComfyMathExpression",
+    "inputs": {
+      "expression": "a * 2",
+      "values.a": 20
+    }
+  },
+  "4": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": [
+        "3",
+        1
+      ],
+      "height": 40,
+      "batch_size": 1,
+      "color": 65280
+    }
+  },
+  "5": {
+    "class_type": "ImageBlur",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "blur_radius": 1,
+      "sigma": 1.0
+    }
+  },
+  "6": {
+    "class_type": "ImageSharpen",
+    "inputs": {
+      "image": [
+        "5",
+        0
+      ],
+      "sharpen_radius": 1,
+      "sigma": 1.0,
+      "alpha": 1.0
+    }
+  },
+  "7": {
+    "class_type": "ComfyAndNode",
+    "inputs": {
+      "values.value0": true,
+      "values.value1": true
+    }
+  },
+  "8": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "7",
+        0
+      ],
+      "on_true": [
+        "6",
+        0
+      ],
+      "on_false": [
+        "2",
+        0
+      ]
+    }
+  },
+  "9": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {
+      "input": [
+        "8",
+        0
+      ],
+      "resize_type": "scale dimensions",
+      "resize_type.width": 40,
+      "resize_type.height": 40,
+      "resize_type.crop": "disabled",
+      "scale_method": "nearest-exact"
+    }
+  },
+  "10": {
+    "class_type": "PadImageNode",
+    "inputs": {
+      "image": [
+        "9",
+        0
+      ],
+      "padding_type": "pad dimensions",
+      "padding_type.left": 4,
+      "padding_type.top": 4,
+      "padding_type.right": 4,
+      "padding_type.bottom": 4,
+      "padding_style": "color",
+      "padding_style.color": "#00ff00",
+      "padding_style.feathering": 0
+    }
+  },
+  "11": {
+    "class_type": "ImageOffset",
+    "inputs": {
+      "image": [
+        "10",
+        0
+      ],
+      "unit": "percent",
+      "unit.offset_x": 50.0,
+      "unit.offset_y": 50.0,
+      "repeat_x": 1,
+      "repeat_y": 1
+    }
+  },
+  "12": {
+    "class_type": "BatchImagesNode",
+    "inputs": {
+      "images.image0": [
+        "11",
+        0
+      ],
+      "images.image1": [
+        "4",
+        0
+      ]
+    }
+  },
+  "13": {
+    "class_type": "SaveImageAdvanced",
+    "inputs": {
+      "images": [
+        "12",
+        0
+      ],
+      "filename_prefix": "NodeCraft/wide",
+      "format": "png",
+      "format.bit_depth": "8-bit",
+      "format.input_color_space": "sRGB",
+      "format.channels": "auto"
+    }
+  }
+}

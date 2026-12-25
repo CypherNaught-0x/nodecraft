@@ -30,7 +30,7 @@ fn edge(n: u8, from: u8, to: u8, port: &str, order: u32) -> Edge {
 }
 
 fn header(n: u8) -> CanvasPart {
-    CanvasPart::Header { id: cid(n), title: format!("Canvas {n}"), kind: CanvasKind::Canvas }
+    CanvasPart::Header { id: cid(n), title: format!("Canvas {n}"), kind: CanvasKind::Canvas, card_layout: Default::default() }
 }
 
 fn parts(nodes: &[u8], edges: Vec<Edge>) -> Parts {
@@ -146,7 +146,7 @@ fn parts_without_a_canvas_or_with_a_taken_id_are_left_out() {
     // that came as a header rather than whole.
     parts.nodes.push((cid(2), node(1)));
     parts.nodes.push((cid(3), node(2)));
-    parts.canvases.push(CanvasPart::Header { id: cid(4), title: "T".into(), kind: CanvasKind::Technique });
+    parts.canvases.push(CanvasPart::Header { id: cid(4), title: "T".into(), kind: CanvasKind::Technique, card_layout: Default::default() });
     let assembled = assemble(pid(), parts).unwrap();
     assert_eq!(assembled.dropped, BTreeSet::from([Part::Canvas(cid(4)), Part::Node(cid(2), nid(1)), Part::Node(cid(3), nid(2))]));
     assert!(assembled.project.canvases[&cid(1)].nodes.contains_key(&nid(1)));

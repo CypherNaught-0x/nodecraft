@@ -10,9 +10,13 @@
 //! The banner also offers to install the release (#540, [`installer`]) when this copy can replace
 //! itself: a signed build installed as an app bundle, AppImage or MSI. Nothing is downloaded until
 //! the person asks, and nothing restarts until they ask again.
+use super::notices::NoticeKind;
+use crate::controls::{self, Look, Size};
+use crate::type_roles::Role;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::settings::UpdateSettings;
 use nodecraft_engine::update_check::{self, Available, Check, Release, UPDATE_SERVICE};
+use nodecraft_engine::update_checks::{self, UpdateChecks};
 use nodecraft_engine::update_install::{self, APPLY_SERVICE, INSTALL_SERVICE, Install};
 use nodecraft_engine::{Session, build_info::VERSION};
 use nodecraft_providers::http::Http;
@@ -49,6 +53,9 @@ pub(super) struct UpdateChecker {
     done: Receiver<Done>,
     /// The startup check, which says nothing unless it finds a release.
     quiet: Option<u64>,
+    /// Whether the app checks at startup, shared with the `app.update_checks_*` commands, and
+    /// what the settings said when it was last compared with them.
+    startup: Option<(UpdateChecks, bool)>,
     /// The release the banner offers.
     pub(super) banner: Option<Available>,
     /// What updates this copy instead of the person, when something does.
@@ -149,8 +156,19 @@ impl UpdateChecker {
             asked.queued = Some(id);
             Ok(json!({"pending": id}))
         };
-        let checker =
-            Self { asked, asks, done, quiet: None, banner: None, managed: None, offered: None, installer: None, cannot_install: None, after_update: None };
+        let checker = Self {
+            asked,
+            asks,
+            done,
+            quiet: None,
+            startup: None,
+            banner: None,
+            managed: None,
+            offered: None,
+            installer: None,
+            cannot_install: None,
+            after_update: None,
+        };
         Ok((checker, Box::new(service)))
     }
 
@@ -185,7 +203,7 @@ impl UpdateChecker {
 
     /// Hands a queued request to the check thread and records a finished check, returning what to
     /// tell the person about it.
-    pub(super) fn tick(&mut self, session: &mut Session, settings: &UpdateSettings) -> Option<String> {
+    pub(super) fn tick(&mut self, session: &mut Session, settings: &UpdateSettings) -> Option<(NoticeKind, String)> {
         let queued = self.asked.borrow_mut().queued.take();
         if let Some(id) = queued {
             if self.asks.try_send(id).is_err() {
@@ -204,7 +222,7 @@ impl UpdateChecker {
         self.told(session, settings, id, result)
     }
 
-    fn told(&mut self, session: &mut Session, settings: &UpdateSettings, id: u64, result: Result<Vec<Release>, Error>) -> Option<String> {
+    fn told(&mut self, session: &mut Session, settings: &UpdateSettings, id: u64, result: Result<Vec<Release>, Error>) -> Option<(NoticeKind, String)> {
         self.asked.borrow_mut().running = None;
         let check = update_check::finish(session, id, settings.channel, result);
         let quiet = self.quiet == Some(id);
@@ -231,7 +249,22 @@ impl UpdateChecker {
         if check.error.is_none() {
             self.banner = None;
         }
-        Some(notice(&check))
+        let kind = if check.error.is_some() { NoticeKind::Error } else { NoticeKind::Info };
+        Some((kind, notice(&check)))
+    }
+
+    /// What the last update did, once: a success when this copy is the new version, plain
+    /// information when the person cancelled its installer, an error when it didn't install.
+    pub(super) fn take_after_update(&mut self) -> Option<(NoticeKind, String)> {
+        let told = self.after_update.take()?;
+        let kind = if told == install::updated() {
+            NoticeKind::Success
+        } else if told.ends_with(install::CANCELLED) {
+            NoticeKind::Info
+        } else {
+            NoticeKind::Error
+        };
+        Some((kind, told))
     }
 }
 
@@ -323,14 +356,49 @@ impl super::NodeCraftApp {
         }
     }
 
+    /// Keeps the startup check's setting and the session's copy of it the same. The palette's
+    /// commands, the banner and an agent's host change the copy, which is saved here and said;
+    /// a change made to the settings themselves goes the other way.
+    fn sync_startup_checks(&mut self) {
+        let (Some(updates), Some(store)) = (&mut self.updates, &mut self.store) else { return };
+        let saved = store.get().updates.check;
+        let Some((checks, seen)) = &mut updates.startup else {
+            let checks = UpdateChecks::new(saved);
+            match update_checks::install(&mut self.session, checks.clone()) {
+                Ok(()) => updates.startup = Some((checks, saved)),
+                Err(error) => log::warn!("the startup update check can't be changed here: {}", error.message),
+            }
+            return;
+        };
+        let wanted = checks.get();
+        if wanted == *seen {
+            checks.set(saved);
+            *seen = saved;
+            return;
+        }
+        *seen = wanted;
+        store.update(|settings| settings.updates.check = wanted);
+        self.notice = if wanted {
+            self.notices.success("NodeCraft checks for updates at startup.")
+        } else {
+            self.notices.with_action(
+                NoticeKind::Success,
+                "NodeCraft won't check for updates at startup. Check for Updates… in the palette still checks.",
+                "Undo",
+                update_checks::ON,
+            )
+        };
+    }
+
     /// Hands on and records update checks; repaints while one runs so its answer is seen.
     pub(super) fn tick_updates(&mut self, ctx: &egui::Context) {
+        self.sync_startup_checks();
         let Some(checker) = &mut self.updates else {
             return;
         };
         let settings = self.store.as_ref().map(|store| store.get().updates.clone()).unwrap_or_default();
-        if let Some(notice) = checker.tick(&mut self.session, &settings) {
-            self.notice = Some(notice);
+        if let Some((kind, notice)) = checker.tick(&mut self.session, &settings) {
+            self.notice = self.notices.notify(kind, notice);
         }
         let busy = self.runs.as_ref().is_some_and(|runs| runs.is_busy() || runs.has_waiting());
         if checker.tick_install(&mut self.session, busy) {
@@ -342,64 +410,64 @@ impl super::NodeCraftApp {
         }
     }
 
-    /// The banner offering a newer release, centred under the top row of canvas controls.
-    pub(super) fn show_update_banner(&mut self, ui: &egui::Ui, viewport: egui::Rect, t: &crate::theme::Tokens) {
+    /// The banner offering a newer release, above the notices.
+    pub(super) fn show_update_banner(&mut self, ui: &egui::Ui, t: &crate::theme::Tokens) {
         let Some(updates) = &self.updates else { return };
         let Some(available) = updates.banner.clone() else { return };
         let (managed, cannot_install, install) = (updates.managed, updates.cannot_install.clone(), updates.install_status());
         let busy = self.runs.as_ref().is_some_and(|runs| runs.is_busy() || runs.has_waiting());
+        // Off already, after a check asked for by hand: nothing to turn off.
+        let checks_at_startup = self.store.as_ref().is_none_or(|store| store.get().updates.check);
         let mut chosen = None;
-        egui::Area::new(ui.id().with("update_banner"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(viewport.center().x, viewport.min.y + t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap))
-            .pivot(egui::Align2::CENTER_TOP)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding).show(ui, |ui| {
-                    ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
-                    let kind = if available.prerelease { "A pre-release, " } else { "" };
-                    ui.label(format!("{kind}NodeCraft {} is available (this is {VERSION}).", available.version));
-                    if let Some(manager) = managed {
-                        ui.label(format!("Update it through {manager}."));
-                    }
-                    if let Some(why) = &cannot_install {
-                        ui.weak(why);
-                    }
-                    if let Some(Some(Install::Failed { error, .. })) = &install {
-                        ui.colored_label(t.danger, format!("The update didn't install: {error}"));
-                    }
-                    ui.horizontal(|ui| {
-                        match &install {
-                            Some(Some(Install::Downloading { version })) => {
-                                ui.spinner();
-                                ui.label(format!("Downloading and verifying NodeCraft {version}…"));
+        super::shell::notice_place::above(ui.ctx(), ui.id().with("update_banner"), t, |ui, width| {
+            crate::theme::bar_frame(t).inner_margin(egui::Vec2::splat(t.space_m)).show(ui, |ui| {
+                ui.set_max_width(width);
+                let kind = if available.prerelease { "A pre-release, " } else { "" };
+                ui.label(Role::Name.text(format!("{kind}NodeCraft {} is available (this is {VERSION}).", available.version), t.text));
+                if let Some(manager) = managed {
+                    ui.label(Role::Hint.text(format!("Update it through {manager}."), t.text_muted));
+                }
+                if let Some(why) = &cannot_install {
+                    ui.add(egui::Label::new(Role::Hint.text(why, t.text_muted)).wrap());
+                }
+                if let Some(Some(Install::Failed { error, .. })) = &install {
+                    crate::feedback::inline_error(ui, t, &format!("The update didn't install: {error}"));
+                }
+                ui.add_space(t.space_xs);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_s);
+                    let main = |words: &'static str| controls::button(words).look(Look::Primary).size(Size::Card);
+                    let quiet = |words: &'static str| controls::button(words).look(Look::Quiet).size(Size::Card);
+                    match &install {
+                        Some(Some(Install::Downloading { version })) => {
+                            controls::busy(ui, t, &format!("Downloading and verifying NodeCraft {version}…"));
+                        }
+                        Some(Some(Install::Ready { version })) if *version == available.version => {
+                            let why_not = busy.then_some("A generation is running; restart when it finishes.");
+                            if main("Restart to update").enabled(why_not).show(ui, t).clicked() {
+                                chosen = Some(Chosen::Command("app.restart_to_update"));
                             }
-                            Some(Some(Install::Ready { version })) if *version == available.version => {
-                                let restart = ui.add_enabled(!busy, egui::Button::new("Restart to update"));
-                                let restart = restart.on_disabled_hover_text("A generation is running; restart when it finishes.");
-                                if restart.clicked() {
-                                    chosen = Some(Chosen::Command("app.restart_to_update"));
-                                }
+                        }
+                        Some(status) => {
+                            let label = if matches!(status, Some(Install::Failed { .. })) { "Try again" } else { "Install update" };
+                            if main(label).show(ui, t).clicked() {
+                                chosen = Some(Chosen::Command("app.install_update"));
                             }
-                            Some(status) => {
-                                let label = if matches!(status, Some(Install::Failed { .. })) { "Try again" } else { "Install update" };
-                                if ui.button(label).clicked() {
-                                    chosen = Some(Chosen::Command("app.install_update"));
-                                }
-                            }
-                            None => {}
                         }
-                        if ui.button("Release notes").clicked() {
-                            chosen = Some(Chosen::Notes(available.url.clone()));
-                        }
-                        if ui.button("Dismiss").clicked() {
-                            chosen = Some(Chosen::Dismiss(available.version.clone()));
-                        }
-                        if ui.button("Don't check at startup").clicked() {
-                            chosen = Some(Chosen::StopChecking);
-                        }
-                    });
+                        None => {}
+                    }
+                    if controls::button("Release notes").size(Size::Card).show(ui, t).clicked() {
+                        chosen = Some(Chosen::Notes(available.url.clone()));
+                    }
+                    if quiet("Dismiss").show(ui, t).clicked() {
+                        chosen = Some(Chosen::Dismiss(available.version.clone()));
+                    }
+                    if checks_at_startup && quiet("Don't check at startup").show(ui, t).clicked() {
+                        chosen = Some(Chosen::StopChecking);
+                    }
                 });
             });
+        });
         let Some(chosen) = chosen else { return };
         match chosen {
             // The url is on NodeCraft's releases page: `update_check` keeps no other.
@@ -407,7 +475,7 @@ impl super::NodeCraftApp {
             // Failures show in the banner; a refusal (busy, nothing ready) becomes the notice.
             Chosen::Command(id) => {
                 if let Err(error) = self.session.dispatch(id, &json!({})) {
-                    self.notice = Some(error.message);
+                    self.notice = self.notices.error(error.message);
                 }
             }
             Chosen::Dismiss(version) => {
@@ -415,18 +483,18 @@ impl super::NodeCraftApp {
                     Some(store) => {
                         store.update(|settings| settings.updates.dismissed = Some(version));
                     }
-                    None => self.notice = Some(UNSAVED.into()),
+                    None => self.notice = self.notices.warning(UNSAVED),
                 }
                 self.close_update_banner();
             }
             Chosen::StopChecking => {
-                self.notice = Some(match &mut self.store {
-                    Some(store) => {
-                        store.update(|settings| settings.updates.check = false);
-                        "NodeCraft won't check for updates at startup. Check for Updates… in the palette still checks.".into()
-                    }
-                    None => UNSAVED.into(),
-                });
+                self.sync_startup_checks();
+                if self.store.is_none() {
+                    self.notice = self.notices.warning(UNSAVED);
+                } else if let Err(error) = self.session.dispatch(update_checks::OFF, &json!({})) {
+                    self.notice = self.notices.error(error.message);
+                }
+                self.sync_startup_checks();
                 self.close_update_banner();
             }
         }

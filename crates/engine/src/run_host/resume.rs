@@ -3,26 +3,31 @@
 //! request its adapter staged (#664) has that request sent again exactly, under its key, and is
 //! polled from the handle that brings. When it ends its charge
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
-//! be (see [`super::RunHost::resume`]).
-use super::held::{self, Held, HeldResult};
-use super::{HELD_NOTE, RunNotice, assets, lock};
+//! be (see [`super::RunHost::resume`]): a batch's item in a partial result (#1239).
+use super::give_up::{ANOTHER_KEY, with_charge};
+use super::held::{self, Held};
+use super::made::{Came, Made};
+use super::unfinished::GIVEN_UP;
+use super::{RunNotice, assets, held_note, lock};
 use crate::Session;
+use crate::held_store::HeldItem;
 use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, QueuedJob, Sent};
 use crate::provider_routing::RegisteredProvider;
 use crate::run_jobs::{JobKey, JobState, JobView, Reports, RunJobs};
-use crate::run_journal::Submitted;
+use crate::run_journal::{InTechnique, MAX_ANSWERS, Submitted};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
+use nodecraft_graph::Canvas;
 use nodecraft_nodes::GenerateOutput;
-use nodecraft_providers::{Completed, ProviderJob, RunUpdate};
-use nodecraft_types::{CanvasId, NodeId};
+use nodecraft_providers::{Completed, ProviderJob, RunLimits, RunUpdate};
+use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// The [`JobKey::run`] of restored jobs; runs started in this session count from 1.
-pub(super) const RESUMED_RUN: u64 = 0;
+pub const RESUMED_RUN: u64 = 0;
 /// Attempts at following a restored job when the provider can't be reached, before it is kept
 /// for the next launch.
 const ATTEMPTS: u32 = 3;
@@ -36,6 +41,12 @@ struct Mailbox {
     reports: Reports,
     /// Handles a staged request sent again got back (#664).
     submitted: Vec<(JobId, nodecraft_providers::JobHandle)>,
+}
+
+impl assets::Deliveries for Mailbox {
+    fn deliveries(&mut self) -> &mut BTreeMap<JobId, assets::Delivery> {
+        &mut self.deliveries
+    }
 }
 
 /// Restored jobs being followed.
@@ -58,11 +69,9 @@ impl Default for Resumes {
 pub(super) enum Ended {
     /// It ended (finished, failed or was cancelled); its charge has settled.
     Settled,
-    /// The provider couldn't be reached: keep it for the next launch.
+    /// Its provider may still finish it, but couldn't be asked: keep it for a later run and the
+    /// next launch.
     Kept(Box<Submitted>),
-    /// It finished while its project was closed: wait for the project, then follow it again to
-    /// record its result. Its charge has settled, so it isn't charged again.
-    Parked(Box<Submitted>),
 }
 
 impl Resumes {
@@ -70,7 +79,7 @@ impl Resumes {
     pub(super) fn preparation_hook(&mut self, hook: Option<assets::Hook>) {
         self.preparation.hook = hook;
     }
-    fn runner(&mut self, runtime: &Arc<dyn Runtime>, budget: &JobBudget) -> Arc<ProviderRunner> {
+    fn runner(&mut self, runtime: &Arc<dyn Runtime>, budget: &JobBudget, limits: RunLimits) -> Arc<ProviderRunner> {
         if let Some(runner) = &self.runner {
             return Arc::clone(runner);
         }
@@ -80,17 +89,10 @@ impl Resumes {
         let runner = Arc::new(
             ProviderRunner::new(
                 Arc::clone(runtime),
-                nodecraft_providers::RunLimits::default(),
+                limits,
                 Arc::new(move |job, delivery| {
-                    let (delivery, work) = assets::Delivery::new(delivery);
+                    let delivery = assets::Delivery::new(delivery, job, &prepare);
                     lock(&deliveries).deliveries.insert(job, delivery);
-                    if let Some(completed) = work {
-                        let prepared = prepare.prepare(job, &completed);
-                        if let Some(delivery) = lock(&deliveries).deliveries.get_mut(&job) {
-                            delivery.prepared = Some(prepared);
-                            delivery.preparing = false;
-                        }
-                    }
                 }),
                 Arc::new(move |job, sent: Sent<'_>, update: RunUpdate| {
                     let mut mailbox = lock(&reports);
@@ -106,16 +108,20 @@ impl Resumes {
         runner
     }
 
-    /// Starts following `entry` on `binding`, its provider.
+    /// Starts following `entry` on `binding`, its provider, for as long as the host's `limits`
+    /// have a run's own jobs followed.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &mut self,
-        entry: Submitted,
+        mut entry: Submitted,
         binding: &RegisteredProvider,
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
+        limits: RunLimits,
         store: Arc<nodecraft_format::AssetStore>,
+        up_to: bool,
     ) -> Result<(), Box<(Submitted, String)>> {
-        let runner = self.runner(runtime, budget);
+        let runner = self.runner(runtime, budget, limits);
         let id = JobId(self.next);
         let lane = match Lane::for_target(binding.target()) {
             Ok(lane) => lane,
@@ -124,7 +130,7 @@ impl Resumes {
         let job = ProviderJob { model: entry.model.clone(), params: Default::default(), inputs: Vec::new(), idempotency_key: entry.key.clone() };
         // A resumed job carries no token rates (#595): one that reports tokens but no cost settles
         // at its estimate. Chat adapters answer from submit, so they save no handle to resume.
-        let price = entry.priced.then(|| JobPrice { project: Some(entry.project), ..JobPrice::new(entry.node, entry.model.clone(), entry.estimate) });
+        let price = entry.priced.then(|| JobPrice { project: Some(entry.project), up_to, ..JobPrice::new(entry.node, entry.model.clone(), entry.estimate) });
         runner.register(id, QueuedJob::resume(binding.clone(), job, price));
         let restored = match &entry.staged {
             Some(staged) if entry.handle.remote_id.is_empty() => runner.restore_target_staged(binding, entry.key.clone(), entry.generation, staged.clone()),
@@ -134,33 +140,23 @@ impl Resumes {
             runner.forget(id);
             return Err(Box::new((entry, error.message)));
         }
+        if entry.is_lost() && !runner.sent_earlier(id, &entry.key, entry.generation, entry.sent_with) {
+            runner.forget(id);
+            return Err(Box::new((entry, ANOTHER_KEY.into())));
+        }
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
         self.preparation.register(id, store, entry.routes.clone());
-        let view = JobView {
-            key: JobKey { run: RESUMED_RUN, job: id },
-            canvas: entry.canvas,
-            node: entry.node,
-            provider: Some(entry.target.adapter().to_owned()),
-            model: Some(entry.model.clone()),
-            estimate: entry.estimate,
-            state: JobState::Queued,
-            sent: true,
-            cancel_requested: false,
-            cancel_refused: false,
-            reported_sent: true,
-            partial: None,
-            partial_attempt: 0,
-            unrefused_attempt: false,
-            preview: None,
-            made: None,
-        };
-        self.jobs.live.insert(id, view);
+        self.jobs.live.insert(id, view(&entry, id, up_to));
         self.jobs.started(id, 1);
         let start = Start { job: id, lane, attempt: 1, idempotency_key: entry.key.clone() };
+        let stopped = entry.stopped;
+        // How it ends is news again.
+        entry.ended = false;
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
+        let preparation = self.preparation.worker();
         runtime.spawn(Box::pin(async move {
             let mut start = start;
             let mut wait = BACKOFF_MS;
@@ -177,20 +173,38 @@ impl Resumes {
                     outcome => break outcome,
                 }
             };
+            assets::prepare_delivery(Arc::clone(&mailbox), id, preparation).await;
             lock(&mailbox).outcomes.push((id, outcome));
         }));
+        if stopped {
+            // Stopped before the restart: ask the provider again.
+            self.cancel(id);
+        }
         Ok(())
+    }
+
+    /// The view of a restored job that ends without being followed: because it was stopped, unless the
+    /// caller says otherwise.
+    pub(super) fn never_followed(&mut self, entry: &Submitted, up_to: bool) -> JobView {
+        let id = JobId(self.next);
+        self.next = self.next.saturating_add(1);
+        JobView { state: JobState::Cancelled, ..view(entry, id, up_to) }
     }
 
     /// Asks a restored job to stop; whether it was one.
     pub(super) fn cancel(&mut self, job: JobId) -> bool {
         self.preparation.cancel(job);
-        let Some((_, cancel)) = self.live.get(&job) else { return false };
+        let Some((entry, cancel)) = self.live.get_mut(&job) else { return false };
+        entry.stopped = true;
         cancel.cancel();
         if let Some(view) = self.jobs.live.get_mut(&job) {
             view.cancel_requested = true;
         }
         true
+    }
+    /// Whether anything is followed, and the cards whose job was asked to stop.
+    pub(super) fn stopped_cards(&self) -> (bool, std::collections::BTreeSet<nodecraft_types::NodeId>) {
+        (!self.live.is_empty(), self.live.values().filter(|(entry, _)| entry.stopped).map(|(entry, _)| entry.node).collect())
     }
     pub(super) fn cancel_preparation(&self) {
         self.preparation.cancel_all();
@@ -217,18 +231,31 @@ impl Resumes {
         for (id, handle) in submitted {
             if let Some((entry, _)) = self.live.get_mut(&id) {
                 entry.handle = handle;
-                entry.staged = None;
+                (entry.staged, entry.sent_with) = (None, None);
                 handled = true;
             }
         }
         handled
     }
-    pub(super) fn absorb(&mut self, session: &mut Session, budget: &JobBudget, held: &Mutex<Held>, notices: &mut Vec<RunNotice>) -> (Vec<Ended>, bool) {
+    pub(super) fn absorb(
+        &mut self,
+        session: &mut Session,
+        budget: &JobBudget,
+        held: &Mutex<Held>,
+        made: &mut Made,
+        notices: &mut Vec<RunNotice>,
+        busy: &dyn Fn(CanvasId, NodeId) -> bool,
+    ) -> (Vec<Ended>, bool) {
         // One critical section: a driver pushes its handle and then its outcome, so an outcome
         // taken here always comes with every handle pushed before it.
-        let (outcomes, mut reports, submitted) = {
+        let (outcomes, mut reports, submitted): (Vec<(JobId, Outcome)>, _, _) = {
             let mut mailbox = lock(&self.mailbox);
-            (std::mem::take(&mut mailbox.outcomes), std::mem::take(&mut mailbox.reports), std::mem::take(&mut mailbox.submitted))
+            // A batch's item waits while a run of its card goes on: that run records a result without
+            // it, which it then completes. Until then its handle stays saved.
+            let waits = |id: &JobId| self.live.get(id).is_some_and(|(entry, _)| of_batch(entry) && busy(entry.canvas, entry.node));
+            let (wait, now) = std::mem::take(&mut mailbox.outcomes).into_iter().partition(|(id, _)| waits(id));
+            mailbox.outcomes = wait;
+            (now, std::mem::take(&mut mailbox.reports), std::mem::take(&mut mailbox.submitted))
         };
         let handled = self.follow_handles(submitted);
         self.jobs.absorb_reports(&mut reports);
@@ -239,23 +266,25 @@ impl Resumes {
             let delivery = lock(&self.mailbox).deliveries.remove(&id);
             let (canvas, node) = (entry.canvas, entry.node);
             let runner = self.runner.clone();
+            let mut entry = entry;
+            recall_technique(session, &mut entry);
+            // While a run of the card goes on, that one tells how it fares.
+            let how = if busy(canvas, node) { Came::Kept } else { Came::Followed };
+            let key = entry.key.clone();
+            let mut tell = |generation| made.came((canvas, node), Some(&key), how, generation);
             let forget = || {
                 if let Some(runner) = &runner {
                     runner.forget(id);
                 }
             };
-            let elsewhere = session.document().id() != entry.project;
+            if delivery.is_some() {
+                self.jobs.arrived(id);
+            }
             match (outcome, delivery) {
-                (Outcome::Done, Some(_)) if elsewhere => {
-                    forget();
-                    let reason = "it finished while its project was closed; it is recorded when the project is open again".to_owned();
-                    self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
-                    ended.push(Ended::Parked(Box::new(entry)));
-                }
                 (Outcome::Done, Some(delivery)) => {
                     forget();
-                    let notice = record(session, &entry, delivery, held);
+                    let (notice, generation) = record(session, &entry, delivery, held);
+                    tell(generation);
                     self.jobs.end(id, if matches!(notice, RunNotice::Recorded { .. }) { JobState::Done } else { failed(&notice) });
                     notices.push(notice);
                     ended.push(Ended::Settled);
@@ -272,61 +301,114 @@ impl Resumes {
                         }
                     }
                     forget();
-                    let notice = record(session, &entry, delivery, held);
+                    let (notice, generation) = record(session, &entry, delivery, held);
+                    tell(generation);
                     self.jobs.end(id, if matches!(notice, RunNotice::Recorded { .. }) { JobState::Done } else { failed(&notice) });
                     notices.push(notice);
                     ended.push(Ended::Settled);
                 }
-                (Outcome::Failed { error, transient: true }, None) => {
-                    // Its reservation stays open, and the job is followed again next launch.
-                    let reason = format!("couldn't reach the provider ({error}); it will be followed again when NodeCraft next starts");
+                (Outcome::Failed { error, transient }, None) => {
+                    let left = left(runner.as_deref(), id, transient);
+                    // Its reservation is closed as unresolved, however it goes on: only then can
+                    // a run of its card take the job over, or a person decide its charge.
+                    forget();
+                    if let Left::There { answered } = left {
+                        entry.answered = entry.answered.saturating_add(u32::from(answered));
+                    }
+                    let kept = !matches!(left, Left::Nothing) && entry.answered < MAX_ANSWERS;
+                    let reason = match left {
+                        Left::Nothing => with_charge(budget, &entry, error),
+                        Left::There { .. } if !kept && entry.is_paid() => format!("{error}; {GIVEN_UP}"),
+                        Left::There { .. } if !kept => format!("{error}; asking for it again didn't bring its result, so NodeCraft stopped asking"),
+                        Left::There { .. } => format!(
+                            "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
+                        ),
+                    };
+                    tell(None);
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
-                    ended.push(Ended::Kept(Box::new(entry)));
+                    notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
+                    ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
-                    held::hold(
-                        held,
-                        HeldResult {
-                            project: entry.project,
-                            canvas,
-                            node,
-                            provider: entry.target.adapter().to_owned(),
-                            model: entry.model,
-                            reason: "cancelled while keeping a completed paid result".into(),
-                            completed: delivery.completion.completed,
-                            routes: entry.routes,
-                            recipe: entry.recipe,
-                        },
-                    );
+                    let sent = entry.sent_key();
+                    held::hold(held, super::completed_result(entry, sent, super::CANCELLED_HELD.into(), delivery.completion.completed));
+                    tell(None);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
                 }
                 (Outcome::Cancelled, None) => {
+                    let left = left(runner.as_deref(), id, false);
                     forget();
+                    // Stopped before the runner took its charge over: it may still be billed.
+                    super::settle_unresolved(budget, &entry);
+                    tell(None);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
-                    ended.push(Ended::Settled);
-                }
-                (Outcome::Failed { error, .. }, None) => {
-                    forget();
-                    self.jobs.end(id, JobState::Failed { reason: error.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason: error });
-                    ended.push(Ended::Settled);
+                    // Sent before the restart, maybe, and stopped before the provider said it has
+                    // it: its card asks for it under its old key. One the provider has, and didn't
+                    // confirm stopping, may still be finished and billed: its card follows it.
+                    let unanswered = entry.handle.remote_id.is_empty() && entry.staged.is_some();
+                    let unstopped = match left {
+                        Left::There { answered } => {
+                            entry.answered = entry.answered.saturating_add(u32::from(answered));
+                            entry.answered < MAX_ANSWERS
+                        }
+                        Left::Nothing => false,
+                    };
+                    let kept = entry.priced && (unanswered || unstopped);
+                    ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Done, None) => {
                     forget();
-                    let reason = "the model's result went missing".to_owned();
+                    let reason = with_charge(budget, &entry, "the model's result went missing".to_owned());
+                    tell(None);
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
+                    notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(Ended::Settled);
                 }
             }
         }
         self.jobs.absorb_reports(&mut reports);
+        notices.extend(self.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
         (ended, handled)
+    }
+}
+
+/// What is left at the provider of a restored job that ended here without a result.
+enum Left {
+    /// It may still be finished there; whether the provider answered when last asked.
+    There { answered: bool },
+    /// Nothing, or something that can't be used.
+    Nothing,
+}
+
+/// What is left of job `id`, which ended without a result, for a passing reason if `transient`.
+/// Call before the runner forgets it.
+fn left(runner: Option<&ProviderRunner>, id: JobId, transient: bool) -> Left {
+    match runner.and_then(|runner| runner.take_billed(id)) {
+        Some(left) if transient || (left.handle.is_some() && !left.unusable) => Left::There { answered: left.answered },
+        Some(_) => Left::Nothing,
+        // Refused here before its provider was asked (the usage log couldn't take it, say).
+        None if transient || runner.is_some_and(|runner| !runner.is_over(id)) => Left::There { answered: false },
+        None => Left::Nothing,
+    }
+}
+
+/// A restored job as the queue shows it: it was sent before the restart.
+/// `up_to`: the entry's estimate is the most the job can cost.
+fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
+    JobView {
+        provider: Some(entry.target.adapter().to_owned()),
+        model: Some(entry.model.clone()),
+        estimate: entry.estimate,
+        priced: entry.is_paid(),
+        up_to: up_to && entry.estimate.is_some(),
+        charged_as: Some((entry.target.clone(), entry.key.clone())),
+        sent: true,
+        reported_sent: true,
+        ..JobView::new(JobKey { run: RESUMED_RUN, job: id }, entry.canvas, entry.node, false)
     }
 }
 
@@ -337,59 +419,117 @@ fn failed(notice: &RunNotice) -> JobState {
     }
 }
 
+/// Whether `entry` made one item of a batch.
+fn of_batch(entry: &Submitted) -> bool {
+    entry.recipe.as_ref().is_some_and(|recipe| recipe.item.is_some())
+}
+
+/// Notes on `entry` that it is of a card inside a technique, where an earlier NodeCraft saved it without
+/// saying so: its recipe tells, or else the card it is for, while its project is open. Of one that can't be
+/// told nothing is noted. Its result then waits for a person, as a plain card's does, whose next run would
+/// buy it again.
+fn recall_technique(session: &Session, entry: &mut Submitted) {
+    if entry.technique.is_some() {
+        return;
+    }
+    let is = match &entry.recipe {
+        Some(recipe) => recipe.technique == Some(true),
+        None => {
+            let document = session.document();
+            let card = document.canvases().get(&entry.canvas).and_then(|canvas| canvas.nodes().get(&entry.node));
+            document.id() == entry.project && card.is_some_and(|card| card.kind == nodecraft_nodes::technique::ID)
+        }
+    };
+    let item = entry.recipe.as_ref().and_then(|recipe| recipe.item.as_ref()).map(|item| item.index);
+    entry.technique = is.then_some(InTechnique { item });
+}
+
 /// Records a restored job's result on its card, when its step can be assembled from it alone and
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
-fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
-    let assets::Delivery { completion: delivery, prepared, .. } = delivery;
+fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> (RunNotice, Option<GenerationId>) {
+    let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
+    let cut_short = delivery.completed.cut_short.is_some();
     let outcome = match &entry.recipe {
-        _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
-        Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
+        _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
+        _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
+        Some(recipe) => record_prepared(session, (canvas, node), &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared, false)
+            .map_err(|reason| if of_batch(entry) { format!("it finished after a restart, but {reason}") } else { reason }),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
+    // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
+    // now, or held already, it isn't kept twice.
+    let sent = entry.sent_key();
+    let note = held_note(false, entry.is_paid());
     match outcome {
-        Ok(()) => RunNotice::Recorded { canvas, node },
+        Ok(generation) => {
+            let mut held = lock(held);
+            held.recorded(entry.target.adapter(), &sent);
+            if let Some(recipe) = &entry.recipe {
+                held.recorded_with(entry.project, canvas, recipe);
+            }
+            (RunNotice::Recorded { canvas, node }, Some(generation))
+        }
+        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => {
+            (RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }, None)
+        }
         Err(reason) => {
-            let result = HeldResult {
-                project: entry.project,
-                canvas,
-                node,
-                provider: entry.target.adapter().to_owned(),
-                model: entry.model.clone(),
-                reason: reason.clone(),
-                completed: delivery.completed,
-                routes: entry.routes.clone(),
-                recipe: entry.recipe.clone(),
-            };
+            let mut result = super::completed_result(entry.clone(), sent, reason.clone(), delivery.completed);
+            if cut_short {
+                result.mark_cut_short();
+            }
             held::hold(held, result);
-            RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") }
+            (RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }, None)
         }
     }
 }
 
 /// Records `completed` as the whole result of the single-job step `recipe` describes, on
 /// `node` on `canvas`: converted by `routes`, its assets imported, assembled and recorded with
-/// `run.record`.
+/// `run.record`. Returns the result. One a person `asked` for by hand is shown whatever is on the card.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn record_prepared(
     session: &mut Session,
-    canvas: CanvasId,
-    node: NodeId,
+    (canvas, node): (CanvasId, NodeId),
     routes: &[GenerateOutput],
     recipe: &ResumeRecipe,
+    sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
-) -> Result<(), String> {
+    asked: bool,
+) -> Result<GenerationId, String> {
+    if recipe.item.is_some() {
+        let usage = &completed.usage;
+        let outputs = u32::try_from(completed.outputs.len()).map_err(|_| "it has too many outputs")?;
+        let item = HeldItem { recipe: recipe.clone(), outputs, billable_units: usage.billable_units, execution_ms: usage.execution_ms };
+        return super::land::record_items(session, (canvas, node), routes, &[item], sent, completed, prepared);
+    }
+    let card = crate::variation_cmds::card_id(recipe.generation);
+    let on = session.document().canvases().get(&canvas);
+    let made = |on: Option<&Canvas>, id: NodeId, result: GenerationId| {
+        on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == result))
+    };
+    let has = |id: NodeId| made(on, id, recipe.generation);
+    // Recorded before NodeCraft stopped, and saved until after it.
+    if has(node) || has(card) {
+        return Ok(recipe.generation);
+    }
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
-    let generation = recipe.assemble(outputs, completed.usage.billable_units, completed.usage.execution_ms)?;
+    let generation = recipe.assemble(outputs, sent, completed.usage.billable_units, completed.usage.execution_ms)?;
     // A variation that isn't the last goes on its own card on a canvas that lays them out so (#808).
-    let as_cards = session.document().canvases().get(&canvas).is_some_and(nodecraft_graph::Canvas::variation_cards);
+    let on = session.document().canvases().get(&canvas);
+    let as_cards = on.is_some_and(Canvas::variation_cards);
     let entry = match as_cards && !recipe.later.is_empty() {
-        true => json!({"node": node, "generation": generation, "card": crate::variation_cmds::card_id(recipe.generation)}),
+        true => json!({"node": node, "generation": generation, "card": card}),
+        // Before a later one it isn't shown either.
+        false if !asked && !recipe.later.iter().any(|later| made(on, node, *later)) && super::beside(session, canvas, node, &generation) => {
+            json!({"node": node, "generation": generation, "keep": true})
+        }
         false => json!({"node": node, "generation": generation, "later": recipe.later}),
     };
     let params = json!({"canvas": canvas, "results": [entry]});
-    session.dispatch("run.record", &params).map(|_| ()).map_err(|error| format!("the result could not be saved: {}", error.message))
+    session.dispatch("run.record", &params).map(|_| recipe.generation).map_err(|error| format!("the result could not be saved: {}", error.message))
 }
 
 #[cfg(test)]
@@ -425,11 +565,11 @@ mod tests {
             resumes.live.insert(JobId(1), (entry(), CancelToken::default()));
             let mut notices = Vec::new();
             if !before {
-                let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices);
+                let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut Made::default(), &mut notices, &|_, _| false);
                 assert!(ended.is_empty() && !handled, "nothing came yet");
             }
             push(&resumes);
-            let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut notices);
+            let (ended, handled) = resumes.absorb(&mut session, &budget(), &held, &mut Made::default(), &mut notices, &|_, _| false);
             assert!(handled, "the handle was taken in");
             let [Ended::Kept(kept)] = ended.as_slice() else { panic!("the job is kept for the next launch") };
             assert_eq!(kept.handle.remote_id, "sent-once", "followed by its handle, never sent again");

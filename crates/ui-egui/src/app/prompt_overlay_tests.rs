@@ -131,13 +131,13 @@ fn text() -> Harness<'static, NodeCraftApp> {
     scene(nodecraft_nodes::generation::TEXT_KIND, "mock-writer", "A haiku about rain")
 }
 
-/// The three widgets the prompt overlay is made of, in reading order: the prompt, its variation
-/// counter and its submit arrow (#83). They are real widgets on the card, so this says what the
+/// Three of the widgets the prompt overlay is made of, in reading order: the prompt, how many images
+/// it asks for and its run button (#83). They are real widgets on the card, so this says what the
 /// card actually drew rather than what the shell's flag holds.
 fn overlay(h: &Harness<'static, NodeCraftApp>) -> [bool; 3] {
     [
         h.query_by_role_and_label(Role::TextInput, "Prompt").is_some(),
-        h.query_by_role_and_label(Role::Button, "Fewer images").is_some(),
+        h.query_by_label_contains("images a run").is_some(),
         h.query_by_role_and_label(Role::Button, "Generate").is_some(),
     ]
 }
@@ -236,7 +236,7 @@ fn unscoped_palette_helpers_never_grant_live_navigation_capabilities() {
         h.state_mut().dispatch_palette_command(id);
         assert!(h.state().notice.is_some(), "raw palette dispatch also refuses {id}");
     }
-    assert!(h.state().navigation.visible, "minimap stayed visible");
+    assert!(!h.state().navigation.visible, "the map stayed closed");
     assert!(h.state().prompt_overlays, "overlays stayed visible");
 }
 
@@ -321,15 +321,17 @@ fn hiding_the_overlay_leaves_the_document_revision_and_history_untouched() {
 #[test]
 fn hiding_the_overlay_hides_the_overlay_and_nothing_else_on_the_card() {
     let mut h = image();
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_some(), "the card's own parameters are visible");
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A RED SQUARE").is_some(), "and the card itself is there");
+    assert!(h.query_by_role_and_label(Role::Button, "Change model…").is_some(), "the card's own parameters are visible");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_some(), "the ratio is in the footer of the prompt");
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A red square").is_some(), "and the card itself is there");
     press_h(&mut h);
     assert_eq!(overlay(&h), [false, false, false], "the overlay is gone");
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_some(), "its parameter stays");
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A RED SQUARE").is_some(), "so does the card");
+    assert!(h.query_by_role_and_label(Role::Button, "Change model…").is_some(), "its parameter stays");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_none(), "what is in the footer goes with it");
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A red square").is_some(), "so does the card");
     // Hiding is painting only: Enter on the focused card still asks to run (#83), with no arrow
     // on the card to click.
-    h.get_by_role_and_label(Role::Button, "Rename A RED SQUARE").focus();
+    h.get_by_role_and_label(Role::Button, "Rename A red square").focus();
     h.run();
     h.key_press(egui::Key::Enter);
     h.run();
@@ -440,6 +442,7 @@ fn a_marquee_in_flight_owns_h_until_it_is_released() {
 #[test]
 fn a_held_minimap_owns_h_until_the_pointer_is_released() {
     let mut h = image();
+    h.state_mut().navigation.visible = true;
     let at = map(&h).center();
     raw(&mut h, [egui::Event::PointerMoved(at), pointer(at, true)]);
     assert!(h.state().navigation.pointer_owned, "the minimap owns this press");

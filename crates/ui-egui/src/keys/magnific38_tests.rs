@@ -29,8 +29,7 @@ fn magnific38_key_preset_saves_only_the_named_account_and_clears_the_password() 
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         let store = Arc::new(MemoryStore::default());
         let mut harness = themed_state(Harness::builder(), theme, sync_state(store.clone(), &[]));
-        harness.get_by_label("magnific").click();
-        harness.run();
+        choose(&mut harness, "Magnific");
         assert_eq!(harness.state().panel.account, "magnific");
         assert!(harness.state().changes.is_empty());
         type_into(&mut harness, "Key", KEY);
@@ -76,7 +75,8 @@ fn magnific38_test_key_reports_unverifiable_without_any_http() {
         let mut state = sync_state(store, &["magnific"]);
         state.session = session(services);
         state.results = Some(results);
-        let mut harness = themed_state(Harness::builder().with_step_dt(1. / 60.), theme, state);
+        // Enough of these short frames for the panel to have faded in.
+        let mut harness = themed_state(Harness::builder().with_step_dt(1. / 60.).with_max_steps(20), theme, state);
         harness.get_by_label("Test").click();
         harness.run_steps(1);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

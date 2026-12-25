@@ -50,6 +50,8 @@ fn step(provider: &str, values: &[Value]) -> Step {
         ),
         fanout: None,
         variations: 1,
+        asked: 1,
+        jobs_each: None,
     }
 }
 
@@ -123,6 +125,43 @@ fn quote_work_and_nested_input_depth_are_bounded() {
         nested = Value::List(vec![nested]);
     }
     assert!(price(&model, &step("elevenlabs", &[nested])).is_err());
+}
+
+#[test]
+fn a_price_by_text_length_takes_the_short_one_only_for_texts_known_to_be_short() {
+    let catalog = Catalog::builtin().unwrap();
+    let model = catalog.get("openai-audio.realtime-mini").unwrap();
+    let work = |texts: &[&str]| {
+        let mut step = step("openai-audio", &texts.iter().map(|text| Value::Text((*text).into())).collect::<Vec<_>>());
+        for job in step.jobs.as_mut().unwrap() {
+            if let JobSpec::Generate { model: remote, .. } = job {
+                *remote = model.provider_model.clone();
+            }
+        }
+        step
+    };
+    let micros = |step: &Step| price(model, step).unwrap().map(|money| money.micros);
+    assert_eq!(micros(&work(&["A paper boat."])), Some(94_000));
+    assert_eq!(micros(&work(&["a".repeat(1000).as_str()])), Some(94_000));
+    assert_eq!(micros(&work(&["a".repeat(1001).as_str()])), Some(670_000));
+    // Bytes, not characters: 500 of these are 1,500 bytes.
+    assert_eq!(micros(&work(&["雪".repeat(500).as_str()])), Some(670_000));
+    assert_eq!(micros(&work(&["short", "a".repeat(2000).as_str()])), Some(670_000), "the dearest job of a batch");
+    let mut deferred = work(&["short"]);
+    deferred.jobs = None;
+    assert_eq!(micros(&deferred), None, "admission keeps the long price until the text is known");
+}
+
+#[test]
+fn kokoro_counts_bytes_as_the_most_characters_fal_can_count() {
+    let model = Catalog::builtin().unwrap().get("fal.kokoro").unwrap().clone();
+    let mut work = step("fal", &[Value::Text("雪é🙂 a".into())]);
+    for job in work.jobs.as_mut().unwrap() {
+        if let JobSpec::Generate { model: remote, .. } = job {
+            *remote = model.provider_model.clone();
+        }
+    }
+    assert_eq!(price(&model, &work).unwrap().unwrap().micros, 220);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Alibaba's four catalog entries and rates through the real picker, in both themes.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 
 const MODELS: [&str; 4] = ["fal.qwen-image3", "fal.qwen-image3-edit", "fal.wan3", "fal.wan3-i2v"];
@@ -49,7 +49,7 @@ fn alibaba32_picker_selects_all_four_models_and_shows_image_and_second_rates_in_
             }
             let mut h = scene(Harness::builder(), theme, true, wiring);
             assert_eq!(price_label(h.state().catalog.get(id).unwrap()), rate);
-            assert!(h.query_all_by_label_contains(rate).next().is_some(), "the rate must appear in the rendered picker");
+            assert!(facts(&h, label).contains(&rate.replace(" /", ", per")), "the rate must appear in the rendered picker");
             h.get_by_label(label).click();
             h.run();
             assert_eq!(h.state().outcome, Outcome::Chosen(id.into()));

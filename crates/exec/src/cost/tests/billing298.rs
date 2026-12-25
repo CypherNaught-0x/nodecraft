@@ -53,8 +53,13 @@ fn a_person_settles_an_unresolved_charge_at_the_billed_amount_once() {
     let before = log.clone();
     let plan = log.plan_billing_resolution(&decision, 9).unwrap();
     assert_eq!(log, before, "planning changes nothing");
+    let fal = ProviderTarget::new("fal", None).unwrap();
+    assert!(!log.is_decided(&fal, "lost"));
     let record = log.resolve_unresolved(&decision, 9).unwrap();
     assert_eq!(record, plan);
+    assert!(log.is_decided(&fal, "lost"));
+    let other = ProviderTarget::new("fal", Some(ProviderInstanceId::from_bytes([1; 16]))).unwrap();
+    assert!(!log.is_decided(&other, "lost") && !log.is_decided(&fal, "done"), "another endpoint's, or one that settled itself");
     assert_eq!((record.was, record.session.as_str(), record.recorded_at_ms, record.at_ms), (usd(5), "now", 1, 9));
     assert_eq!(record.note.as_deref(), Some("invoice line 4"));
     assert_eq!(log.charge("fal", "lost").map(|e| (e.cost, e.status)), Some((usd(7), Charge::Actual)));

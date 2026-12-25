@@ -10,8 +10,9 @@ use nodecraft_engine::{
     commands::{Registry, Resources, Services},
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
-    provider_routing::ProviderRouting,
+    provider_routing::{ProviderRouting, RegisteredProvider},
     run_host::{RunHost, RunNotice},
+    run_journal::MemoryJournal,
 };
 use nodecraft_exec::{
     cost::{Budgets, UsageLog},
@@ -68,7 +69,7 @@ struct Server {
 }
 impl Http for Server {
     fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-        let path = r.url.split("8188").nth(1).unwrap_or_default().to_owned();
+        let path = r.url.split_once("8188").unwrap_or_default().1.to_owned();
         let body = match path.split('?').next().unwrap_or_default() {
             "/object_info" => OBJECT_INFO.as_bytes().to_vec(),
             "/queue" => br#"{"queue_running":[],"queue_pending":[]}"#.to_vec(),
@@ -119,8 +120,14 @@ fn card() -> Card {
                     node: "1".into(),
                     input: "text".into(),
                     spec: spec("prompt", ParamControl::Text { multiline: true, max_bytes: 4096 }, Value::Text("a red fox".into())),
+                    seed: None,
                 },
-                MappedParam { node: "1".into(), input: "seed".into(), spec: spec("seed", ParamControl::Seed { max: None }, Value::Unsigned(Unsigned(7))) },
+                MappedParam {
+                    node: "1".into(),
+                    input: "seed".into(),
+                    spec: spec("seed", ParamControl::Seed { max: None }, Value::Unsigned(Unsigned(7))),
+                    seed: None,
+                },
             ],
             outputs: vec![MappedOutput { node: "2".into(), label: "Save Image".into(), modality: Modality::Image }],
             partners: Vec::new(),
@@ -144,14 +151,51 @@ fn the_workflow_model_is_free_and_offered_on_no_ordinary_card() {
 
 /// A session with `card` placed, its photo input wired, and a ComfyUI server answering it.
 fn placed(card: Card) -> (Session, RunHost, Arc<Server>) {
+    let server = Arc::new(Server { requests: Mutex::default(), png: png() });
+    let (session, host) = placed_on(card, ComfyProvider::new("http://gpu-box:8188", None, "fixture-salt", server.clone(), Arc::new(|| 0)).unwrap(), 1);
+    (session, host, server)
+}
+
+fn png() -> Vec<u8> {
+    nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap()
+}
+
+/// [`placed`] on the server `comfy` talks to, whose jobs are tried `attempts` times.
+fn placed_on(card: Card, comfy: ComfyProvider, attempts: u32) -> (Session, RunHost) {
+    let (session, host, _) = launched(Holds::New(card), comfy, attempts, Arc::new(Threads(Instant::now())), None);
+    (session, host)
+}
+
+/// What a launch opens: a new project with one card, or the project an earlier launch left.
+enum Holds {
+    New(Card),
+    Saved(Box<Project>),
+}
+
+/// A launch of the app: a session, and a host that follows what `journal` saved once it is told to
+/// resume on the binding returned.
+fn launched(
+    holds: Holds,
+    comfy: ComfyProvider,
+    attempts: u32,
+    runtime: Arc<dyn Runtime>,
+    journal: Option<&MemoryJournal>,
+) -> (Session, RunHost, RegisteredProvider) {
     let snapshot = GenerationCatalog::builtin().unwrap();
     let kinds = snapshot.registry().unwrap();
-    let mut project = Project::new(ProjectId::from_bytes([9; 16]), "Workflow").unwrap();
-    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
-    let values = [("prompt".into(), Value::Text("a blue whale".into()))].into();
-    let node = kinds.get(comfy_workflow::ID).unwrap().instantiate_instance(CARD, card.config().unwrap(), &values).unwrap();
-    assert_eq!(node.params.get("model"), Some(&Value::Text(comfy_workflow::MODEL_ID.into())));
-    Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+    let new = matches!(holds, Holds::New(_));
+    let project = match holds {
+        Holds::Saved(project) => *project,
+        Holds::New(card) => {
+            let mut project = Project::new(ProjectId::from_bytes([9; 16]), "Workflow").unwrap();
+            Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+            let values = [("prompt".into(), Value::Text("a blue whale".into()))].into();
+            let node = kinds.get(comfy_workflow::ID).unwrap().instantiate_instance(CARD, card.config().unwrap(), &values).unwrap();
+            assert_eq!(node.params.get("model"), Some(&Value::Text(comfy_workflow::MODEL_ID.into())));
+            Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+            project
+        }
+    };
     let mut resources = Resources::default();
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
@@ -161,19 +205,22 @@ fn placed(card: Card) -> (Session, RunHost, Arc<Server>) {
         session: "workflow".into(),
         wall_clock_ms: Arc::new(|| 0),
     };
-    let host = RunHost::new(Arc::new(Threads(Instant::now())), budget).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    let mut host = RunHost::new(runtime, budget).with_retry(RetryPolicy { max_attempts: attempts, ..Default::default() });
+    if let Some(journal) = journal {
+        host.open_journal(Box::new(journal.clone())).unwrap();
+    }
     let mut services = Services::default();
     host.register(&mut services).unwrap();
-    let png = nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap();
-    let server = Arc::new(Server { requests: Mutex::default(), png: png.clone() });
-    let comfy = ComfyProvider::new("http://gpu-box:8188", None, "fixture-salt", server.clone(), Arc::new(|| 0)).unwrap();
     let mut routing = ProviderRouting::new();
     let binding = routing.bind_default(Arc::new(comfy)).unwrap();
     routing.select(CARD, comfy_workflow::PROVIDER, binding.target()).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
-    let hash = session.import_asset(&png).unwrap();
+    let hash = session.import_asset(&png()).unwrap();
+    if !new {
+        return (session, host, binding);
+    }
     let asset = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
     let source = session.kinds().get("source.image").unwrap().instantiate_instance(SOURCE, Default::default(), &[("asset".into(), asset)].into()).unwrap();
     session.dispatch("node.add", &json!({"canvas":C,"node":source})).unwrap();
@@ -184,7 +231,7 @@ fn placed(card: Card) -> (Session, RunHost, Arc<Server>) {
         order: 0,
     };
     session.dispatch("edge.connect", &json!({"canvas":C,"edge":edge})).unwrap();
-    (session, host, server)
+    (session, host, binding)
 }
 
 #[test]
@@ -239,3 +286,6 @@ fn a_workflow_with_partner_nodes_is_never_quoted_free() {
 
 #[path = "comfy_workflow9/mapping947.rs"]
 mod mapping947;
+
+#[path = "comfy_workflow9/partners.rs"]
+mod partners;

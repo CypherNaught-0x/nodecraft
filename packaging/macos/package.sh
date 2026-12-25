@@ -6,7 +6,13 @@
 #   $DIST/nodecraft-<version>-macos-<arch>.app.zip      the stapled NodeCraft.app, which the app
 #                                                       installs as an update (#540)
 #
-# Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]
+# Usage: packaging/macos/package.sh [--arch arm64] [--build-only | --skip-build]
+#
+# --build-only compiles and stops there. The release workflow compiles that way first and packages
+# with --skip-build, so no dependency's build script runs in a step that has a signing secret.
+#
+# Apple Silicon only (docs/decisions/2026-12-18-macos-apple-silicon-only.md); `aarch64` is accepted
+# as another name for arm64.
 #
 # Signing (env):
 #   MACOS_SIGN_IDENTITY   codesign identity (name or SHA-1). Default "-" = ad-hoc (local testing;
@@ -19,25 +25,41 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 HERE="$ROOT/packaging/macos"
 
-ARCH=universal
+ARCH=arm64
 SKIP_BUILD=0
+BUILD_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
-    -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+    --build-only) BUILD_ONLY=1; shift ;;
+    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if [ "$SKIP_BUILD" = 1 ] && [ "$BUILD_ONLY" = 1 ]; then
+  echo "--build-only and --skip-build exclude each other" >&2
+  exit 2
+fi
 case "$ARCH" in
-  universal) TARGETS=(aarch64-apple-darwin x86_64-apple-darwin) ;;
-  aarch64) TARGETS=(aarch64-apple-darwin) ;;
-  x86_64) TARGETS=(x86_64-apple-darwin) ;;
-  *) echo "unknown --arch $ARCH" >&2; exit 2 ;;
+  arm64 | aarch64) ARCH=arm64 ;;
+  *) echo "unknown --arch $ARCH (macOS builds are Apple Silicon only: arm64)" >&2; exit 2 ;;
 esac
+TARGET=aarch64-apple-darwin
 
 # Keep in sync with LSMinimumSystemVersion in Info.plist.in.
 export MACOSX_DEPLOYMENT_TARGET=11.0
+
+# ---- build -------------------------------------------------------------------------------------
+if [ "$SKIP_BUILD" = 0 ]; then
+  (cd "$ROOT" && cargo build --release --locked -p nodecraft -p nodecraft-cli --target "$TARGET")
+fi
+if [ "$BUILD_ONLY" = 1 ]; then
+  echo "==> built NodeCraft $VERSION for macOS ($ARCH); package it with --skip-build"
+  exit 0
+fi
+
+# ---- package -----------------------------------------------------------------------------------
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 SHORT_VERSION="${VERSION%%-*}"
 WORK="$CARGO_TARGET_DIR/macos-package"
@@ -57,19 +79,15 @@ fi
 
 echo "==> NodeCraft $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE"
 
-# ---- build -------------------------------------------------------------------------------------
-if [ "$SKIP_BUILD" = 0 ]; then
-  args=()
-  for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
-  (cd "$ROOT" && cargo build --release --locked -p nodecraft -p nodecraft-cli "${args[@]}")
-fi
-
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
 for bin in nodecraft nodecraft-cli; do
-  inputs=()
-  for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
-  lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  cp "$CARGO_TARGET_DIR/$TARGET/release/$bin" "$WORK/bin/$bin"
+  archs="$(lipo -archs "$WORK/bin/$bin")"
+  if [ "$archs" != "arm64" ]; then
+    echo "error: $bin is built for '$archs', expected arm64 only" >&2
+    exit 1
+  fi
   lipo -info "$WORK/bin/$bin"
 done
 

@@ -163,8 +163,10 @@ lacks: staleness tracking, optional caching, and live deterministic nodes.
 - **Run modes:** *Run selected* (upstream must already have results; otherwise "can't run yet"
   with the missing input highlighted), *Run with upstream* (also runs stale or empty
   ancestors), *Run field*, *Run all stale*, *Run changed* (⌘/Ctrl+Enter: stale, part-made or
-  never-run cards with what they need) and *Run workflow* (every generative card). Each is
-  quoted and confirmed before it starts (#965).
+  never-run cards with what they need), *Run from here* (chosen cards and what follows them, #1258)
+  and *Run workflow* (every generative card). Each is quoted and confirmed before it starts (#965).
+- **Bypass.** A card can be left out of runs while its place in the canvas stays; what is wired
+  into it goes on past it (#1258).
 - **Staleness instead of silent drift.** Each generation records the content hash of the
   inputs it consumed. When an upstream result or parameter changes, downstream nodes are not
   re-run (it costs money) but get a **stale badge** and can be refreshed in one click.
@@ -321,8 +323,9 @@ See [provider availability](providers.md#retired-apis) before reviving this work
 
 Desktop and browser peers share canvas edits through `nodecraft-cli relay`. The engine maps the
 project to a yrs document and applies remote changes through the same graph API as local edits.
-Share links grant view, comment or edit access. Named pointers and selections show who is working
-where, and private canvases stay out of the room. See [live sharing](architecture.md#live-sharing-119)
+The Share panel makes a link for each person, to view, comment or edit, changes and revokes it, lists
+who is here and shows which canvases they get; private ones stay out of the room (#1237). Named
+pointers and selections show who is working where. See [live sharing](architecture.md#live-sharing-119)
 and [relay setup](install.md#live-sharing-in-the-browser).
 
 ---
@@ -646,7 +649,7 @@ scripts (`packaging/env.sh`, `packaging/{macos,windows,linux}/…`, modelled on 
 
   | Platform | Desktop app | CLI (includes the MCP server) |
   |---|---|---|
-  | macOS (universal) | `nodecraft-<v>-macos-universal.dmg` | `nodecraft-cli-<v>-macos-universal.zip` |
+  | macOS (Apple Silicon) | `nodecraft-<v>-macos-arm64.dmg` | `nodecraft-cli-<v>-macos-arm64.zip` |
   | Windows x64, arm64 | `.msi` + portable `.zip` | in the same packages |
   | Linux x86_64 / aarch64 | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, Flatpak | in the same packages |
   | Web | `nodecraft-web-<v>.zip`: static site from `apps/nodecraft-web` (trunk + wasm-bindgen, size-optimised `wasm-release` profile, split into parts under host size caps) | n/a |
@@ -803,7 +806,7 @@ M10's feature and exit-criterion checklist (#381 closes the documentation follow
   transport (#699), paced large-asset transfer on desktop (#700), and asset queue, retry and
   cancellation fixes (#842, #855, #880).
 - [x] Named presence and selections (#120). View/comment/edit links, signed comments, revocation
-  and private canvases (#121).
+  and private canvases (#121), with their controls in the Share and Canvases panels (#1237).
 - [x] Deck presentation, slide editor and sorter, PDF/PNG export, per-deck fonts and remapped
   sources on copy (#122, #692–#695).
 - [x] Exit criterion. The [real relay integration test](../apps/nodecraft-cli/tests/relay.rs)

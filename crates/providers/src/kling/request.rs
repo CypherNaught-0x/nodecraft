@@ -37,10 +37,7 @@ fn image(mime: &str, bytes: &[u8], l: Limits, total: &mut usize) -> Result<Value
     Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 fn choice<'p>(params: &'p Map<String, Value>, name: &str, allowed: &[&str]) -> Result<Option<&'p str>, ProviderError> {
-    match params.get(name) {
-        None => Ok(None),
-        Some(value) => value.as_str().filter(|v| allowed.contains(v)).map(Some).ok_or_else(|| invalid(format!("unknown Kling {name}"))),
-    }
+    crate::common::choice(params.get(name), allowed).map_err(|_| invalid(format!("unknown Kling {name}")))
 }
 /// The job's key as an `external_task_id`: a stable hash, so any key fits Kling's id rules and a
 /// second create for the same job is refused as a duplicate rather than billed again.
@@ -106,11 +103,11 @@ pub(super) fn prepare(job: &ProviderJob, l: Limits) -> Result<Prepared, Provider
 
     let mut body = Map::new();
     body.insert("model_name".into(), json!(model.name));
+    body.insert("external_task_id".into(), json!(external_id(&job.idempotency_key)));
     let path = if model.image {
         body.insert("n".into(), json!(1));
         "images/generations"
     } else {
-        body.insert("external_task_id".into(), json!(external_id(&job.idempotency_key)));
         if let Some(duration) = choice(&job.params, "duration", &DURATIONS)? {
             body.insert("duration".into(), json!(duration));
         }

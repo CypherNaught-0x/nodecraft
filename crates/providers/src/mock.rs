@@ -27,6 +27,9 @@ pub enum MockOutput {
 pub enum MockFailure {
     /// The submit is refused with this kind; nothing is billed.
     Submit(ErrorKind),
+    /// As `Submit`, in an answer that proves the provider took no job, so a host doesn't keep the
+    /// charge open as it does for a refusal without proof.
+    Refused(ErrorKind),
     /// The provider accepts (and bills) the job, but the reply is lost: the submit fails with
     /// this kind. A retry under the same key gets the job back without a second charge.
     LostReply(ErrorKind),
@@ -65,11 +68,15 @@ pub struct MockModel {
     pub billable_units: Option<BillableUnits>,
     pub execution_ms: Option<u64>,
     pub fail: Option<MockFailure>,
+    /// Never says how far a running job is, as many providers don't.
+    pub silent: bool,
+    /// Why its result stops before the end, if it does.
+    pub cut_short: Option<&'static str>,
 }
 
 impl MockModel {
     pub fn new(output: MockOutput) -> Self {
-        Self { output, polls: 0, cost: None, tokens: None, billable_units: None, execution_ms: None, fail: None }
+        Self { output, polls: 0, cost: None, tokens: None, billable_units: None, execution_ms: None, fail: None, silent: false, cut_short: None }
     }
 }
 
@@ -266,6 +273,7 @@ fn result(model: &MockModel, job: &ProviderJob) -> Completed {
     done.usage.output_tokens = model.tokens.map(|(_, output)| output);
     done.usage.billable_units = model.billable_units;
     done.usage.execution_ms = model.execution_ms;
+    done.cut_short = model.cut_short.map(str::to_owned);
     done
 }
 
@@ -275,7 +283,13 @@ impl Provider for MockProvider {
     }
 
     fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a crate::SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        context.unknown();
+        if self.models.get(&job.model).is_some_and(|model| matches!(model.fail, Some(MockFailure::Refused(_)))) {
+            context.arm();
+            context.paid();
+            context.refused();
+        } else {
+            context.unknown();
+        }
         let pieces = if context.wants_text() { self.streams.get(&job.model).cloned().unwrap_or_default() } else { Vec::new() };
         let previews = if context.wants_previews() { self.previews.get(&job.model).cloned().unwrap_or_default() } else { Vec::new() };
         Box::pin(async move {
@@ -345,7 +359,11 @@ impl Provider for MockProvider {
             }
             let model = *self.models.get(&job.model).ok_or_else(|| ProviderError::new(ErrorKind::UnsupportedInput, "unknown model"))?;
             match model.fail {
-                Some(MockFailure::Submit(kind)) => return Err(ProviderError::new(kind, "mock submit failure")),
+                // There is no job yet that could be missing: it is the model, as real APIs say.
+                Some(MockFailure::Submit(ErrorKind::NotFound) | MockFailure::Refused(ErrorKind::NotFound)) => {
+                    return Err(ProviderError::new(ErrorKind::NotFound, format!("the model {} does not exist or you have no access to it", job.model)));
+                }
+                Some(MockFailure::Submit(kind) | MockFailure::Refused(kind)) => return Err(ProviderError::new(kind, "mock submit failure")),
                 Some(MockFailure::ContextLimit(window)) if text_tokens(job) > u64::from(window) => {
                     return Err(ProviderError::context_limit(&format!("this model's context window is {window} tokens; the request has {}", text_tokens(job))));
                 }
@@ -413,7 +431,7 @@ impl Provider for MockProvider {
             *left = left.saturating_sub(1);
             if *left > 0 {
                 let fraction = 1.0 - (*left as f32 / model.polls.max(1) as f32);
-                return Ok(JobProgress::Running { fraction: Some(fraction), message: None, partial: None });
+                return Ok(JobProgress::Running { fraction: (!model.silent).then_some(fraction), message: None, partial: None });
             }
             let done = result(&model, job);
             if let Some(progress) = s.scripted.get_mut(&key) {

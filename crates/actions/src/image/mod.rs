@@ -9,11 +9,14 @@ mod prepared;
 mod raster;
 pub use prepared::{PreparedAxes, PreparedImageOperation, PreparedLayout, PreparedMatcher};
 mod validate;
+mod wide;
 use color::Pixel;
 pub use executor::CpuExecutor;
+pub(crate) use geometry::{shrink, shrink_work};
 pub use params::ImageRequest;
 pub(crate) use raster::buffer;
 pub use raster::{Raster, RasterView};
+pub use wide::{EXACT_SIGMA, WIDE_MARGIN, WideBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageError {
@@ -64,7 +67,9 @@ impl std::fmt::Display for ImageError {
     }
 }
 impl std::error::Error for ImageError {}
-/// Per-operation ceilings. Defaults are also hard maxima; zero can disable a resource.
+/// Per-operation ceilings. Defaults are also hard maxima, except for the operations that take a large
+/// photo ([`ImageRequest::takes_large`]), whose maxima are [`ImageLimits::large`]; zero can disable
+/// a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageLimits {
     pub edge: u32,
@@ -91,8 +96,31 @@ impl Default for ImageLimits {
     }
 }
 impl ImageLimits {
+    /// The ceilings for a photo of up to 50 megapixels: its pixels take 192 MiB, and so do those of
+    /// the result, with nothing else of that size beside them.
+    pub fn large() -> Self {
+        Self {
+            pixels: 50_331_648,
+            input_bytes: 192 * 1024 * 1024,
+            output_bytes: 192 * 1024 * 1024,
+            working_bytes: 400 * 1024 * 1024,
+            work: 3_000_000_000,
+            ..Self::default()
+        }
+    }
+    /// Whether a photo of `width` by `height` needs the [`Self::large`] ceilings.
+    pub fn is_large(width: u32, height: u32) -> bool {
+        u64::from(width).saturating_mul(u64::from(height)) > Self::default().pixels
+    }
+    /// These limits for `request`: never more than it may use.
+    pub(super) fn for_request(self, request: &ImageRequest) -> Result<(), ImageError> {
+        if request.takes_large() { self.validate() } else { self.within(Self::default()) }
+    }
     pub fn validate(self) -> Result<(), ImageError> {
-        let h = Self::default();
+        // Either set of ceilings, not the greater of each: a caller asks for the one or the other.
+        self.within(Self::default()).or_else(|_| self.within(Self::large()))
+    }
+    fn within(self, h: Self) -> Result<(), ImageError> {
         if self.edge > h.edge
             || self.pixels > h.pixels
             || self.input_bytes > h.input_bytes
@@ -210,7 +238,7 @@ impl ImageRequest {
         executor: &mut CpuExecutor,
         l: ImageLimits,
     ) -> Result<ImageResult, ImageError> {
-        l.validate()?;
+        l.for_request(self)?;
         validate::parameters(self)?;
         if matches!(self, Self::Overlay { .. }) != overlay.is_some() {
             return Err(ImageError::InputRoles);
@@ -231,6 +259,23 @@ impl ImageRequest {
 }
 
 impl ImageRequest {
+    /// Whether it works on a photo of up to 50 megapixels ([`ImageLimits::large`]): those that make
+    /// it smaller or a part of it, and those that work on one pixel at a time, so that they need no
+    /// room besides the image and its result.
+    pub fn takes_large(&self) -> bool {
+        match self {
+            Self::Grade { .. }
+            | Self::Filter { .. }
+            | Self::Tint { .. }
+            | Self::Key { .. }
+            | Self::ReplaceColor { .. }
+            | Self::Flip { .. }
+            | Self::Crop { .. }
+            | Self::Resize { .. } => true,
+            Self::Aspect { options } => matches!(options.mode, params::AspectMode::Crop {}),
+            Self::Rotate { .. } | Self::Blur { .. } | Self::Overlay { .. } | Self::Duplicate { .. } => false,
+        }
+    }
     pub fn id(&self) -> &'static str {
         match self {
             Self::Grade { .. } => "image.grade",

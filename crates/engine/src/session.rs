@@ -11,6 +11,7 @@ use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde_json::Value;
 
 use crate::commands::{Context, Effect, Phase, Registry, Resources, Services, invalid, validate_input_json, validate_json};
+use crate::version_cmds::Request;
 
 /// One completed actual graph stage, with no document/error ownership.
 struct StageObservation {
@@ -31,9 +32,12 @@ pub const MAX_HISTORY_STEPS: usize = 4096;
 pub const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 256;
 
+mod compaction;
 mod document_extract;
 mod imports;
+mod run_media;
 mod starters;
+mod versions;
 pub use imports::PreparedImports;
 mod file_lifecycle;
 pub(crate) mod project_identity;
@@ -86,6 +90,23 @@ impl History {
     }
     fn pop(&mut self) {
         if let Some(old) = self.entries.pop_back() {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+    }
+    /// How many steps, from the oldest, have to go so that none is left naming media outside
+    /// `used`.
+    fn keeping_other_than(&self, used: &std::collections::BTreeSet<nodecraft_types::Blake3>) -> Result<usize, Error> {
+        let mut drop = 0;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !nodecraft_format::assets_in_changes(&entry.inverse)?.is_subset(used) {
+                drop = index.saturating_add(1);
+            }
+        }
+        Ok(drop)
+    }
+    fn drop_oldest(&mut self, steps: usize) {
+        for _ in 0..steps {
+            let Some(old) = self.entries.pop_front() else { return };
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
     }
@@ -161,6 +182,8 @@ enum PendingFile {
     Open(PendingOpen),
     /// Recovered work being restored (#367); it replaces the document as an open does.
     Recover(PendingOpen),
+    /// A copy of a kept state being opened by the named command; it replaces the document too.
+    Copy(PendingOpen, &'static str),
 }
 impl PendingFile {
     /// Why a change is refused while this runs, when it replaces the document: the change would
@@ -168,7 +191,7 @@ impl PendingFile {
     fn replacing(&self) -> Option<Error> {
         match self {
             Self::Save(_) => None,
-            Self::Open(_) => Some(opening()),
+            Self::Open(_) | Self::Copy(..) => Some(opening()),
             Self::Recover(_) => Some(Error::new(ErrorKind::Busy, "recovered work is still being restored; wait for it, or cancel it with file.cancel")),
         }
     }
@@ -178,6 +201,9 @@ fn opening() -> Error {
 }
 /// Why a change is refused while the host holds the session for storage (#1053).
 const KEEPING_ASIDE: &str = "NodeCraft is still keeping the last session's unsaved work safe; try again once it finishes, which the window shows";
+/// Why a change is refused while the host asks what to do with recovered work.
+const ASKING_ABOUT_RECOVERY: &str =
+    "NodeCraft's window is asking whether to recover unsaved work, so nothing was done; answer that question in the window, then try again";
 
 /// Refusal for a change that would wait for a background save, from a caller that must not
 /// block (#367): the control channel, MCP and the agent dispatch on the UI thread.
@@ -198,7 +224,7 @@ pub struct Session {
     kinds: Arc<nodecraft_nodes::Registry>,
     /// The granted plugins' actions (#173); their kinds are in `kinds`.
     plugins: Arc<crate::plugin_runtime::PluginSnapshot>,
-    resources: Resources,
+    pub(crate) resources: Resources,
     services: Services,
     undo: History,
     redo: History,
@@ -212,12 +238,20 @@ pub struct Session {
     exports: crate::export_job::Exports,
     /// A background save, open or recovery still running: what to finish once it has.
     pending: Option<PendingFile>,
+    /// Media outside the document and its history was kept for a run that was going.
+    run_media: bool,
     /// Set for the length of [`Self::dispatch_without_waiting`]: a change refuses rather than
     /// waits for a background save.
     never_wait: bool,
     /// Set by the host while it makes storage safe to take over (#1053): every change is
     /// refused as `Busy` until [`Self::attach_storage`] or the host lifts it.
     storage_hold: bool,
+    /// Set by the host while it asks what to do with recovered work: the answer may replace this
+    /// document, so nothing may change it, or run from it, meanwhile.
+    recovery_hold: bool,
+    /// The revision the current document was adopted at ([`Self::untouched`]); none for an opened
+    /// copy, which is unsaved work from the start.
+    adopted_revision: Option<u64>,
     /// The outcome of a background save that an edit waited for, until the host polls it.
     settled: Option<Result<Value, Error>>,
     status_revision: u64,
@@ -278,8 +312,11 @@ impl Session {
             save_runner: None,
             exports: Default::default(),
             pending: None,
+            run_media: false,
             never_wait: false,
             storage_hold: false,
+            recovery_hold: false,
+            adopted_revision: Some(0),
             settled: None,
             status_revision: 0,
             admission_identity: identity,
@@ -388,6 +425,23 @@ impl Session {
     pub fn can_undo(&self) -> bool {
         !self.undo.entries.is_empty()
     }
+    /// The private canvases the next `edit.undo` (or `edit.redo`, if `redo`) would share: a host
+    /// asks the person first while the project is shared live ([`crate::private_cmds::MayShare`]).
+    pub fn step_would_share(&self, redo: bool) -> Vec<CanvasId> {
+        let entries = if redo { &self.redo.entries } else { &self.undo.entries };
+        entries.back().map(|entry| crate::private_cmds::would_share(&self.document, &entry.inverse)).unwrap_or_default()
+    }
+    /// Whether the next `edit.undo` puts canvas `id` back, or takes it away again: a notice that
+    /// offers Undo for one of those must not take back something else.
+    pub fn undoes_canvas(&self, id: CanvasId) -> bool {
+        self.undo.entries.back().is_some_and(|entry| {
+            entry.inverse.changes.iter().any(|change| match change {
+                nodecraft_graph::Change::AddCanvas { canvas } => canvas.id() == id,
+                nodecraft_graph::Change::RemoveCanvas { id: gone } => *gone == id,
+                _ => false,
+            })
+        })
+    }
     pub fn can_redo(&self) -> bool {
         !self.redo.entries.is_empty()
     }
@@ -397,6 +451,16 @@ impl Session {
         let nonce = crate::execution_identity::nonce()?;
         self.routing = crate::provider_routing::RoutingAuthority { routing, nonce: Some(nonce) };
         Ok(())
+    }
+
+    /// The provider chosen for each card, as far as they are set up.
+    pub(crate) fn provider_targets(&self) -> &nodecraft_types::TargetSelection {
+        self.routing.routing.targets()
+    }
+
+    /// Changes whenever a routing is installed.
+    pub fn provider_routing_stamp(&self) -> crate::provider_routing::RoutingStamp {
+        self.routing.stamp()
     }
 
     /// Borrow the current paired generation definitions. UI draft stamps must retain
@@ -411,6 +475,12 @@ impl Session {
     /// list as a picker (#676). `None` until a fetch installs some.
     pub fn option_lists(&self) -> Option<&nodecraft_types::OptionLists> {
         self.resources.get::<nodecraft_types::OptionLists>()
+    }
+
+    /// What runs have cost so far, as the host last published it; another `Arc` once that changed. For a
+    /// view of the charges nobody has settled ([`UsageLog::unresolved_charges`](nodecraft_exec::cost::UsageLog::unresolved_charges)).
+    pub fn usage_log(&self) -> Option<&Arc<nodecraft_exec::cost::UsageLog>> {
+        self.resources.get::<crate::run_cmds::UsageSnapshot>().map(|usage| &usage.0)
     }
 
     /// A resource the host installed, for engine code outside a command.
@@ -485,14 +555,39 @@ impl Session {
         if self.persistence.is_some() {
             return Err(Error::new(ErrorKind::Conflict, "this session already has project storage"));
         }
-        let snapshot = Snapshot { project: self.document.clone(), assets: self.assets.clone(), epoch: 0 };
         // No origin: the document keeps its identity, so nothing is migrated.
-        let (persistence, document) = crate::persistence::Persistence::new(crate::persistence::Store::Sendable(storage), snapshot, None)?;
-        if document.migration.is_some() || document.snapshot.project.id() != self.document.id() {
+        let prepared = Self::prepare_storage(storage, Snapshot { project: self.document.clone(), assets: self.assets.clone(), epoch: 0 })?;
+        self.attach_prepared(prepared)
+    }
+    /// [`Self::attach_storage`]'s disk work, done on another thread (#367): checkpoints
+    /// `snapshot` (the document a held session shows, and its assets) into `storage`, so the UI
+    /// thread only installs the result with [`Self::attach_prepared`]. That checkpoint replaces
+    /// the storage's journal, as attaching does.
+    pub fn prepare_storage(storage: Box<dyn ProjectStorage + Send>, snapshot: Snapshot) -> Result<PreparedStorage, Error> {
+        snapshot.project.validate()?;
+        let project = snapshot.project.clone();
+        let asset_hashes: Vec<nodecraft_types::Blake3> = snapshot.assets.hashes().copied().collect();
+        let mut storage = storage;
+        let (opening, document) = crate::persistence::Persistence::open_in(storage.as_mut(), snapshot, None)?;
+        if document.migration.is_some() || document.snapshot.project.id() != project.id() {
             return Err(Error::new(ErrorKind::Internal, "attaching storage changed the project's identity"));
         }
-        self.assets = document.snapshot.assets;
-        self.persistence = Some(persistence);
+        Ok(PreparedStorage { storage, opening, project, asset_hashes, assets: document.snapshot.assets })
+    }
+    /// Installs storage [`Self::prepare_storage`] checkpointed, when this session still shows
+    /// exactly the document and assets it was prepared from (a held session can't change). A
+    /// session that changed meanwhile is refused rather than given a checkpoint without its
+    /// changes; the storage, and its lock, go with the refusal.
+    pub fn attach_prepared(&mut self, prepared: PreparedStorage) -> Result<(), Error> {
+        if self.persistence.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "this session already has project storage"));
+        }
+        let hashes: Vec<nodecraft_types::Blake3> = self.assets.hashes().copied().collect();
+        if prepared.project != self.document || prepared.asset_hashes != hashes {
+            return Err(Error::new(ErrorKind::Conflict, "the project changed while its storage was prepared"));
+        }
+        self.assets = prepared.assets;
+        self.persistence = Some(crate::persistence::Persistence::assemble(crate::persistence::Store::Sendable(prepared.storage), prepared.opening));
         self.storage_hold = false;
         self.status_revision = self.status_revision.saturating_add(1);
         Ok(())
@@ -520,7 +615,7 @@ impl Session {
         &mut self,
         location: Option<StorageLocation>,
     ) -> Result<Option<(nodecraft_format::space::SpaceInventory, nodecraft_format::space::SpaceProbe)>, Error> {
-        let roots = self.retained_assets()?;
+        let roots = self.kept_by_save()?;
         let Some(storage) = self.persistence.as_mut() else { return Ok(None) };
         storage.next_save_inventory(&self.document, &self.assets, &roots, location)
     }
@@ -544,6 +639,12 @@ impl Session {
     pub fn export_watch(&self) -> Option<crate::export_job::ExportWatch> {
         self.exports.watch()
     }
+    /// Adds the next file to a ZIP being built in memory (#1224), on a host that installed
+    /// [`crate::zip_export::MemoryExports`]; returns the ZIP once it is whole. The host calls
+    /// this between frames while [`Self::export_status`] has no result.
+    pub fn step_export(&mut self) -> Option<Vec<u8>> {
+        self.exports.step()
+    }
     /// The latest background save's or open's outcome once it has finished, the same value
     /// `file.save` or `file.open` returns inline; `None` while it is still running or when
     /// there was none.
@@ -562,17 +663,25 @@ impl Session {
     }
     fn settle_file(&mut self, wait: bool) -> Option<Result<Value, Error>> {
         let before = self.file_status();
-        let outcome = self.persistence.as_mut()?.settle(wait)?;
+        let persistence = self.persistence.as_mut()?;
+        // Housekeeping has no outcome to tell. Nobody who waits is waiting for it.
+        if wait {
+            persistence.stop_compacting()
+        } else {
+            persistence.settle_compaction(false)
+        }
+        let outcome = persistence.settle(wait)?;
         let pending = self.pending.take();
         let result = outcome.and_then(|settled| match (settled, pending) {
             (crate::persistence::Settled::Saved(ready), pending) => {
                 if let Some(PendingFile::Save(pending)) = pending {
                     self.saved(pending);
                 }
-                Ok(serde_json::json!({"saved":true,"recovery_ready":ready,"read_only":self.file_status().read_only}))
+                Ok(self.file_status().tell_access(serde_json::json!({"saved":true,"recovery_ready":ready})))
             }
             (crate::persistence::Settled::Opened(snapshot), Some(PendingFile::Open(pending))) => Ok(self.install(*snapshot, pending)),
             (crate::persistence::Settled::Recovered(document), Some(PendingFile::Recover(pending))) => Ok(self.restored(*document, pending)),
+            (crate::persistence::Settled::Recovered(document), Some(PendingFile::Copy(pending, command))) => Ok(self.copied(*document, pending, command)),
             (crate::persistence::Settled::Opened(_) | crate::persistence::Settled::Recovered(_), _) => {
                 Err(Error::new(ErrorKind::Internal, "an open finished without the session waiting for it"))
             }
@@ -592,12 +701,11 @@ impl Session {
     /// `file.cancel`) instead of blocking the caller for as long as the disk takes; one that has
     /// finished is settled at once, as here.
     pub(crate) fn settle_for_edit(&mut self) -> Result<(), Error> {
-        if self.storage_hold {
-            return Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE));
-        }
+        self.not_held()?;
+        self.stop_compacting();
         match &self.pending {
             None => Ok(()),
-            Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_))) => Err(pending.replacing().unwrap_or_else(opening)),
+            Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_) | PendingFile::Copy(..))) => Err(pending.replacing().unwrap_or_else(opening)),
             Some(PendingFile::Save(_)) if self.never_wait => match self.settle_file(false) {
                 Some(outcome) => {
                     self.settled = Some(outcome);
@@ -629,10 +737,11 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
+        self.adopted_revision = Some(pending.revision);
         // Adoption, not dispatch, replaces the lineage: a background open may still fail.
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.open", pending.next, pending.identity);
-        let mut result = serde_json::json!({"opened":true,"read_only":self.file_status().read_only});
+        let mut result = self.file_status().tell_access(serde_json::json!({"opened":true}));
         if let Some(receipt) = receipt {
             result["identity_migrated"] = receipt;
         }
@@ -641,7 +750,8 @@ impl Session {
     /// A save's successful completion, inline or settled from the background (#450): only now
     /// may the host treat this document's recovery copy as superseded.
     fn saved(&mut self, pending: PendingSave) {
-        self.file_lifecycle.saved();
+        // Every change waits for a save still writing, so what was saved is the document as it is.
+        self.file_lifecycle.saved(self.revision);
         self.assets.retain(&pending.roots);
         self.admission_identity = Arc::new(());
         self.execution.advance(pending.next);
@@ -661,18 +771,65 @@ impl Session {
     /// may perform owned cleanup and retain debt; no explicit fallible step follows publication.
     pub fn collect_assets(&mut self) -> Result<bool, Error> {
         self.settle_for_edit()?;
+        // Keep the complete live map until all explicit fallible maintenance succeeds.
+        guard(|| self.retain_rooted(|assets| assets.collect_garbage()))
+    }
+    /// Lets go of the media nothing in the session keeps, once `first` has succeeded; whether
+    /// there was any. While a run is going, what it may need stays: see [`run_media`].
+    fn retain_rooted(&mut self, first: impl FnOnce(&nodecraft_format::AssetStore) -> Result<(), Error>) -> Result<bool, Error> {
+        if self.runs_in_progress() {
+            first(&self.assets)?;
+            self.run_media = true;
+            return Ok(false);
+        }
+        let roots = self.retained_assets()?;
+        let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
+        let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
+        first(&self.assets)?;
+        if let Some((next, identity)) = authority {
+            self.assets.retain(&roots);
+            self.admission_identity = identity;
+            self.execution.advance(next);
+        }
+        Ok(changed)
+    }
+    /// How full the project's storage is, for a host to show and warn about. Cheap enough to ask
+    /// every frame.
+    pub fn storage_use(&self) -> Result<crate::project_storage::StorageUse, Error> {
+        crate::project_storage::StorageUse::of(&self.assets, self.persistence.as_ref().map(crate::persistence::Persistence::recovery_use))
+    }
+    /// The media the project holds that no canvas uses: files, and their bytes. Only undo and
+    /// redo keep it, unless [`Self::runs_in_progress`], whose results may be among it. Walks the
+    /// whole document.
+    pub fn unused_media(&self) -> Result<(u64, u64), Error> {
+        Ok(crate::project_storage::outside(&self.assets, &self.assets.validate_project_presence(&self.document)?))
+    }
+    /// Whether a run is waiting or going in this session's host, or a restored job is followed.
+    pub fn runs_in_progress(&self) -> bool {
+        self.services.run_host_busy()
+    }
+    /// `project.remove_unused_media`: lets go of the media no canvas uses, and of the undo and
+    /// redo steps that keep it. Steps are taken in order, so the ones behind such a step go too;
+    /// newer undo steps stay.
+    fn remove_unused_media(&mut self) -> Result<Value, Error> {
+        self.settle_for_edit()?;
         guard(|| {
-            let roots = self.retained_assets()?;
-            let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
-            let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
-            // Keep the complete live map until all explicit fallible maintenance succeeds.
+            let used = self.assets.validate_project_presence(&self.document)?;
+            let (undo, redo) = (self.undo.keeping_other_than(&used)?, self.redo.keeping_other_than(&used)?);
+            let before = crate::project_storage::outside(&self.assets, &used);
+            // The step that is refused while another thread uses the storage comes first, and
+            // only once: nothing is dropped if it fails.
             self.assets.collect_garbage()?;
-            if let Some((next, identity)) = authority {
-                self.assets.retain(&roots);
-                self.admission_identity = identity;
-                self.execution.advance(next);
-            }
-            Ok(changed)
+            self.undo.drop_oldest(undo);
+            self.redo.drop_oldest(redo);
+            self.gesture = None;
+            self.retain_rooted(|_| Ok(()))?;
+            let after = crate::project_storage::outside(&self.assets, &used);
+            Ok(serde_json::json!({
+                "files": before.0.saturating_sub(after.0),
+                "bytes": before.1.saturating_sub(after.1),
+                "steps": undo.saturating_add(redo),
+            }))
         })
     }
     /// Compatibility name for explicit logical housekeeping, not import rollback.
@@ -691,6 +848,19 @@ impl Session {
             ..Default::default()
         })
     }
+    /// The file this document was opened from or last saved to, by a hash of its bytes, so a host
+    /// can tell later whether a file is that one, an older or another copy. `None` for a document
+    /// that never was a file's, or was recovered: it needn't be as any file has it. Edits since
+    /// then don't change it ([`crate::file_cmds::FileStatus::dirty`]).
+    pub fn saved_file(&self) -> Option<nodecraft_types::Blake3> {
+        self.persistence.as_ref().and_then(|p| p.file())
+    }
+    /// The [`Self::revision`] whose document this session last saved, which is what the file
+    /// [`Self::saved_file`] names holds, however much was changed since. `None` until this session
+    /// saves it, also for a document it opened.
+    pub fn saved_revision(&self) -> Option<u64> {
+        self.file_lifecycle.saved_revision()
+    }
     /// Host lifecycle boundary (#1053): while `held`, the session is waiting for storage the
     /// host is making safe to take over, and every change, from any surface, is refused as
     /// `Busy` saying so; reads still answer. [`Self::attach_storage`] lifts it.
@@ -699,6 +869,49 @@ impl Session {
             self.storage_hold = held;
             self.status_revision = self.status_revision.saturating_add(1);
         }
+    }
+    /// Host lifecycle boundary: while `held`, the host is asking what to do with recovered work.
+    /// Every change, run, save and open, from any surface, is refused as `Busy` saying so; reads
+    /// still answer. The host lifts it to carry out the answer.
+    pub fn hold_for_recovery(&mut self, held: bool) {
+        if self.recovery_hold != held {
+            self.recovery_hold = held;
+            self.status_revision = self.status_revision.saturating_add(1);
+        }
+    }
+    fn not_held(&self) -> Result<(), Error> {
+        if self.storage_hold {
+            Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE))
+        } else if self.recovery_hold {
+            Err(Error::new(ErrorKind::Busy, ASKING_ABOUT_RECOVERY))
+        } else {
+            Ok(())
+        }
+    }
+    /// Why nothing but a read may run now: the document is being replaced, or may be by the
+    /// answer to a question the host is asking.
+    fn refusing(&self) -> Option<Error> {
+        self.pending.as_ref().and_then(PendingFile::replacing).or_else(|| self.not_held().err())
+    }
+    /// Whether nobody has changed this document since it was opened, recovered, joined or started:
+    /// no edit here, and none that arrived from someone sharing it, which leaves no undo step.
+    /// For a joiner that includes cards that came after the rest, once their images had arrived.
+    /// An edit that was undone still counts, since it can be redone. A copy opened from a version, an
+    /// earlier save or a recovery copy never is: it may be the only place left with that state.
+    pub fn untouched(&self) -> bool {
+        self.adopted_revision == Some(self.revision) && !self.can_undo() && !self.can_redo()
+    }
+    /// What this project's file held when it was last read or written, for the host to keep
+    /// beside the recovery journal ([`Self::recover_from`]). `None` while untitled, and where the
+    /// storage can't tell.
+    pub fn file_baseline(&self) -> Option<&nodecraft_format::FileBaseline> {
+        self.persistence.as_ref().and_then(crate::persistence::Persistence::baseline)
+    }
+    /// The checkpoint this session's recovery journal continues from
+    /// ([`nodecraft_format::journal::Recovered::checkpoint`]): a host's records beside the journal
+    /// name it, so they are never taken for another journal's. `None` without storage.
+    pub fn recovery_checkpoint(&self) -> Option<nodecraft_types::Blake3> {
+        self.persistence.as_ref().map(crate::persistence::Persistence::checkpoint)
     }
     /// Host observation of this adopted document; not inferred from ids, paths or revisions.
     pub fn document_lineage(&self) -> DocumentLineage {
@@ -722,9 +935,9 @@ impl Session {
     /// Refused once this session has edits of its own: they'd be lost. Runs inline; see
     /// [`Self::recover_in_background`] for the host's window.
     pub fn recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<(), Error> {
-        match self.begin_recover(snapshot, location, false)? {
-            crate::persistence::Started::Done(()) => Ok(()),
-            crate::persistence::Started::Started => Err(Error::new(ErrorKind::Internal, "an inline recovery was left running")),
+        match self.begin_recover(snapshot, location.map(|location| (location, None)), false)? {
+            std::task::Poll::Ready(()) => Ok(()),
+            std::task::Poll::Pending => Err(Error::new(ErrorKind::Internal, "an inline recovery was left running")),
         }
     }
     /// [`Self::recover`] on the save runner (#367): the recovered media are copied into this
@@ -737,19 +950,31 @@ impl Session {
     /// its journal. Nothing here touches the copy the work was recovered from: the host keeps it
     /// until the recovered work is saved.
     pub fn recover_in_background(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<Value, Error> {
+        self.recover_from(snapshot, location.map(|location| (location, None)))
+    }
+    /// [`Self::recover_in_background`] with what the earlier session last saw of its file
+    /// ([`Self::file_baseline`]): a save then refuses to replace the file if something else has
+    /// changed it since, as it would have in that session. Without it the file is taken as it is
+    /// now.
+    pub fn recover_from(&mut self, snapshot: Snapshot, origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>) -> Result<Value, Error> {
         let before = self.file_status();
-        let started = self.begin_recover(snapshot, location, true);
+        let started = self.begin_recover(snapshot, origin, true);
         if self.file_status() != before {
             self.status_revision = self.status_revision.saturating_add(1);
         }
         Ok(match started? {
-            crate::persistence::Started::Done(()) => serde_json::json!({"recovered":true,"read_only":false}),
-            crate::persistence::Started::Started => serde_json::json!({"recovered":false,"recovering":true}),
+            std::task::Poll::Ready(()) => serde_json::json!({"recovered":true,"read_only":false}),
+            std::task::Poll::Pending => serde_json::json!({"recovered":false,"recovering":true}),
         })
     }
-    fn begin_recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>, background: bool) -> Result<crate::persistence::Started<()>, Error> {
+    fn begin_recover(
+        &mut self,
+        snapshot: Snapshot,
+        origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>,
+        background: bool,
+    ) -> Result<std::task::Poll<()>, Error> {
         self.settle_for_edit()?;
-        if self.can_undo() || self.can_redo() {
+        if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "recovering would discard this session's changes"));
         }
         if !self.file_status().available {
@@ -764,24 +989,28 @@ impl Session {
         let context = self.assets.context().clone();
         let before = self.file_status();
         let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
-        let started = storage.recover(snapshot, location, context, runner.as_deref())?;
+        let started = storage.recover(snapshot, origin, context, runner.as_deref())?;
         Ok(match started {
-            crate::persistence::Started::Done(document) => {
+            std::task::Poll::Ready(document) => {
                 self.restored(document, pending);
                 if self.file_status() != before {
                     self.status_revision = self.status_revision.saturating_add(1);
                 }
-                crate::persistence::Started::Done(())
+                std::task::Poll::Ready(())
             }
-            crate::persistence::Started::Started => {
+            std::task::Poll::Pending => {
                 self.pending = Some(PendingFile::Recover(pending));
-                crate::persistence::Started::Started
+                std::task::Poll::Pending
             }
         })
     }
     /// Publishes recovered work: the new document, fresh history (a migrated identity keeps its
     /// receipt step) and the recovery's authority, as `file.recover`.
     fn restored(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen) -> Value {
+        self.replaced(document, pending, "file.recover");
+        serde_json::json!({"recovered":true,"read_only":false})
+    }
+    fn replaced(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen, command: &'static str) {
         let project_identity::OpenedDocument { snapshot, migration } = document;
         self.document = snapshot.project;
         self.assets = snapshot.assets;
@@ -789,9 +1018,9 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
+        self.adopted_revision = Some(pending.revision);
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
-        self.publish(pending.revision, "file.recover", pending.next, pending.identity);
-        serde_json::json!({"recovered":true,"read_only":false})
+        self.publish(pending.revision, command, pending.next, pending.identity);
     }
     /// Host boundary for joining a shared project (#698): replaces the document with `project`,
     /// the empty start a joiner takes the shared project in from ([`crate::collab::joining`]).
@@ -799,7 +1028,7 @@ impl Session {
     /// open (`share.adopt`, a synthetic lifecycle event id, not a registered command). Refused once this session has edits of its own: they'd be lost.
     pub fn adopt_joined(&mut self, project: Project) -> Result<(), Error> {
         self.settle_for_edit()?;
-        if self.can_undo() || self.can_redo() {
+        if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "joining would discard this session's changes"));
         }
         self.replace_untouched(Snapshot { project, assets: AssetStore::default(), epoch: 0 })
@@ -831,7 +1060,26 @@ impl Session {
     /// Replaces the document with a joiner's shared project (#698, #714), keeping the room's
     /// identity. Its media are already in this workspace, so nothing is copied; recovery has a
     /// path of its own ([`Self::begin_recover`]).
-    fn replace_valid(&mut self, mut snapshot: Snapshot) -> Result<(), Error> {
+    fn replace_valid(&mut self, snapshot: Snapshot) -> Result<(), Error> {
+        self.adopt_as(snapshot, "share.adopt")
+    }
+    /// `file.new`: a new project takes this one's place, unsaved and without a file, as a new
+    /// window starts with one. Its identity is its own, so budgets, saved jobs and held results
+    /// stay with the project they belong to.
+    fn start_new(&mut self, discard_dirty: bool) -> Result<Value, Error> {
+        if self.persistence.is_none() {
+            return Err(Error::new(ErrorKind::Unsupported, "project storage is not configured"));
+        }
+        if self.file_status().dirty && !discard_dirty {
+            return Err(Error::new(ErrorKind::Conflict, "a new project would discard unsaved changes"));
+        }
+        let (project, canvas) = crate::starter::project(crate::starter::fresh_id()?)?;
+        self.adopt_as(Snapshot { project, assets: AssetStore::default(), epoch: 0 }, "file.new")?;
+        Ok(serde_json::json!({"created": true, "canvas": canvas}))
+    }
+    /// Replaces the document with `snapshot`, untitled and unsaved, checkpointed at once and
+    /// published as `command`.
+    fn adopt_as(&mut self, mut snapshot: Snapshot, command: &'static str) -> Result<(), Error> {
         snapshot.assets = snapshot.assets.in_context(
             self.assets.context().clone(),
             &nodecraft_format::asset_source::TransferCancel::default(),
@@ -851,8 +1099,9 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = revision;
+        self.adopted_revision = Some(revision);
         self.file_lifecycle.replaced(Arc::clone(&identity));
-        self.publish(revision, "share.adopt", next, identity);
+        self.publish(revision, command, next, identity);
         if self.file_status() != before {
             self.status_revision = self.status_revision.saturating_add(1);
         }
@@ -986,6 +1235,7 @@ impl Session {
             file: self.file_status(),
             file_last: self.persistence.as_ref().and_then(crate::persistence::Persistence::last),
             execution: &self.execution,
+            recovery: self.persistence.as_ref().map(crate::persistence::Persistence::recovery_use),
             perf: &self.perf,
             access: &self.access,
         }
@@ -1006,14 +1256,13 @@ impl Session {
                 | Effect::Service { .. }
                 | Effect::Export { .. }
                 | Effect::Copy { .. }
+                | Effect::Version { request: Request::Compare { .. } }
                 | Effect::CancelFile
                 | Effect::CancelExport { .. }
                 | Effect::Elements { .. }
                 | Effect::Assets { .. } => Ok(()),
                 // Dispatch refuses everything else until the open (or recovery) settles.
-                _ if self.pending.as_ref().is_some_and(|pending| pending.replacing().is_some()) => {
-                    Err(self.pending.as_ref().and_then(PendingFile::replacing).unwrap_or_else(opening))
-                }
+                _ if let Some(refusal) = self.refusing() => Err(refusal),
                 effect @ (Effect::Edit { .. } | Effect::Undo | Effect::Redo) => self.prepare(effect).map(|_| ()),
                 // Images still in the library are checked when they are copied in.
                 Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
@@ -1027,6 +1276,12 @@ impl Session {
     /// Inspect the exact fresh node described by a creation command, without publishing or
     /// executing services. Hosts can measure it before supplying the final position.
     pub fn preview_created_node(&self, command: &str, params: &Value, id: nodecraft_types::NodeId) -> Result<nodecraft_graph::Node, Error> {
+        let created = self.preview_created_nodes(command, params)?;
+        created.into_iter().find(|node| node.id == id).ok_or_else(|| invalid("command does not create that node"))
+    }
+
+    /// As [`Self::preview_created_node`], every card a command makes that may add several.
+    pub fn preview_created_nodes(&self, command: &str, params: &Value) -> Result<Vec<nodecraft_graph::Node>, Error> {
         guard(|| {
             let spec = self.registry.get(command)?;
             let effect = Self::describe(spec, &self.context(Phase::Preview), params)?;
@@ -1034,14 +1289,8 @@ impl Session {
                 Effect::Edit { changes, .. } | Effect::Place { changes, .. } => changes,
                 _ => return Err(invalid("command does not describe a node creation")),
             };
-            changes
-                .changes
-                .into_iter()
-                .find_map(|change| match change {
-                    Change::AddNode { node, .. } if node.id == id => Some(node),
-                    _ => None,
-                })
-                .ok_or_else(|| invalid("command does not create that node"))
+            let created = changes.changes.into_iter().filter_map(|change| if let Change::AddNode { node, .. } = change { Some(node) } else { None });
+            Ok(created.collect())
         })
     }
 
@@ -1056,9 +1305,16 @@ impl Session {
     pub fn impact(&self, id: &str, params: &Value) -> Result<crate::impact::Impact, Error> {
         let spec = *self.registry.get(id)?;
         let effect = Self::describe(&spec, &self.context(Phase::Dispatch), params)?;
-        let impact = crate::impact::Impact::of(&effect)?;
+        let names = crate::impact::Namer { document: &self.document, kinds: &self.kinds };
+        // The log says what happened on this computer. It only reads, but the in-canvas agent, which
+        // sends what it reads to its model, asks first where it asks at all.
+        let impact = if id == crate::diagnostics_cmds::REPORT {
+            crate::impact::Impact::Host(crate::impact::reading_diagnostics())
+        } else {
+            crate::impact::Impact::of(&effect, params, &names)?
+        };
         // As dispatch: only pure reads go past an open.
-        if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
+        if let Some(refusal) = self.refusing()
             && !matches!(
                 effect,
                 Effect::None { .. }
@@ -1066,6 +1322,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1076,10 +1333,23 @@ impl Session {
         }
         match effect {
             Effect::Edit { .. } | Effect::Undo | Effect::Redo => {
-                guard(|| self.prepare(effect))?;
+                let prepared = guard(|| self.prepare(effect))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
+            }
+            Effect::Version { request: request @ (Request::Keep(_) | Request::Restore { .. }) } => {
+                let mut after = self.document.clone();
+                guard(|| self.version_edit(request)?.changes.apply(&mut after).map(|_| ()))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&after)));
             }
             Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
-                guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
+                let prepared = guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
+            }
+            // Its files come from a library first, so what it leaves is worked out without them.
+            Effect::Place { changes, .. } => {
+                let mut after = self.document.clone();
+                guard(|| changes.apply(&mut after).map(|_| ()))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&after)));
             }
             _ => {}
         }
@@ -1134,6 +1404,7 @@ impl Session {
     /// save that has finished, and refuses as [`Self::dispatch_without_waiting`] does while one
     /// is still writing. Nothing else is checked here.
     pub fn settle_without_waiting(&mut self) -> Result<(), Error> {
+        self.not_held()?;
         if !matches!(self.pending, Some(PendingFile::Save(_))) {
             return Ok(());
         }
@@ -1240,6 +1511,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1247,8 +1519,9 @@ impl Session {
             ),
         };
         // A run would start on the project being replaced, so only pure reads, and the Elements
-        // library (which never touches the project), go past an open.
-        if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
+        // library (which never touches the project), go past an open. The same goes while the host
+        // holds the session for storage or a recovery question.
+        if let Some(refusal) = self.refusing()
             && !matches!(
                 effect,
                 Effect::None { .. }
@@ -1256,6 +1529,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1263,9 +1537,6 @@ impl Session {
             )
         {
             return Err(refusal);
-        }
-        if !reads && self.storage_hold {
-            return Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE));
         }
         if !reads && self.pending.is_some() {
             // The save's outcome can change what this command may do: decide again after it.
@@ -1320,6 +1591,7 @@ impl Session {
                 }
                 return Ok(crate::perf_cmds::applied(action, self.perf.enabled()));
             }
+            Effect::RemoveUnusedMedia => return self.remove_unused_media(),
             Effect::CancelExport { id } => {
                 self.exports.cancel(id)?;
                 return Ok(serde_json::json!({"cancelling":true}));
@@ -1331,6 +1603,10 @@ impl Session {
                 }
                 return guard(|| crate::export::write(&self.assets, &what, &path, overwrite));
             }
+            Effect::Version { request } => return self.version_request(spec.id, request),
+            Effect::EarlierSave { request } => return self.earlier_save_request(spec.id, request),
+            Effect::KeptCopy { request } => return self.kept_copy_request(spec.id, request),
+            Effect::Backup { request } => return self.backup_request(request),
             Effect::Copy { what } => {
                 let clip = guard(|| crate::copy_cmds::read(&self.assets, what))?;
                 let result = crate::copy_cmds::summary(&clip);
@@ -1367,6 +1643,19 @@ impl Session {
                 let id = self.exports.start_results(&self.assets, *plan)?;
                 return Ok(serde_json::json!({"pending": id}));
             }
+            Effect::ZipExport { archive, path: Some(path), overwrite, background } => {
+                let what = crate::export::Exported::Zip(archive);
+                if background {
+                    let id = self.exports.start(&self.assets, what, path, overwrite)?;
+                    return Ok(serde_json::json!({"pending": id}));
+                }
+                return guard(|| crate::export::write(&self.assets, &what, &path, overwrite));
+            }
+            Effect::ZipExport { archive, path: None, .. } => {
+                let limit = self.resources.require::<crate::zip_export::MemoryExports>()?.limit;
+                let id = guard(|| self.exports.start_memory(&self.assets, *archive, limit))?;
+                return Ok(serde_json::json!({"pending": id}));
+            }
             Effect::LocalExport { plan, background } => {
                 // Export changes no document, so nothing is staged and there is nothing to undo.
                 // Authority is enforced here as well as where the plan was built, because this is
@@ -1392,25 +1681,28 @@ impl Session {
                 validate_json(&result)?;
                 return Ok(result);
             }
-            Effect::Save { location, background } => {
+            Effect::Save { location, background, overwrite } => {
                 let next = self.execution.next()?;
-                let roots = self.retained_assets()?;
+                let roots = self.kept_by_save()?;
+                self.run_media |= self.runs_in_progress();
                 let runner = if background { self.save_runner.clone() } else { None };
+                let target = crate::persistence::SaveTarget { location, overwrite };
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
-                let saving = storage.save(&self.document, &self.assets, &roots, self.state, location, runner.as_deref())?;
+                let saving = storage.save(&self.document, &self.assets, &roots, self.state, target, runner.as_deref())?;
                 let pending = PendingSave { roots, next };
-                let read_only = self.file_status().read_only;
+                let status = self.file_status();
                 return Ok(match saving {
-                    crate::persistence::Started::Done(ready) => {
+                    std::task::Poll::Ready(ready) => {
                         self.saved(pending);
-                        serde_json::json!({"saved":true,"recovery_ready":ready,"read_only":read_only})
+                        status.tell_access(serde_json::json!({"saved":true,"recovery_ready":ready}))
                     }
-                    crate::persistence::Started::Started => {
+                    std::task::Poll::Pending => {
                         self.pending = Some(PendingFile::Save(pending));
-                        serde_json::json!({"saved":false,"saving":true,"recovery_ready":false,"read_only":read_only})
+                        status.tell_access(serde_json::json!({"saved":false,"saving":true,"recovery_ready":false}))
                     }
                 });
             }
+            Effect::New { discard_dirty } => return guard(|| self.start_new(discard_dirty)),
             Effect::Open { location, discard_dirty, background } => {
                 if self.file_status().dirty && !discard_dirty {
                     return Err(Error::new(ErrorKind::Conflict, "opening would discard unsaved changes"));
@@ -1422,8 +1714,8 @@ impl Session {
                 let runner = if background { self.save_runner.clone() } else { None };
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
                 return Ok(match storage.open(location, revision, runner.as_deref())? {
-                    crate::persistence::Started::Done(snapshot) => self.install(snapshot, pending),
-                    crate::persistence::Started::Started => {
+                    std::task::Poll::Ready(snapshot) => self.install(snapshot, pending),
+                    std::task::Poll::Pending => {
                         self.pending = Some(PendingFile::Open(pending));
                         serde_json::json!({"opened":false,"opening":true})
                     }
@@ -1531,7 +1823,8 @@ impl Session {
         }
         self.document = prepared.document;
         self.assets = prepared.assets;
-        self.state = prepared.state;
+        // A state of its own: two that no save holds aren't the same one.
+        self.state = if prepared.state == NEVER_SAVED { revision } else { prepared.state };
         self.publish(revision, command, prepared.next_execution_generation, prepared.next_identity);
         Ok(prepared.result)
     }
@@ -1664,6 +1957,10 @@ impl Session {
                 (document, inverse, entry.inverse.clone(), entry.state, Direction::Redo, None, Value::Null)
             }
             Effect::None { .. }
+            | Effect::Version { .. }
+            | Effect::EarlierSave { .. }
+            | Effect::KeptCopy { .. }
+            | Effect::Backup { .. }
             | Effect::DocumentExtract { .. }
             | Effect::PreparedRun { .. }
             | Effect::Service { .. }
@@ -1671,9 +1968,12 @@ impl Session {
             | Effect::Copy { .. }
             | Effect::LocalExport { .. }
             | Effect::ResultsExport { .. }
+            | Effect::New { .. }
+            | Effect::ZipExport { .. }
             | Effect::Open { .. }
             | Effect::Save { .. }
             | Effect::Perf { .. }
+            | Effect::RemoveUnusedMedia
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Elements { .. }
@@ -1685,6 +1985,10 @@ impl Session {
         };
         if !remote {
             self.access.permits(&forward)?;
+            crate::canvas_cmds::takes_no_paid_canvas(&context, &forward)?;
+            if matches!(direction, Direction::Undo | Direction::Redo) {
+                crate::private_cmds::shares_nothing_unasked(&context, &forward)?;
+            }
         }
         let bytes = history_bytes(&inverse)?;
         if imported && self.persistence.is_none() {
@@ -1771,6 +2075,10 @@ fn media(values: &[nodecraft_types::Value], out: &mut Vec<nodecraft_types::Blake
     }
 }
 
+/// Whether undo can hold `changes` as one step.
+pub(crate) fn fits_history(changes: &[Change]) -> bool {
+    history_bytes(&Changeset::new(changes.to_vec())).is_ok()
+}
 fn history_bytes(changes: &Changeset) -> Result<usize, Error> {
     struct Counter(usize);
     impl Write for Counter {
@@ -1944,6 +2252,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -1956,6 +2265,7 @@ mod tests {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![Change::AddGeneration { canvas, id, index: 3, generation }]);
@@ -2013,6 +2323,7 @@ mod tests {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             });
         }
@@ -2045,6 +2356,7 @@ mod tests {
                 meta: Default::default(),
             })])],
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         };
         let changes = Changeset::new(vec![
@@ -2208,3 +2520,20 @@ mod admission_tests;
 
 #[cfg(test)]
 mod clipboard_tests;
+
+#[cfg(test)]
+mod media_storage_tests;
+#[cfg(test)]
+mod run_media_tests;
+
+/// Project storage checkpointed off the UI thread for a session to take over (#367): see
+/// [`Session::prepare_storage`].
+pub struct PreparedStorage {
+    storage: Box<dyn ProjectStorage + Send>,
+    opening: crate::persistence::Opening,
+    /// The document and assets it was checkpointed from, to check the session against.
+    project: nodecraft_graph::Project,
+    asset_hashes: Vec<nodecraft_types::Blake3>,
+    /// Those assets, moved into the storage's context.
+    assets: nodecraft_format::AssetStore,
+}

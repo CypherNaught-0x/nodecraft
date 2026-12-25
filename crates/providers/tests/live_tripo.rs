@@ -17,7 +17,7 @@ async fn live_tripo() {
     let p = Tripo::new(key, Arc::new(ReqwestHttp::new().unwrap()));
     let j = ProviderJob {
         model: TEXT.into(),
-        params: Default::default(),
+        params: [("model_version".to_owned(), "v3.1-20260211".into())].into_iter().collect(),
         inputs: vec![JobInput::Text { role: "prompt".into(), text: "A small plain wooden cube.".into() }],
         idempotency_key: "explicit-live-no-server-dedup".into(),
     };

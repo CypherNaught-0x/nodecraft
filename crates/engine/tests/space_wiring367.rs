@@ -210,17 +210,20 @@ fn session_usage(session: &Session) -> u64 {
     session.assets().context().storage_usage().unwrap().verified
 }
 
-/// Sums the sizes of every file under `root`.
+/// Sums the sizes of every file under `root`, each file once even when the walk meets it under
+/// two names (renamed mid-walk, or hard-linked): see `crate::disk_samples1172`.
 fn tree_bytes(root: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => tree_bytes(&entry.path()),
-            Ok(metadata) => metadata.len(),
-            Err(_) => 0,
-        })
-        .sum()
+    crate::disk_samples1172::sample(root).bytes
+}
+/// A file met under two names (a rename mid-walk, a hard link) counts once (#367).
+#[cfg(unix)]
+#[test]
+fn the_sampler_counts_a_file_under_two_names_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), vec![3u8; 1000]).unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::hard_link(dir.path().join("a"), dir.path().join("sub").join("b")).unwrap();
+    assert_eq!(tree_bytes(dir.path()), 1000);
 }
 /// The peak growth of every file under `root` while `work` runs, sampled on another thread.
 fn peak_growth(root: &Path, work: impl FnOnce()) -> u64 {
@@ -244,8 +247,26 @@ fn peak_growth(root: &Path, work: impl FnOnce()) -> u64 {
 /// Modest streaming calibration (#367): a 52 MiB v4 project opened in a new session (its media
 /// stay indexed, not copied) and saved again, which copies all of them first. The estimates are
 /// the ones production computes, in the order it checks them.
+///
+/// A sample can miss a short peak but never sees more than was there, so an estimate below one is
+/// wrong at once, while one that looks too large is measured again first.
 #[test]
 fn a_streaming_project_calibrates_the_copies_term() {
+    let mut peaks = [0u64; 2];
+    for attempt in 1..=4 {
+        let measured = streaming_estimates_and_peaks();
+        for ((needed, seen), peak) in measured.into_iter().zip(&mut peaks) {
+            assert!(needed >= seen, "the estimate {needed} understates the measured peak {seen}");
+            *peak = seen.max(*peak);
+        }
+        let too_large = measured.into_iter().zip(peaks).find(|((needed, _), peak)| *needed > peak.saturating_mul(2));
+        let Some(((needed, _), peak)) = too_large else { return };
+        assert!(attempt < 4, "the estimate {needed} more than doubles the largest peak {peak} of {attempt} measurements");
+    }
+}
+/// What an open and a save of the streaming project were estimated to need, and the largest
+/// growth sampled during each.
+fn streaming_estimates_and_peaks() -> [(u64, u64); 2] {
     let dir = tempfile::tempdir().unwrap();
     let path = streaming_file(dir.path());
     let file_bytes = std::fs::metadata(&path).unwrap().len();
@@ -273,8 +294,5 @@ fn a_streaming_project_calibrates_the_copies_term() {
     );
     assert_eq!(output.verified_copies, 4 * 13 * 1024 * 1024, "a streaming open leaves every asset to copy before a save");
     assert!(archive >= written && archive - written <= 16);
-    for (needed, measured) in [(open_needed, open_measured), (save_needed, save_measured)] {
-        assert!(needed >= measured, "the estimate {needed} understates the measured peak {measured}");
-        assert!(needed <= measured.saturating_mul(2), "the estimate {needed} more than doubles the measured peak {measured}");
-    }
+    [(open_needed, open_measured), (save_needed, save_measured)]
 }

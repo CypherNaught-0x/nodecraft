@@ -65,14 +65,24 @@ pub const LIVE_ONLY: &[&str] = &[
     "canvas.tag_filter_set",
     "canvas.tag_filter_next",
     "canvas.tag_filter_previous",
+    // The window's interface size (#1107), theme and motion: session-local view state, remembered
+    // per installation.
+    "view.ui_scale.increase",
+    "view.ui_scale.decrease",
+    "view.ui_scale.reset",
+    "view.ui_scale.set",
+    "view.theme.set",
+    "view.motion.set",
+    "settings.get",
+    "settings.set",
 ];
 const NEEDS_LIVE_APP: &str = "needs the running app's canvas: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`";
 const NEEDS_USAGE_LOG: &str = "needs the running app's usage log: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` has no usage log";
-const USAGE_READ_COMMANDS: &[&str] = &["usage.export_csv", "usage.ownership", "usage.unsettled", "usage.unresolved"];
+const USAGE_READ_COMMANDS: &[&str] = &["usage.export_csv", "usage.ownership", "usage.summary", "usage.unsettled", "usage.unresolved"];
 const NEEDS_LIVE_RUNS: &str =
     "needs the running app's runs: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` runs no jobs";
 /// The run host's job commands (#167), which only a host that runs jobs can answer.
-const RUN_JOB_COMMANDS: &[&str] = &["run.jobs", "run.cancel"];
+const RUN_JOB_COMMANDS: &[&str] = &["run.jobs", "run.cancel", "run.cancel_all"];
 
 /// `error`, made actionable when it says the host has no run jobs to show or cancel.
 fn no_runs(id: &str, error: Error) -> Error {
@@ -89,6 +99,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "file.save",
     "file.save_as",
     "file.cancel",
+    // Read-only: whether the project is nearly full.
+    "project.storage",
     // Read-only, names no path: how a background save or open the agent asked for went (#367).
     "file.status",
     "node.add",
@@ -111,10 +123,15 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "edit.undo",
     "edit.redo",
     "canvas.stale",
+    "canvas.create",
+    "canvas.rename",
+    "canvas.duplicate",
+    "canvas.remove",
     "sheet.create",
     "sheet.list",
     "sheet.rows",
     "sheet.rows_add",
+    "sheet.rows_import",
     "sheet.rows_duplicate",
     "sheet.rows_remove",
     "sheet.row_move",
@@ -123,6 +140,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "sheet.expand",
     "sheet.place",
     "sheet.rename",
+    "technique.draft",
     "technique.check",
     "technique.publish",
     "technique.list",
@@ -130,6 +148,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "technique.remove",
     "technique.place",
     "technique.upgrade",
+    "technique.upgrade_all",
     "technique.detach",
     "app.form",
     "app.input_set",
@@ -173,14 +192,32 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "providers.settings_get",
     "app.check_updates",
     "app.update_status",
+    // What a bug report needs, with keys, prompts, links and paths left out (rec-6); read-only.
+    "app.diagnostics",
     // Where the desktop app's built-in server listens; never its token (#116).
     "automation.mcp_server_status",
+    // The window's interface size (#1107), theme and motion: view state of this installation,
+    // never the document (LIVE_ONLY: they run only where a window is).
+    "view.ui_scale.increase",
+    "view.ui_scale.decrease",
+    "view.ui_scale.reset",
+    "view.ui_scale.set",
+    "view.theme.set",
+    "view.motion.set",
+    // The settings of the Settings panel. The command refuses what only a person sets: money, keys,
+    // access, programs and updates (`nodecraft_engine::settings::schema::PERSON_ONLY`).
+    "settings.get",
+    "settings.set",
     "history.select",
     "history.previous",
     "history.next",
     "history.delete",
     "history.clear",
     "history.extract",
+    "history.continue",
+    "history.settings",
+    "history.compare_settings",
+    "history.restore_settings",
     "export.status",
     "canvas.fit_all",
     "canvas.fit_selection",
@@ -221,16 +258,19 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // Quotes of the whole canvas (#965): read-only, started through run.start.
     "run.changed",
     "run.workflow",
+    "run.from_here",
     // Free, and refused by a host that can't ask (the CLI's).
     "run.estimate",
     "run.start",
     "run.held",
     "run.held_retry",
     "run.held_place",
+    "run.held_place_all",
     // Seeing and stopping jobs never spends money (#167): an agent that can start a paid run can
     // stop it. A cancel is no refund, and run.jobs says when a job may still be billed.
     "run.jobs",
     "run.cancel",
+    "run.cancel_all",
     "share.links",
     "share.link_revoke",
     "share.stop",
@@ -241,12 +281,18 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "perf.clear",
     "perf.report",
     "usage.ownership",
+    "usage.summary",
     "usage.unsettled",
     "usage.unresolved",
     "run.reuse",
     "node.cache_set",
     "node.variations_set",
+    // A switch on the card and nothing else; it only ever takes work out of a run, and what putting a
+    // card back costs is quoted like any run.
+    "node.bypass_set",
     "canvas.set_variation_cards",
+    // How tall a canvas's cards may be: one undoable edit that moves nothing.
+    "canvas.set_card_layout",
     // Refills a Folder card with files already in the project; one undoable edit.
     "folder.fill",
     "node.shader_set",
@@ -266,6 +312,10 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // quoted) through run.start.
     "image.tools",
     "image.tool",
+    // So do a smaller photo and a converted video; using a profile is one undoable edit.
+    "image.use_profile",
+    "image.reduce",
+    "video.convert",
     // Keeping or fitting strokes is one undoable edit; the status is read-only.
     "mask.refit",
     "mask.status",
@@ -311,6 +361,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "timeline.caption_add",
     "timeline.caption_update",
     "timeline.caption_remove",
+    "timeline.font_add",
+    "timeline.font_remove",
     // Elements only add and wire cards; the sheet card runs (and is quoted) through run.start.
     "element.create",
     "element.sheet",
@@ -335,12 +387,30 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "skill.edit",
     "skill.delete",
     "skill.export",
+    // Named versions (rec-14): keeping, renaming and restoring one are undoable edits, and a restore
+    // keeps the project as it was first. Opening and deleting one are `HUMAN_ONLY`.
+    "version.list",
+    "version.save",
+    "version.compare",
+    "version.restore",
+    "version.rename",
+    // What the project's file held before each save (documents-i1). Opening or deleting it is `HUMAN_ONLY`.
+    "file.versions",
+    "recovery.list",
     // A local export preview resolves names from the document and writes nothing (#98). Running an
     // export is `HUMAN_ONLY`: writing files into a folder is a person's decision.
     "export.local_plan",
     "export.results_plan",
     // An Export to folder card's preview (#746): the same read-only plan, from the card.
     "export.node_plan",
+    // The same previews for one ZIP (#1224), which need no folder.
+    "export.results_zip_plan",
+    "export.node_zip_plan",
+    // What an export would store with an image, and what an image already says about itself.
+    "export.recipe_preview",
+    "recipe.read",
+    // Adds unrun cards as one undo step, checked like any card; running them is quoted.
+    "recipe.rebuild",
 ];
 /// Commands only a person (or the host itself) may run: `keys.set` takes a secret, which must not
 /// pass through an agent's context, and `keys.remove` deletes a key with no undo. (The file
@@ -352,6 +422,21 @@ pub const AGENT_COMMANDS: &[&str] = &[
 /// unresolved charge cost, or that it was never billed (#298). `plugins.*` changes read package files and
 /// decide what extends the app (#172): a person's decision, like installing software.
 pub const HUMAN_ONLY: &[&str] = &[
+    // It opens a window of the system's file manager (rec-6).
+    "app.open_log_folder",
+    // It drops undo steps, which are the person's way back from what an agent did.
+    "project.remove_unused_media",
+    // A version is the person's way back from what an agent did, and opening one closes the project
+    // they have open.
+    "version.delete",
+    "version.open",
+    "file.restore_version",
+    "file.forget_versions",
+    "recovery.open_copy",
+    "recovery.delete",
+    // It closes the project the person has open, for one no file holds yet. An agent that needs a
+    // project of its own runs in a session of its own (`nodecraft-cli mcp`).
+    "file.new",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.
@@ -390,6 +475,31 @@ pub const HUMAN_ONLY: &[&str] = &[
     // Replacing the app and restarting it stays the person's choice (#540).
     "app.install_update",
     "app.restart_to_update",
+    // Whether this installation hears of fixes at all is a setting the person keeps.
+    "app.update_checks_on",
+    "app.update_checks_off",
+    // Opening something over the person's work is theirs to do.
+    "view.palette",
+    "view.shortcuts",
+    "view.project_menu",
+    "view.sheets",
+    "view.techniques",
+    "view.elements",
+    "view.app",
+    "view.queue",
+    "view.share",
+    "view.budgets",
+    "view.spending",
+    "view.versions",
+    "view.details",
+    "view.viewer",
+    "view.api_keys",
+    "view.comfyui",
+    "view.providers",
+    "view.automation",
+    "view.settings",
+    "view.plugins",
+    "view.agent",
     "keys.set",
     "keys.remove",
     // Human-only like keys.set/remove (#237): in the app it answers {pending: id} and no command
@@ -405,12 +515,22 @@ pub const HUMAN_ONLY: &[&str] = &[
     // What lands on the person's clipboard is what they paste next: theirs to put there (#831).
     "history.copy",
     "deck.export",
+    "file.save_copy",
+    // A backup takes everything the person has out of the app, or puts it in, and needs a passphrase
+    // no agent should be told (rec-14).
+    "backup.create",
+    "backup.inspect",
+    "backup.restore",
+    "deck.export_images",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).
     "export.local_run",
     "export.results_start",
     // Performing an Export to folder card writes files, exactly as export.local_run does (#746).
     "export.node_run",
+    // One ZIP of the same files, at a path outside the project (#1224).
+    "export.results_zip",
+    "export.node_zip",
     "run.record",
     "usage.reconcile_ownership",
     "usage.resolve_charge",
@@ -425,7 +545,10 @@ pub const HUMAN_ONLY: &[&str] = &[
     "canvas.set_private",
     // Sharing the project, or opening someone else's, is the person's call (#698).
     "share.start",
+    "share.resume",
     "share.join",
+    // What the person is called to the others is theirs to say.
+    "share.set_name",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).
     "comment.compose",

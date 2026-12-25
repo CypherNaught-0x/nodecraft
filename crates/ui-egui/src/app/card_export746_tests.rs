@@ -15,6 +15,10 @@ fn png() -> Vec<u8> {
 
 /// An image card with one result, wired into an Export to folder card.
 fn scene() -> Harness<'static, NodeCraftApp> {
+    scene_with(nodecraft_graph::CardLayout::Compact)
+}
+
+fn scene_with(layout: nodecraft_graph::CardLayout) -> Harness<'static, NodeCraftApp> {
     let canvas = CanvasId::from_bytes([0x77; 16]);
     let bytes = png();
     let hash = Session::new(Project::new(ProjectId::from_bytes([0x78; 16]), "Scratch").unwrap()).unwrap().import_asset(&bytes).unwrap();
@@ -41,6 +45,7 @@ fn scene() -> Harness<'static, NodeCraftApp> {
     Change::Connect { canvas, edge }.apply(&mut project).unwrap();
     let mut session = Session::new(project).unwrap();
     session.import_asset(&bytes).unwrap();
+    session.dispatch("canvas.set_card_layout", &json!({"canvas": canvas, "layout": layout})).unwrap();
     let app = NodeCraftApp::from_session(session, canvas).unwrap();
     let builder = Harness::builder().with_size(Vec2::new(1200.0, 800.0));
     let builder = if std::env::var_os("NODECRAFT_CARD_EXPORT746_EVIDENCE").is_some() { builder.wgpu() } else { builder };
@@ -126,6 +131,52 @@ fn card746_a_person_chooses_the_folder_and_export_writes_there() {
     assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("1 kept")), "{:?}", h.state().notice);
 }
 
+/// The switch on the card, the one in the results window and the one in Settings are one setting.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn card746_the_recipe_switch_is_the_one_in_settings() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let dir = tempfile::tempdir().unwrap();
+    let kept = || nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf())).0;
+    let mut h = scene();
+    h.state_mut().store = Some(kept());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(8);
+    assert!(h.state().settings.open);
+    // Out from under the panel.
+    h.state_mut().view.pan_by(Vec2::new(-300.0, 0.0));
+    h.run_steps(4);
+    let switches = |h: &Harness<'static, NodeCraftApp>| {
+        let mut found: Vec<_> = h
+            .query_all_by_role(Role::CheckBox)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some(INCLUDE_RECIPE))
+            .map(|node| (node.rect().center(), node.accesskit_node().toggled() == Some(Toggled::True)))
+            .collect();
+        found.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        found
+    };
+    let was = h.state().include_recipe();
+    assert_eq!(switches(&h).iter().map(|(_, on)| *on).collect::<Vec<_>>(), [was; 2]);
+    // On the card at the left, then in the panel at the right.
+    for (at, on) in [(0, !was), (1, was), (0, !was)] {
+        let pos = switches(&h)[at].0;
+        h.hover_at(pos);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(8);
+        assert_eq!(switches(&h).iter().map(|(_, on)| *on).collect::<Vec<_>>(), [on; 2], "switch {at}");
+        h.state_mut().store.as_mut().unwrap().flush().unwrap();
+        assert_eq!(kept().get().export.include_recipe, on);
+    }
+    h.state_mut().start_results_save(None);
+    h.run_steps(8);
+    assert_eq!(switches(&h).iter().map(|(_, on)| *on).collect::<Vec<_>>(), [!was; 3], "the results window starts with it");
+}
+
 #[test]
 fn card746_programmatic_callers_cannot_grant_or_open_a_dialog() {
     let mut h = scene();
@@ -161,6 +212,18 @@ fn card746_the_card_draws_its_schema_parameters() {
     h.run();
 }
 
+/// A card as tall as what it shows has room for the ZIP's row too (#1224).
+#[test]
+fn card746_a_roomy_card_shows_its_last_setting() {
+    let h = scene_with(nodecraft_graph::CardLayout::Roomy);
+    let app = h.state();
+    let card = app.view.rect_to_screen(app.viewport.min, app.painted[&CARD]);
+    for label in ["File names", "If a file exists", "Format", "Subfolder"] {
+        let row = h.get_by_label(label).rect();
+        assert!(row.bottom() <= card.bottom(), "{label}: {row:?} in {card:?}");
+    }
+}
+
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 #[test]
 fn card746_replacing_existing_files_needs_the_persons_yes() {
@@ -181,13 +244,13 @@ fn card746_replacing_existing_files_needs_the_persons_yes() {
     export_tests::finish(&mut h);
 
     press(&mut h, "Export");
-    h.get_by_label("Replace existing files?");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Replace existing files?");
     h.get_by_label("1 file in Renders will be replaced by this export.");
     evidence(&mut h, "4-confirm-replace");
     assert_eq!(std::fs::read(folder.join("hero-out-1.png")).unwrap(), b"the person's own file", "nothing is written before the answer");
     press(&mut h, "Cancel");
     export_tests::finish(&mut h);
-    assert!(h.query_by_label("Replace existing files?").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Replace existing files?").is_none());
     assert_eq!(std::fs::read(folder.join("hero-out-1.png")).unwrap(), b"the person's own file", "Cancel keeps the file");
 
     press(&mut h, "Export");

@@ -119,7 +119,7 @@ enum Takes<'a> {
 /// parameter, not a wire, so a Soul ID never reaches a LoRA model's style input and a LoRA never
 /// reaches SOUL 2.
 fn soul_target(target: &Node, family: &str) -> bool {
-    family == crate::soul_ids::FAMILY && is_generation(&target.kind) && model(target) == Some(crate::soul_ids::SOUL_MODEL)
+    family == crate::soul_ids::FAMILY && is_generation(&target.kind) && model(target).is_some_and(crate::soul_ids::takes)
 }
 
 /// What `target` would take a style of `family` as, or why it can't.
@@ -408,8 +408,7 @@ fn use_schema() -> Json {
 }
 
 fn card_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    let pos = json!({"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}});
+    let pos = crate::command_schemas::position();
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["canvas", "style", "id", "edge", "pos"],
         "properties": {"canvas": uuid(), "style": uuid(), "id": uuid(), "edge": uuid(), "pos": pos, "model": {"type": "string", "maxLength": 256}}})
 }

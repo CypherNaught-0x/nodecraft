@@ -1,26 +1,30 @@
 //! App mode (#95): a technique node shown as a simple form. Its exposed inputs are filled from
 //! fields and chosen files, its exposed parameters are set, it runs through the same price
-//! confirmation as the canvas, and its results are browsed in a gallery. The form is
-//! `app.form`; every change is a command (`app.input_set`, `node.param_set`, `history.*`), so
-//! each is one undo step and the canvas shows the same graph.
+//! confirmation as the canvas, and its results are shown, played and read in it ([`results`]). The
+//! form is `app.form`; every change is a command (`app.input_set`, `node.param_set`, `history.*`),
+//! so each is one undo step and the canvas shows the same graph.
 use super::NodeCraftApp;
-use crate::card::{EditTarget, EditorState};
+use crate::card::{EditTarget, EditorState, states::Act};
+use crate::history::HistoryIntent;
 use crate::theme::Tokens;
-use egui::{Rect, Sense, Vec2};
-use nodecraft_graph::Generation;
-use nodecraft_types::{CanvasId, GenerationId, Modality, NodeId, ParamControl, ParamSpec, PortType, Value};
+use nodecraft_types::{CanvasId, GenerationId, NodeId, ParamSpec, PortType, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-
-/// A text input's field: as large as a technique's text source takes.
-const TEXT: ParamControl = ParamControl::Text { multiline: true, max_bytes: 1024 * 1024 };
 
 pub(super) struct AppMode {
     canvas: CanvasId,
     pub(super) node: NodeId,
     /// `app.form` as of a document revision.
     form: Option<(u64, Form)>,
+    /// The node as of a document revision: its results can be megabytes of text.
+    seen: Option<(u64, std::rc::Rc<nodecraft_graph::Node>)>,
     pub(super) editor: EditorState,
+    /// A field had focus, or a menu was open, last frame. egui drops a field's focus on Escape
+    /// before the frame runs, so this is what says the key was the field's (see the Layer
+    /// Editor's `typing`).
+    typing: bool,
+    /// Which result is looked at.
+    stage: results::Stage,
     #[cfg(not(target_arch = "wasm32"))]
     loading: Option<files::Loading>,
 }
@@ -31,10 +35,25 @@ impl AppMode {
             canvas,
             node,
             form: None,
+            seen: None,
             editor: EditorState::default(),
+            typing: false,
+            stage: results::Stage::default(),
             #[cfg(not(target_arch = "wasm32"))]
             loading: None,
         }
+    }
+
+    /// Scrolls to the result, as a run does.
+    #[cfg(test)]
+    pub(super) fn reveal(&mut self) {
+        self.stage.reveal = true;
+    }
+
+    /// How the 3D model shown is turned.
+    #[cfg(test)]
+    pub(super) fn stage_orbit(&self) -> nodecraft_gpu::mesh::Orbit {
+        self.stage.mesh.orbit
     }
 }
 
@@ -59,6 +78,9 @@ struct Form {
 struct Input {
     port: String,
     name: String,
+    /// What it is for, as whoever published the technique put it.
+    #[serde(default)]
+    description: String,
     port_type: PortType,
     fillable: bool,
     feed: String,
@@ -88,9 +110,21 @@ enum Ask {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Choose(String, Option<usize>),
     Run,
-    History(GenerationId, bool),
-    /// Save a result's first output (item `item` of a list) to a file named like `name`.
-    Export(GenerationId, Option<usize>, String),
+    /// Use, copy, save or send on a result, as its card's results do.
+    Result(HistoryIntent),
+    /// Save each of a result's files: its output, its place there and its file's name.
+    ExportAll(GenerationId, Vec<(Option<String>, Option<usize>, String)>),
+    /// What the way its run stands offers.
+    State(Act),
+    Video(crate::video::VideoIntent),
+    Audio(crate::audio::AudioIntent),
+    /// Look at a picture in the viewer.
+    View(super::viewer::Spot),
+    /// Read all of a PDF.
+    Read(nodecraft_types::AssetRef),
+    /// Set up what plays video and sound.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Tools,
 }
 
 impl NodeCraftApp {
@@ -107,21 +141,42 @@ impl NodeCraftApp {
         canvas.nodes().get(&id).filter(|node| node.kind == nodecraft_nodes::technique::ID).map(|node| node.id)
     }
 
-    /// The form, while it is open. True when it owns the frame.
-    pub(super) fn app_overlay(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(mut app) = self.app_mode.take() else {
-            return false;
+    /// The form, while it is open. `asked`: a question about files is over it and has the keys. True when it
+    /// owns the frame.
+    pub(super) fn app_overlay(&mut self, ui: &mut egui::Ui, asked: bool) -> bool {
+        let owns = match self.app_mode.take() {
+            Some(app) => {
+                if !std::mem::replace(&mut self.on_form.open, true) {
+                    // What plays on the canvas would go on with nothing in sight to stop it.
+                    self.videos.stop();
+                    self.audios.quiet();
+                }
+                self.app_frame(ui, app, asked)
+            }
+            None => false,
         };
+        if self.app_mode.is_none() && std::mem::take(&mut self.on_form.open) {
+            self.hush_stage();
+            self.lower(ui.ctx(), false);
+        }
+        owns
+    }
+
+    fn app_frame(&mut self, ui: &mut egui::Ui, mut app: AppMode, asked: bool) -> bool {
+        let revision = self.session.revision();
         let node = (app.canvas == self.canvas)
             .then(|| self.session.document().canvases().get(&self.canvas).and_then(|c| c.nodes().get(&app.node)))
             .flatten()
-            .filter(|n| n.kind == nodecraft_nodes::technique::ID)
-            .cloned();
+            .filter(|n| n.kind == nodecraft_nodes::technique::ID);
         let Some(node) = node else {
             // The node went (undo, another canvas): nothing left to show.
             return false;
         };
-        let revision = self.session.revision();
+        let node = match app.seen.take().filter(|(at, _)| *at == revision) {
+            Some((_, seen)) => seen,
+            None => std::rc::Rc::new(node.clone()),
+        };
+        app.seen = Some((revision, std::rc::Rc::clone(&node)));
         if app.form.as_ref().is_none_or(|(r, _)| *r != revision) {
             let read = self.session.dispatch("app.form", &json!({"canvas": app.canvas, "id": app.node})).map_err(|e| e.message);
             match read.and_then(|v| serde_json::from_value::<Form>(v).map_err(|_| "The form can't be read.".to_owned())) {
@@ -134,7 +189,7 @@ impl NodeCraftApp {
                     app.form = Some((revision, form));
                 }
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }
@@ -152,19 +207,36 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_app_file(&mut app, &form, &ctx);
 
-        let edge = t.app_thumbnail * ctx.pixels_per_point();
-        let mut thumbnails = std::collections::HashMap::new();
-        let shown = form.inputs.iter().flat_map(Input::shown);
-        let results = node.history.iter().rev().filter_map(|g| first_output(g).cloned());
-        for value in shown.chain(results) {
-            if let Value::Media(asset) = value
-                && (asset.mime.essence().starts_with("image/") || asset.mime.essence() == "application/pdf")
-            {
-                let assets = self.session.assets();
-                let preview = self.previews.request_asset(&ctx, asset.hash, edge, || assets.preview_read(&asset));
-                thumbnails.insert(asset.hash, preview);
-            }
+        // The price dialog sits on top: its keys and the editor's undo keys are its own.
+        let free = self.run_confirm.is_none() && !asked;
+        let over = self.over_the_form(&ctx, free && !app.typing);
+        let facts = super::card_states::Facts {
+            runs: self.runs.as_ref(),
+            states: &self.card_states,
+            stale: self.stale_badges.as_ref(),
+            masks: self.mask_badges.as_ref(),
+            session: &self.session,
+            live: &self.live,
+            videos: &self.videos,
+        };
+        let said = facts.of(app.canvas, app.node, &t);
+        if let Some(work) = said.tells {
+            // The form says it beside what puts it right.
+            self.notices.told(((app.canvas, app.node), work), &mut self.notice);
         }
+        let made = self.runs.as_ref().map(|runs| runs.made(app.canvas, app.node)).unwrap_or_default().to_vec();
+        if app.stage.follow(&node, said.going.is_some()) {
+            self.hush_stage();
+        }
+        if self.runs.as_ref().is_some_and(|runs| !runs.is_busy()) {
+            // It was refused, or ended before it was seen.
+            app.stage.await_run(false);
+        }
+        self.name_items(&mut app.stage, &node);
+        let locked = self.locked(&node);
+        let content = ctx.content_rect();
+        let shown = self.shown(&ctx, &app.stage, &node, view::stage_room(content.size(), &t));
+        let picture = self.runs.as_ref().and_then(|runs| runs.picture(app.canvas, app.node));
         let status = self.runs.as_ref().and_then(|runs| super::queue_panel::card_status(runs, app.canvas, app.node, &t));
         #[cfg(not(target_arch = "wasm32"))]
         let loading = app.loading.as_ref().map(|loading| loading.port().to_owned());
@@ -173,71 +245,43 @@ impl NodeCraftApp {
 
         let mut asks = Vec::new();
         let mut close = false;
-        let notice = self.notice.clone();
-        let content = ctx.content_rect();
-        let gap = t.control_gap * 2.0;
-        let shell = egui::Frame::NONE.fill(t.panel_fill).inner_margin(gap);
-        egui::Modal::new(egui::Id::new("app_mode")).frame(shell).backdrop_color(t.canvas_bg).show(&ctx, |ui| {
-            let size = (content.size() - Vec2::splat(gap * 2.0)).max(Vec2::splat(1.0));
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            ui.horizontal(|ui| {
-                ui.heading(&form.name);
-                ui.label(egui::RichText::new(format!("v{} · {}", form.version, node.title)).color(t.text_muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.button("Done").on_hover_text("Back to the canvas").clicked();
-                    if ui.button("Redo").clicked() {
-                        asks.push(Ask::Command("edit.redo", json!({}), None));
-                    }
-                    if ui.button("Undo").clicked() {
-                        asks.push(Ask::Command("edit.undo", json!({}), None));
-                    }
-                    if let Some(notice) = &notice {
-                        ui.label(egui::RichText::new(notice).color(t.danger));
-                    }
-                });
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("app_form").auto_shrink([false, false]).show(ui, |ui| {
-                let width = t.app_form_width.min(ui.available_width());
-                let side = ((ui.available_width() - width) / 2.0).max(0.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        let view = View { app: &mut app, form: &form, thumbnails: &thumbnails, loading: loading.as_deref(), t: &t };
-                        view.show(ui, &node.history, node.active, status.as_ref(), &mut asks);
-                    });
-                });
-            });
+        let shell = egui::Frame::NONE.fill(t.panel_fill);
+        egui::Modal::new(layer().id).frame(shell).backdrop_color(t.canvas_bg).show(&ctx, |ui| {
+            let media = results::Media { assets: self.session.assets(), previews: &mut self.previews, videos: &mut self.videos, gpu: self.mesh_gpu };
+            let results = results::Results { node: &node, shown, said: &said, made: &made, picture, locked: locked.as_deref() };
+            let mut view = view::View { app: &mut app, form: &form, media, results, loading: loading.as_deref(), status: status.as_ref(), t: &t };
+            close |= view.window(ui, content.size(), &node.title, &mut asks);
         });
-        // The price dialog sits on top: its Escape and the editor's undo keys are its own.
-        if self.run_confirm.is_none() {
-            close |= keys(ui, &mut asks);
+        if free && !over {
+            close |= keys(ui, app.typing, &mut asks);
         }
+        app.typing = crate::canvas::text_input_focused(&ctx) || egui::Popup::is_any_open(&ctx);
         app.form = Some((revision, form));
         for ask in asks {
-            if !self.app_ask(&mut app, ask, &t) {
+            close |= matches!(ask, Ask::State(act) if act.on_canvas());
+            if !self.app_ask(&ctx, &mut app, ask, &t) {
                 break;
             }
         }
         if !close {
+            self.draw_over_the_form(&ctx, &t);
             self.app_mode = Some(app);
         }
         true
     }
 
+    /// A run of `nodes` was accepted: the form goes to what comes of it, if it is of its card.
+    pub(super) fn form_awaits(&mut self, canvas: CanvasId, nodes: &[NodeId]) {
+        if let Some(app) = self.app_mode.as_mut().filter(|app| app.canvas == canvas && nodes.contains(&app.node)) {
+            app.stage.await_run(true);
+        }
+    }
+
     /// Applies one thing the form asked for. False when it failed, so nothing after it runs.
-    fn app_ask(&mut self, app: &mut AppMode, ask: Ask, t: &Tokens) -> bool {
+    fn app_ask(&mut self, ctx: &egui::Context, app: &mut AppMode, ask: Ask, t: &Tokens) -> bool {
         let (command, params, target) = match ask {
             Ask::Command(command, params, target) => (command, params, target),
-            Ask::Fill(port, values, field) => match fill(app, &port, values) {
-                Ok(params) => ("app.input_set", params, field.map(EditTarget::Parameter)),
-                Err(message) => {
-                    self.notice = Some(message);
-                    return false;
-                }
-            },
+            Ask::Fill(port, values, field) => return self.app_fill(app, &port, values, field),
             Ask::Choose(port, slot) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -251,28 +295,78 @@ impl NodeCraftApp {
                 return true;
             }
             Ask::Run => {
+                self.hush_stage();
                 return match self.request_runs(vec![app.node], super::generate::RunKind::Refresh) {
                     Ok(()) => true,
                     Err(error) => {
-                        self.notice = Some(error.message);
+                        self.notice = self.notices.error(error.message);
                         false
                     }
                 };
             }
-            Ask::History(generation, extract) => {
-                let intent =
-                    if extract { super::HistoryIntent::Extract { generation, port: None, item: None } } else { super::HistoryIntent::Select(generation) };
-                match self.history_command(app.node, intent, t) {
-                    Some((command, params)) => (command, params, None),
-                    None => return false,
-                }
+            Ask::Result(HistoryIntent::Details { generation, port, item }) => {
+                let was = self.details.open;
+                self.open_details_of(app.node, generation, port.as_deref(), item);
+                self.put_over(ctx, Over::Details, was);
+                return true;
             }
-            Ask::Export(generation, item, name) => {
-                self.start_export(app.canvas, app.node, generation, None, item, &name);
+            Ask::Result(intent) => match self.history_command(app.node, intent, t) {
+                Some((command, params)) => (command, params, None),
+                // It has begun by itself, or a notice says why not.
+                None => return true,
+            },
+            Ask::ExportAll(generation, targets) => {
+                self.start_export_all(app.canvas, app.node, generation, targets);
+                return true;
+            }
+            Ask::State(act) => {
+                self.act_on_state(ctx, app.node, act);
+                return true;
+            }
+            Ask::Video(intent) => {
+                self.videos.act(ctx, results::PLAYER, intent);
+                return true;
+            }
+            Ask::Audio(intent) => {
+                self.audios.act(ctx, results::PLAYER, intent);
+                return true;
+            }
+            Ask::View(spot) => {
+                self.view_picture(app.node, Some(spot), None);
+                self.put_over(ctx, Over::Viewer, false);
+                return true;
+            }
+            Ask::Read(asset) => {
+                self.reader = Some(super::reader::Reader::of_result(app.node, asset));
+                self.put_over(ctx, Over::Reader, false);
+                return true;
+            }
+            Ask::Tools => {
+                let was = std::mem::replace(&mut self.settings.open, true);
+                self.put_over(ctx, Over::Settings, was);
                 return true;
             }
         };
-        match self.session.dispatch(command, &params) {
+        self.app_dispatch(app, command, &params, target)
+    }
+
+    /// Fills input `port`, for the field that asked, if one did.
+    fn app_fill(&mut self, app: &mut AppMode, port: &str, values: Vec<Value>, field: Option<String>) -> bool {
+        match fill(app, port, values) {
+            Ok(params) => self.app_dispatch(app, "app.input_set", &params, field.map(EditTarget::Parameter)),
+            Err(message) => {
+                self.notice = self.notices.error(message);
+                false
+            }
+        }
+    }
+
+    fn app_dispatch(&mut self, app: &mut AppMode, command: &str, params: &Json, target: Option<EditTarget>) -> bool {
+        if let Some(why) = self.step_needs_asking(command) {
+            self.notice = self.notices.warning(why);
+            return false;
+        }
+        match self.session.dispatch(command, params) {
             Ok(_) => {
                 self.notice = None;
                 if let Some(target) = target {
@@ -284,7 +378,7 @@ impl NodeCraftApp {
                 if let Some(target) = target {
                     app.editor.failed(target, error.message.clone());
                 }
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 false
             }
         }
@@ -303,12 +397,14 @@ impl NodeCraftApp {
         self.app_mode = Some(app);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Stores a chosen file as an asset and fills input `port` with it (`app.input_set`), into
     /// slot `slot` or added after the others.
     fn app_fill_file(&mut self, app: &mut AppMode, form: &Form, port: &str, slot: Option<usize>, name: &str, bytes: &[u8]) {
         self.app_fill_probed_file(app, form, port, slot, &nodecraft_engine::import::Incoming { name, bytes }, None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn app_fill_probed_file(
         &mut self,
         app: &mut AppMode,
@@ -323,12 +419,11 @@ impl NodeCraftApp {
         };
         let filled = if input.feed == "form" { input.values.clone() } else { Vec::new() };
         let many = input.port_type.many;
-        let t = *self.theme.tokens();
         match nodecraft_engine::import::import_media_with_movie(&mut self.session, file, movie) {
             Ok(asset) => {
-                self.app_ask(app, Ask::Fill(port.to_owned(), placed(filled, many, slot, Value::Media(asset)), None), &t);
+                self.app_fill(app, port, placed(filled, many, slot, Value::Media(asset)), None);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 }
@@ -352,35 +447,21 @@ fn fill(app: &AppMode, port: &str, values: Vec<Value>) -> Result<Json, String> {
 }
 
 /// The editor key of slot `n` of input `port`; never a parameter's name, which has no colon.
-fn input_key(port: &str, n: usize) -> String {
+fn fill_key(port: &str, n: usize) -> String {
     format!("input:{port}:{n}")
 }
 
-/// A result's first output, or the first item of a list.
-fn first_output(generation: &Generation) -> Option<&Value> {
-    match generation.outputs.first()? {
-        Value::List(items) => items.first(),
-        value => Some(value),
-    }
+/// The layer the form is in.
+fn layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("app_mode"))
 }
 
-/// The media a result's first output exports (item `Some(0)` of a list), and its file name.
-fn exportable(generation: &Generation) -> Result<Option<(Option<usize>, String)>, nodecraft_types::Error> {
-    let Some(value) = generation.outputs.first() else { return Ok(None) };
-    let mut first = None;
-    for leaf in nodecraft_engine::export_leaves::iter(value, !generation.items.is_empty(), &mut Default::default()) {
-        let leaf = leaf?;
-        if let Value::Media(asset) = leaf.value
-            && first.is_none()
-        {
-            first = Some((leaf.item, crate::history::suggested_name(asset.mime.essence())));
-        }
+/// Undo and redo as on the canvas, and Escape to close; not while a field has focus. `typing`:
+/// one had it last frame, or a menu was open, so an Escape now only leaves that.
+fn keys(ui: &egui::Ui, typing: bool, asks: &mut Vec<Ask>) -> bool {
+    if typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        return false;
     }
-    Ok(first)
-}
-
-/// Undo and redo as on the canvas, and Escape to close; not while a field has focus.
-fn keys(ui: &egui::Ui, asks: &mut Vec<Ask>) -> bool {
     if crate::canvas::text_input_focused(ui.ctx()) {
         return false;
     }
@@ -394,242 +475,11 @@ fn keys(ui: &egui::Ui, asks: &mut Vec<Ask>) -> bool {
     })
 }
 
-struct View<'a> {
-    app: &'a mut AppMode,
-    form: &'a Form,
-    thumbnails: &'a std::collections::HashMap<nodecraft_types::Blake3, crate::preview::Preview>,
-    /// The input a file is being chosen or read for.
-    loading: Option<&'a str>,
-    t: &'a Tokens,
-}
-
-impl View<'_> {
-    fn show(
-        mut self,
-        ui: &mut egui::Ui,
-        history: &[Generation],
-        active: Option<GenerationId>,
-        status: Option<&(String, egui::Color32, Option<String>)>,
-        asks: &mut Vec<Ask>,
-    ) {
-        let t = self.t;
-        if !self.form.description.is_empty() {
-            ui.label(&self.form.description);
-            ui.add_space(t.control_gap);
-        }
-        if !self.form.inputs.is_empty() {
-            ui.heading("Inputs");
-            for input in &self.form.inputs {
-                ui.push_id(("input", &input.port), |ui| self.input(ui, input, asks));
-                ui.add_space(t.control_gap);
-            }
-        }
-        if !self.form.params.is_empty() {
-            ui.heading("Settings");
-            for param in &self.form.params {
-                ui.push_id(("param", &param.spec.name), |ui| {
-                    let mut label = ui.label(&param.spec.label);
-                    if let Some(description) = &param.spec.description {
-                        label = label.on_hover_text(description);
-                    }
-                    ui.horizontal(|ui| {
-                        let value = param.value.as_ref();
-                        let width = (ui.available_width() - t.card_width / 3.0).max(t.card_width / 2.0);
-                        let intent = field(ui, width, t, |ui| {
-                            crate::card::control_with_mode(ui, &param.spec.control, value, &param.spec.name, &mut self.app.editor, label.id, t, false)
-                        });
-                        let reset = ui.small_button("Reset").on_hover_text("Back to the technique's own value").clicked();
-                        if let Some(value) = intent.or(reset.then_some(None)) {
-                            let params = json!({"canvas": self.app.canvas, "id": self.app.node, "name": param.spec.name, "value": value});
-                            asks.push(Ask::Command("node.param_set", params, Some(EditTarget::Parameter(param.spec.name.clone()))));
-                        }
-                    });
-                });
-                ui.add_space(t.control_gap);
-            }
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let run = ui.add_enabled(
-                self.form.ready,
-                egui::Button::new(egui::RichText::new("Run").strong()).stroke(egui::Stroke::new(1.0, t.accent)).min_size(Vec2::new(t.app_thumbnail, 0.0)),
-            );
-            if run.on_hover_text("Shows the price, then runs").clicked() {
-                asks.push(Ask::Run);
-            }
-            if let Some(price) = &self.form.price {
-                ui.label(egui::RichText::new(price).color(t.text_muted)).on_hover_text("What a run costs now; shown again before it starts");
-            }
-            if let Some((label, colour, why)) = status {
-                let shown = ui.label(egui::RichText::new(label).color(*colour));
-                if let Some(why) = why {
-                    shown.on_hover_text(why);
-                }
-            }
-        });
-        if let Some(blocked) = &self.form.blocked {
-            ui.colored_label(t.danger, blocked);
-        }
-        for issue in &self.form.issues {
-            ui.colored_label(t.danger, issue);
-        }
-        if let Some(error) = self.app.editor.error() {
-            ui.colored_label(t.danger, error);
-        }
-        ui.add_space(t.control_gap);
-        ui.heading(format!("Results ({})", history.len()));
-        if history.is_empty() {
-            ui.label(egui::RichText::new("Run it to see results here.").color(t.text_muted));
-        }
-        ui.horizontal_wrapped(|ui| {
-            for generation in history.iter().rev() {
-                ui.push_id(generation.id, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(t.app_thumbnail);
-                        let shown = first_output(generation);
-                        let response = self.thumbnail(ui, shown, active == Some(generation.id));
-                        if response.on_hover_text("Show this result on the node").clicked() {
-                            asks.push(Ask::History(generation.id, false));
-                        }
-                        if ui.small_button("Send to canvas").on_hover_text("Add this result to the canvas as its own node").clicked() {
-                            asks.push(Ask::History(generation.id, true));
-                        }
-                        match exportable(generation) {
-                            Ok(Some((item, name))) => {
-                                if ui.small_button("Export…").on_hover_text("Save this result to a file").clicked() {
-                                    asks.push(Ask::Export(generation.id, item, name));
-                                }
-                            }
-                            Err(error) => {
-                                ui.add_enabled(false, egui::Button::new("Export…")).on_disabled_hover_text(error.message);
-                            }
-                            Ok(None) => {}
-                        }
-                    });
-                });
-            }
-        });
-    }
-
-    fn input(&mut self, ui: &mut egui::Ui, input: &Input, asks: &mut Vec<Ask>) {
-        let t = self.t;
-        let label = ui.label(egui::RichText::new(&input.name).strong());
-        if input.feed == "wired" {
-            label.on_hover_text("Remove its wires on the canvas to fill it here");
-            ui.label(egui::RichText::new("Wired on the canvas").color(t.text_muted));
-            return;
-        }
-        if !input.fillable {
-            ui.label(egui::RichText::new("Can't be filled here yet; wire it on the canvas").color(t.text_muted));
-            return;
-        }
-        let example = input.feed != "form";
-        if example {
-            ui.label(egui::RichText::new("The technique's example, until you change it").color(t.text_muted));
-        }
-        // What the form filled it with; an example is replaced, not added to.
-        let filled = if example { Vec::new() } else { input.values.clone() };
-        let without = |n: usize| filled.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, v)| v.clone()).collect::<Vec<_>>();
-        let shown = input.shown();
-        let many = input.port_type.many;
-        if input.port_type.modality == Modality::Text {
-            let empty = Value::Text(String::new());
-            for (n, value) in shown.iter().enumerate().chain(shown.is_empty().then_some((0, &empty))) {
-                ui.push_id(n, |ui| {
-                    ui.horizontal(|ui| {
-                        let width = (ui.available_width() - t.card_width / 3.0).max(t.card_width / 2.0);
-                        let key = input_key(&input.port, n);
-                        let edited =
-                            field(ui, width, t, |ui| crate::card::control_with_mode(ui, &TEXT, Some(value), &key, &mut self.app.editor, label.id, t, false));
-                        if let Some(Some(edited)) = edited {
-                            asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, Some(n), edited), Some(key)));
-                        }
-                        if many && !example && ui.small_button("Remove").clicked() {
-                            asks.push(Ask::Fill(input.port.clone(), without(n), None));
-                        }
-                    });
-                });
-            }
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                for (n, value) in shown.iter().enumerate() {
-                    ui.push_id(n, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(t.app_thumbnail);
-                            self.thumbnail(ui, Some(value), false);
-                            if !example && ui.small_button("Remove").clicked() {
-                                asks.push(Ask::Fill(input.port.clone(), without(n), None));
-                            }
-                        });
-                    });
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            if input.port_type.modality != Modality::Text {
-                if self.loading == Some(input.port.as_str()) {
-                    ui.spinner();
-                    ui.label("Reading the file…");
-                } else {
-                    let choose = ui.add_enabled(self.loading.is_none(), egui::Button::new(if many { "Add a file…" } else { "Choose a file…" }));
-                    if choose.clicked() {
-                        asks.push(Ask::Choose(input.port.clone(), None));
-                    }
-                }
-            } else if many && ui.small_button("Add another").clicked() {
-                asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, None, Value::Text(String::new())), None));
-            }
-            if !example && ui.small_button("Use the example").on_hover_text("Run with the technique's own value again").clicked() {
-                asks.push(Ask::Fill(input.port.clone(), Vec::new(), None));
-            }
-        });
-    }
-
-    /// A square showing `value`: an image, the start of a text, or what kind of media it is.
-    fn thumbnail(&self, ui: &mut egui::Ui, value: Option<&Value>, active: bool) -> egui::Response {
-        let t = self.t;
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(t.app_thumbnail), Sense::click());
-        let stroke = if active { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.panel_stroke) };
-        ui.painter().rect_filled(rect, f32::from(t.panel_radius) / 2.0, t.canvas_bg);
-        match value {
-            Some(Value::Media(asset)) => match self.thumbnails.get(&asset.hash) {
-                Some(preview) => crate::card::show_image(ui, rect.shrink(2.0), preview, None, t),
-                None => caption(ui, rect, asset.mime.essence(), t),
-            },
-            Some(Value::Text(text)) => {
-                let start: String = text.chars().take(t.preview_chars).collect();
-                caption(ui, rect, &start, t);
-            }
-            Some(_) => caption(ui, rect, "Result", t),
-            None => caption(ui, rect, "Empty", t),
-        }
-        ui.painter().rect_stroke(rect, f32::from(t.panel_radius) / 2.0, stroke, egui::StrokeKind::Inside);
-        response
-    }
-}
-
-/// A framed field `width` wide holding a control, its text from the left.
-fn field<R>(ui: &mut egui::Ui, width: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(t.prompt_fill)
-        .stroke(egui::Stroke::new(1.0, t.panel_stroke))
-        .corner_radius(t.card_radius / 2)
-        .inner_margin(t.control_gap)
-        .show(ui, |ui| {
-            let inner = Vec2::new((width - 2.0 * t.control_gap).max(0.0), t.control_row_height);
-            ui.allocate_ui_with_layout(inner, egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(inner.x);
-                add(ui)
-            })
-            .inner
-        })
-        .inner
-}
-
-fn caption(ui: &mut egui::Ui, rect: Rect, text: &str, t: &Tokens) {
-    let inner = rect.shrink(t.control_gap);
-    ui.put(inner, egui::Label::new(egui::RichText::new(text).size(t.label_size).color(t.text_muted)).wrap().selectable(false));
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+mod over;
+mod results;
+mod view;
+pub(super) use over::{OnForm, Over};
+pub(super) use results::PLAYER;
+pub(super) use view::{band, line, margins, notices};

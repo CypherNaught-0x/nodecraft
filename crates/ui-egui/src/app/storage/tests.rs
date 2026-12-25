@@ -19,7 +19,7 @@ impl Drop for Scratch {
 }
 
 fn app(dir: &Path, open: Option<PathBuf>) -> NodeCraftApp {
-    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join("recovery"), open }).unwrap()
+    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join("recovery"), locks: None, open }).unwrap()
 }
 
 fn harness(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
@@ -140,8 +140,27 @@ fn quitting_closes_the_journal_only_when_everything_is_saved() {
         let mut untouched = app(&dir.0, None);
         untouched.close_storage();
     }
-    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
     assert!(kept.is_none(), "an untouched session leaves nothing to recover");
+}
+
+/// documents-7: what others put into a shared project that was never saved here leaves no undo
+/// step, and is still work this journal holds.
+#[test]
+fn quitting_keeps_the_journal_of_an_untitled_project_others_worked_on() {
+    let dir = Scratch::new("quit-shared");
+    let journal = dir.0.join("recovery");
+    {
+        let mut shared = app(&dir.0, None);
+        let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([72; 16]), "source.text");
+        let change = nodecraft_graph::Change::AddNode { canvas: shared.canvas, node };
+        shared.session.apply_remote(nodecraft_graph::Changeset::new(vec![change])).unwrap();
+        assert!(!shared.session.can_undo() && shared.session.file_status().dirty);
+        shared.close_storage();
+    }
+    assert!(std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0), "their work keeps its journal");
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal, locks: None, open: None }).unwrap();
+    assert!(kept.is_some(), "and is offered next time");
 }
 
 #[test]
@@ -150,7 +169,7 @@ fn launching_without_edits_never_keeps_a_journal() {
     let journal = dir.0.join("recovery");
     for _ in 0..3 {
         // Start and quit without the clean-close (a crash right after launch): no edits, no copy.
-        let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+        let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
         assert!(kept.is_none());
     }
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains("unrecovered"))).count(), 0);
@@ -176,7 +195,7 @@ fn a_bad_startup_path_keeps_saving_working_and_says_why() {
 fn a_second_window_cannot_take_the_same_journal() {
     let dir = Scratch::new("lock");
     let _first = app(&dir.0, None);
-    let second = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("recovery"), open: None });
+    let second = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("recovery"), locks: None, open: None });
     assert!(second.is_err(), "the recovery journal is locked");
 }
 
@@ -191,7 +210,7 @@ fn an_earlier_sessions_journal_is_kept_not_overwritten() {
     }
     let before = std::fs::read(&journal).unwrap();
     assert!(!before.is_empty());
-    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
     let kept = kept.expect("the earlier journal was kept");
     assert_eq!(std::fs::read(&kept).unwrap(), before, "byte for byte");
     assert_eq!(kept.file_name().unwrap(), "recovery.unrecovered-1");
@@ -284,7 +303,8 @@ fn quitting_during_a_background_open_cancels_it_and_keeps_the_open_project() {
     let dir = Scratch::new("quit-open367");
     let target = dir.0.join("target.ncraft");
     {
-        let other = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("seed"), open: None }).unwrap();
+        let other =
+            NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("seed"), locks: None, open: None }).unwrap();
         let mut other = other;
         add_text(&mut other, 70);
         other.session.dispatch("file.save_as", &json!({"location": target.to_str().unwrap()})).unwrap();
@@ -339,7 +359,7 @@ fn startup_open_shows_progress_from_the_first_frame_and_frames_keep_coming_while
     let mut h = harness(app);
     h.step();
     // The very first frame already shows the open, before it has read anything.
-    assert!(h.query_by_label("Opening project…").is_some(), "progress shows from the first frame");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Opening project…").is_some(), "progress shows from the first frame");
     assert!(h.query_by_label("Cancel").is_some());
     assert_eq!(h.state().window_title(), "Untitled • (opening…) — NodeCraft");
     assert!(runner.0.lock().unwrap().is_some(), "the open waits on the runner, not the frame");
@@ -350,7 +370,7 @@ fn startup_open_shows_progress_from_the_first_frame_and_frames_keep_coming_while
         assert!(h.output().viewport_output.get(&egui::ViewportId::ROOT).unwrap().repaint_delay <= std::time::Duration::from_millis(16));
     }
     assert_eq!(h.ctx.cumulative_frame_nr(), first + 30, "frames advanced while the open was held");
-    assert!(h.query_by_label("Opening project…").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Opening project…").is_some());
     assert_eq!(h.state().session.document(), &starter, "nothing is replaced until the open settles");
     // Input belongs to the progress window: a shortcut doesn't reach the canvas behind it.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -361,7 +381,7 @@ fn startup_open_shows_progress_from_the_first_frame_and_frames_keep_coming_while
     settle(&mut h);
     assert!(holds(h.state(), 90), "the file is open: {:?}", h.state().notice);
     assert!(h.state().notice.is_none());
-    assert!(h.query_by_label("Opening project…").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Opening project…").is_none());
     assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(file.clone())));
     assert_eq!(h.state().files.projects.recent(), vec![file.to_str().unwrap()]);
     assert_eq!(h.state().canvas, crate::app::sheet_view::home_canvas(h.state().session.document()).unwrap());
@@ -495,4 +515,19 @@ fn a_newer_format_at_startup_keeps_the_advice_to_update() {
             "future.ncraft couldn't be opened: unsupported project format version; update NodeCraft or use a compatible exporter. The new project is open instead and can be saved."
         )
     );
+}
+
+/// #1121: while the recovery journal needs a checkpoint every edit is refused first, before its
+/// parameters are read; the palette still lists no command that needs parameters.
+#[test]
+fn a_recovery_that_needs_saving_lists_no_command_needing_parameters_in_the_palette() {
+    let dir = Scratch::new("palette1121");
+    let mut app = app(&dir.0, None);
+    add_text(&mut app, 72);
+    let file = dir.0.join("p.ncraft");
+    app.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    app.close_storage();
+    assert!(app.session.file_status().recovery_required);
+    assert_eq!(app.session.enabled("node.add", &json!({})).unwrap_err().kind, ErrorKind::Conflict, "the edit check comes first");
+    crate::app::palette1121_tests::lists_no_command_needing_parameters(&app);
 }

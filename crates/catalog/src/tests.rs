@@ -86,7 +86,7 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
                 Some(250_000)
             };
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), micros.map(|n| Money::new(Currency::USD, n)));
-        } else if model.id == "fal.pika25-i2v" {
+        } else if model.id == "fal.pika25-i2v" || model.id == "fal.pika25-keyframes" {
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 250_000)));
         } else if model.id == "fal.topaz-precision" {
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 80_000)));
@@ -103,8 +103,24 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
             long.insert("steps".into(), Value::Unsigned(Unsigned(2500)));
             assert_eq!(model.quote(&long).unwrap(), Some(Money::new(Currency::USD, 5_000_000)));
         } else if model.provider == "tripo" {
-            let micros = if model.id == "tripo.text-to-3d" { 200_000 } else { 300_000 };
-            assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, micros)), "{}", model.id);
+            // Each version has its own price, checked 2026-12-23 (#1221); v3.5 by default.
+            let text = model.id == "tripo.text-to-3d";
+            assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 400_000)), "{}", model.id);
+            for (version, micros) in [
+                ("v3.5-20261108", 400_000),
+                ("v3.1-20260211", if text { 200_000 } else { 300_000 }),
+                ("v3.0-20250812", if text { 200_000 } else { 300_000 }),
+                ("P2-20260801", 1_100_000),
+                ("P1-20260311", if text { 400_000 } else { 500_000 }),
+            ] {
+                let chosen = [("model_version".to_owned(), Value::Text(version.into()))].into();
+                assert_eq!(model.quote(&chosen).unwrap(), Some(Money::new(Currency::USD, micros)), "{} {version}", model.id);
+            }
+            // The version Tripo switched off is replaced at the price it was estimated at.
+            let [retired] = model.retired_values.as_slice() else { panic!("{}", model.id) };
+            assert_eq!((retired.value.as_str(), retired.replacement.as_str()), ("v2.5-20250123", "v3.1-20260211"));
+            let off = [("model_version".to_owned(), Value::Text(retired.value.clone()))].into();
+            assert!(model.quote(&off).is_err(), "{}: a version that can't run has no price", model.id);
         } else if model.provider == "meshy" {
             let micros = match model.id.as_str() {
                 "meshy.text-to-3d" => 400_000,
@@ -135,6 +151,88 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
             let mut short = ParamValues::new();
             short.insert("max_tokens".into(), Value::Unsigned(Unsigned(1000)));
             assert_eq!(model.quote(&short).unwrap(), Some(Money::new(Currency::USD, per_thousand)), "{}", model.id);
+        } else if ["groq", "xai"].contains(&model.provider.as_str()) {
+            // Reasoning models whose docs don't say `max_tokens` caps reasoning (#1122): no
+            // up-front quote, settled at the vendors' per-token rates (read 2026-11-08).
+            assert_eq!(model.pricing, Pricing::ByUsage { currency: Currency::USD }, "{}", model.id);
+            assert_eq!(model.quote(&ParamValues::new()).unwrap(), None, "{}", model.id);
+            let rates = model.usage.as_ref().unwrap_or_else(|| panic!("{}: no usage rates", model.id));
+            let (input, output) = match model.id.as_str() {
+                "groq.gpt-oss-120b" => (150, 600),
+                "groq.gpt-oss-20b" => (75, 300),
+                "xai.grok-4.7" => (2_000, 6_000),
+                "xai.grok-4.3" => (1_250, 2_500),
+                other => panic!("{other}: no verified rates in this test"),
+            };
+            assert_eq!((rates.input.0, rates.output.0), (Money::new(Currency::USD, input), Money::new(Currency::USD, output)), "{}", model.id);
+        } else if ["deepseek", "mistral"].contains(&model.provider.as_str()) {
+            // Chat models (#1122): the output price per 1000 tokens, counted on max_tokens. From the
+            // vendors' own pages, read 2026-11-08 (each catalog file cites its page): DeepSeek's
+            // peak rate, so each quote stays an upper bound.
+            let Pricing::PerUnit { unit: Unit::ThousandTokens, price, count: Some(count), default_count: None } = &model.pricing else {
+                panic!("{}: {:?}", model.id, model.pricing)
+            };
+            assert_eq!(count, "max_tokens", "{}", model.id);
+            let per_thousand = match model.id.as_str() {
+                "deepseek.flash" => 1_200,
+                "deepseek.v4-pro" => 3_960,
+                "mistral.large-4" => 2_100,
+                "mistral.small-4" => 600,
+                other => panic!("{other}: no verified price in this test"),
+            };
+            assert_eq!(price.0, Money::new(Currency::USD, per_thousand), "{}", model.id);
+            if model.id == "mistral.small-4" {
+                // Unlabelled prices: the higher for both rates.
+                let rates = model.usage.as_ref().unwrap();
+                assert_eq!((rates.input.0, rates.output.0), (Money::new(Currency::USD, 600), Money::new(Currency::USD, 600)));
+            }
+            for thousands in [1, 2] {
+                let mut capped = ParamValues::new();
+                capped.insert("max_tokens".into(), Value::Unsigned(Unsigned(thousands * 1000)));
+                assert_eq!(model.quote(&capped).unwrap(), Some(Money::new(Currency::USD, per_thousand * thousands)), "{}", model.id);
+            }
+        } else if ["together", "moonshot", "zai", "minimax", "perplexity", "hyperbolic", "mira", "cohere"].contains(&model.provider.as_str()) {
+            // More key-only chat providers (#1152), from the vendors' own pages, read 2026-12-18 (each
+            // catalog file cites its page). Micro-USD per 1000 input and output tokens: a quote on
+            // `max_tokens` where the vendor says it caps reasoning too, else usage pricing at the
+            // rates, else (no published price) an unknown price.
+            let (quoted, rates) = match model.id.as_str() {
+                "together.glm-5.3" => (true, Some((1_260, 3_960))),
+                "together.deepseek-v4.1-flash" | "hyperbolic.deepseek-v4.1-flash" => (true, Some((300, 1_200))),
+                "moonshot.kimi-k3.1-pro" => (true, Some((2_000, 10_000))),
+                "moonshot.kimi-k3" => (true, Some((3_000, 15_000))),
+                "zai.glm-5.3" => (false, Some((1_400, 4_400))),
+                "zai.glm-5.3-flash" => (false, Some((150, 500))),
+                "minimax.m4" => (true, Some((800, 3_100))),
+                "minimax.m3.1-flash" => (true, Some((150, 600))),
+                "hyperbolic.glm-5.3" => (true, Some((1_400, 4_400))),
+                "cohere.command-r" => (true, Some((150, 600))),
+                "perplexity.sonar" | "perplexity.sonar-pro" | "mira.gpt-4o-mini" | "mira.claude-sonnet-4-5" | "cohere.command-a-plus" => (false, None),
+                other => panic!("{other}: no verified price in this test"),
+            };
+            match (&model.usage, rates) {
+                (Some(usage), Some((input, output))) => {
+                    assert_eq!((usage.input.0, usage.output.0), (Money::new(Currency::USD, input), Money::new(Currency::USD, output)), "{}", model.id)
+                }
+                (None, None) => {}
+                (usage, rates) => panic!("{}: rates {usage:?}, expected {rates:?}", model.id),
+            }
+            if quoted {
+                let Pricing::PerUnit { unit: Unit::ThousandTokens, price, count: Some(count), default_count: None } = &model.pricing else {
+                    panic!("{}: {:?}", model.id, model.pricing)
+                };
+                assert_eq!(count, "max_tokens", "{}", model.id);
+                let per_thousand = rates.map(|(_, output)| output).unwrap_or_default();
+                assert_eq!(price.0, Money::new(Currency::USD, per_thousand), "{}", model.id);
+                for thousands in [1, 2] {
+                    let mut capped = ParamValues::new();
+                    capped.insert("max_tokens".into(), Value::Unsigned(Unsigned(thousands * 1000)));
+                    assert_eq!(model.quote(&capped).unwrap(), Some(Money::new(Currency::USD, per_thousand * thousands)), "{}", model.id);
+                }
+            } else {
+                assert_eq!(model.pricing, Pricing::ByUsage { currency: Currency::USD }, "{}", model.id);
+                assert_eq!(model.quote(&ParamValues::new()).unwrap(), None, "{}", model.id);
+            }
         } else if model.provider == "elevenlabs" {
             // ElevenLabs pricing page, checked 2026-10-21.
             match model.id.as_str() {
@@ -223,10 +321,43 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
             // Fixed Balanced rendering and one output (#34), checked 2026-10-27.
             assert!(matches!(&model.pricing, Pricing::PerCall { .. }));
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 60_000)));
+        } else if model.id == "bfl.flux-2-klein-4b" {
+            // By output megapixels (#1062); quoted in bfl_klein_is_priced_per_output_megapixel_rounded_up.
+            assert!(matches!(&model.pricing, Pricing::PerOutputMegapixel { .. }));
+            assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 14_000)));
+        } else if model.provider == "bfl" {
+            // The other direct BFL models (#1060), from bfl.ai/pricing on 2026-11-06: FLUX.2 by
+            // output megapixels (the default 1024 x 1024 is one), Kontext per image.
+            let first = match model.id.as_str() {
+                "bfl.flux-2-klein-9b" => 15_000,
+                "bfl.flux-2-pro" => 30_000,
+                "bfl.flux-2-max" => 70_000,
+                "bfl.flux-2-flex" => 50_000,
+                "bfl.flux-kontext-pro" => 40_000,
+                "bfl.flux-kontext-max" => 80_000,
+                other => panic!("an unlisted BFL model {other}"),
+            };
+            assert!(matches!(&model.pricing, Pricing::PerOutputMegapixel { .. } | Pricing::PerCall { .. }), "{}", model.id);
+            assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, first)), "{}", model.id);
+            // Two megapixels (2048 x 1024) adds one `additional` for FLUX.2.
+            let additional = match model.id.as_str() {
+                "bfl.flux-2-klein-9b" => Some(2_000),
+                "bfl.flux-2-pro" => Some(15_000),
+                "bfl.flux-2-max" => Some(30_000),
+                "bfl.flux-2-flex" => Some(50_000),
+                _ => None,
+            };
+            if let Some(additional) = additional {
+                let two: ParamValues = [("width".into(), Value::Unsigned(Unsigned(1984))), ("height".into(), Value::Unsigned(Unsigned(1056)))].into();
+                assert_eq!(model.quote(&two).unwrap(), Some(Money::new(Currency::USD, first + additional)), "{}", model.id);
+            }
         } else if model.id == "higgsfield.soul-id-trainer" {
             // Soul ID training's list price per request (#680), checked 2026-10-22.
             assert!(matches!(&model.pricing, Pricing::PerCall { .. }));
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 2_500_000)));
+        } else if model.up_to {
+            // Upper bounds; each is quoted in prices_measured_by_the_provider_are_quoted_as_the_most_they_can_cost.
+            assert!(BOUNDED.contains(&model.id.as_str()), "{}", model.id);
         } else {
             assert_eq!(model.pricing, Pricing::ByUsage { currency: Currency::USD });
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), None);
@@ -270,7 +401,11 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
     assert_eq!(
         order,
         vec![
+            ("bfl.flux-2-max", true),
+            ("bfl.flux-2-flex", true),
+            ("bfl.flux-2-pro", true),
             ("bfl.flux-2-klein-4b", true),
+            ("bfl.flux-2-klein-9b", true),
             ("comfyui.flux-dev", true),
             ("comfyui.sdxl", true),
             ("fal.flux-schnell", true),
@@ -301,7 +436,13 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("azure-openai.deployment", false),
             ("bedrock.gpt-oss-120b", false),
             ("bedrock.gpt-oss-20b", false),
+            ("bfl.flux-kontext-max", false),
+            ("bfl.flux-kontext-pro", false),
+            ("cohere.command-a-plus", false),
+            ("cohere.command-r", false),
             ("deepgram.nova-3", false),
+            ("deepseek.v4-pro", false),
+            ("deepseek.flash", false),
             ("elevenlabs.v3", false),
             ("elevenlabs.multilingual-v2", false),
             ("elevenlabs.music", false),
@@ -316,6 +457,7 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("fal.minimax-music3", false),
             ("fal.minimax-speech28-hd", false),
             ("fal.pika25-i2v", false),
+            ("fal.pika25-keyframes", false),
             ("fal.topaz-precision", false),
             ("fal.bria-rmbg", false),
             ("fal.esrgan", false),
@@ -345,6 +487,7 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("fal.wan3-i2v", false),
             ("gemini-llm.3.8-flash", false),
             ("gemini-video.omni-flash", false),
+            ("google-gemini-llm.3.8-flash", false),
             ("google-tts.gemini-2.5-pro", false),
             ("google-tts.chirp3-hd", false),
             ("google-tts.gemini-2.5-flash", false),
@@ -357,12 +500,17 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("google-veo.veo-3.1", false),
             ("google-veo.veo-3.1-fast", false),
             ("google-veo.veo-3.1-lite", false),
+            ("groq.gpt-oss-120b", false),
+            ("groq.gpt-oss-20b", false),
             ("higgsfield.genjutsu-motion-transfer", false),
             ("higgsfield.genjutsu-object-swap", false),
             ("higgsfield.genjutsu-restyle", false),
+            ("higgsfield.soul-2-i2i", false),
             ("higgsfield.soul-id-trainer", false),
             ("higgsfield.kling-2.5-turbo-i2v", false),
             ("huggingface.gpt-oss-120b-groq", false),
+            ("hyperbolic.glm-5.3", false),
+            ("hyperbolic.deepseek-v4.1-flash", false),
             ("kling.v2_1_master", false),
             ("kling.v2_5_turbo", false),
             ("kling.v1_6", false),
@@ -373,11 +521,22 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("meshy.retexture", false),
             ("meshy.retexture-image", false),
             ("meshy.text-to-3d", false),
+            ("minimax.m4", false),
+            ("minimax.m3.1-flash", false),
+            ("mira.claude-sonnet-4-5", false),
+            ("mira.gpt-4o-mini", false),
+            ("mistral.large-4", false),
+            ("mistral.small-4", false),
+            ("moonshot.kimi-k3.1-pro", false),
+            ("moonshot.kimi-k3", false),
             ("openai.gpt-6.1-sol", false),
             ("openai.gpt-6-luna", false),
             ("openai.gpt-4.1-mini", false),
             ("openai-audio.transcribe", false),
+            ("openai-audio.realtime-mini", false),
             ("openai-audio.mini-tts", false),
+            ("perplexity.sonar-pro", false),
+            ("perplexity.sonar", false),
             ("replicate.hello", false),
             ("runway.gen4-5", false),
             ("runway.gen4-turbo", false),
@@ -388,9 +547,15 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("stability.audio3", false),
             ("stability.fast-3d", false),
             ("test.video", false),
+            ("together.glm-5.3", false),
+            ("together.deepseek-v4.1-flash", false),
             ("tripo.image-to-3d", false),
             ("tripo.multiview-to-3d", false),
-            ("tripo.text-to-3d", false)
+            ("tripo.text-to-3d", false),
+            ("xai.grok-4.7", false),
+            ("xai.grok-4.3", false),
+            ("zai.glm-5.3", false),
+            ("zai.glm-5.3-flash", false)
         ]
     );
     // Wiring an image narrows it to image-to-image models.
@@ -814,7 +979,14 @@ fn fal_catalog_covers_all_five_modalities_without_false_free_quotes() {
         assert!(Wiring::new(output).with(input, 1).fit(m).is_ok());
         let excess = if id == "fal.wan22" { 3 } else { 2 };
         assert!(Wiring::new(output).with(input, excess).fit(m).is_err());
-        assert_eq!(m.quote(&ParamValues::new()).unwrap(), if id == "fal.trellis2" { Some(Money::new(Currency::USD, 250_000)) } else { None });
+        // ESRGAN bills by compute time and Kokoro by a text no parameter holds.
+        let micros = match id {
+            "fal.trellis2" => Some(250_000),
+            "fal.flux-schnell" => Some(6_000),
+            "fal.wan22" => Some(240_000),
+            _ => None,
+        };
+        assert_eq!(m.quote(&ParamValues::new()).unwrap(), micros.map(|micros| Money::new(Currency::USD, micros)), "{id}");
     }
 }
 
@@ -904,8 +1076,81 @@ fn fal_wan_frames_and_speech_take_what_their_adapter_maps() {
     assert_eq!((audio.role.as_str(), audio.duration, audio.sound), ("speech", nodecraft_types::AudioDuration::Fixed, nodecraft_types::AudioSound::Input));
     assert_eq!(audio.max_ms, Some(7_500), "the longest clip: 120 frames at 16 fps");
     assert!(Wiring::new(Modality::Video).with_inline_prompt().with(Modality::Image, 1).fit(speech).is_err(), "speech is required");
-    for m in [frames, speech] {
-        assert_eq!(m.quote(&ParamValues::new()).unwrap(), None, "fal bills by usage");
+}
+
+/// Models whose provider publishes a unit price but measures the units itself.
+const BOUNDED: [&str; 9] = [
+    "fal.flux-schnell",
+    "fal.flux-lora",
+    "fal.wan22",
+    "fal.wan22-i2v",
+    "fal.wan22-s2v",
+    "fal.kokoro",
+    "kling.v2_5_turbo",
+    "kling.image_v2_1",
+    "openai-audio.realtime-mini",
+];
+
+#[test]
+fn prices_measured_by_the_provider_are_quoted_as_the_most_they_can_cost() {
+    let c = Catalog::builtin().unwrap();
+    let whole = |n: u64| Value::Unsigned(Unsigned(n));
+    let text = |s: &str| Value::Text(s.into());
+    let quote = |id: &str, params: &[(&str, Value)]| {
+        let params: ParamValues = params.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+        c.get(id).unwrap().quote(&params).unwrap().map(|money| money.micros)
+    };
+    for (id, params, micros) in [
+        // 1024 x 1024 is more than a million pixels, so two megapixels at most.
+        ("fal.flux-schnell", vec![], 6_000),
+        ("fal.flux-schnell", vec![("width", whole(512)), ("height", whole(512)), ("num_images", whole(4))], 12_000),
+        ("fal.flux-lora", vec![("num_images", whole(2))], 140_000),
+        // 81 frames at 16 a second are five seconds and a bit.
+        ("fal.wan22", vec![], 240_000),
+        ("fal.wan22", vec![("num_frames", whole(80))], 200_000),
+        ("fal.wan22-i2v", vec![("num_frames", whole(161)), ("resolution", text("720p"))], 880_000),
+        ("fal.wan22-s2v", vec![("num_frames", whole(120)), ("resolution", text("580p"))], 1_200_000),
+        ("kling.v2_5_turbo", vec![], 210_000),
+        ("kling.v2_5_turbo", vec![("duration", text("10")), ("mode", text("pro"))], 700_000),
+        ("kling.image_v2_1", vec![], 14_000),
+        ("openai-audio.realtime-mini", vec![], 670_000),
+    ] {
+        assert_eq!(quote(id, &params), Some(micros), "{id} {params:?}");
+    }
+    assert_eq!(quote("fal.kokoro", &[]), None, "per 1,000 characters, once the text is known");
+    // No unit price, or none published any more: still unknown rather than guessed.
+    for id in ["fal.esrgan", "kling.v2_1_master", "kling.v1_6", "openai-audio.mini-tts", "openai-audio.transcribe"] {
+        assert!(matches!(c.get(id).unwrap().pricing, Pricing::ByUsage { .. }), "{id}");
+    }
+    let bounded: Vec<&str> = c.models().filter(|model| model.up_to).map(|model| model.id.as_str()).collect();
+    assert!(bounded.len() == BOUNDED.len() && bounded.iter().all(|id| BOUNDED.contains(id)), "{bounded:?}");
+}
+
+#[test]
+fn a_most_it_can_cost_needs_a_price_and_text_lengths_a_sane_pair() {
+    let pricing = r#"pricing = { type = "per_unit", unit = "second", price = "0.05 USD", count = "duration", default_count = 5 }"#;
+    let with = |line: &str| Catalog::from_toml(&PRICED.replace(pricing, line)).map(|_| ()).map_err(|error| error.message);
+    assert_eq!(with(&format!("{pricing}\nup_to = true")), Ok(()));
+    for free in ["pricing = { type = \"free\" }", "pricing = { type = \"by_usage\", currency = \"USD\" }"] {
+        assert!(with(&format!("{free}\nup_to = true")).unwrap_err().contains("needs one"), "{free}");
+    }
+    let by_text = |short_bytes: u32, short: &str, long: &str| {
+        format!("pricing = {{ type = \"by_text_length\", short_bytes = {short_bytes}, short = \"{short}\", long = \"{long}\" }}")
+    };
+    assert_eq!(with(&format!("{}\nup_to = true", by_text(1000, "0.1 USD", "0.7 USD"))), Ok(()));
+    assert!(with(&by_text(1000, "0.1 USD", "0.7 USD")).is_err(), "it is only ever an upper bound");
+    for bad in [by_text(0, "0.1 USD", "0.7 USD"), by_text(1, "0 USD", "0.7 USD"), by_text(1, "0.8 USD", "0.7 USD"), by_text(1, "0.1 EUR", "0.7 USD")] {
+        assert!(with(&format!("{bad}\nup_to = true")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_choice_prices_a_count_only_when_every_option_is_a_whole_number() {
+    let kling = include_str!("../../../assets/catalog/kling.toml");
+    assert!(Catalog::from_toml(kling).is_ok());
+    for bad in ["auto", "0", "7.5"] {
+        let text = kling.replacen("{ value = \"10\"", &format!("{{ value = \"{bad}\""), 1);
+        assert!(Catalog::from_toml(&text).is_err(), "{bad}");
     }
 }
 
@@ -1128,7 +1373,7 @@ fn a_model_cards_dont_offer_is_kept_but_never_picked() {
         let wiring = Wiring::new(output);
         assert!(workflow.modes.iter().any(|mode| mode.output == output));
         assert!(catalog.candidates(&wiring).iter().all(|c| c.model.id != workflow.id));
-        let request = select::Request { wiring, effort: select::Effort::Balanced, budget_per_job: None, providers: None, params: None };
+        let request = select::Request { wiring, effort: select::Effort::Balanced, budget_per_job: None, providers: None, params: None, today: None };
         let selection = catalog.select(&request);
         assert!(selection.ranked.iter().all(|c| c.model.id != workflow.id) && selection.rejected.iter().all(|(m, _)| m.id != workflow.id));
     }
@@ -1186,5 +1431,296 @@ fn reading_capabilities_are_explicit_and_need_the_inputs_they_describe() {
     ] {
         let error = watcher(inputs, reads, output).unwrap_err();
         assert!(error.message.contains(reason), "{reads}: {}", error.message);
+    }
+}
+
+/// #1062: FLUX.2 [klein] 4B is priced by output megapixels, rounded up (bfl.ai/pricing).
+#[test]
+fn bfl_klein_is_priced_per_output_megapixel_rounded_up() {
+    let catalog = Catalog::builtin().unwrap();
+    let model = catalog.get("bfl.flux-2-klein-4b").unwrap();
+    let usd = |micros| Some(Money::new(Currency::USD, micros));
+    let size = |w: u64, h: u64| -> ParamValues { [("width".into(), Value::Unsigned(Unsigned(w))), ("height".into(), Value::Unsigned(Unsigned(h)))].into() };
+    assert_eq!(model.quote(&Default::default()).unwrap(), usd(14_000), "the default 1024 x 1024 is one megapixel");
+    assert_eq!(model.quote(&size(64, 64)).unwrap(), usd(14_000), "never less than one");
+    assert_eq!(model.quote(&size(1024, 1040)).unwrap(), usd(15_000), "a pixel over is the next megapixel");
+    assert_eq!(model.quote(&size(1984, 1984)).unwrap(), usd(17_000), "3.75 MP is charged as 4");
+}
+
+/// #1062: megapixel pricing reads two distinct settings that are always there; anything else is
+/// refused when the catalog loads, never at quote time.
+#[test]
+fn impossible_megapixel_pricing_is_refused() {
+    let model = |pricing: &str, height: &str| {
+        format!(
+            r#"
+[[model]]
+id = "test.image"
+provider = "test"
+provider_model = "image-v1"
+label = "Test Image"
+description = "Priced by area."
+latency_s = 1
+quality = 1
+pricing = {pricing}
+[[model.modes]]
+id = "text-to-image"
+output = "image"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+[[model.params.params]]
+name = "width"
+label = "Width"
+control = {{ type = "unsigned", min = "64", max = "2048", step = "16" }}
+default = {{ type = "unsigned", value = "1024" }}
+{height}"#
+        )
+    };
+    let height = r#"[[model.params.params]]
+name = "height"
+label = "Height"
+control = { type = "unsigned", min = "64", max = "2048", step = "16" }
+default = { type = "unsigned", value = "1024" }"#;
+    let priced = |w: &str, h: &str, first: &str| {
+        format!(r#"{{ type = "per_output_megapixel", width = "{w}", height = "{h}", first = "{first}", additional = "0.001 USD" }}"#)
+    };
+    assert!(Catalog::from_toml(&model(&priced("width", "height", "0.014 USD"), height)).is_ok());
+    for (pricing, height) in [
+        (priced("width", "width", "0.014 USD"), height),
+        (priced("width", "height", "0.014 USD"), ""),
+        (priced("width", "height", "0 USD"), height),
+        (priced("width", "height", "0.014 EUR"), height),
+    ] {
+        assert!(Catalog::from_toml(&model(&pricing, height)).is_err(), "{pricing} with {height:?}");
+    }
+}
+
+fn day(text: &str) -> Date {
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_model_retires_on_its_day_and_names_its_replacement() {
+    let catalog = Catalog::builtin().unwrap();
+    let old = catalog.get("google-gemini-images.2.5-flash").unwrap();
+    assert!(!old.retired(day("2027-03-14")));
+    assert!(old.retired(day("2027-03-15")), "from the announced day on");
+    assert_eq!(
+        catalog.retirement_notice(old, day("2027-03-14")).unwrap(),
+        "Gemini 2.5 Flash Image (Vertex AI) stops working on 15 March 2027. Switch to Gemini 3.1 Flash-Lite Image (Vertex AI) before then."
+    );
+    assert_eq!(
+        catalog.retirement_notice(old, day("2027-03-15")).unwrap(),
+        "Gemini 2.5 Flash Image (Vertex AI) was switched off by its provider on 15 March 2027. Switch to Gemini 3.1 Flash-Lite Image (Vertex AI)."
+    );
+    let kept = catalog.get("openai-audio.transcribe").unwrap();
+    assert!(!kept.retired(day("9999-12-31")));
+    assert_eq!(catalog.retirement_notice(kept, day("9999-12-31")), None);
+    // Without a replacement in the catalog the person chooses one.
+    let mut alone = old.clone();
+    alone.retires = Some(Retirement { on: day("2027-03-15"), replacement: None });
+    assert!(catalog.retirement_notice(&alone, day("2027-04-01")).unwrap().ends_with("Choose another model."));
+}
+
+#[test]
+fn every_replacement_takes_the_retiring_models_place() {
+    let catalog = Catalog::builtin().unwrap();
+    for model in catalog.models() {
+        let Some(retires) = &model.retires else { continue };
+        let id = retires.replacement.as_deref().unwrap_or_else(|| panic!("{} names what to use instead", model.id));
+        let next = catalog.get(id).unwrap_or_else(|| panic!("{}: {id} isn't in the catalog", model.id));
+        assert!(next.cards && next.retires.is_none(), "{id}");
+        assert_eq!(next.provider, model.provider, "{id} runs with the key the person already has");
+        for mode in &model.modes {
+            let fits = next.modes.iter().any(|other| {
+                other.output == mode.output
+                    && mode.inputs.iter().all(|role| other.inputs.iter().any(|r| r.role == role.role && r.modality == role.modality && r.max >= role.max))
+            });
+            assert!(fits, "{id} can't take the wires of {} {}", model.id, mode.id);
+        }
+    }
+}
+
+#[test]
+fn a_retirement_is_a_real_day_and_another_models_id() {
+    let model = |retires: &str| {
+        Catalog::from_toml(&format!(
+            "[[model]]\nid = \"a.b\"\nprovider = \"a\"\nprovider_model = \"b\"\nlabel = \"B\"\ndescription = \"B\"\nlatency_s = 1\nquality = 1\npricing = {{ type = \"free\" }}\nretires = {retires}\nmodes = [{{ id = \"m\", output = \"text\" }}]\n"
+        ))
+    };
+    assert!(model(r#"{ on = "2027-01-06" }"#).is_ok());
+    assert!(model(r#"{ on = "2027-01-06", replacement = "a.c" }"#).is_ok());
+    for bad in [
+        r#"{ on = "2027-02-30" }"#,
+        r#"{ on = "soon" }"#,
+        r#"{ }"#,
+        r#"{ on = "2027-01-06", replacement = "a.b" }"#,
+        r#"{ on = "2027-01-06", replacement = "A B" }"#,
+        r#"{ on = "2027-01-06", why = "x" }"#,
+    ] {
+        assert!(model(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_switched_off_choice_names_the_day_and_a_listed_replacement() {
+    let model = |retired: &str| {
+        Catalog::from_toml(&format!(
+            r#"[[model]]
+id = "a.b"
+provider = "a"
+provider_model = "b"
+label = "B"
+description = "B"
+latency_s = 1
+quality = 1
+pricing = {{ type = "free" }}
+retired_values = {retired}
+modes = [{{ id = "m", output = "text" }}]
+[[model.params.params]]
+name = "version"
+label = "Version"
+control = {{ type = "choice", options = [{{ value = "two", label = "2" }}, {{ value = "three", label = "3" }}] }}
+default = {{ type = "text", value = "three" }}
+[[model.params.params]]
+name = "note"
+label = "Note"
+control = {{ type = "text", multiline = false, max_bytes = 10 }}
+"#
+        ))
+    };
+    let good = r#"[{ param = "version", value = "one", label = "1", on = "2026-12-01", replacement = "two" }]"#;
+    let catalog = model(good).unwrap();
+    let b = catalog.get("a.b").unwrap();
+    let retired = &b.retired_values[0];
+    assert_eq!(b.retired_value_notice(retired), "Version 1 was switched off by its provider on 1 December 2026. Update the card to use 2, or choose another.");
+    assert_eq!(b.retired_value_replaced(retired), "Version changed from 1, which its provider switched off, to 2.");
+    let twice = r#"[{ param = "version", value = "one", label = "1", on = "2026-12-01", replacement = "two" }, { param = "version", value = "one", label = "1", on = "2026-12-01", replacement = "three" }]"#;
+    for bad in [
+        twice.to_owned(),
+        good.replace(r#"replacement = "two""#, r#"replacement = "four""#),
+        good.replace(r#"replacement = "two""#, r#"replacement = "one""#),
+        good.replace(r#"value = "one""#, r#"value = "two""#),
+        good.replace(r#"value = "one""#, r#"value = """#),
+        good.replace(r#"label = "1""#, r#"label = " ""#),
+        good.replace(r#"param = "version""#, r#"param = "note""#),
+        good.replace(r#"param = "version""#, r#"param = "gone""#),
+        good.replace("2026-12-01", "2026-12-32"),
+        good.replace(r#"on = "2026-12-01","#, ""),
+        good.replace("}]", ", why = \"x\" }]"),
+    ] {
+        assert!(model(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn openai_speech_is_offered_until_its_day_and_then_left_out() {
+    let c = Catalog::builtin().unwrap();
+    let old = c.get("openai-audio.mini-tts").unwrap();
+    assert!(!old.retired(day("2027-01-05")) && old.retired(day("2027-01-06")) && old.retired(day("2027-01-07")));
+    let speech = |today| {
+        let mut ids = Vec::new();
+        for model in c.models().filter(|model| model.provider == "openai-audio" && !model.retired(today)) {
+            if Wiring::new(Modality::Audio).with_inline_prompt().fit(model).is_ok() {
+                ids.push(model.id.as_str());
+            }
+        }
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(speech(day("2027-01-05")), ["openai-audio.mini-tts", "openai-audio.realtime-mini"]);
+    assert_eq!(speech(day("2027-01-07")), ["openai-audio.realtime-mini"]);
+    assert_eq!(
+        c.retirement_notice(old, day("2027-01-07")).unwrap(),
+        "OpenAI speech was switched off by its provider on 6 January 2027. Switch to OpenAI Realtime speech."
+    );
+}
+
+#[test]
+fn every_shipped_price_says_where_and_when_it_was_read() {
+    let c = Catalog::builtin().unwrap();
+    for model in c.models() {
+        assert_eq!(model.price_source.is_some(), model.priced(), "{}: a price names its source, and nothing else does", model.id);
+        assert_eq!(model.price_checked.is_some(), model.priced(), "{}", model.id);
+    }
+    // The oldest check is from 2026-10-18.
+    assert!(c.unchecked_prices(day("2027-01-16")).is_empty(), "90 days later it still counts");
+    let old = c.unchecked_prices(day("2027-01-17"));
+    assert!(old.iter().any(|(model, days)| model.id == "seedream.4_5" && *days == 91));
+    assert!(old.windows(2).all(|pair| pair[0].1 >= pair[1].1), "the longest unchecked first");
+    assert!(!old.iter().any(|(model, _)| model.id == "fal.flux-schnell"), "checked on 2026-12-22");
+}
+
+#[test]
+fn a_price_source_is_a_page_with_a_date_for_a_real_price() {
+    let pricing = r#"pricing = { type = "per_unit", unit = "second", price = "0.05 USD", count = "duration", default_count = 5 }"#;
+    let with = |line: &str| Catalog::from_toml(&PRICED.replace(pricing, line)).is_ok();
+    let sourced = |source: &str| format!("price_source = \"{source}\"\nprice_checked = \"2026-12-22\"");
+    assert!(with(&format!("{pricing}\n{}", sourced("https://example.com/pricing"))));
+    assert!(with(pricing), "a catalog from elsewhere may leave both out");
+    for bad in ["http://example.com", "example.com/pricing", "https://example.com/a b", ""] {
+        assert!(!with(&format!("{pricing}\n{}", sourced(bad))), "{bad}");
+    }
+    assert!(!with(&format!("{pricing}\nprice_checked = \"2026-12-22\"")), "no source");
+    assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"")), "no date");
+    assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"\nprice_checked = \"2026-02-30\"")), "no such day");
+    assert!(!with(&format!("pricing = {{ type = \"free\" }}\n{}", sourced("https://example.com"))), "nothing to check");
+}
+
+#[test]
+fn hashed_settings_are_the_models_own_and_valid() {
+    let model = |hashed: &str| {
+        Catalog::from_toml(&format!(
+            r#"[[model]]
+id = "a.b"
+provider = "a"
+provider_model = "b"
+label = "B"
+description = "B"
+latency_s = 1
+quality = 1
+pricing = {{ type = "free" }}
+modes = [{{ id = "m", output = "text" }}]
+hashed_params = {{ params = [{hashed}] }}
+[[model.params.params]]
+name = "faces"
+label = "Faces"
+control = {{ type = "unsigned", min = "1", max = "20", step = "1" }}
+"#
+        ))
+    };
+    let faces = r#"{ name = "faces", label = "Faces", control = { type = "unsigned", min = "1", max = "10", step = "1" } }"#;
+    let catalog = model(faces).unwrap();
+    let model_now = catalog.get("a.b").unwrap();
+    assert_eq!(model_now.hashed_params.params.len(), 1);
+    assert_ne!(model_now.hashed_params, model_now.params, "what a card offers is unchanged");
+    for (hashed, why) in [
+        (format!("{faces}, {faces}"), "each once"),
+        (faces.replace("faces", "edges"), "each once"),
+        (faces.replace(r#"max = "10""#, r#"max = "0""#), "ordered bounds"),
+    ] {
+        let error = model(&hashed).unwrap_err();
+        assert!(error.message.contains("hashed_params") && error.message.contains(why), "{hashed}: {}", error.message);
+    }
+}
+
+/// What a price counts is a setting of the card, or comes from an input the quote waits for (#1239).
+/// A setting some mode doesn't send says nothing about what that mode costs: such a model may not be
+/// priced by it.
+#[test]
+fn no_price_counts_a_setting_that_isnt_sent() {
+    for model in Catalog::builtin().unwrap().models() {
+        let names: Vec<&String> = match &model.pricing {
+            Pricing::PerUnit { count, .. } => count.iter().collect(),
+            Pricing::PerSourceSecond { param, .. } => vec![param],
+            Pricing::PerUnitByChoice { count, param, .. } => count.iter().chain([param]).collect(),
+            Pricing::PerOutputMegapixel { width, height, images, .. } => [width, height].into_iter().chain(images).collect(),
+            Pricing::Free | Pricing::ByUsage { .. } | Pricing::PerCall { .. } | Pricing::ByTextLength { .. } => continue,
+        };
+        for mode in &model.modes {
+            for name in &names {
+                assert!(mode.inputs.iter().all(|input| input.role != **name), "{}: {name} comes from another card", model.id);
+                assert!(mode.params.as_ref().is_none_or(|sent| sent.contains(name)), "{}, {}: {name} isn't sent, and the price counts it", model.id, mode.id);
+            }
+        }
     }
 }

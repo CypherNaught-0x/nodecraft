@@ -1,8 +1,16 @@
 //! Scoped live search host and its exact editor/input ownership.
 use super::*;
+use crate::controls;
+use crate::icons::Icon;
 use crate::search::{Direction, MAX_QUERY_BYTES};
+use crate::stock::Field as _;
+use crate::type_roles::Role;
 use nodecraft_engine::search_cmds::SearchContext;
 use serde_json::Value as Json;
+/// The end of the note a framed result leaves when the view is clamped at minimum zoom.
+const CLAMPED: &str = " centered at minimum zoom; complete containment is unavailable.";
+/// The end of the note when the canvas is too small to frame a result at all.
+const TOO_SMALL: &str = " selected; the canvas is too small to frame it.";
 fn search_id(id: &str) -> bool {
     matches!(id, "canvas.search_open" | "canvas.search_query" | "canvas.search_next" | "canvas.search_previous" | "canvas.search_close")
 }
@@ -15,20 +23,9 @@ impl NodeCraftApp {
         egui::Id::new("canvas_search_query").with(self.canvas)
     }
     pub(super) fn search_rect(&self) -> Rect {
-        let t = self.theme.tokens();
-        if !self.search.open {
-            return self.topbar.search.unwrap_or_else(|| self.topbar_rect());
-        }
-        let width = t.search_width.min((self.viewport.width() - 2.0 * t.navigation_margin).max(1.0));
-        Rect::from_min_size(
-            Pos2::new(self.viewport.max.x - width - t.navigation_margin, self.topbar_rect().bottom() + t.navigation_gap),
-            Vec2::new(width, t.search_height),
-        )
+        self.shell_frame().search.or(self.shell.search).unwrap_or(Rect::NOTHING)
     }
-    fn search_context(&mut self, ctx: &egui::Context) -> SearchContext {
-        self.search_context_scoped(ctx, None)
-    }
-    pub(super) fn search_context_scoped(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> SearchContext {
+    pub(super) fn search_context(&mut self, ctx: &egui::Context) -> SearchContext {
         self.search.bind_session(&mut self.session);
         self.search.sync(self.session.document(), self.canvas, self.session.revision());
         let own_focus = ctx.memory(|m| m.focused()) == Some(self.search_input_id());
@@ -40,7 +37,7 @@ impl NodeCraftApp {
                 || self.model_choice.is_some()
                 || self.model_frame_owned
                 || self.turn_into.is_some()
-                || (egui::Popup::is_any_open(ctx) && !owner.is_some_and(|id| egui::Popup::is_id_open(ctx, id)))
+                || egui::Popup::is_any_open(ctx)
                 || (focused && !own_focus)
                 || (self.text_focused && !own_focus && !self.search_focused)
                 || self.drag.is_some()
@@ -156,7 +153,7 @@ impl NodeCraftApp {
             match header {
                 Some(header) => header,
                 None => {
-                    self.notice = unexpanded.map(|(_, notice)| notice);
+                    self.notice = unexpanded.and_then(|(_, notice)| self.notices.warning(notice));
                     ctx.request_repaint();
                     return;
                 }
@@ -165,21 +162,16 @@ impl NodeCraftApp {
             self.selection.only(id);
             self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
             let Some(body) = self.navigation.geometry.rects.get(&id).copied() else {
-                self.notice = Some(format!("{source} selected; its instance geometry is unavailable."));
+                self.notice = self.notices.warning(format!("{source} selected; its instance geometry is unavailable."));
                 ctx.request_repaint();
                 return;
             };
             crate::navigation::decorated(body, t)
         };
         let padding = t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius;
-        let mut regions = vec![self.navigation.usable(self.viewport, t)];
-        // At most three overlays and four cuts each: bounded64 candidate rectangles.
-        // Keep side space when a tall discussion panel leaves no full-width bottom strip.
-        for obstacle in
-            [self.search.open.then(|| self.search_rect()), self.tag_filter.open.then(|| self.tag_rect()), self.comments.open.then(|| self.discussion_rect())]
-                .into_iter()
-                .flatten()
-        {
+        let mut regions = vec![self.navigation.usable(self.beside_dock(), t)];
+        // At most two overlays and four cuts each: 16 candidate rectangles.
+        for obstacle in [self.search.open.then(|| self.search_rect()), self.tag_filter.open.then(|| self.tag_rect())].into_iter().flatten() {
             let obstacle = obstacle.expand(t.navigation_gap);
             let mut next_regions = Vec::new();
             for region in regions {
@@ -203,15 +195,13 @@ impl NodeCraftApp {
         let score =
             |region: Rect| ((region.width() - 2.0 * padding) / bounds.width().max(1.0)).min((region.height() - 2.0 * padding) / bounds.height().max(1.0));
         let Some(usable) = regions.into_iter().filter(|region| score(*region) > 0.0).max_by(|a, b| score(*a).total_cmp(&score(*b))) else {
-            self.notice = Some(unexpanded.map_or_else(|| format!("{source} selected; the canvas is too small to frame it."), |(_, notice)| notice));
+            self.notice =
+                self.notices.warning(unexpanded.map_or_else(|| format!("{source} selected; the canvas is too small to frame it."), |(_, notice)| notice));
             ctx.request_repaint();
             return;
         };
         let mut next = self.view;
-        if let Some(result) = next.fit(usable, bounds, padding) {
-            // CanvasView::fit uses its viewport's top-left as origin; the real canvas origin
-            // stays unchanged when reserving a top strip for the search overlay.
-            next.pan += usable.min - self.viewport.min;
+        if let Some(result) = next.fit(self.viewport.min, usable, bounds, padding) {
             if self.view.zoom.is_finite() && self.view.zoom >= canvas::MIN_ZOOM && self.view.zoom <= next.zoom {
                 // A fitting card only needs the smallest translation into the unobscured area.
                 let screen = self.view.rect_to_screen(self.viewport.min, bounds);
@@ -231,13 +221,16 @@ impl NodeCraftApp {
             }
             if next.pan.is_finite() {
                 self.view = next;
-                self.notice = result.clamped.then(|| format!("{source} centered at minimum zoom; complete containment is unavailable."));
+                // An earlier framing note no longer holds; a typed warning outlives the slot.
+                self.notices.retract_where(|text| text.ends_with(CLAMPED) || text.ends_with(TOO_SMALL), &mut self.notice);
+                self.notice = if result.clamped && unexpanded.is_none() { self.notices.warning(format!("{source}{CLAMPED}")) } else { None };
             }
-        } else {
-            self.notice = Some(format!("{source} selected; the canvas is too small to frame it."));
+        } else if unexpanded.is_none() {
+            self.notice = self.notices.warning(format!("{source}{TOO_SMALL}"));
         }
+        // One message: a field that couldn't be expanded says so instead of the framing note.
         if let Some((_, notice)) = unexpanded {
-            self.notice = Some(notice);
+            self.notice = self.notices.warning(notice);
         }
         ctx.request_repaint();
     }
@@ -246,14 +239,14 @@ impl NodeCraftApp {
         if !self.search_context(&ctx).blocked {
             let open = ui.input_mut(|i| consume_shortcut(i, "Command+F") || consume_shortcut(i, "Ctrl+F"));
             if open && let Err(error) = self.dispatch_search(&ctx, "canvas.search_open", &json!({})) {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
             if self.search.open
                 && !self.search_context(&ctx).blocked
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
                 && let Err(error) = self.dispatch_search(&ctx, "canvas.search_close", &json!({}))
             {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
         }
         if !self.search.open {
@@ -267,24 +260,27 @@ impl NodeCraftApp {
         let mut changed = false;
         let mut enter = None;
         let id = self.search_input_id();
+        crate::theme::lift(ui.painter(), rect, t);
         egui::Area::new(ui.id().with("canvas_search_overlay")).order(egui::Order::Foreground).movable(false).fixed_pos(rect.min).constrain(false).show(
             &ctx,
             |ui| {
                 ui.set_min_size(rect.size());
-                ui.painter().rect(rect, t.panel_radius, t.panel_fill, egui::Stroke::new(t.handle_stroke, t.panel_stroke), egui::StrokeKind::Inside);
-                let inner = rect.shrink(t.navigation_gap);
-                let label = ui.put(Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.body_size + t.control_gap)), egui::Label::new("Search canvas"));
-                let input =
-                    Rect::from_min_size(Pos2::new(inner.min.x, label.rect.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.navigation_toolbar_height));
-                let response = ui
-                    .put(
-                        input,
-                        egui::TextEdit::singleline(&mut self.search.draft)
-                            .id(id)
-                            .char_limit(MAX_QUERY_BYTES.saturating_add(1))
-                            .hint_text("Title, prompt, stored model or tag"),
-                    )
-                    .labelled_by(label.id);
+                crate::theme::paint_bar(ui.painter(), rect, t);
+                let inner = rect.shrink(t.space_s);
+                let row = inner.with_max_y(inner.top() + t.control_height);
+                ui.spacing_mut().interact_size.y = t.control_height;
+                let button = |right: f32| Rect::from_center_size(Pos2::new(right - t.card_row_height / 2.0, row.center().y), Vec2::splat(t.card_row_height));
+                let steps = row.right() - (t.card_row_height + t.space_xs) * 3.0;
+                let input = row.with_max_x((steps - t.space_xs).max(row.left() + 1.0));
+                let sign = Icon::Search.image(&ctx, t.icon_size, t).tint(t.text_muted);
+                let edit = egui::TextEdit::singleline(&mut self.search.draft)
+                    .id(id)
+                    .prefix(sign)
+                    .char_limit(MAX_QUERY_BYTES.saturating_add(1))
+                    .hint_text("Title, prompt, stored model or tag");
+                let edit = edit.fitted(ui);
+                let response = ui.field(|ui| ui.put(input, edit));
+                ctx.accesskit_node_builder(response.id, |node| node.set_label("Search canvas"));
                 if self.search_focus_pending && ui.is_visible() {
                     response.request_focus();
                     self.search_focus_pending = false;
@@ -305,34 +301,36 @@ impl NodeCraftApp {
                         enter = direction;
                     }
                 }
-                let row = Rect::from_min_size(Pos2::new(inner.min.x, input.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.navigation_toolbar_height));
-                let width = row.width() / 3.0;
-                for (index, (label, id, enabled)) in [
-                    ("Previous", "canvas.search_previous", step_enabled),
-                    ("Next", "canvas.search_next", step_enabled),
-                    ("Close search", "canvas.search_close", close_enabled),
+                for (index, (icon, label, id, enabled)) in [
+                    (Icon::Up, "Previous", "canvas.search_previous", step_enabled),
+                    (Icon::Down, "Next", "canvas.search_next", step_enabled),
+                    (Icon::Close, "Close search", "canvas.search_close", close_enabled),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    let button = Rect::from_min_size(row.min + Vec2::new(index as f32 * width, 0.0), Vec2::new(width, row.height()));
-                    if ui.add_enabled_ui(enabled, |ui| ui.put(button, egui::Button::new(label))).inner.clicked() {
+                    let place = button(row.right() - (t.card_row_height + t.space_xs) * (2 - index) as f32);
+                    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                    let pressed = place.add_enabled_ui(enabled, |ui| controls::icon_button(ui, t, icon, label, None, controls::Size::Panel, false)).inner;
+                    if pressed.clicked() {
                         action = Some(id);
                     }
                 }
-                let status = if self.search.draft.len() > MAX_QUERY_BYTES {
+                let status = if self.search.draft.is_empty() {
+                    String::new()
+                } else if self.search.draft.len() > MAX_QUERY_BYTES {
                     "Query exceeds 1024 UTF-8 bytes".to_owned()
                 } else if self.search.scanning {
-                    format!("Searching… {} nodes checked, {} matches", self.search.scanned_nodes, self.search.results.len())
+                    format!("Searching… {} cards checked, {} matches", self.search.scanned_nodes, self.search.results.len())
                 } else if let Some(index) = self.search.current.and_then(|id| self.search.results.iter().position(|candidate| *candidate == id)) {
                     format!("{} of {} matches", index + 1, self.search.results.len())
                 } else {
                     format!("{} matches", self.search.results.len())
                 };
-                let status_rect =
-                    Rect::from_min_size(Pos2::new(inner.min.x, row.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.body_size + t.control_gap));
-                let response =
-                    ui.put(status_rect, egui::Label::new(egui::RichText::new(status).size(t.body_size).color(t.text_muted)).halign(egui::Align::LEFT));
+                // Below the words in the field.
+                let line = Rect::from_min_max(Pos2::new(row.left() + t.space_s, row.bottom() + t.space_s), inner.right_bottom());
+                let mut line = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                let response = line.add(egui::Label::new(Role::Hint.text(status, t.text_muted)).truncate());
                 ctx.accesskit_node_builder(response.id, |node| {
                     node.set_live(egui::accesskit::Live::Polite);
                     node.set_live_atomic();
@@ -343,7 +341,7 @@ impl NodeCraftApp {
         if changed {
             let query = self.search.draft.clone();
             if let Err(error) = self.dispatch_search(&ctx, "canvas.search_query", &json!({"query":query})) {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 query_ok = false;
             }
         }
@@ -355,7 +353,7 @@ impl NodeCraftApp {
         {
             // A failed open must not leave a stale focus request for a later open.
             self.search_focus_pending = false;
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
         let was_scanning = self.search.scanning;
@@ -442,9 +440,8 @@ mod tests {
     #[test]
     fn click_toolbar_button_opens_search_and_focuses_input() {
         let mut h = harness();
-        let label = if cfg!(target_os = "macos") { "Search (⌘F)" } else { "Search (Ctrl+F)" };
-        crate::app::topbar_tests::reveal(&mut h, label);
-        h.get_by_role_and_label(Role::Button, label).click();
+        let label = &crate::shortcut::with_shortcut(&h.ctx, "Search", "Command+F");
+        crate::app::topbar_tests::open_entry(&mut h, label);
         h.run();
         assert!(h.state().search.open);
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(h.state().search_input_id()), "the opened input takes focus");
@@ -494,8 +491,8 @@ mod tests {
     #[test]
     fn popup_and_existing_box_gesture_exclude_search_opening() {
         let mut h = harness();
-        // Begin on bare canvas below the new Comments toolbar.
-        let from = h.state().viewport.min + Vec2::new(30.0, 120.0);
+        // Begin on bare canvas beside the tools.
+        let from = h.state().viewport.min + Vec2::new(110.0, 120.0);
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.hover_at(from);
         h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });

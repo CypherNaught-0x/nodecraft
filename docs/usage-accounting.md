@@ -65,8 +65,10 @@ a token over the charge as reviewed; `usage.resolve_unresolved` (human only) rec
 `settled` at the billed amount or `released` because it was never billed, with an optional
 note of what was checked. A changed charge is refused as stale, a decided one is not offered
 again, and `dry_run: true` reports the totals afterwards. The run host refuses a decision while
-any run is waiting or going, while a restored job is followed, and for a charge a parked, kept or
-saved job still follows, since a retry under its key would settle it itself. The decision is
+any run is waiting or going, while a restored job is followed, and for the charge of a job that
+waits for its project or provider to be followed, since that would settle it itself. A job that
+is only kept in case its card runs again doesn't hold the decision up: deciding its charge lets go
+of the job, and the card's next run buys a new one. The decision is
 saved in the run journal before the live log keeps it. The newest 10,000 decisions are kept as
 immutable `billing_resolutions` audit records; a log without any stays readable by older
 NodeCraft. In the desktop app the same review panel lists them under "Charges that may have
@@ -175,10 +177,76 @@ Actual. Completed output still carries its typed accounting result exactly once.
 [provider delivery contracts](providers.md) for audited LLM/native opt-in and conservative
 legacy, Comfy and browser paths.
 
+## What the provider really charged
+
+A finished job is charged what its provider says it cost when the provider's public documentation
+describes such a field and gives its price; otherwise the charge is an estimate, and is called one
+(see `docs/decisions/2026-12-22-what-a-charge-is-based-on.md`). `providers::Usage::cost` carries it:
+
+| Provider | Field | Price |
+|---|---|---|
+| Runway | the task's `cost.credits` ([API](https://docs.dev.runwayml.com/api)) | [0.01 USD a credit](https://docs.dev.runwayml.com/guides/pricing/) |
+| Tripo | the finished task's `credits_consumed` (`consumed_credit` for one created with version 2) ([API](https://developers.tripo3d.ai/en/docs/task-query)) | [0.01 USD a credit](https://developers.tripo3d.ai/en/docs/billing) |
+| Black Forest Labs | the receipt's `cost` in credits ([API](https://docs.bfl.ai/api-reference/)) | [0.01 USD a credit](https://docs.bfl.ai/quick_start/pricing) |
+| xAI (chat) | `usage.cost_in_usd_ticks` ([cost tracking](https://docs.x.ai/developers/cost-tracking)) | 10,000,000,000 ticks a dollar |
+| LiteLLM | the `x-litellm-response-cost` header | US dollars |
+
+Read on 2026-12-23. From Tripo, Black Forest Labs and xAI a missing, zero, negative or absurd value
+reads as nothing said, so the estimate stands: a reply can't make a paid job free. Their amounts are read as exact decimals and rounded up to a
+micro-dollar. A server at a custom base URL is never believed about costs.
+
+A settled charge notes what its amount is based on (`UsageEntry::basis`): `reported` by the provider,
+`measured` from its token counts at the catalog's rates, or `confirmed` by a person from the
+provider's records. No basis means an estimate. The estimate it was reserved at stays beside it as
+`quoted`. Neither changes what a budget counts.
+
+A job whose price isn't known has no amount at all. It is noted in the log's `unpriced` list just before it
+is sent, so that a crash leaves the note: `unknown` until it finishes and `finished` when it ended without a
+cost. If it is proven that the provider took nothing, the note is taken back. It is only ever counted. Free work
+is never noted. The log also keeps the file name of each charged project, never its folder.
+
+## What was spent
+
+`usage.summary` (read-only: control channel, MCP, the in-canvas agent, and the app's Spending view)
+adds the log up by `day`, `provider`, `model` or `project`, for the last `days` or from `from_ms` to
+`to_ms`. Days are UTC unless `utc_offset_minutes` gives another calendar.
+
+```json
+{"id": "usage.summary", "params": {"by": "provider", "days": 30}}
+```
+
+- Every amount is in one currency; two currencies are never added or compared. Sums use the log's
+  whole micros.
+- Each amount is split into `charged` (the provider said so, or a person confirmed it), `estimated`
+  (finished, NodeCraft's own figure), `running` (held for jobs still going) and `unresolved` (may
+  have been billed). Together they are what budgets count.
+- Jobs without a known price are counted beside the amounts (`unpriced_jobs`, and
+  `unpriced_unresolved_jobs` for those that may still be at their provider).
+- At most 500 rows; `rest` adds up the others, and `total` all of them. `unlisted` is older spending
+  the log keeps only as a total: it no longer knows its day, model or project, so it is in no row.
+- `price_drift` names models whose provider repeatedly charged more than 10 % more or less than
+  quoted. Their catalog price is probably out of date.
+
+## The agent's own chat model
+
+The in-canvas agent asks its model outside of any run, so the host that sends the request says what came
+of it (`RunHost::charge_agent_chat`, #1264). It goes into the same log, as a kind of its own:
+
+- Its model is written as `agent-chat/<model>` and it belongs to no card. What a card's jobs of the same
+  model usually cost isn't mixed up with a conversation. `usage.summary` gives the part of `total` that
+  is the chat's as `agent_chat`.
+- The amount is what the provider reports, else the tokens it counted at the catalog's rates. Without
+  either it is a job without a known price, and the sidebar says before anything is asked that what the
+  chat costs isn't in Spending.
+- A request that got no answer, was cancelled on its way or was still out when the window closed is noted as
+  one that may have been billed. One that was refused, or provably never left, isn't.
+- It counts in the session, project and total caps. Nothing more is asked once one of them is used up.
+- A server on this computer (Ollama, LM Studio) costs nothing and isn't written down.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,
-#437) without saying what they cost. `providers::Usage::billable_units` carries that count as a
+#437; Meshy's credits; Kling's units) without saying what they cost. `providers::Usage::billable_units` carries that count as a
 `nodecraft_types::BillableUnits`: millionths of a unit, at most a billion units, a decimal string
 in JSON. The run records it as `billable_units` on the job's `JobSettings` in the result's history
 entry, beside the provider and model that give it meaning, and a result recorded after a restart
@@ -196,7 +264,31 @@ keep its settings drops them, units included. Duplicating a node copies its hist
 A paid result the run can't keep on its card is held by the run host, not dropped (#369; see
 `docs/decisions/2026-10-21-held-results.md`). Its charge is settled as for any finished job: it
 is in the usage log once. Retrying, placing or discarding it never calls the provider and never
-charges again. The run host's write-ahead refuses every new job, before it is sent, while
-`MAX_HELD` results wait. The write-ahead runs for every job that has no provider handle yet,
-priced or not. A fanned step's jobs are held together as one result when the step can't be
+charges again. The run host's write-ahead refuses every new job that costs something, before it is sent, while
+`MAX_HELD` results wait, and a free one while that many free results do. It runs for every job that
+has no provider handle yet, priced or not. `run.held` says of each result whether it was paid for. A fanned step's jobs are held together as one result when the step can't be
 recorded (#611).
+
+A finished job whose step is still going has its result saved too, unlisted, until the step is
+recorded or held (`docs/decisions/2026-12-22-paid-results-survive.md`). A job that failed here
+although its provider accepted it keeps its unresolved charge, and its handle: the next run of its
+card that asks for the same, or the next launch, follows it and settles that same charge. When the
+provider has answered five times without giving the result (an expired link, a refused key; not a
+rate limit or an overload, which say nothing about the job), the job is let go and its charge stays
+unresolved for a person to decide.
+
+A request whose reply was lost has no handle. A provider that answers a key it knows with the job it
+has is asked under that key by the card's next run, after a restart too. At any other provider the
+next run buys it again, under a key and a charge of its own, and so it does once the provider's API key or address
+is another one than the request was sent with, for it may be at another account. The journal keeps a mark of that
+key with each request, from which the key can't be told, and every launch and quote compares it with the one in
+use, so it doesn't matter who changed the key and when. A batch item of a saved project whose job another program's log has
+is bought under a key and a charge of its own too, as nothing says which key it was sent with; one that no log on this
+computer knows is asked for under the key its partial result kept. A request saved by an earlier version has none: it isn't
+known which account has it, and the question says so. A request of another key doesn't wait
+for its provider or its project any more: its charge can be decided at once, and it is kept only for the warning.
+`run.quote` lists such cards in `may_pay_again` (with `account_unknown` where nobody can tell), and in `asked_again` those whose requests are asked for under the
+key they had, which buys nothing twice. The price question says so before anything is sent, and so do
+`nodecraft-cli quote`, `run` and `batch`, which read it from the common spending record. The in-canvas agent waits
+for a person's yes, in auto mode too
+(`docs/decisions/2026-12-24-one-verdict-on-what-a-job-cost.md`).

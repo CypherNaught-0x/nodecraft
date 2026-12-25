@@ -4,27 +4,61 @@ use nodecraft_format::Snapshot;
 use nodecraft_types::{Error, ErrorKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
+pub mod arrange;
 pub mod catalog;
 pub mod disk;
 pub mod fetch;
+#[cfg(any(target_arch = "wasm32", test))]
+mod packed;
 pub mod update;
 mod validation;
 pub use validation::{Entry, MAX_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES, MAX_INDEX_BYTES, parse_history, parse_index, validate_archive, validate_nodes};
 
+/// The offline snapshot as the desktop carries it. The browser's is `packed`.
+#[cfg(not(target_arch = "wasm32"))]
+mod plain {
+    use nodecraft_template_data::{FILES, INDEX};
+
+    pub(super) fn index() -> &'static [u8] {
+        INDEX.as_bytes()
+    }
+    pub(super) fn count() -> usize {
+        FILES.len()
+    }
+    pub(super) fn file(wanted: &str) -> Option<&'static [u8]> {
+        FILES.iter().find(|(name, _)| *name == wanted).map(|(_, bytes)| *bytes)
+    }
+}
+#[cfg(target_arch = "wasm32")]
+use packed as bundled;
+#[cfg(not(target_arch = "wasm32"))]
+use plain as bundled;
+
 /// The immutable offline snapshot compiled into both native and browser builds.
 pub fn entries() -> Result<Vec<Entry>, Error> {
-    let entries = parse_index(nodecraft_template_data::INDEX.as_bytes())?;
-    if entries.len() != nodecraft_template_data::FILES.len() {
+    let entries = parse_index(bundled::index())?;
+    if entries.len() != bundled::count() {
         return Err(invalid());
     }
     Ok(entries)
+}
+/// The title a person reads for a published template title. Version 1 of the 3D capture templates
+/// was published under its node kind's id, and a published version never changes, so those three are
+/// named here; every other title is shown as published.
+pub fn shown_title(title: &str) -> &str {
+    match title {
+        nodecraft_nodes::mesh::PHOTO => "Photograph a 3D model",
+        nodecraft_nodes::mesh::VIEWS => "Lay out views of a 3D model",
+        nodecraft_nodes::mesh::TURNTABLE => "Film a 3D model turning",
+        title => title,
+    }
 }
 fn invalid() -> Error {
     Error::new(ErrorKind::InvalidInput, "The template index or graph is damaged or unsupported")
 }
 pub fn load(id: &str) -> Result<Snapshot, Error> {
     let entry = entries()?.into_iter().find(|entry| entry.id == id).ok_or_else(|| Error::new(ErrorKind::NotFound, "No bundled template has that id"))?;
-    let bytes = nodecraft_template_data::FILES.iter().find(|(name, _)| *name == entry.file).map(|(_, bytes)| *bytes).ok_or_else(invalid)?;
+    let bytes = bundled::file(&entry.file).ok_or_else(invalid)?;
     validate_archive(&entry, bytes)
 }
 #[derive(Deserialize)]
@@ -40,7 +74,11 @@ fn list(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if !value.is_null() && !value.as_object().is_some_and(serde_json::Map::is_empty) {
         return Err(Error::new(ErrorKind::InvalidInput, "template.list takes no parameters"));
     }
-    Ok(Effect::None { result: serde_json::to_value(catalog::listing(c.resources)?).map_err(|_| invalid())? })
+    let mut listing = catalog::listing(c.resources)?;
+    for entry in &mut listing.templates {
+        entry.title = shown_title(&entry.title).to_owned();
+    }
+    Ok(Effect::None { result: serde_json::to_value(listing).map_err(|_| invalid())? })
 }
 /// An admitted immutable selection carried into the existing atomic import boundary.
 pub struct PreparedTemplate {
@@ -60,7 +98,7 @@ fn add(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let snapshot = &template.snapshot;
     for canvas in snapshot.project.canvases().values() {
         if c.document.canvases().contains_key(&canvas.id()) {
-            return Err(Error::new(ErrorKind::Conflict, "This template version is already in the project; open its canvas or duplicate its nodes"));
+            return Err(Error::new(ErrorKind::Conflict, "This template version is already in the project; open its canvas or duplicate its cards"));
         }
     }
     validate_nodes(snapshot, c.kinds)?;
@@ -97,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: add_schema,
-            params_doc: "{id:string,version?:u32,blake3?:string} -> {canvas,template,version}; pins an available template's canvas(es) and verified assets in one undoable edit, preserving current work. Each template version may be added once to a project; duplicate existing nodes for another copy. Never starts a run or retrieves credentials.",
+            params_doc: "{id:string,version?:u32,blake3?:string} -> {canvas,template,version}; pins an available template's canvas(es) and verified assets in one undoable edit, preserving current work. The cards of one saved without card_layout roomy are moved apart as they are drawn today. Each template version may be added once to a project; duplicate existing nodes for another copy. Never starts a run or retrieves credentials.",
             enabled: enabled_add,
             run: add,
         },

@@ -33,6 +33,32 @@ pub fn image_header_meta(probed: &nodecraft_media::ImageMeta) -> nodecraft_types
     }
 }
 
+/// The embedded profile an image added now is converted from, as its reference records it: part of
+/// the import, not of [`image_header_meta`], so a reference saved without it stays as it is.
+pub fn image_color_profile(bytes: &[u8]) -> Option<nodecraft_types::ColorProfile> {
+    use nodecraft_media::RgbProfile as P;
+    use nodecraft_types::ColorProfile as C;
+    Some(match nodecraft_media::image_profile(bytes, &nodecraft_media::Limits::default())? {
+        P::Srgb => C::Srgb,
+        P::DisplayP3 => C::DisplayP3,
+        P::AdobeRgb => C::AdobeRgb,
+        P::ProPhotoRgb => C::ProPhotoRgb,
+        P::Rec2020 => C::Rec2020,
+        P::Other => C::OtherRgb,
+    })
+}
+
+/// Decodes the image `meta` describes from its bytes, in sRGB: converted with its embedded profile
+/// when the reference says so. Every place that shows or works on a project's image decodes it
+/// here, so a card, an action and a layer agree on its colours.
+pub fn decode_image(
+    meta: &nodecraft_types::MediaMeta,
+    bytes: &[u8],
+    limits: &nodecraft_media::Limits,
+) -> Result<(nodecraft_media::ImageMeta, nodecraft_media::DynamicImage), nodecraft_media::MediaError> {
+    if meta.converts_colors() { nodecraft_media::decode_image_in_srgb(bytes, limits) } else { nodecraft_media::decode_image(bytes, limits) }
+}
+
 /// Refuses a reference whose image claims its header contradicts. A claim left out is not
 /// checked: it is unknown, not a default.
 pub(crate) fn check_image_header(claim: &nodecraft_types::MediaMeta, probed: &nodecraft_media::ImageMeta) -> Result<(), Error> {
@@ -44,6 +70,8 @@ pub(crate) fn check_image_header(claim: &nodecraft_types::MediaMeta, probed: &no
     if (claim.has_alpha.is_some() && claim.has_alpha != proven.has_alpha)
         || (claim.bits_per_channel.is_some() && claim.bits_per_channel != proven.bits_per_channel)
         || (claim.color_space.is_some() && claim.color_space != proven.color_space)
+        // The profile itself is read when the pixels are; here, only that there can be one.
+        || (claim.color_profile.is_some() && matches!(probed.color_tag, Some(tag) if tag != nodecraft_media::ColorTag::IccProfile))
     {
         return Err(crate::invalid("asset image format does not match its stored bytes"));
     }
@@ -56,6 +84,7 @@ pub(crate) fn check_svg_header(claim: &nodecraft_types::MediaMeta, info: nodecra
         || claim.has_alpha.is_some()
         || claim.bits_per_channel.is_some()
         || claim.color_space.is_some()
+        || claim.color_profile.is_some()
     {
         return Err(crate::invalid("SVG geometry or vector metadata does not match its original"));
     }
@@ -203,6 +232,7 @@ impl AssetStore {
                 | Change::SetCanvasTitle { .. }
                 | Change::SetCanvasPrivate { .. }
                 | Change::SetCanvasVariationCards { .. }
+                | Change::SetCanvasCardLayout { .. }
                 | Change::RemoveNode { .. }
                 | Change::MoveNode { .. }
                 | Change::MoveNodes { .. }
@@ -227,7 +257,15 @@ impl AssetStore {
                 | Change::RemoveCommentReply { .. }
                 | Change::SetCommentReplyText { .. }
                 | Change::PutSkill { .. }
-                | Change::RemoveSkill { .. } => {}
+                | Change::RemoveSkill { .. }
+                | Change::RemoveVersion { .. } => {}
+                // A version names its files itself; that they are what they are named after is
+                // checked where they are imported, recovered and saved.
+                Change::PutVersion { version } => {
+                    if project.versions().contains_key(&version.id) && version.assets().any(|hash| !self.contains(&hash)) {
+                        return Err(crate::invalid("a kept version references a missing asset"));
+                    }
+                }
             }
         }
         for (id, nodes) in touched {
@@ -371,6 +409,7 @@ impl AssetStore {
                 collect_node(node, &mut hashes);
             }
         }
+        hashes.extend(project.versions().values().flat_map(nodecraft_graph::Version::assets));
         if hashes.iter().any(|hash| !self.contains(hash)) {
             return Err(crate::invalid("project references a missing asset"));
         }
@@ -393,6 +432,7 @@ fn collect(value: &Value, hashes: &mut BTreeSet<Blake3>) {
     }
 }
 
+/// Every asset the project names: what its cards hold, and what its kept versions do.
 pub(crate) fn project_hashes(project: &Project) -> BTreeSet<Blake3> {
     let mut hashes = BTreeSet::new();
     for canvas in project.canvases().values() {
@@ -400,6 +440,7 @@ pub(crate) fn project_hashes(project: &Project) -> BTreeSet<Blake3> {
             collect_node(node, &mut hashes);
         }
     }
+    hashes.extend(project.versions().values().flat_map(nodecraft_graph::Version::assets));
     hashes
 }
 fn collect_node(node: &nodecraft_graph::Node, hashes: &mut BTreeSet<Blake3>) {
@@ -409,6 +450,11 @@ fn collect_node(node: &nodecraft_graph::Node, hashes: &mut BTreeSet<Blake3>) {
 }
 /// References retained in bounded undo/redo payloads. Does not require their target entities to
 /// exist in the current document: removed nodes/generations must remain restorable.
+pub fn assets_in_values<'a>(values: impl IntoIterator<Item = &'a Value>) -> BTreeSet<Blake3> {
+    let mut hashes = BTreeSet::new();
+    values.into_iter().for_each(|value| collect(value, &mut hashes));
+    hashes
+}
 pub fn assets_in_changes(changes: &nodecraft_graph::Changeset) -> Result<BTreeSet<Blake3>, Error> {
     use nodecraft_graph::Change;
     changes.validate_payload()?;
@@ -427,6 +473,7 @@ pub fn assets_in_changes(changes: &nodecraft_graph::Changeset) -> Result<BTreeSe
                 }
             }
             Change::SetParam { value: Some(value), .. } => collect(value, &mut hashes),
+            Change::PutVersion { version } => hashes.extend(version.assets()),
             _ => {}
         }
     }

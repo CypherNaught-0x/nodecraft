@@ -263,7 +263,7 @@ impl Agent {
         for part in &message.parts {
             let Part::ToolUse { id, name, input } = part else { continue };
             let label = prompt::clip(&toolbox.label(name, input), MAX_SUMMARY_CHARS);
-            let step = self.push_step(StepKind::Tool(ToolStep { label, input: summary(input), impact: None, status: ToolStatus::Queued }));
+            let step = self.push_step(StepKind::Tool(ToolStep { label, input: whole(input), impact: None, status: ToolStatus::Queued }));
             if calls.len() < MAX_CALLS_PER_REPLY {
                 calls.push_back(Call { id: id.clone(), name: name.clone(), input: input.clone(), step, shown: None });
             } else {
@@ -287,6 +287,19 @@ impl Agent {
     /// what was shown is judged again, and may need approval of its own.
     pub fn approve(&mut self, toolbox: &mut dyn Toolbox) -> Next {
         let Some((rounds, done, calls)) = self.take_waiting() else { return Next::Stale };
+        for call in &calls {
+            self.set_status(call.step, ToolStatus::Queued);
+        }
+        self.proceed(rounds, done, calls, toolbox)
+    }
+
+    /// Runs only the first planned step, then goes on: what comes after it is judged again, and
+    /// asks for an approval of its own where it needs one.
+    pub fn approve_next(&mut self, toolbox: &mut dyn Toolbox) -> Next {
+        let Some((rounds, done, mut calls)) = self.take_waiting() else { return Next::Stale };
+        for call in calls.iter_mut().skip(1) {
+            call.shown = None;
+        }
         for call in &calls {
             self.set_status(call.step, ToolStatus::Queued);
         }
@@ -392,9 +405,13 @@ impl Agent {
         match (impact, self.config.mode) {
             (Impact::Read, _) => true,
             (_, Mode::Assist) => false,
-            (Impact::Edit | Impact::Host, Mode::Auto) => true,
+            (Impact::Edit(_) | Impact::Host(_), Mode::Auto) => true,
             (Impact::Run(run), Mode::Auto) => {
-                !run.partial && run.unpriced_jobs == 0 && run.ceiling.iter().all(|(currency, amount)| *amount <= self.remaining(currency))
+                // What may be paid for twice is a person's to decide, however little it costs.
+                !run.partial
+                    && run.unpriced_jobs == 0
+                    && run.pays_again == 0
+                    && run.ceiling.iter().all(|(currency, amount)| *amount <= self.remaining(currency))
             }
         }
     }
@@ -483,6 +500,10 @@ impl Agent {
 
     fn set_status(&mut self, id: u64, status: ToolStatus) {
         if let Some(tool) = self.tool_step(id) {
+            if status.is_over() && !tool.status.is_over() {
+                let short = serde_json::from_str::<Value>(&tool.input).map_or_else(|_| tool.input.clone(), |input| input.to_string());
+                tool.input = prompt::clip(&short, MAX_SUMMARY_CHARS);
+            }
             tool.status = status;
         }
     }
@@ -547,8 +568,9 @@ fn message_bytes(message: &Message) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-fn summary(input: &Value) -> String {
-    prompt::clip(&input.to_string(), MAX_SUMMARY_CHARS)
+/// All of a call's arguments, a line each.
+fn whole(input: &Value) -> String {
+    serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
 }
 
 /// `text` cut to at most `max` bytes at a character boundary, saying how much was left out.

@@ -86,20 +86,15 @@ impl GoogleTts {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.http.send_no_redirect(req).await.map_err(|e| ProviderError {
-            kind: e.kind,
-            message: "Google Cloud transport failed; the speech may have been made and billed".into(),
-            retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000),
-        })?;
+        let reply = self.http.send_no_redirect(req).await.map_err(|e| crate::reason::lost(e, "Google Cloud", "the speech may have been made and billed"))?;
         if reply.status == 401 {
             self.tokens.forget();
         }
-        if let Some(context) = context
-            && response::refused(&reply)
-        {
+        let refused = response::refused(&reply);
+        if refused && let Some(context) = context {
             context.refused();
         }
-        response::parse(&reply, self.limits, project, &bearer, prepared.characters)
+        response::parse(&reply, self.limits, project, &bearer, prepared.characters).map_err(|error| crate::common::uncertain(error, refused))
     }
 }
 impl Provider for GoogleTts {

@@ -1,5 +1,7 @@
 //! `generateContent` replies: the images inline in the first candidate on success, a block
 //! reason or a finish reason when there are none, Google's error body otherwise.
+pub(super) use super::super::refusal::refused;
+use super::super::refusal::why;
 use super::*;
 use crate::{HttpResponse, Output, Usage};
 use base64::Engine as _;
@@ -54,44 +56,9 @@ struct Metadata {
     prompt_token_count: Option<u64>,
     candidates_token_count: Option<u64>,
 }
-#[derive(Deserialize)]
-struct Status {
-    status: Option<String>,
-    message: Option<String>,
-}
-#[derive(Deserialize)]
-struct Failure {
-    error: Status,
-}
-
-/// Google's `error.status` and `error.message`, when the body has that shape.
-fn status(body: &[u8]) -> Option<(String, String)> {
-    let failure: Failure = serde_json::from_slice(body).ok()?;
-    Some((failure.error.status?, failure.error.message.unwrap_or_default()))
-}
-
-/// Whether the reply is one of Google's canonical refusals, which a synchronous request gets
-/// before anything is generated (and Google bills only replies with a 200): a malformed request,
-/// a rejected token or permission, an unknown model or a quota. Anything else, a 5xx or an
-/// unparsed body included, stays possibly billed.
-pub(super) fn refused(r: &HttpResponse) -> bool {
-    let expected = match r.status {
-        400 => "INVALID_ARGUMENT",
-        401 => "UNAUTHENTICATED",
-        403 => "PERMISSION_DENIED",
-        404 => "NOT_FOUND",
-        429 => "RESOURCE_EXHAUSTED",
-        _ => return false,
-    };
-    status(&r.body).is_some_and(|(s, _)| s == expected)
-}
-
-/// Google's own words, cleaned and shortened, unless they echo the token.
+/// Google's own words, safe to show.
 fn said(text: &str, bearer: &str) -> String {
-    if !bearer.is_empty() && text.contains(bearer) {
-        return "(message withheld)".into();
-    }
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect::<String>().trim().to_owned()
+    crate::reason::said(text, |text| crate::reason::repeats(text, bearer))
 }
 
 fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
@@ -106,26 +73,19 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         _ => ErrorKind::Server,
     };
     let message = match r.status {
-        // A bad image or setting: Google's explanation is what the person needs.
-        400 => match status(&r.body) {
-            Some((_, message)) if !message.is_empty() => format!("Google Cloud refused the Gemini image request: {}", said(&message, bearer)),
-            _ => "Google Cloud refused the Gemini image request".into(),
-        },
+        400 => "Google Cloud refused the Gemini image request".into(),
         401 => "Google Cloud refused the service account's token".into(),
         403 => format!(
             "Google Cloud refused the service account: check that the Vertex AI API is enabled in project {project} and the account has the Vertex AI User role"
         ),
         404 => "Google Cloud has no such Gemini image model for this project".into(),
         429 => "Google Cloud's Gemini image quota is used up for now; try again shortly".into(),
-        _ => "the Gemini image request failed; it may have been billed".into(),
+        _ => "the Gemini image request failed".into(),
     };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {})", r.status));
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    let billed = if refused(r) { "" } else { "; it may have been billed" };
+    let what = crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer));
+    let mut error = ProviderError::new(kind, format!("{what}{billed}"));
+    error.retry_after_ms = crate::common::retry_after(r);
     error
 }
 
@@ -214,5 +174,5 @@ pub(super) fn parse(r: &HttpResponse, l: Limits, project: &str, bearer: &str) ->
     }
     let metadata = reply.usage_metadata.unwrap_or_default();
     let usage = Usage { input_tokens: metadata.prompt_token_count, output_tokens: metadata.candidates_token_count, ..Usage::default() };
-    Ok(Completed { outputs, usage })
+    Ok(Completed { outputs, usage, notice: None, cut_short: None })
 }

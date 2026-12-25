@@ -128,9 +128,8 @@ fn a_partial_result_with_other_inputs_now_runs_in_full_and_none_finished_fails_t
     assert_eq!(failed.iter().map(|f| f.reason.as_str()).collect::<Vec<_>>(), ["provider said no"]);
 }
 
-#[test]
-fn an_item_with_several_jobs_fails_alone_and_its_siblings_results_are_let_go() {
-    // A batch of two into a kind that plans three jobs per item.
+/// A batch of two into node 2, of a kind that plans three jobs per item.
+fn three_jobs_per_item() -> (Project, Registry) {
     let mut kinds = kinds();
     let pieces = nodecraft_nodes::NodeDescriptor {
         id: "test.pieces".into(),
@@ -157,12 +156,22 @@ fn an_item_with_several_jobs_fails_alone_and_its_siblings_results_are_let_go() {
     let mut changes: Vec<Change> = out.into_iter().map(|id| Change::Disconnect { canvas: C, id }).collect();
     changes.push(Change::SetNode { canvas: C, node });
     Changeset::new(changes).apply(&mut p).unwrap();
+    (p, kinds)
+}
+
+/// The plan of node 2 alone.
+fn plan_two(p: &Project, kinds: &Registry) -> crate::planner::RunPlan {
+    let selected = [id(2)].into_iter().collect();
+    let planned = crate::planner::plan(p.canvases().get(&C).unwrap(), kinds, &crate::planner::RunMode::Selected, &selected, &Default::default()).unwrap();
+    let crate::planner::Planned::Ready(plan) = planned else { panic!("blocked") };
+    plan
+}
+
+#[test]
+fn an_item_with_several_jobs_fails_alone_and_its_siblings_results_are_let_go() {
+    let (p, kinds) = three_jobs_per_item();
     let canvas = p.canvases().get(&C).unwrap();
-    let crate::planner::Planned::Ready(plan) =
-        crate::planner::plan(canvas, &kinds, &crate::planner::RunMode::Selected, &[id(2)].into_iter().collect(), &Default::default()).unwrap()
-    else {
-        panic!("blocked")
-    };
+    let plan = plan_two(&p, &kinds);
     let (mut run, first) = Run::start(&plan, C, canvas, &kinds, opts(RUN, 1, RunLimits::default())).unwrap();
     let ids: Vec<JobId> = first.jobs.iter().map(|j| j.id).collect();
     assert_eq!(ids.len(), 6);
@@ -292,4 +301,41 @@ fn a_plan_names_the_partial_steps_it_may_complete_during_the_run() {
     // Behind node 2, its jobs are made during the run: priced for every item, it may run fewer.
     assert_eq!(plan_of(&p, &[2, 3]).resumable(canvas).collect::<Vec<_>>(), [id(3)]);
     assert_eq!(plan_of(&batched(), &[2, 3]).resumable(batched().canvases().get(&C).unwrap()).count(), 0, "no partial result");
+}
+
+/// Two jobs of an item are sent again under the keys they may have been billed under. The provider
+/// turns the first one down, which stops the other before it goes out: that one keeps its key.
+#[test]
+fn a_job_stopped_with_its_item_keeps_the_key_it_was_to_be_sent_under() {
+    let (mut p, kinds) = three_jobs_per_item();
+    let mut batch = p.canvases().get(&C).unwrap().nodes().get(&id(5)).unwrap().clone();
+    batch.params.insert("text".into(), text("fox\nowl\nhen"));
+    Changeset::new(vec![Change::SetNode { canvas: C, node: batch }]).apply(&mut p).unwrap();
+    let done = |n: usize| vec![("items".to_owned(), text(&n.to_string()))];
+    let (mut run, first) = Run::start(&plan_two(&p, &kinds), C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, RunLimits::default())).unwrap();
+    let ids: Vec<JobId> = first.jobs.iter().map(|j| j.id).collect();
+    for (n, job) in ids[..3].iter().enumerate() {
+        run.job_done(&kinds, *job, done(n));
+    }
+    run.job_failed(&kinds, ids[3], "lost");
+    let last = run.job_failed(&kinds, ids[6], "lost");
+    let mut partial = last.finished.into_iter().next().unwrap();
+    // What a host keeps of jobs whose replies were lost.
+    let sent = |job: u32| SentKey { job, key: format!("nodecraft:old:{job}"), seeds: Default::default() };
+    for item in &mut partial.generation.incomplete.as_mut().unwrap().missing {
+        item.keys = if item.item == 1 { vec![sent(0), sent(1)] } else { Vec::new() };
+    }
+    record(&mut p, &[partial]);
+
+    let (mut run, again) = Run::start(&plan_two(&p, &kinds), C, p.canvases().get(&C).unwrap(), &kinds, opts([0xcd; 16], 1, RunLimits::default())).unwrap();
+    let ids: Vec<JobId> = again.jobs.iter().map(|j| j.id).collect();
+    assert_eq!(again.jobs.iter().take(2).map(|j| j.idempotency_key.as_str()).collect::<Vec<_>>(), ["nodecraft:old:0", "nodecraft:old:1"]);
+    assert_eq!(run.job_failed(&kinds, ids[0], "the provider said it failed").cancel, [ids[1], ids[2]]);
+    run.job_cancelled(&kinds, ids[1], "cancelled");
+    let mut last = Progress::default();
+    for (n, job) in ids[3..].iter().enumerate() {
+        last = run.job_done(&kinds, *job, done(n));
+    }
+    let missing = last.finished[0].generation.incomplete.clone().unwrap().missing;
+    assert_eq!(missing, [MissingItem { keys: vec![sent(1)], ..MissingItem::new(1, Missing::Failed) }], "the failed job runs afresh, the stopped one as it was");
 }

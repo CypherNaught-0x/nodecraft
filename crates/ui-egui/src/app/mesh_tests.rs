@@ -21,7 +21,7 @@ fn wait_for(h: &mut Harness<'static, NodeCraftApp>, label: &str) -> bool {
 fn add_cube(h: &mut Harness<'static, NodeCraftApp>) -> NodeId {
     let canvas = h.state().canvas;
     let id = NodeId::from_bytes([60; 16]);
-    let at = nodecraft_graph::Position { x: 200.0, y: -110.0 };
+    let at = nodecraft_graph::Position { x: 100.0, y: -190.0 };
     import_files(&mut h.state_mut().session, canvas, at, 300.0, &[Incoming { name: "cube.obj", bytes: CUBE }], &[id]).unwrap();
     id
 }
@@ -78,7 +78,7 @@ fn mesh928_a_3d_card_saves_one_drag_and_restores_it_after_undo_and_reopen() {
     assert!(wait_for(&mut reopened, "3D model, 12 triangles, shaded view"));
     assert_eq!(reopened.state().mesh_views.get(&id).unwrap().orbit, turned.orbit, "a real .ncraft round trip restores the rendered camera");
     let node = h.state().session.document().canvases().get(&h.state().canvas).and_then(|c| c.nodes().get(&id)).map(|n| n.pos);
-    assert_eq!(node, Some(nodecraft_graph::Position { x: 200.0, y: -110.0 }), "the drag turned the model instead of moving the card");
+    assert_eq!(node, Some(nodecraft_graph::Position { x: 100.0, y: -190.0 }), "the drag turned the model instead of moving the card");
 
     h.get_by_label("Shaded").click();
     assert!(wait_for(&mut h, "3D model, 12 triangles, unlit view"));
@@ -205,17 +205,16 @@ fn mesh111_visual() {
         h.state_mut().session.dispatch("mesh.view_set", &json!({"canvas":canvas,"id":id,"view":view})).unwrap();
         h.run_steps(3);
         let ctx = h.ctx.clone();
-        h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
         h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
         h.run_steps(3);
         let area = h.get_by_role(egui::accesskit::Role::Image).rect();
         let image = h.render().unwrap();
-        let background = h.state().theme.tokens().canvas_bg;
+        let background = h.state().theme.tokens().prompt_fill;
         let differs = (area.min.y as u32 + 4..area.max.y as u32 - 4)
             .flat_map(|y| (area.min.x as u32 + 4..area.max.x as u32 - 4).map(move |x| (x, y)))
             .filter(|&(x, y)| image.get_pixel(x, y).0[..3] != [background.r(), background.g(), background.b()])
             .count();
-        assert!(differs > 200, "{name}: the model is drawn over the preview's background ({differs} pixels)");
+        assert!(differs > 200, "{name}: the model is drawn over the preview's ground ({differs} pixels)");
         if let Some(dir) = &dir {
             image.save(dir.join(name)).unwrap();
         }
@@ -291,8 +290,8 @@ fn turntable575_visual() {
     runs.install(&mut app.session);
     app.runs = Some(runs);
     app.install_mesh_renderer(&render);
-    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     app.set_media_tools(Some((&ffmpeg, &ffprobe)));
     let mut h = Harness::builder()
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render))
@@ -345,8 +344,6 @@ fn turntable575_visual() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(ready, "the pointer-created card renders and shows its ordinary video: {:?}", h.state().notice);
-    let ctx = h.ctx.clone();
-    h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
     // Keep the saved camera and full card below the toolbar without shrinking the evidence text.
     h.state_mut().view.zoom = 0.9;
     h.state_mut().view.pan = Vec2::new(430.0, 260.0);
@@ -395,7 +392,6 @@ fn mesh569_visual_format_choices() {
         }
         assert!(ready, "the connected original is decoded for both cards");
         let ctx = h.ctx.clone();
-        h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
         h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
         h.run_steps(3);
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").click();
@@ -413,10 +409,65 @@ fn mesh569_visual_format_choices() {
     }
 }
 
+/// A click a slow frame can't drop: hovered and settled first, then pressed and released one
+/// frame apart (a kittest `click` sends both in one frame).
+fn click_at(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
+    h.hover_at(pos);
+    h.run();
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run();
+}
+
+/// Where `find` puts a control once it stops moving: the cube's preview is made on a worker, and
+/// a card that grows when it lands moves its controls between finding one and clicking it.
+fn settled(h: &mut Harness<'static, NodeCraftApp>, find: impl Fn(&Harness<'static, NodeCraftApp>) -> Option<Rect>) -> Option<Pos2> {
+    crate::app::tests::cards_done(h);
+    let mut last = None;
+    let mut same = 0;
+    for _ in 0..400 {
+        h.run();
+        let now = find(h);
+        if now.is_some() && now == last {
+            same += 1;
+            if same >= 5 {
+                return now.map(|rect| rect.center());
+            }
+        } else {
+            same = 0;
+        }
+        last = now;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
+/// Clicks what `find` locates, once it is still, until `done` holds; a few tries, so a click a
+/// slow runner drops is sent again, and a control that never works still fails.
+fn click_until(
+    h: &mut Harness<'static, NodeCraftApp>,
+    what: &str,
+    find: impl Fn(&Harness<'static, NodeCraftApp>) -> Option<Rect>,
+    done: impl Fn(&Harness<'static, NodeCraftApp>) -> bool,
+) {
+    for _ in 0..3 {
+        let Some(at) = settled(h, &find) else { break };
+        click_at(h, at);
+        if done(h) {
+            return;
+        }
+    }
+    panic!("{what}: never took effect");
+}
+
 #[test]
 fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         let mut h = harness();
+        // Tall enough that Fit all, which keeps clear of the bars, shows the controls.
+        h.set_size(Vec2::new(1000.0, 1000.0));
+        h.run_steps(2);
         h.state_mut().theme = theme;
         crate::theme::apply(&h.ctx, theme);
         let source = add_cube(&mut h);
@@ -431,10 +482,19 @@ fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
         h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
         h.run_steps(3);
         let original = h.state().session.document().canvases()[&canvas].nodes()[&source].params["asset"].clone();
-        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").click();
-        h.run_steps(2);
-        h.get_by_label("STL (geometry only)").click();
+        let format = |h: &Harness<'static, NodeCraftApp>| h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").map(|node| node.rect());
+        // Fitting both cards zooms out past where card controls take clicks (#1114): zoom in to
+        // 100% about the control, as a person would.
+        let at = format(&h).unwrap().center();
+        let (origin, factor) = (h.state().viewport.min, 1.0 / h.state().view.zoom);
+        h.state_mut().view.zoom_at(origin, at, factor);
         h.run_steps(3);
+        let stl = |h: &Harness<'static, NodeCraftApp>| h.query_by_label("STL (geometry only)").map(|node| node.rect());
+        click_until(&mut h, "opening Format", format, |h| stl(h).is_some());
+        let chosen = |h: &Harness<'static, NodeCraftApp>| {
+            h.state().session.document().canvases()[&canvas].nodes()[&convert].params["format"] == Value::Text("stl".into())
+        };
+        click_until(&mut h, "choosing STL", stl, chosen);
         assert_eq!(h.state().session.document().canvases()[&canvas].nodes()[&convert].params["format"], Value::Text("stl".into()));
         assert_eq!(h.state().session.document().canvases()[&canvas].nodes()[&source].params["asset"], original);
         h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
@@ -444,4 +504,15 @@ fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
         h.run_steps(2);
         assert_eq!(h.state().session.document().canvases()[&canvas].nodes()[&convert].params["format"], Value::Text("stl".into()));
     }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_tools() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let mut h = harness();
+    add_cube(&mut h);
+    let mut h = super::appearance::look_tests::shell(h.into_state(), Vec2::new(1000.0, 700.0), crate::theme::ThemeKind::Dark);
+    assert!(wait_for(&mut h, "3D model, 12 triangles, shaded view"));
+    super::appearance::look_tests::save_both(&mut h, &folder, "mesh");
 }

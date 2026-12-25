@@ -189,8 +189,13 @@ fn errors_never_echo_the_credential() {
     let long = reply(500, json!({"error": format!("{}{KEY}", "x".repeat(280))}));
     let error = block_on(broker(template(), Transport::new(vec![long])).submit(&job())).unwrap_err();
     assert!(!error.message.contains(&KEY[..8]), "{}", error.message);
-    let error = block_on(broker(template(), Transport::new(vec![echo(500)])).poll(&handle())).unwrap_err();
-    assert!(!error.message.contains(KEY), "{}", error.message);
+    for status in [401, 402, 500] {
+        let b = broker(template(), Transport::new(vec![echo(status), echo(status)]));
+        for error in [block_on(b.poll(&handle())).unwrap_err(), block_on(b.cancel(&handle())).unwrap_err()] {
+            assert!(!error.message.contains(KEY), "{}", error.message);
+            assert!(error.message.ends_with("; the job may still run and be billed"), "the service has the job: {}", error.message);
+        }
+    }
     let failed = reply(200, json!({"status": "failed", "error": {"message": format!("no: {KEY}")}}));
     let JobProgress::Failed(e) = block_on(broker(template(), Transport::new(vec![failed])).poll(&handle())).unwrap() else { panic!("failed") };
     assert!(!e.message.contains(KEY), "{}", e.message);
@@ -247,6 +252,51 @@ fn cancel_goes_to_the_api_origin_or_says_it_cannot() {
     let error = block_on(broker(decode(&without("/cancel")).unwrap(), http.clone()).cancel(&handle())).unwrap_err();
     assert!(error.message.contains("billed"), "{}", error.message);
     assert!(http.requests().is_empty());
+}
+
+/// The template lists no status for a cancelled job, and the service has one: the job is over once
+/// the service says so, rather than followed as running until its time limit.
+#[test]
+fn a_cancelled_job_ends_though_the_template_does_not_list_its_status() {
+    struct Now;
+    impl crate::Clock for Now {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn sleep(&self, _: u64) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+    struct Pressed;
+    impl crate::CancelSignal for Pressed {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+        fn cancelled(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+    let http = Transport::new(vec![reply(200, json!({})), reply(200, json!({"status": "running"})), reply(200, json!({"status": "cancelled"}))]);
+    let mut updates = Vec::new();
+    let ended = block_on(crate::resume(&broker(template(), http.clone()), &handle(), &Pressed, &Now, crate::RunLimits::default(), |u| updates.push(u)));
+    let failure = ended.unwrap_err();
+    assert!(failure.error.kind == ErrorKind::Cancelled && failure.stopped && failure.unfinished().is_none(), "{failure:?}");
+    assert!(updates.is_empty(), "nothing still runs: {updates:?}");
+    assert_eq!(http.requests().len(), 3);
+}
+
+/// A service whose cancel deletes the job may delete what it made with it.
+#[test]
+fn a_deleting_cancel_leaves_a_finished_job_alone() {
+    let deleting = || decode(&with("/cancel/method", json!("DELETE"))).unwrap();
+    let http = Transport::new(vec![reply(200, json!({"status": "succeeded", "output": {"images": [PNG_LINK]}}))]);
+    let error = block_on(broker(deleting(), http.clone()).cancel(&handle())).unwrap_err();
+    assert!(error.message.contains("already finished"), "{}", error.message);
+    assert!(http.requests().iter().all(|r| r.method == HttpMethod::Get), "nothing is deleted");
+
+    let http = Transport::new(vec![reply(200, json!({"status": "running"})), reply(200, json!({}))]);
+    block_on(broker(deleting(), http.clone()).cancel(&handle())).unwrap();
+    assert_eq!(http.requests().iter().map(|r| r.method).collect::<Vec<_>>(), [HttpMethod::Get, HttpMethod::Delete]);
 }
 
 #[test]

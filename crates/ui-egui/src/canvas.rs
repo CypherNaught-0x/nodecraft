@@ -93,7 +93,9 @@ impl CanvasView {
     }
     /// Fit world bounds with screen-space padding. The result reports when MIN_ZOOM prevents
     /// containment; it is a centered best effort then, never a promise to fit arbitrary extents.
-    pub fn fit(&mut self, viewport: Rect, bounds: Rect, padding: f32) -> Option<FitResult> {
+    /// `viewport` is the part of the canvas to fit into, which may start below `origin`, the
+    /// canvas's own top left corner.
+    pub fn fit(&mut self, origin: Pos2, viewport: Rect, bounds: Rect, padding: f32) -> Option<FitResult> {
         if !valid_rect(viewport) || !valid_rect(bounds) || !padding.is_finite() || padding < 0.0 {
             return None;
         }
@@ -110,6 +112,10 @@ impl CanvasView {
         let mut next = *self;
         next.zoom = zoom;
         if !next.center_on(viewport, center.first().copied().unwrap_or(0.0), center.get(1).copied().unwrap_or(0.0)) {
+            return None;
+        }
+        next.pan += viewport.min - origin;
+        if !next.pan.is_finite() {
             return None;
         }
         *self = next;
@@ -165,7 +171,7 @@ pub fn paint_grid(painter: &egui::Painter, viewport: Rect, view: &CanvasView, t:
 
 /// The zoom factor and pan for one frame's scroll and pinch input, under the user's preferences.
 /// `scroll` is the frame's scroll delta in points and `pinch` egui's zoom delta (pinch and
-/// ⌘/Ctrl-scroll). Returns `(zoom factor, pan delta)`.
+/// Command-scroll). Returns `(zoom factor, pan delta)`.
 pub fn scroll_to_view_change(scroll: Vec2, pinch: f32, prefs: &CanvasSettings) -> (f32, Vec2) {
     let speed = prefs.zoom_speed();
     let mut zoom = if pinch.is_finite() && pinch > 0.0 { pinch.powf(speed) } else { 1.0 };
@@ -194,7 +200,7 @@ pub enum ScrollNavigation {
 }
 
 /// Background navigation for one frame: drag with the primary button on empty canvas, or with the
-/// middle or secondary button anywhere, pans; pinch or ⌘/Ctrl-scroll zooms around the pointer; ⌘0
+/// middle or secondary button anywhere, pans; pinch or Command-scroll zooms around the pointer; ⌘0
 /// resets, ⌘= and ⌘- zoom around the centre.
 ///
 /// Plain scroll is applied by [`scroll`] once the cards have taken their share of it (#413).
@@ -219,13 +225,15 @@ pub fn navigate(
         view.pan_by(background.drag_delta());
     }
     let (zoom, pointer, reset, zoom_in, zoom_out) = ui.input(|i| {
+        // With Alt held these keys size the interface instead (#1107, `view.ui_scale.*`).
         let cmd = egui::Modifiers::COMMAND;
+        let zoom_keys = i.modifiers.matches_logically(cmd) && !i.modifiers.alt;
         (
             i.zoom_delta(),
             i.pointer.hover_pos(),
-            i.modifiers.matches_logically(cmd) && i.key_pressed(egui::Key::Num0),
-            i.modifiers.matches_logically(cmd) && (i.key_pressed(egui::Key::Equals) || i.key_pressed(egui::Key::Plus)),
-            i.modifiers.matches_logically(cmd) && i.key_pressed(egui::Key::Minus),
+            zoom_keys && i.key_pressed(egui::Key::Num0),
+            zoom_keys && (i.key_pressed(egui::Key::Equals) || i.key_pressed(egui::Key::Plus)),
+            zoom_keys && i.key_pressed(egui::Key::Minus),
         )
     });
     if scroll_navigation == ScrollNavigation::Enabled
@@ -340,7 +348,7 @@ mod tests {
         let fast = CanvasSettings { zoom_speed: 2.0, ..CanvasSettings::default() };
         let (f, _) = scroll_to_view_change(Vec2::ZERO, 1.5, &fast);
         assert!((f - 2.25).abs() < 1e-5, "{f}");
-        let zoom = CanvasSettings { scroll: ScrollAction::Zoom, zoom_speed: f32::NAN };
+        let zoom = CanvasSettings { scroll: ScrollAction::Zoom, zoom_speed: f32::NAN, ..CanvasSettings::default() };
         for (scroll, pinch) in [(Vec2::new(0.0, f32::NAN), 1.0), (Vec2::ZERO, f32::NAN), (Vec2::ZERO, -1.0), (Vec2::ZERO, 0.0)] {
             let (f, _) = scroll_to_view_change(scroll, pinch, &zoom);
             assert_eq!(f, 1.0, "{scroll:?} {pinch}");
@@ -384,7 +392,7 @@ mod fit_tests {
             for bounds in [Rect::from_min_max(Pos2::new(-800.0, -50.0), Pos2::new(1200.0, 450.0)), Rect::from_min_max(Pos2::new(1.0, 1.0), Pos2::new(1.0, 1.0))]
             {
                 let mut view = CanvasView::default();
-                let result = view.fit(viewport, bounds, 24.0).unwrap();
+                let result = view.fit(viewport.min, viewport, bounds, 24.0).unwrap();
                 assert!(!result.clamped);
                 let screen = view.rect_to_screen(viewport.min, bounds);
                 assert!(viewport.shrink(23.9).contains_rect(screen), "{screen:?} {viewport:?}");
@@ -392,9 +400,17 @@ mod fit_tests {
                 assert!((MIN_ZOOM..=MAX_ZOOM).contains(&view.zoom));
             }
         }
+        // Fitting into part of the canvas centres in that part, not at the canvas's corner.
+        let (canvas, part) = (Pos2::new(23.0, 41.0), Rect::from_min_max(Pos2::new(23.0, 120.0), Pos2::new(900.0, 600.0)));
+        let bounds = Rect::from_min_max(Pos2::new(-800.0, -50.0), Pos2::new(1200.0, 450.0));
+        let mut view = CanvasView::default();
+        view.fit(canvas, part, bounds, 24.0).unwrap();
+        let screen = view.rect_to_screen(canvas, bounds);
+        assert!(part.shrink(23.9).contains_rect(screen), "{screen:?} {part:?}");
+        assert!((screen.center() - part.center()).length() < 0.01);
         let mut view = CanvasView::default();
         let huge = Rect::from_min_max(Pos2::new(-f32::MAX, -f32::MAX), Pos2::new(f32::MAX, f32::MAX));
-        assert!(view.fit(Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)), huge, 20.0).unwrap().clamped);
+        assert!(view.fit(Pos2::ZERO, Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)), huge, 20.0).unwrap().clamped);
         assert_eq!(view.zoom, MIN_ZOOM);
         assert!(view.pan.is_finite());
     }
@@ -406,7 +422,7 @@ mod fit_tests {
         {
             let mut view = CanvasView::default();
             let old = view;
-            assert!(view.fit(viewport, bounds, padding).is_none());
+            assert!(view.fit(viewport.min, viewport, bounds, padding).is_none());
             assert_eq!(view, old);
         }
         let mut view = CanvasView::default();

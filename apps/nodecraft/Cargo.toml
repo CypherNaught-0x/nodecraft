@@ -33,5 +33,6 @@ futures = { workspace = true }
 winresource = "0.1"
 
 [dev-dependencies]
-egui_kittest = { workspace = true, features = ["eframe"] }
+nodecraft-exec = { workspace = true }
+egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 tempfile = { workspace = true }

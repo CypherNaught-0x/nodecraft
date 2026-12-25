@@ -7,6 +7,7 @@
 //! store. One Session-bound candidate publishes all tiles atomically; refusal never prunes
 //! unrelated staged assets. Input materialization is private, explicit and decoder-cap bounded.
 use crate::Session;
+use nodecraft_format::asset_source::TransferCancel;
 use nodecraft_graph::{Generation, Node};
 use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, NodeId, Value};
 
@@ -33,7 +34,7 @@ pub(crate) fn image(value: &Value) -> Option<&AssetRef> {
 
 /// Images that have a preview, including typed vector originals. This is deliberately separate
 /// from raster-only split/mask/layer admission.
-fn preview_image(value: &Value) -> Option<&AssetRef> {
+pub fn preview_image(value: &Value) -> Option<&AssetRef> {
     image(value).or_else(|| match value {
         Value::Media(asset) if asset.mime.essence() == nodecraft_media::svg::MIME => Some(asset),
         _ => None,
@@ -97,15 +98,30 @@ pub fn preview_image_of(node: &Node) -> Option<&AssetRef> {
     first_image(node, preview_image)
 }
 
+/// Whether a result has a picture that can be shown.
+pub fn pictured(result: &Generation) -> bool {
+    image_in(result, preview_image).is_some()
+}
+
+/// The image a job made, by the media its result holds ([`crate::run_jobs::Made`]): from the result
+/// it left on its card, whichever the card shows now. `None` once that result is gone.
+pub fn image_made<'a>(node: &'a Node, made: &[nodecraft_types::Blake3]) -> Option<&'a AssetRef> {
+    let of_job = |value: &'a Value| preview_image(value).filter(|asset| made.contains(&asset.hash));
+    node.history.iter().rev().find_map(|result| image_in(result, of_job))
+}
+
 fn first_image(node: &Node, accept: fn(&Value) -> Option<&AssetRef>) -> Option<&AssetRef> {
     if node.kind == "source.image" {
         return node.params.get("asset").and_then(accept);
     }
-    let result = node.history.iter().find(|g| Some(g.id) == node.active)?;
+    image_in(node.history.iter().find(|g| Some(g.id) == node.active)?, accept)
+}
+
+fn image_in<'a>(result: &'a Generation, accept: impl Fn(&'a Value) -> Option<&'a AssetRef>) -> Option<&'a AssetRef> {
     let fanned = !result.items.is_empty();
     result.outputs.iter().find_map(|value| match value {
         Value::List(items) => items.iter().find_map(|item| match item {
-            Value::List(inner) if fanned => inner.iter().find_map(accept),
+            Value::List(inner) if fanned => inner.iter().find_map(&accept),
             single => accept(single),
         }),
         single => accept(single),
@@ -138,22 +154,46 @@ pub struct Split<'a> {
 
 /// Cuts the node's image into tiles and adds them as Image nodes, in one undo step. Returns the
 /// new nodes, row-major. No tiles or document edits publish when any tile cannot be made.
+///
+/// A host with a worker thread takes the three steps itself, so a large image doesn't hold it up:
+/// [`plan_split`], [`cut_split`] on the worker, then [`place_split`].
 pub fn split_grid(session: &mut Session, split: &Split<'_>) -> Result<Vec<NodeId>, Error> {
-    let result = crate::session::guard(|| staged::run(session, split));
-    match result {
-        Ok(ids) => Ok(ids),
-        Err(mut error) => {
-            // All uncommitted candidate/input owners ended before this non-logical maintenance.
-            // Logical pruning is never operation rollback; failed owned cleanup stays charged.
-            if crate::session::guard(|| session.assets().collect_garbage()).is_err() {
-                error.message.push_str(" Asset maintenance also failed; retry maintenance before splitting again.");
-            }
-            Err(error)
-        }
+    let cut = plan_split(session, split).and_then(|job| cut_split(job, &TransferCancel::default()));
+    match cut {
+        Ok(cut) => place_split(session, cut),
+        Err(error) => Err(maintained(session, error)),
     }
 }
 
+/// Checks `split` against the document and takes what cutting needs. Cheap, and changes nothing.
+pub fn plan_split(session: &Session, split: &Split<'_>) -> Result<SplitJob, Error> {
+    crate::session::guard(|| staged::plan(session, split))
+}
+
+/// Decodes the image, cuts it and encodes the tiles: the slow part, which needs no session. It
+/// stops at the next tile once `cancel` is set.
+pub fn cut_split(job: SplitJob, cancel: &TransferCancel) -> Result<CutTiles, Error> {
+    crate::session::guard(|| staged::cut(job, cancel))
+}
+
+/// Adds the cut tiles beside the source, in one undo step. Refuses when the source is gone or
+/// shows another image by now.
+pub fn place_split(session: &mut Session, cut: CutTiles) -> Result<Vec<NodeId>, Error> {
+    let result = crate::session::guard(|| staged::place(session, cut));
+    result.map_err(|error| maintained(session, error))
+}
+
+/// All uncommitted candidate/input owners ended before this non-logical maintenance.
+/// Logical pruning is never operation rollback; failed owned cleanup stays charged.
+fn maintained(session: &Session, mut error: Error) -> Error {
+    if crate::session::guard(|| session.assets().collect_garbage()).is_err() {
+        error.message.push_str(" Asset maintenance also failed; retry maintenance before splitting again.");
+    }
+    error
+}
+
 mod staged;
+pub use staged::{CutTiles, SplitJob};
 
 #[cfg(test)]
 mod tests;

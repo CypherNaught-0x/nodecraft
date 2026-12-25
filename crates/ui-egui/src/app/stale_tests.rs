@@ -128,6 +128,7 @@ fn diagnostic_with_downstream(downstream: bool) -> (NodeCraftApp, Arc<AtomicUsiz
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -178,7 +179,7 @@ fn actual_palette_report_preserves_state_and_shared_cause_count_without_rehashin
     assert!(visible(&h));
     h.get_by_label_contains("0 stale results; 2 checked results");
     h.get_by_label_contains(&format!("First invalid checked result: {}", id(20)));
-    h.get_by_label_contains(&format!("Failing input node: {}", id(1)));
+    h.get_by_label_contains(&format!("Failing input card: {}", id(1)));
     h.get_by_label_contains("unsupported:");
     h.get_by_label("Existing notice");
     assert_eq!(h.state().session.document(), &document);
@@ -670,4 +671,61 @@ fn unchecked_badge_native_capture() {
         assert!(tip.contains(&reason), "{tip}");
         h.render().unwrap().save(root.join(format!("{theme:?}-unchecked-badge.png"))).unwrap();
     }
+}
+
+/// #1112: a stale badge's fill answers hover and press, keeping its warning colour at rest.
+#[test]
+fn a_stale_badge_changes_colour_on_hover_and_press() {
+    let (app, _, rejected) = diagnostic();
+    let mut h = ui(app);
+    unchecked_scene(&mut h);
+    rejected.store(false, Ordering::SeqCst);
+    h.state_mut().session.dispatch("node.title", &json!({"canvas":C,"id":id(21),"title":"Public consumer"})).unwrap();
+    h.hover_at(Pos2::new(990.0, 690.0));
+    h.run();
+    let t = *h.state().theme.tokens();
+    let fills = |h: &Harness<'static, NodeCraftApp>, fill: egui::Color32| {
+        h.output().shapes.iter().filter(|clipped| matches!(&clipped.shape, egui::epaint::Shape::Rect(r) if r.fill == fill)).count()
+    };
+    let (hover, press) = (t.control_fill_hover, t.control_fill_pressed);
+    let rest = (fills(&h, hover), fills(&h, press));
+    let badge = h.get_all_by_label(STALE).next().unwrap().rect();
+    h.hover_at(badge.center());
+    h.run();
+    assert_eq!((fills(&h, hover), fills(&h, press)), (rest.0 + 1, rest.1), "the hovered badge lifts");
+    h.event(egui::Event::PointerButton { pos: badge.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.step();
+    assert_eq!((fills(&h, hover), fills(&h, press)), (rest.0, rest.1 + 1), "the held badge lifts further");
+}
+
+/// #1114: at 50% zoom the stale badge is a disc smaller than a finger, but its hit rect is at
+/// least 24 x 24, and a click in that rect's corner refreshes.
+#[test]
+fn a_stale_badge_is_a_24_point_target_at_half_zoom() {
+    let (app, _, rejected) = diagnostic();
+    let mut h = ui(app);
+    unchecked_scene(&mut h);
+    rejected.store(false, Ordering::SeqCst);
+    h.state_mut().session.dispatch("node.title", &json!({"canvas":C,"id":id(21),"title":"Public consumer"})).unwrap();
+    h.run();
+    let zoom = 0.5;
+    let view = h.state().view;
+    h.state_mut().view = crate::canvas::CanvasView { pan: view.pan, zoom };
+    h.run();
+    let badge = h.get_all_by_label(STALE).next().expect("a stale badge").rect();
+    assert!(badge.width() >= 24.0 && badge.height() >= 24.0, "hit rect {badge:?}");
+    assert!(h.state().run_confirm.is_none() && h.state().notice.is_none());
+    // It is in the corner of one of the two stale cards.
+    let on_card = [20, 21].into_iter().any(|n| {
+        let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&id(n)).unwrap());
+        card.contains(badge.center()) && card.expand(12.0).contains_rect(badge)
+    });
+    assert!(on_card, "the hit rect {badge:?} is on its card");
+    let corner = badge.left_bottom() + Vec2::new(1.0, -1.0);
+    h.hover_at(corner);
+    h.event(egui::Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run();
+    assert!(h.state().run_confirm.is_some() || h.state().notice.is_some(), "the corner click asked to refresh");
 }

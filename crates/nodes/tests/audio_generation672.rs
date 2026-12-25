@@ -23,6 +23,8 @@ fn model(id: &str, mode: &str, inputs: Vec<GenerationRole>) -> GenerationModel {
     .unwrap();
     GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: id.into(),
         provider: "mock".into(),
         remote: format!("mock-{id}"),

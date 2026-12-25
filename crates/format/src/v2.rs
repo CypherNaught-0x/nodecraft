@@ -11,6 +11,9 @@ pub(crate) fn validate_value(value: &Value) -> Result<(), Error> {
     if value.get("project").and_then(|p| p.get("skills")).is_some() {
         return Err(crate::invalid("project skills require format v3"));
     }
+    if value.get("project").and_then(|p| p.get("versions")).is_some() {
+        return Err(crate::invalid("named project versions require format v5"));
+    }
     if let Some(canvases) = value.get("project").and_then(|p| p.get("canvases")).and_then(Value::as_object) {
         for canvas in canvases.values() {
             canvas_data(canvas)?;
@@ -130,6 +133,7 @@ mod tests {
         let skill = json!({"id":"05050505-0505-0505-0505-050505050505","version":1,"name":"S","instructions":"x"});
         for payload in [
             json!({"version":2,"project":{"canvases":{},"skills":{}}}),
+            json!({"version":2,"project":{"canvases":{},"versions":{}}}),
             json!({"changes":{"changes":[{"type":"put_skill","skill":skill}]}}),
             json!({"changes":{"changes":[{"type":"remove_skill","id":skill["id"]}]}}),
         ] {

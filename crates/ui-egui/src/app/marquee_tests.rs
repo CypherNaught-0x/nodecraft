@@ -20,7 +20,8 @@ impl NodeKind for Tall {
     }
 }
 fn fixture(failure: &str) -> (Harness<'static, NodeCraftApp>, Arc<AtomicUsize>, Rect) {
-    let params = (0..8)
+    // So many that the card is far taller than its placeholder, which has no room for any of them.
+    let params = (0..10)
         .map(|i| ParamSpec {
             name: format!("p{i}"),
             label: format!("P{i}"),
@@ -100,8 +101,8 @@ fn malformed_undrawn_tall_cards_use_renderer_placeholder() {
         let before = h.state().session.document().clone();
         let v = h.state().view;
         let o = h.state().viewport.min;
-        let from = v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 15.0));
-        let to = v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 45.0));
+        let from = v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 90.0));
+        let to = v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 120.0));
         assert!(tall.intersects(Rect::from_two_pos(v.to_world(o, from), v.to_world(o, to))));
         hold(&mut h, from, to);
         assert!(h.state().selection.is_empty(), "{failure}: empty space below placeholder selected malformed card");
@@ -114,7 +115,7 @@ fn repeated_undrawn_admission_is_reused_during_marquee() {
     let (mut h, calls, tall) = fixture("params");
     let v = h.state().view;
     let o = h.state().viewport.min;
-    hold(&mut h, v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 15.0)), v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 45.0)));
+    hold(&mut h, v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 90.0)), v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 120.0)));
     assert!(h.state().marquee.is_some());
     assert!(calls.load(Ordering::SeqCst) > 0);
     calls.store(0, Ordering::SeqCst);
@@ -185,8 +186,8 @@ fn marquee_release_and_escape_release_retained_geometry() {
         let (mut h, _, tall) = fixture("params");
         let v = h.state().view;
         let o = h.state().viewport.min;
-        let from = v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 15.0));
-        let to = v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 45.0));
+        let from = v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 90.0));
+        let to = v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 120.0));
         hold(&mut h, from, to);
         assert!(h.state().marquee_geometry.len() > 0);
         if cancel {
@@ -227,11 +228,11 @@ fn raw_undo_and_marquee_release_uses_current_revision_geometry() {
     let canvas = h.state().canvas;
     let id = NodeId::from_bytes([3; 16]);
     let node = h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap();
-    let original = payload_rect(&h.state().session, node, h.state().theme.tokens());
+    let original = payload_rect(&h.state().session, h.state().canvas, node, h.state().theme.tokens());
     h.state_mut().session.dispatch("node.move", &json!({"canvas":canvas,"id":id,"pos":{"x":0.0,"y":100.0}})).unwrap();
     h.step();
     let node = h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap();
-    let lower = payload_rect(&h.state().session, node, h.state().theme.tokens());
+    let lower = payload_rect(&h.state().session, h.state().canvas, node, h.state().theme.tokens());
     // The malformed instance uses the actual compact placeholder, not its declared tall schema.
     let held_y = (original.bottom() + lower.bottom()) * 0.5;
     assert!(held_y > original.bottom() && held_y < lower.bottom());
@@ -278,8 +279,8 @@ fn raw_redo_and_release_invalidates_cached_placeholder_before_painting() {
     h.step();
     let v = h.state().view;
     let o = h.state().viewport.min;
-    let from = v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 15.0));
-    let to = v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 45.0));
+    let from = v.to_screen(o, Pos2::new(tall.min.x - 10.0, -v.pan.y + 90.0));
+    let to = v.to_screen(o, Pos2::new(tall.max.x + 10.0, -v.pan.y + 120.0));
     hold(&mut h, from, to);
     assert!(h.state().marquee_geometry.placeholder(id));
     assert!(!h.state().painted.contains_key(&id));

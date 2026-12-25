@@ -7,6 +7,7 @@ use nodecraft_types::{Currency, EdgeId, GenerationId, Modality, PortType, Projec
 use std::sync::Mutex;
 
 mod character673;
+mod from_here1258;
 mod reasons655;
 mod whole965;
 
@@ -361,6 +362,8 @@ fn usage_exports_in_pages() {
             cost: usd(1),
             idempotency_key: format!("k{n}"),
             status: nodecraft_exec::cost::Charge::Actual,
+            basis: None,
+            quoted: None,
         };
         log.record(entry).unwrap();
     }
@@ -445,6 +448,8 @@ fn run_quote_checks_the_open_projects_own_spending() {
                 cost: usd(*micros),
                 idempotency_key: format!("k{n}"),
                 status: nodecraft_exec::cost::Charge::Actual,
+                basis: None,
+                quoted: None,
             })
             .unwrap();
         }
@@ -477,6 +482,8 @@ fn hostile_usage_session() -> (Session, String) {
             cost: usd(1),
             idempotency_key: format!("{n:04}{}", text),
             status: nodecraft_exec::cost::Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -542,6 +549,8 @@ fn csv_small_injected_ceiling_admits_exact_rows_and_never_stalls() {
             cost: usd(1),
             idempotency_key: format!("k{n}"),
             status: nodecraft_exec::cost::Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -592,6 +601,7 @@ fn launch_authority_rejects_copied_projects_and_equal_revision_inputs_before_ser
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             };
             n.active = Some(generation.id);
@@ -851,6 +861,8 @@ fn byte_bounded_command_pages_merge_actual_overlays_without_exposing_held_shells
             cost: usd(1),
             idempotency_key: format!("{n:03}{heavy}"),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     };
@@ -1224,6 +1236,8 @@ fn scoped_csv_paging_preserves_identity_beyond_first_page() {
             cost: usd(0),
             idempotency_key: format!("k{n}"),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -1506,6 +1520,7 @@ fn record_current(s: &mut Session, n: u8, generation: u8) {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     s.dispatch("run.record", &json!({"canvas": C, "results": [{"node": id(n), "generation": generation}]})).unwrap();
@@ -1679,4 +1694,79 @@ fn a_run_that_reuses_waits_while_another_accepted_run_has_not_started() {
     assert_eq!(s.revision(), revision);
     let waiting = started.lock().unwrap().pop().unwrap();
     s.authorize_prepared_run(waiting, run_options()).unwrap();
+}
+
+/// Text 1 → write 4 → write 5 → generator 2, where 5 doesn't reuse results of its own accord, as a
+/// model doesn't: 4 and 5 hold a result for what they read now.
+fn chain_with_a_card_between() -> Session {
+    let (mut s, _) = session(Budgets::default(), true);
+    for n in [4, 5] {
+        s.dispatch("node.create", &json!({"canvas": C, "id": id(n), "kind": "test.write", "pos": {"x": 0, "y": 0}})).unwrap();
+    }
+    s.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([10; 16])})).unwrap();
+    for (e, from, to) in [(12u8, 1u8, 4u8), (13, 4, 5), (14, 5, 2)] {
+        let edge = json!({"id": EdgeId::from_bytes([e; 16]), "from": {"node": id(from), "port": "out"}, "to": {"node": id(to), "port": "in"}, "order": 0});
+        s.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(5), "enabled": false})).unwrap();
+    record_current(&mut s, 4, 40);
+    record_current(&mut s, 5, 50);
+    s
+}
+
+/// What a run of `request` runs, in order, and what keeps its result.
+fn planned(s: &mut Session, request: &Value) -> (Vec<Value>, Value) {
+    let quote = s.dispatch("run.quote", request).unwrap();
+    (quote["steps"].as_array().unwrap().iter().map(|step| step["node"].clone()).collect(), quote["reused"].clone())
+}
+
+/// A card that is in a run only because it lies between two others runs when what it reads does, or
+/// when its result is no good any more, and isn't made and paid for again otherwise.
+#[test]
+fn a_card_between_two_others_runs_only_when_its_result_is_out_of_date_by_then() {
+    let mut s = chain_with_a_card_between();
+    let mut between = request(&[4, 5, 2]);
+    assert_eq!(planned(&mut s, &between), (vec![json!(id(5)), json!(id(2))], json!([id(4)])), "named as one of the run, it runs");
+    between["if_outdated"] = json!([id(5)]);
+    assert_eq!(planned(&mut s, &between), (vec![json!(id(2))], json!([id(4), id(5)])), "what it has is still right");
+    // The card before it runs again, so what it has won't be.
+    s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(4), "enabled": false})).unwrap();
+    assert_eq!(planned(&mut s, &between), (vec![json!(id(4)), json!(id(5)), json!(id(2))], json!([])));
+    s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(4), "enabled": null})).unwrap();
+    // The card before it has another result now, which it wasn't made from.
+    text(&mut s, "a wolf");
+    record_current(&mut s, 4, 41);
+    assert_eq!(planned(&mut s, &between), (vec![json!(id(5)), json!(id(2))], json!([id(4)])));
+    // Bypassed since, it is out of the run, and the last card reads the one before it.
+    let mut off = between.clone();
+    off["nodes"] = json!([id(4), id(5), id(2)]);
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(5)], "bypassed": true})).unwrap();
+    assert_eq!(planned(&mut s, &off), (vec![json!(id(2))], json!([id(4)])));
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(5)], "bypassed": false})).unwrap();
+    // Nothing at all.
+    s.dispatch("history.delete", &json!({"canvas": C, "id": id(5), "generation": GenerationId::from_bytes([50; 16])})).unwrap();
+    assert_eq!(planned(&mut s, &between), (vec![json!(id(5)), json!(id(2))], json!([id(4)])));
+}
+
+#[test]
+fn a_run_starts_only_with_the_cards_between_it_was_quoted_with() {
+    let mut s = chain_with_a_card_between();
+    let mut between = request(&[4, 5, 2]);
+    let plain = s.dispatch("run.quote", &between).unwrap();
+    between["if_outdated"] = json!([id(5)]);
+    let quote = s.dispatch("run.quote", &between).unwrap();
+    assert_ne!(plain["token"], quote["token"]);
+    between["accept"] = json!({"token": plain["token"], "amounts": {"USD": 1_000_000}});
+    assert!(s.dispatch("run.start", &between).is_err());
+    between["accept"]["token"] = quote["token"].clone();
+    assert_eq!(s.dispatch("run.start", &between).unwrap()["reused"], json!([id(4), id(5)]));
+    for bad in [
+        json!({"canvas": C, "mode": "selected", "nodes": [id(2)], "if_outdated": [id(5)]}),
+        json!({"canvas": C, "mode": "pending", "nodes": [id(2)], "if_outdated": [id(2)]}),
+        // It finds what follows by itself, and runs what it names.
+        json!({"canvas": C, "mode": "from_here", "nodes": [id(2)], "if_outdated": [id(2)]}),
+        json!({"canvas": C, "mode": "selected", "nodes": [id(2)], "if_outdated": [id(2)], "variations": {(id(2).to_string()): 1}}),
+    ] {
+        assert_eq!(s.dispatch("run.quote", &bad).unwrap_err().kind, ErrorKind::InvalidInput, "{bad}");
+    }
 }

@@ -31,8 +31,8 @@
 //! This is a cache ownership limit, not a process memory limit: the decoder's own working memory
 //! (bounded separately by its decoding limits), egui's copy of the pixels while it uploads them, the GPU
 //! driver's allocations and the encoded bytes being read are not counted.
-use egui::{ColorImage, TextureHandle, TextureOptions};
-use nodecraft_media::{Limits, decode_image, thumbnail};
+use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
+use nodecraft_media::{Limits, decode_image, decode_image_in_srgb, thumbnail};
 use nodecraft_types::Blake3;
 use std::collections::HashMap;
 
@@ -73,8 +73,46 @@ pub fn bucket(edge: f32) -> u32 {
 /// Edge lengths, in pixels, a PDF reader's pages are drawn at: thumbnails, then the page.
 pub const PAGE_BUCKETS: [u32; 3] = [256, 1024, 2048];
 
-/// An asset, the edge it is drawn at and its page (from 0; always 0 for an image).
-type Key = (Blake3, u32, u32);
+/// A picture to preview: the asset, and whether its colours are converted from its embedded
+/// profile. One file may be on the canvas both ways, so they are cached apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Picture {
+    pub(crate) hash: Blake3,
+    pub(crate) converts_colors: bool,
+}
+impl From<Blake3> for Picture {
+    fn from(hash: Blake3) -> Self {
+        Self { hash, converts_colors: false }
+    }
+}
+impl From<&nodecraft_types::AssetRef> for Picture {
+    fn from(asset: &nodecraft_types::AssetRef) -> Self {
+        Self { hash: asset.hash, converts_colors: asset.meta.converts_colors() }
+    }
+}
+
+impl From<&nodecraft_format::PreviewAssetRead> for Picture {
+    fn from(source: &nodecraft_format::PreviewAssetRead) -> Self {
+        Self { hash: source.hash(), converts_colors: source.converts_colors() }
+    }
+}
+
+/// A picture, the edge it is drawn at and its page (from 0; always 0 for an image).
+type Key = (Picture, u32, u32);
+
+/// What was read of asset `hash`, to be decoded, or why not; `wrong`: what to say when it is another one.
+fn captured(
+    read: Option<Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>>,
+    hash: Blake3,
+    wrong: &'static str,
+) -> Result<Input, CaptureError> {
+    match read {
+        Some(Ok(input)) if input.hash() == hash => Ok(Input::Asset(input)),
+        Some(Ok(_)) => Err(CaptureError::Failed(wrong)),
+        Some(Err(nodecraft_format::PreviewReadError::Missing)) | None => Err(CaptureError::Missing),
+        Some(Err(why)) => Err(CaptureError::Failed(read_message(why))),
+    }
+}
 
 enum Input {
     Resident(std::sync::Arc<[u8]>),
@@ -108,11 +146,11 @@ fn read_message(reason: nodecraft_format::PreviewReadError) -> &'static str {
 #[cfg(not(target_arch = "wasm32"))]
 fn consume(input: Input, edge: u32, page: u32, cancel: &nodecraft_format::asset_source::TransferCancel) -> Completion {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &input {
-        Input::Resident(bytes) => Completion::Finished(decode(bytes, edge, page)),
+        Input::Resident(bytes) => Completion::Finished(decode(bytes, edge, page, false)),
         #[cfg(test)]
         Input::Panic { entered, proceed } => tests::panic_attempt(entered, proceed),
         Input::Asset(source) => match source.read_verified(cancel, &Default::default()) {
-            Ok(bytes) => Completion::Finished(decode(&bytes, edge, page)),
+            Ok(bytes) => Completion::Finished(decode(&bytes, edge, page, source.converts_colors())),
             Err(nodecraft_format::PreviewReadError::Busy) => Completion::Busy,
             Err(why) => Completion::Finished(Err(read_message(why))),
         },
@@ -144,7 +182,7 @@ fn inline_input(input: Input, edge: u32, page: u32) -> Result<DecodedPreview, &'
         if decoded.is_ok_and(|n| n > MAX_INLINE_PIXEL_BYTES) {
             return Err("Preview not available here");
         }
-        decode(bytes, edge, page)
+        decode(bytes, edge, page, matches!(&input, Input::Asset(source) if source.converts_colors()))
     }))
     .unwrap_or(Err("Can't preview this image"))
 }
@@ -161,6 +199,7 @@ enum Entry {
         texture: TextureHandle,
         size: [u32; 2],
         source_size: [u32; 2],
+        mean: Color32,
         bytes: usize,
         used: u64,
     },
@@ -175,7 +214,15 @@ enum Entry {
 /// What a card can show for its image right now.
 #[derive(Clone, Copy)]
 pub enum Preview {
-    Ready { texture: egui::TextureId, size: [u32; 2], source_size: [u32; 2] },
+    /// `mean`: its average colour, for what lies beside it; clear for a picture one can see through.
+    Ready {
+        texture: egui::TextureId,
+        size: [u32; 2],
+        source_size: [u32; 2],
+        mean: Color32,
+        /// How far it has come in out of that colour: 1, but for a result that has just arrived.
+        developed: f32,
+    },
     Pending,
     Unavailable(&'static str),
 }
@@ -188,12 +235,13 @@ struct DecodedPreview {
 
 /// A thumbnail decoded from `bytes` at most `edge` pixels on its longer side (a PDF's page `page`,
 /// from 0). A panic inside the decoder is caught and reported as a failure, so one bad file can't
-/// stop previews.
-fn decode(bytes: &[u8], edge: u32, page: u32) -> Result<DecodedPreview, &'static str> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_unguarded(bytes, edge, page))).unwrap_or(Err("Can't preview this image"))
+/// stop previews. `converts_colors` applies an image's embedded profile, as everything that works
+/// on it does.
+fn decode(bytes: &[u8], edge: u32, page: u32, converts_colors: bool) -> Result<DecodedPreview, &'static str> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_unguarded(bytes, edge, page, converts_colors))).unwrap_or(Err("Can't preview this image"))
 }
 
-fn decode_unguarded(bytes: &[u8], edge: u32, page: u32) -> Result<DecodedPreview, &'static str> {
+fn decode_unguarded(bytes: &[u8], edge: u32, page: u32, converts_colors: bool) -> Result<DecodedPreview, &'static str> {
     // A PDF's card preview is its first page (#113), the reader's any page (#590), drawn over
     // white at the thumbnail's size.
     if bytes.starts_with(b"%PDF-") {
@@ -210,11 +258,27 @@ fn decode_unguarded(bytes: &[u8], edge: u32, page: u32) -> Result<DecodedPreview
         let size = [raster.width as usize, raster.height as usize];
         return Ok(DecodedPreview { image: ColorImage::from_rgba_unmultiplied(size, &raster.rgba), source_size: [raster.source_width, raster.source_height] });
     }
-    let (meta, image) = decode_image(bytes, &limits()).map_err(|_| "Can't preview this image")?;
+    let decoded = if converts_colors { decode_image_in_srgb(bytes, &limits()) } else { decode_image(bytes, &limits()) };
+    let (meta, image) = decoded.map_err(|_| "Can't preview this image")?;
     let thumb = thumbnail(&image, edge).map_err(|_| "Can't preview this image")?;
     let size =
         [usize::try_from(thumb.width()).map_err(|_| "Can't preview this image")?, usize::try_from(thumb.height()).map_err(|_| "Can't preview this image")?];
     Ok(DecodedPreview { image: ColorImage::from_rgba_unmultiplied(size, thumb.rgba()), source_size: [meta.width, meta.height] })
+}
+
+/// The average colour of `image`, from at most a few thousand of its pixels.
+pub(crate) fn mean(image: &ColorImage) -> Color32 {
+    let step = (image.pixels.len() / 4096).max(1);
+    let (mut sum, mut count) = ([0u64; 4], 0u64);
+    for pixel in image.pixels.iter().step_by(step) {
+        for (sum, part) in sum.iter_mut().zip(pixel.to_array()) {
+            *sum = sum.saturating_add(u64::from(part));
+        }
+        count = count.saturating_add(1);
+    }
+    let [r, g, b, a] = sum.map(|sum| u8::try_from(sum / count.max(1)).unwrap_or(u8::MAX));
+    // More than a soft edge of it is clear: what is behind it is meant to show.
+    if a < 250 { Color32::TRANSPARENT } else { Color32::from_rgb(r, g, b) }
 }
 
 /// The most texture a decode at `edge` pixels can produce: thumbnails and PDF pages fit within
@@ -230,7 +294,7 @@ mod worker {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+        mpsc::{Receiver, SyncSender, sync_channel},
     };
 
     /// A finished decode: what for, the request ticket it answers and how it went.
@@ -269,7 +333,7 @@ mod worker {
                             break;
                         }
                         if wake {
-                            ctx.request_repaint();
+                            crate::wake::wake(&ctx);
                         }
                     }
                 })
@@ -290,10 +354,7 @@ mod worker {
 
         /// Queues a decode; `false` when the worker is busy (try again next frame) or gone.
         pub(super) fn submit(&self, key: Key, ticket: u64, input: Input, edge: u32) -> bool {
-            match self.jobs.as_ref().map(|jobs| jobs.try_send((key, ticket, input, edge))) {
-                Some(Ok(())) => true,
-                Some(Err(TrySendError::Full(_) | TrySendError::Disconnected(_))) | None => false,
-            }
+            self.jobs.as_ref().is_some_and(|jobs| jobs.try_send((key, ticket, input, edge)).is_ok())
         }
     }
 
@@ -540,6 +601,7 @@ impl Previews {
     fn finish(&mut self, ctx: &egui::Context, key: Key, allowed: usize, result: Result<DecodedPreview, &'static str>) {
         match result {
             Ok(DecodedPreview { image, source_size }) => {
+                let mean = mean(&image);
                 let bytes = image.size[0].saturating_mul(image.size[1]).saturating_mul(4);
                 // Never more than was admitted, nor past the budget: a decoder that ignored its
                 // edge is a failure, not a reason to overrun.
@@ -547,8 +609,8 @@ impl Previews {
                     return self.fail(key, "Preview not available here");
                 }
                 let size = [u32::try_from(image.size[0]).unwrap_or(u32::MAX), u32::try_from(image.size[1]).unwrap_or(u32::MAX)];
-                let texture = ctx.load_texture(format!("preview-{:?}-{}-{}", key.0, key.1, key.2), image, TextureOptions::LINEAR);
-                self.put(key, Entry::Ready { texture, size, source_size, bytes, used: self.clock });
+                let texture = ctx.load_texture(format!("preview-{:?}-{}-{}", key.0.hash, key.1, key.2), image, TextureOptions::LINEAR);
+                self.put(key, Entry::Ready { texture, size, source_size, mean, bytes, used: self.clock });
             }
             Err(why) => self.fail(key, why),
         }
@@ -613,8 +675,9 @@ impl Previews {
     /// The preview for asset `hash` at about `edge` pixels. `bytes` reads the asset, and is only
     /// called when a decode is about to start.
     pub fn request(&mut self, ctx: &egui::Context, hash: Blake3, edge: f32, bytes: impl FnOnce() -> Option<Vec<u8>>) -> Preview {
-        self.request_input(ctx, (hash, bucket(edge), 0), &BUCKETS, || {
-            let data = bytes().ok_or(CaptureError::Missing)?;
+        let mut bytes = Some(bytes);
+        self.request_input(ctx, (hash.into(), bucket(edge), 0), &BUCKETS, &mut || {
+            let data = bytes.take().and_then(|bytes| bytes()).ok_or(CaptureError::Missing)?;
             if data.len() as u64 > limits().max_input_bytes {
                 return Err(CaptureError::Failed("Preview not available here"));
             }
@@ -626,43 +689,41 @@ impl Previews {
     pub fn request_asset(
         &mut self,
         ctx: &egui::Context,
-        hash: Blake3,
+        picture: impl Into<Picture>,
         edge: f32,
         source: impl FnOnce() -> Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>,
     ) -> Preview {
-        self.request_input(ctx, (hash, bucket(edge), 0), &BUCKETS, || match source() {
-            Ok(input) if input.hash() == hash => Ok(Input::Asset(input)),
-            Ok(_) => Err(CaptureError::Failed("Can't preview this image")),
-            Err(nodecraft_format::PreviewReadError::Missing) => Err(CaptureError::Missing),
-            Err(why) => Err(CaptureError::Failed(read_message(why))),
+        let (picture, mut source) = (picture.into(), Some(source));
+        self.request_input(ctx, (picture, bucket(edge), 0), &BUCKETS, &mut || {
+            captured(source.take().map(|source| source()), picture.hash, "Can't preview this image")
         })
     }
-    /// Page `page` (from 0) of the PDF asset `hash`, drawn at about `edge` pixels on its longer
+    /// Page `page` (from 0) of the PDF `picture`, or an image as page 0, drawn at about `edge` pixels on its longer
     /// side (one of [`PAGE_BUCKETS`]), for the PDF reader (#590).
     pub fn request_page(
         &mut self,
         ctx: &egui::Context,
-        hash: Blake3,
+        picture: impl Into<Picture>,
         page: u32,
         edge: f32,
         source: impl FnOnce() -> Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>,
     ) -> Preview {
         let edge = if edge.is_finite() { edge.max(0.0) } else { 0.0 };
         let size = PAGE_BUCKETS.into_iter().find(|b| *b as f32 >= edge).unwrap_or(2048);
-        self.request_input(ctx, (hash, size, page), &PAGE_BUCKETS, || match source() {
-            Ok(input) if input.hash() == hash => Ok(Input::Asset(input)),
-            Ok(_) => Err(CaptureError::Failed("Can't preview this PDF")),
-            Err(nodecraft_format::PreviewReadError::Missing) => Err(CaptureError::Missing),
-            Err(why) => Err(CaptureError::Failed(read_message(why))),
+        let (picture, mut source) = (picture.into(), Some(source));
+        self.request_input(ctx, (picture, size, page), &PAGE_BUCKETS, &mut || {
+            captured(source.take().map(|source| source()), picture.hash, "Can't preview this PDF")
         })
     }
-    fn request_input(&mut self, ctx: &egui::Context, wanted: Key, sizes: &[u32], source: impl FnOnce() -> Result<Input, CaptureError>) -> Preview {
+    /// Not generic over `source`, which is called once at most: every card, tile and list that shows a picture
+    /// would have a copy of all this.
+    fn request_input(&mut self, ctx: &egui::Context, wanted: Key, sizes: &[u32], source: &mut dyn FnMut() -> Result<Input, CaptureError>) -> Preview {
         let (hash, _, page) = wanted;
         let (clock, now) = (self.clock, self.now);
         match self.entries.get_mut(&wanted) {
-            Some(Entry::Ready { texture, size, source_size, used, .. }) => {
+            Some(Entry::Ready { texture, size, source_size, mean, used, .. }) => {
                 *used = clock;
-                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size };
+                return Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 };
             }
             Some(Entry::Failed { why, used, seen }) => {
                 (*used, *seen) = (clock, now);
@@ -674,9 +735,9 @@ impl Previews {
         // first, so making room for the sharper one can't evict it.
         let mut show = None;
         for bucket in sizes.iter().rev() {
-            if let Some(Entry::Ready { texture, size, source_size, used, .. }) = self.entries.get_mut(&(hash, *bucket, page)) {
+            if let Some(Entry::Ready { texture, size, source_size, mean, used, .. }) = self.entries.get_mut(&(hash, *bucket, page)) {
                 *used = clock;
-                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size });
+                show = Some(Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 });
                 break;
             }
         }
@@ -684,7 +745,9 @@ impl Previews {
         let started = if self.entries.contains_key(&wanted) || busy { Start::Tried } else { self.start(ctx, wanted, source) };
         match self.entries.get(&wanted) {
             // Decoded inline just now.
-            Some(Entry::Ready { texture, size, source_size, .. }) => Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size },
+            Some(Entry::Ready { texture, size, source_size, mean, .. }) => {
+                Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean, developed: 1.0 }
+            }
             Some(Entry::Failed { why, .. }) => show.unwrap_or(Preview::Unavailable(why)),
             Some(Entry::Pending { .. }) => show.unwrap_or(Preview::Pending),
             // Nothing started: the data is missing, the cache is full, or decoding is busy until a
@@ -699,7 +762,7 @@ impl Previews {
     }
 
     /// Starts decoding `key` once the budget admits it, before anything is read.
-    fn start(&mut self, ctx: &egui::Context, key: Key, source: impl FnOnce() -> Result<Input, CaptureError>) -> Start {
+    fn start(&mut self, ctx: &egui::Context, key: Key, source: &mut dyn FnMut() -> Result<Input, CaptureError>) -> Start {
         if self.in_flight >= MAX_IN_FLIGHT {
             return Start::Tried;
         }
@@ -741,6 +804,18 @@ impl Previews {
         (self.in_flight, self.failed)
     }
 
+    /// As in a browser, for tests: without a worker, only small files get a preview.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn without_worker() -> Self {
+        Self { worker_failed: true, ..Self::default() }
+    }
+
+    /// Too busy to get to any preview, for tests.
+    #[cfg(test)]
+    pub(crate) fn never_ready() -> Self {
+        Self { in_flight: MAX_IN_FLIGHT, ..Self::default() }
+    }
+
     /// Decodes inline, for tests: no worker, so results are ready in the same frame.
     #[cfg(test)]
     pub(crate) fn inline(ctx: &egui::Context, hash: Blake3, edge: u32, bytes: &[u8]) -> Self {
@@ -749,7 +824,7 @@ impl Previews {
         {
             previews.worker_failed = true;
         }
-        previews.finish(ctx, (hash, edge, 0), reservation(edge), decode(bytes, edge, 0));
+        previews.finish(ctx, (hash.into(), edge, 0), reservation(edge), decode(bytes, edge, 0, false));
         previews
     }
 }

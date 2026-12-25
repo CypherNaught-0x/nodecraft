@@ -1,15 +1,17 @@
 //! Who else is in a shared project, and where (#120). Each frame says where this person is (the
 //! open canvas, the pointer over it and the selected cards) when that has changed, at most every
 //! [`SAY_EVERY`]; the others are drawn on the same canvas: a pointer with their name, an outline
-//! round each card they have selected, and their initials beside the Share chip, which take you
-//! to them.
+//! round each card they have selected, and their initials in the bar beside Share, which take you
+//! to them. The Share panel lists them all with what they may do, and who came with a share link
+//! can be removed there (#1237).
 use super::*;
-use nodecraft_sync::{MAX_SELECTION, Person, Presence};
+use crate::controls::{Entry, Size};
+use nodecraft_sync::{Grant, MAX_SELECTION, OWNER_NAME, Person, Presence};
 
 /// How often this person says where they are, at most.
 const SAY_EVERY: Duration = Duration::from_millis(50);
-/// The most initials shown beside the Share chip; the rest are counted.
-const MAX_AVATARS: usize = 5;
+/// The people listed in the Share panel before the person asks for all of them.
+const FIRST: usize = 6;
 /// The most of a name drawn on a pointer.
 const MAX_NAME_CHARS: usize = 24;
 
@@ -19,10 +21,18 @@ pub(super) fn color(t: &Tokens, person: &Person) -> egui::Color32 {
     usize::try_from(person.peer % n).ok().and_then(|i| t.presence_colors.get(i)).copied().unwrap_or(t.accent)
 }
 
+/// `name` as it is shown: someone else chose it, and it may hold anything, or nothing one can see.
+pub(super) fn plain(name: &str) -> String {
+    let unseen = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}');
+    let plain: String = name.chars().filter(|c| !unseen(*c)).collect();
+    if plain.trim().is_empty() { "No name".into() } else { plain.trim().into() }
+}
+
 /// `name`, cut short for a pointer or a list.
 pub(super) fn short(name: &str) -> String {
+    let name = plain(name);
     if name.chars().count() <= MAX_NAME_CHARS {
-        return name.into();
+        return name;
     }
     let mut cut: String = name.chars().take(MAX_NAME_CHARS - 1).collect();
     cut.push('…');
@@ -32,6 +42,16 @@ pub(super) fn short(name: &str) -> String {
 /// The first letter of `name`, for its avatar.
 fn initial(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
+}
+
+/// What someone in the room may do, after their name.
+fn may(role: Role) -> &'static str {
+    match role {
+        Role::Owner => "has full control",
+        Role::Edit => "can edit",
+        Role::Comment => "can comment",
+        Role::View => "can look",
+    }
 }
 
 impl NodeCraftApp {
@@ -74,20 +94,24 @@ impl NodeCraftApp {
         }
     }
 
-    /// The others on this canvas: an outline round each card they have selected, and their
-    /// pointer with their name, above the cards.
+    /// The others on this canvas: an outline round each card they have selected, its title row
+    /// with it, and their pointer with their name, above the cards.
     pub(in crate::app) fn draw_people(&self, ui: &egui::Ui, viewport: Rect, t: &Tokens) {
         // While reconnecting, where the others were is out of date: nobody is drawn until then.
         let Some(live) = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_))) else {
             return;
         };
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("people"))).with_clip_rect(viewport);
+        // Above the cards, which are layers of the canvas too, and below every panel.
+        let layer = egui::LayerId::new(ui.layer_id().order, ui.id().with("people"));
+        ui.ctx().set_sublayer(ui.layer_id(), layer);
+        ui.ctx().move_to_top(layer);
+        let painter = ui.ctx().layer_painter(layer).with_clip_rect(viewport);
         let here = live.status.people.iter().filter(|person| person.presence.canvas == Some(self.canvas));
         for person in here {
             let color = color(t, person);
             for id in &person.presence.selection {
                 if let Some(rect) = self.painted.get(id) {
-                    let rect = self.view.rect_to_screen(viewport.min, *rect).expand(t.presence_ring * 2.0);
+                    let rect = self.view.rect_to_screen(viewport.min, *rect).expand(t.presence_gap);
                     painter.rect_stroke(rect, t.card_radius, egui::Stroke::new(t.presence_ring, color), egui::StrokeKind::Outside);
                 }
             }
@@ -107,33 +131,27 @@ impl NodeCraftApp {
         }
     }
 
-    /// Each other person's initial, beside the Share chip; clicking one goes to where they are.
-    pub(super) fn people_avatars(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+    /// How many others are here now.
+    pub(in crate::app) fn people_here(&self) -> usize {
+        let live = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_)));
+        live.map_or(0, |live| live.status.people.len())
+    }
+
+    /// Each other person's initial, `most` of them in circles of `side`; clicking one goes to where
+    /// they are.
+    pub(in crate::app) fn people_avatars(&mut self, ui: &mut egui::Ui, most: usize, side: f32, t: &Tokens) {
         let Some(live) = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_))) else {
             return;
         };
         let people = &live.status.people;
         let mut go = None;
-        for person in people.iter().take(MAX_AVATARS) {
-            let side = t.presence_avatar;
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-            let color = color(t, person);
-            ui.painter().circle_filled(rect.center(), side * 0.5, color);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial(&person.name), egui::FontId::proportional(t.label_size), t.presence_ink);
-            let role = match person.role {
-                Role::Owner => "shares this project",
-                Role::Edit => "can edit",
-                Role::Comment => "can comment",
-                Role::View => "can look",
-            };
-            let hint = if person.presence.canvas.is_some() { "click to go to them" } else { "not on a canvas" };
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, short(&person.name)));
-            if response.on_hover_text(format!("{} · {role} · {hint}", short(&person.name))).clicked() {
+        for person in people.iter().take(most) {
+            if avatar(ui, person, side, t).clicked() {
                 go = Some(person.presence.clone());
             }
         }
-        if people.len() > MAX_AVATARS {
-            ui.label(egui::RichText::new(format!("+{}", people.len() - MAX_AVATARS)).color(t.text_muted));
+        if people.len() > most {
+            ui.label(Type::Hint.text(format!("+{}", people.len() - most), t.text_muted));
         }
         if let Some(presence) = go {
             self.go_to(&presence);
@@ -142,7 +160,7 @@ impl NodeCraftApp {
 
     /// Opens the canvas another person is on and centres where they point, or the first card
     /// they have selected.
-    fn go_to(&mut self, presence: &Presence) {
+    pub(super) fn go_to(&mut self, presence: &Presence) {
         let Some(canvas) = presence.canvas else {
             self.notice = Some("They aren't on a canvas.".into());
             return;
@@ -160,5 +178,91 @@ impl NodeCraftApp {
             // Placed by hand: the canvas mustn't fit itself to its cards over it.
             self.centred = true;
         }
+    }
+}
+
+/// `person`'s initial in a circle of `side`, to go to where they are.
+fn avatar(ui: &mut egui::Ui, person: &Person, side: f32, t: &Tokens) -> egui::Response {
+    // The hit square is at least `min_target`, the painted circle stays `side` (#1114).
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side.max(t.min_target)), egui::Sense::click());
+    ui.painter().circle_filled(rect.center(), side * 0.5, color(t, person));
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial(&person.name), egui::FontId::proportional(t.label_size), t.presence_ink);
+    controls::ring(ui, &response, Rect::from_center_size(rect.center(), egui::Vec2::splat(side)), side * 0.5, t);
+    let hint = if person.presence.canvas.is_some() { "click to go to them" } else { "not on a canvas" };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, short(&person.name)));
+    response.on_hover_text(format!("{} · {} · {hint}", short(&person.name), may(person.role)))
+}
+
+/// What can be done about someone who came with a link.
+enum Theirs {
+    /// It is this one of the links made here.
+    One(String),
+    /// It isn't, or nobody can tell: why it can't be done here.
+    Not(&'static str),
+}
+
+/// The link `person` came with, as the relay says. A name and role don't tell: two links may share
+/// both, in this window or in another of the owner's.
+fn theirs(person: &Person, links: &[(String, Grant)]) -> Theirs {
+    match &person.link {
+        Some(id) if links.iter().any(|(link, _)| link == id) => Theirs::One(id.clone()),
+        Some(_) => Theirs::Not("Another window made the link they came with. Revoke it there."),
+        None => Theirs::Not("This relay is an older one and doesn't say which link they came with. Revoke their link under Links."),
+    }
+}
+
+/// The section of the panel: everyone else in the project, and what they may do. Its `links` are this
+/// person's own; `asked` is what the person asked for.
+pub(super) fn section(ui: &mut egui::Ui, t: &Tokens, live: &Live, links: &[(String, Grant)], all: &mut bool, asked: &mut Option<Act>) {
+    let people = &live.status.people;
+    controls::section_head(ui, t, "People", &if people.is_empty() { String::new() } else { people.len().to_string() });
+    if people.is_empty() {
+        controls::note(ui, t, "Nobody else is here.");
+        return;
+    }
+    let owner = live.status.role == Some(Role::Owner);
+    let shown = if *all { people.len() } else { people.len().min(FIRST) };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        controls::rows_in_view(
+            ui,
+            t.bar_height,
+            shown,
+            |at| people.get(at).map(|person| person.peer),
+            |ui, at| {
+                let Some(person) = people.get(at) else { return };
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = t.space_m;
+                    if avatar(ui, person, t.presence_avatar, t).clicked() {
+                        *asked = Some(Act::GoTo(person.presence.clone()));
+                    }
+                    let name = plain(&person.name);
+                    let hint = match person.role {
+                        // The relay passes on what they typed, or calls them this.
+                        Role::Owner if person.name == OWNER_NAME => "Full control, by the join link".to_owned(),
+                        Role::Owner => "Full control · chose this name themselves".to_owned(),
+                        role => format!("{}, by a link", links::lets(role)),
+                    };
+                    Entry { name: &name, hint: &hint, ..Default::default() }.show(ui, t, |ui| {
+                        if !owner || person.role == Role::Owner {
+                            return;
+                        }
+                        let theirs = theirs(person, links);
+                        let why_not = if let Theirs::Not(why) = &theirs { Some(*why) } else { None };
+                        let say = format!("Remove {name}");
+                        let clicked = controls::button("Remove").look(Look::Quiet).size(Size::Card).name(&say).enabled(why_not).show(ui, t).clicked();
+                        if clicked && let Theirs::One(id) = theirs {
+                            *asked = Some(Act::Ask(Question::Revoke { id }));
+                        }
+                    });
+                });
+            },
+        );
+    });
+    if people.len() > shown && controls::button(format!("Show all {}", people.len())).size(Size::Card).name("Show everyone").show(ui, t).clicked() {
+        *all = true;
+    }
+    if owner && people.iter().any(|person| person.role == Role::Owner) {
+        controls::note(ui, t, "People who came by the join link can't be removed. To keep them out, stop and share the project in a new room.");
     }
 }

@@ -10,12 +10,12 @@ use nodecraft_types::ParamControl;
 
 const ID: NodeId = NodeId::from_bytes([3; 16]);
 
-fn wheel(h: &mut Harness<'static, NodeCraftApp>, phase: egui::TouchPhase, delta: Vec2) {
+pub(super) fn wheel(h: &mut Harness<'static, NodeCraftApp>, phase: egui::TouchPhase, delta: Vec2) {
     h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, phase, delta, modifiers: egui::Modifiers::NONE });
 }
 
 /// One mouse-wheel notch at `pos`, run until the smoothed delta has been spent.
-fn notch(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, delta: Vec2) {
+pub(super) fn notch(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, delta: Vec2) {
     h.hover_at(pos);
     h.run();
     wheel(h, egui::TouchPhase::Move, delta);
@@ -156,8 +156,8 @@ fn scroll413_a_swipe_from_the_canvas_keeps_panning_across_a_scrollable_card() {
 #[test]
 fn scroll413_a_body_near_its_limit_takes_the_rest_of_its_room_and_the_canvas_the_remainder() {
     // The card layer is scaled by the zoom: the body and the canvas together must still move
-    // exactly as far as the finger did, at any zoom that shows the body.
-    for zoom in [1.0, 2.0, 0.6] {
+    // exactly as far as the finger did, at any zoom where the body takes input (#1114).
+    for zoom in [1.0, 2.0, 0.9] {
         let mut h = scrollable();
         h.state_mut().view.zoom = zoom;
         h.run();
@@ -257,8 +257,8 @@ fn scroll413_local_text_rows_scroll_before_the_canvas() {
     }
     preview::wait(&mut h, |h| h.query_by_label("alpha|beta|extra 0|extra 1|extra 2|extra 3|extra 4").is_some());
     let card = |h: &Harness<'static, NodeCraftApp>| h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&preview::ACTION).unwrap());
-    let row = |h: &Harness<'static, NodeCraftApp>| h.get_by_label("Input texts · 1 · Text").rect().min.y - card(h).min.y;
-    let first = h.get_by_label("Input texts · 1 · Text").rect();
+    let row = |h: &Harness<'static, NodeCraftApp>| h.get_by_label("Input 1 · Text").rect().min.y - card(h).min.y;
+    let first = h.get_by_label("Input 1 · Text").rect();
     let at = Pos2::new(first.min.x + 40.0, first.max.y + 10.0);
     let pan = h.state().view.pan;
     let offset = row(&h);

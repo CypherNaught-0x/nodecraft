@@ -8,7 +8,7 @@ use nodecraft_exec::admission::measure::{add, contract, mul, schema};
 use nodecraft_graph::Node;
 use nodecraft_nodes::{
     NodeContract, NodeKind,
-    generation::{GenerationKind, GenerationMode, GenerationModel, GenerationRole, MODEL, is_generation, kind_for},
+    generation::{GenerationKind, GenerationMode, GenerationModel, GenerationRole, MODEL, RetiredValue, is_generation, kind_for},
 };
 use nodecraft_types::{Contract, Error, ErrorKind, Modality, ParamOwner, ParamValues};
 use std::sync::Arc;
@@ -86,6 +86,9 @@ impl GenerationCatalog {
             if let Some(c) = &m.parameter_contract {
                 *charge = add(*charge, mul(3, contract(c)?)?)?;
             }
+            *charge = add(*charge, mul(2, schema(&m.hashed_params)?)?)?;
+            // Bounded by the catalog; each keeps two sentences.
+            *charge = add(*charge, mul(m.retired_values.len(), 4096)?)?;
             let mut ports = std::collections::BTreeSet::from(["prompt"]);
             for mode in m.modes.iter().filter(|mode| mode.output == output) {
                 for role in &mode.inputs {
@@ -150,6 +153,18 @@ impl GenerationCatalog {
                 parameters: m.parameter_contract.clone().unwrap_or_else(|| Contract::from_schema(m.id.clone(), ParamOwner::Model, m.params.clone())),
                 modes,
                 style_family: m.style_family.clone(),
+                retired_values: m
+                    .retired_values
+                    .iter()
+                    .map(|retired| RetiredValue {
+                        param: retired.param.clone(),
+                        value: retired.value.clone(),
+                        replacement: retired.replacement.clone(),
+                        notice: m.retired_value_notice(retired),
+                        replaced: m.retired_value_replaced(retired),
+                    })
+                    .collect(),
+                hashed_params: m.hashed_params.clone(),
             });
         }
         Ok(models)
@@ -193,6 +208,19 @@ impl GenerationCatalog {
     /// Model `id` as a card of `kind` sees it; None when that kind has no such model.
     pub fn model(&self, kind: &str, id: &str) -> Option<&GenerationModel> {
         self.kind(kind).ok()?.model(id)
+    }
+    /// The setting of `node` that holds a choice its model's provider has switched off (#1221).
+    pub fn retired_value(&self, node: &Node) -> Option<&RetiredValue> {
+        self.kind(&node.kind).ok()?.retired_value(node)
+    }
+    /// The version of model `id`'s definition, as results record it.
+    pub(crate) fn version(&self, kind: &str, id: &str) -> Option<String> {
+        self.kind(kind).ok()?.entry(id).map(|entry| entry.version)
+    }
+    /// The first model `wanted` accepts, with its card kind: `first`'s models before the others'.
+    pub(crate) fn find(&self, first: &str, wanted: impl Fn(&GenerationModel) -> bool) -> Option<(&'static str, &GenerationModel)> {
+        let of = |own: bool| self.0.kinds.iter().filter(move |kind| (kind_for(kind.output()) == Some(first)) == own);
+        of(true).chain(of(false)).find_map(|kind| Some((kind_for(kind.output())?, kind.models().find(|model| wanted(model))?)))
     }
     /// Every model a card of `kind` can select, by id.
     pub fn models(&self, kind: &str) -> impl Iterator<Item = &GenerationModel> {
@@ -327,7 +355,7 @@ pub(crate) fn validate_plan(
         // cloning descriptors/values or substituting a local prompt for a required edge.
         let model = match node.params.get(MODEL) {
             Some(nodecraft_types::Value::Text(id)) => id,
-            _ => return Err(Error::new(ErrorKind::InvalidInput, "generation model selection is missing")),
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "no model is chosen; choose one on the card")),
         };
         if let Some(definition) = catalog.model(&node.kind, model).filter(|model| model.provider == "azure-openai") {
             // Resolve the same defaults, conditions and submission values as the generation
@@ -342,6 +370,11 @@ pub(crate) fn validate_plan(
                 definition.remote.as_str()
             };
             nodecraft_providers::llm::validate_azure_deployment(deployment).map_err(|error| Error::new(ErrorKind::InvalidInput, error.message))?;
+        }
+        // A model its provider has switched off is refused here, before anything is quoted or sent.
+        let models = catalog.0.catalog.catalog();
+        if let Some(definition) = models.get(model).filter(|definition| definition.retired(crate::calendar::today(resources))) {
+            return Err(Error::new(ErrorKind::Unsupported, crate::calendar::notice(resources, models, definition).unwrap_or_default()));
         }
         let contract = catalog.kind(&node.kind)?.model_contract(model).ok_or_else(|| {
             Error::new(

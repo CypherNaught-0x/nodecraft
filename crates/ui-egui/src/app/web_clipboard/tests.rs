@@ -44,7 +44,7 @@ fn a_browser_png_paste_uses_the_desktop_import_and_one_undo_step() {
     assert_eq!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(id).unwrap().kind, "source.image");
     let node = h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(id).unwrap();
     let world = h.state().view.to_world(h.state().viewport.min, egui::pos2(600.0, 300.0));
-    let rect = super::super::payload_rect(&h.state().session, node, h.state().theme.tokens());
+    let rect = super::super::payload_rect(&h.state().session, h.state().canvas, node, h.state().theme.tokens());
     assert!((rect.center() - world).length() < 1.0, "browser PNG uses the current payload centering");
     assert!(h.state().notice.is_none());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -75,6 +75,8 @@ fn a_completed_read_survives_a_browser_clipboard_frame_after_the_deadline() {
     assert!(h.state().web_paste.pending.is_none());
     assert!(!h.state().web_paste.busy.get());
     assert!(h.state().notice.is_none());
+    // Time goes on again, for what fades in under the pointer.
+    h.input_mut().time = None;
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run();
     assert_eq!(h.state().session.document(), &before);
@@ -199,4 +201,13 @@ fn a_paste_on_a_sheet_is_drained_before_return_and_cannot_replay_on_a_canvas() {
     h.run();
     assert_eq!(calls.get(), 0);
     assert_eq!(h.state().session.document(), &before);
+}
+
+/// #1110: a busy, empty or not-allowed browser clipboard is a warning, as on the desktop.
+#[test]
+fn a_busy_or_empty_browser_clipboard_is_a_warning() {
+    for state in [READING, DENIED, NO_PNG] {
+        assert_eq!(paste_kind(state), NoticeKind::Warning, "{state}");
+    }
+    assert_eq!(paste_kind("The copied image is larger than 64 MiB."), NoticeKind::Error);
 }

@@ -91,7 +91,7 @@ fn v2_writers_round_trip_pins_replies_resolved_notes_and_recovery_rejects_bad_re
     let bad = Changeset::new(vec![Change::SetCommentPin { canvas, id, node: Some(missing), pos: Position::default() }]);
     let mut recovery = checkpoint.bytes;
     recovery.extend(journal::frame(checkpoint.identity, 1, &bad, &snapshot.assets, &Default::default()).unwrap());
-    assert!(journal::recover(&recovery).is_err());
+    assert!(crate::recovery::first_change_is_unreadable(&recovery));
 }
 #[test]
 fn v1_headers_reject_v2_fields_and_future_versions_before_typed_graph_decode() {
@@ -177,7 +177,7 @@ fn checksummed_legacy_put_comment_with_omitted_pos_cannot_smuggle_thread_fields(
         bytes.extend_from_slice(blake3::hash(&replacement).as_bytes());
         bytes.extend(replacement);
         bytes.extend_from_slice(&JOURNAL[payload_at + frame_len..]);
-        assert!(journal::recover(&bytes).is_err(), "{field}");
+        assert!(crate::recovery::first_change_is_unreadable(&bytes), "{field}");
     }
 }
 
@@ -217,7 +217,7 @@ fn comments_v2_never_silently_drops_future_tags_or_fields_in_archives_or_records
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
         bytes.extend(payload);
-        assert!(journal::recover(&bytes).is_err());
+        assert!(crate::recovery::first_change_is_unreadable(&bytes));
     }
     let mut extension = base;
     extension["project"]["canvases"][&canvas_key]["unrelated_extension"] = serde_json::json!({"tags":{"color":null},"field":{"rect":null,"collapsed":false}});
@@ -267,7 +267,7 @@ fn legacy_headers_also_reject_reserved_v3_roles_in_archive_and_checksummed_frame
             bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
             bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
             bytes.extend(payload);
-            assert!(journal::recover(&bytes).is_err());
+            assert!(crate::recovery::first_change_is_unreadable(&bytes));
         }
     }
 }
@@ -288,7 +288,43 @@ fn frozen_legacy_journals_reject_all_new_bulk_operation_names() {
             bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
             bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
             bytes.extend(payload);
-            assert!(journal::recover(&bytes).is_err(), "{operation}");
+            assert!(crate::recovery::first_change_is_unreadable(&bytes), "{operation}");
         }
     }
+}
+
+#[test]
+fn card_heights_are_written_only_once_they_are_set_and_one_that_is_not_known_opens_as_the_default() {
+    use nodecraft_graph::{Canvas, CardLayout};
+    use nodecraft_types::ProjectId;
+    let id = CanvasId::from_bytes([1; 16]);
+    let of = |canvas: Canvas| {
+        let mut project = Project::new(ProjectId::from_bytes([2; 16]), "Heights").unwrap();
+        Change::AddCanvas { canvas }.apply(&mut project).unwrap();
+        nodecraft_format::Snapshot { project, assets: Default::default(), epoch: 1 }
+    };
+    let layout = |bytes: &[u8]| decode(bytes).unwrap().project.canvases()[&id].card_layout();
+    // One from before them: opened and saved it is the same file.
+    let old = encode(&of(Canvas::new(id, "Canvas"))).unwrap();
+    assert!(!manifest(&old).to_string().contains("card_layout"));
+    assert_eq!(layout(&old), CardLayout::Compact);
+    assert_eq!(encode(&decode(&old).unwrap()).unwrap(), old);
+    let new = encode(&of(Canvas::roomy(id, "Canvas"))).unwrap();
+    assert_eq!((layout(&new), encode(&decode(&new).unwrap()).unwrap() == new), (CardLayout::Roomy, true));
+    // The same with what an earlier version wrote.
+    let first = encode(&decode(ARCHIVE).unwrap()).unwrap();
+    assert!(!manifest(&first).to_string().contains("card_layout"));
+    assert_eq!(encode(&decode(&first).unwrap()).unwrap(), first);
+    for other in [serde_json::json!("towering"), serde_json::json!(7), serde_json::json!({"deep": [null]}), serde_json::Value::Null] {
+        let mut json = manifest(&new);
+        json["project"]["canvases"][id.to_string()]["card_layout"] = other;
+        assert_eq!(layout(&replace_manifest(&new, &json)), CardLayout::Compact);
+    }
+    // And over the journal, whose edit an earlier version refuses rather than half reads.
+    let checkpoint = journal::checkpoint(&decode(&old).unwrap()).unwrap();
+    let mut bytes = checkpoint.bytes;
+    let set = Changeset::new(vec![Change::SetCanvasCardLayout { canvas: id, layout: CardLayout::Roomy }]);
+    bytes.extend(journal::frame(checkpoint.identity, 1, &set, &Default::default(), &Default::default()).unwrap());
+    let recovered = journal::recover(&bytes).unwrap();
+    assert_eq!((recovered.applied, recovered.snapshot.project.canvases()[&id].card_layout()), (1, CardLayout::Roomy));
 }

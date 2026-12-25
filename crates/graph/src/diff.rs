@@ -54,6 +54,14 @@ pub fn diff(from: &Project, to: &Project) -> Result<Vec<Changeset>, Error> {
             phases.last.push(Change::PutSkill { skill: new.clone() });
         }
     }
+    for id in from.versions.keys().filter(|id| !to.versions.contains_key(id)) {
+        phases.removals.push(Change::RemoveVersion { id: *id });
+    }
+    for (id, new) in &to.versions {
+        if from.versions.get(id) != Some(new) {
+            phases.last.push(Change::PutVersion { version: new.clone() });
+        }
+    }
     phases.chunked()
 }
 
@@ -124,6 +132,9 @@ fn canvas(phases: &mut Phases, old: &Canvas, new: &Canvas) {
     }
     if old.variation_cards != new.variation_cards {
         phases.last.push(Change::SetCanvasVariationCards { canvas: id, cards: new.variation_cards });
+    }
+    if old.card_layout != new.card_layout {
+        phases.last.push(Change::SetCanvasCardLayout { canvas: id, layout: new.card_layout });
     }
     // A card whose ports change loses its wires until it has its new ports.
     let reshaped: BTreeSet<NodeId> =

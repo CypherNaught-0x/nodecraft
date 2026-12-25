@@ -64,7 +64,8 @@ fn harness(model: &str, checkpoint: Option<&str>) -> Harness<'static, NodeCraftA
 
 /// Opens the picker on the card with the pointer and types `query` into its search.
 fn search(h: &mut Harness<'static, NodeCraftApp>, query: &str) {
-    h.get_by_label("Change model…").click();
+    // A card with no model yet offers to choose one instead.
+    h.query_by_label("Change model…").or_else(|| h.query_by_label("Choose model…")).unwrap().click();
     h.run();
     assert!(h.state().model_choice.is_some());
     h.event(egui::Event::Text(query.into()));
@@ -84,6 +85,7 @@ fn card(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> Option<nodecraft_grap
 fn a_server_checkpoint_is_listed_under_its_server_and_applied_with_the_pointer() {
     let mut h = harness("openai-images.sunburst", None);
     search(&mut h, "juggernaut");
+    crate::app::panel_check::check_open_panels(&h, "Choose a model, searching");
     picker(&h).get_by_label("From ComfyUI server \"studio\"");
     picker(&h).get_by_label("Checkpoints");
     picker(&h).get_by_label("juggernaut_xl_v9.safetensors").click();
@@ -107,6 +109,11 @@ fn a_server_checkpoint_is_listed_under_its_server_and_applied_with_the_pointer()
 fn loras_are_grouped_and_shown_unavailable_with_their_reason() {
     let mut h = harness("openai-images.sunburst", None);
     search(&mut h, "detail_tweaker");
+    assert!(picker(&h).query_by_label("detail_tweaker.safetensors").is_none(), "an entry that can't be chosen is hidden by default");
+    picker(&h).get_by_label("No matching models");
+    picker(&h).get_by_label("1 model doesn't fit this card.");
+    picker(&h).get_by_label("All").click();
+    h.run();
     picker(&h).get_by_label("LoRAs");
     let lora = picker(&h).get_by_label("detail_tweaker.safetensors");
     assert!(lora.accesskit_node().is_disabled());
@@ -115,7 +122,8 @@ fn loras_are_grouped_and_shown_unavailable_with_their_reason() {
     h.run();
     assert!(matches!(h.state().model_choice.as_ref().unwrap().step, Step::Picking(_)), "an unavailable entry can't be chosen");
     assert_eq!(h.state().session.document(), &before);
-    assert!(picker(&h).query_all_by_label_contains("Unavailable: A LoRA").next().is_some(), "the reason is shown, not hidden");
+    let facts = picker(&h).get_by_label("detail_tweaker.safetensors").accesskit_node().value().unwrap_or_default();
+    assert!(facts.starts_with("A LoRA"), "the reason is shown, not hidden: {facts}");
 }
 
 #[test]
@@ -149,6 +157,39 @@ fn the_open_picker_follows_a_refresh_and_a_new_default() {
     comfy_server_cmds::forget(&mut h.state_mut().session, "studio", true);
     h.run();
     assert!(picker(&h).query_by_label("brand_new.safetensors").is_none(), "another default's list isn't shown");
+}
+
+/// "Fits" or "All" belongs to the open picker, so a rebuild keeps it with the search text, and
+/// so does going back from a review.
+#[test]
+fn selectable_only_survives_a_refresh_and_a_review() {
+    let mut h = harness("openai-images.sunburst", None);
+    search(&mut h, "safetensors");
+    picker(&h).get_by_label("All").click();
+    h.run();
+    picker(&h).get_by_label("LoRAs");
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    let Step::Picking(open) = &h.state().model_choice.as_ref().unwrap().step else { panic!("picking") };
+    let highlighted = open.carried().highlighted;
+    let juggernaut = Outcome::ServerModel { group: "checkpoints".into(), name: "juggernaut_xl_v9.safetensors".into() };
+    assert_eq!(highlighted, Some(juggernaut), "the second checkpoint");
+    read(&mut h.state_mut().session, 2, OBJECT_INFO);
+    h.run();
+    let choice = h.state().model_choice.as_ref().unwrap();
+    assert_eq!(choice.server_read.0, Some(2), "rebuilt from the new read");
+    let Step::Picking(rebuilt) = &choice.step else { panic!("still picking") };
+    assert_eq!((rebuilt.query(), rebuilt.selectable_only()), ("safetensors", false));
+    assert_eq!(rebuilt.carried().highlighted, highlighted, "Enter still takes what was highlighted");
+    picker(&h).get_by_label("LoRAs");
+
+    picker(&h).get_by_label("juggernaut_xl_v9.safetensors").click();
+    h.run();
+    assert!(matches!(h.state().model_choice.as_ref().unwrap().step, Step::Review(_)));
+    h.get_by_label("Back to models").click();
+    h.run();
+    let Step::Picking(back) = &h.state().model_choice.as_ref().unwrap().step else { panic!("back to the models") };
+    assert!(!back.selectable_only(), "going back keeps the toggle");
 }
 
 #[test]

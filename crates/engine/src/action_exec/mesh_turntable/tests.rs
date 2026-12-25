@@ -58,9 +58,9 @@ fn turntable_actual_frames_repeat_and_form_an_ordinary_video() {
     use crate::action_exec::timeline::native::{detach_test_service, service, wait};
     use nodecraft_media::video::FrameRequest;
     use nodecraft_types::{AssetRef, MediaMeta};
-    use std::{path::PathBuf, sync::Arc, time::Duration};
+    use std::{sync::Arc, time::Duration};
     let tools =
-        (PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()), PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()));
+        (nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
     let open = service(&tools, &|| false).unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let obj = b"v 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0\nv 0 0 0.5\nv 2 0 0.5\nv 2 1 0.5\nv 0 1 0.5\nf 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 5 1 4 8\n";
@@ -77,7 +77,7 @@ fn turntable_actual_frames_repeat_and_form_an_ordinary_video() {
             let Value::Media(output) = actions.execute(nodecraft_nodes::mesh::TURNTABLE, &p, std::slice::from_ref(&model)).unwrap() else { panic!("a video") };
             assert_eq!(output.mime.essence(), "video/webm");
             assert_eq!((output.meta.width, output.meta.height, output.meta.duration_ms), (Some(64), Some(48), Some(1000)));
-            let video = actions.import_video(&open, Some(&Value::Media(output)), "a video", &|| false).unwrap();
+            let video = actions.import_video(&open, Some(&Value::Media(output)), "a video", &Step::new(nodecraft_exec::run::Watch::quiet(&|| false))).unwrap();
             let metadata = video.metadata();
             assert_eq!((metadata.width, metadata.height, metadata.frame_rate), (64, 48, Some((12, 1))));
             assert!(!metadata.has_audio());
@@ -111,10 +111,10 @@ fn turntable_actual_frames_repeat_and_form_an_ordinary_video() {
 #[ignore = "real Metal GPU and ffmpeg wall-clock measurement; dedicated M3 Pro runs, not CI"]
 fn turntable_default_settings_real_gpu_budget() {
     use nodecraft_types::{AssetRef, MediaMeta};
-    use std::{path::PathBuf, time::Instant};
+    use std::time::Instant;
 
     let tools =
-        (PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()), PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()));
+        (nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
     // A real, asymmetric OBJ is decoded, uploaded, drawn through the production offscreen
     // renderer, read back for each frame and streamed through the production WebM encoder.
     let obj =

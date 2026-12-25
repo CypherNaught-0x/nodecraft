@@ -157,7 +157,9 @@ fn a_discarded_answer_leaves_the_card_as_it_was() {
     press(&mut h, Role::Button, DISCARD);
     h.run();
     assert!(node(h.state()).history.is_empty());
-    h.get_by_label(NO_ANSWER);
+    // In place of an answer the card says what became of its run.
+    h.get_by_label("It was already sent");
+    assert!(h.query_by_label(NO_ANSWER).is_none());
     assert!(h.query_by_label(STREAMED).is_none());
 }
 

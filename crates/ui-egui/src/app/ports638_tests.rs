@@ -47,15 +47,7 @@ fn harness(moving: bool) -> Harness<'static, NodeCraftApp> {
     h
 }
 fn point(h: &Harness<'static, NodeCraftApp>, id: NodeId, side: Side, port: &str) -> Pos2 {
-    let app = h.state();
-    let node = app.session.document().canvases().get(&C).unwrap().nodes().get(&id).unwrap();
-    let rect = *app.painted.get(&id).unwrap();
-    let ports = match side {
-        Side::Input => app.input_ports.get(node),
-        Side::Output => &node.outputs,
-    };
-    let at = ports.iter().position(|input| input.name == port).unwrap();
-    app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, at, ports.len()))
+    super::tests::port_at(h.state(), id, side, port)
 }
 fn saved_inputs(h: &Harness<'static, NodeCraftApp>) -> Vec<String> {
     h.state().session.document().canvases().get(&C).unwrap().nodes().get(&OLD).unwrap().inputs.iter().map(|port| port.name.clone()).collect()
@@ -67,8 +59,8 @@ fn dragging_to_each_new_input_updates_the_legacy_card_and_undo_restores_it() {
         let mut h = harness(false);
         let before = h.state().session.document().clone();
         assert_eq!(saved_inputs(&h), ["clips"]);
-        assert_eq!(h.query_all_by_label("audio input").count(), 2);
-        assert_eq!(h.query_all_by_label("stills input").count(), 2);
+        assert_eq!(h.query_all_by_label_contains("Audio input of").count(), 2);
+        assert_eq!(h.query_all_by_label_contains("Stills input of").count(), 2);
         let shown = h.state().input_ports.get(before.canvases().get(&C).unwrap().nodes().get(&OLD).unwrap());
         assert_eq!(shown.iter().map(|input| input.name.as_str()).collect::<Vec<_>>(), ["clips", "audio", "stills"]);
         let from = point(&h, source, Side::Output, "out");
@@ -107,4 +99,19 @@ fn picking_up_a_wire_can_drop_on_a_legacy_cards_new_input() {
     h.run();
     assert_eq!(h.state().session.document(), &before);
     assert!(!h.state().session.can_undo());
+}
+
+#[test]
+fn a_source_titled_with_a_number_is_said_by_its_kind_beside_the_port() {
+    let mut h = harness(true);
+    let kind = h.state().session.kinds().get("source.audio").unwrap().descriptor().label.clone();
+    for (title, shown) in [("Rain 2", "Rain 2"), ("12", kind.as_str()), ("", kind.as_str())] {
+        h.state_mut().session.dispatch("node.title", &json!({"canvas": C, "id": SOUND, "title": title})).unwrap();
+        h.run();
+        let port = point(&h, OTHER, Side::Input, "audio");
+        let row = Rect::from_min_max(port - Vec2::new(0.0, 8.0), port + Vec2::new(200.0, 8.0));
+        let said: Vec<String> = super::overview_tests::texts(&h).into_iter().filter(|(_, at)| row.contains(at.center())).map(|(text, _)| text).collect();
+        assert!(said.iter().any(|text| text == shown), "{title:?}: {said:?}");
+        assert!(title == shown || !said.iter().any(|text| text == title), "{title:?}: {said:?}");
+    }
 }

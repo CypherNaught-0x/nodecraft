@@ -1,6 +1,7 @@
 //! The Layer Editor's executor (#101): decodes the connected images, matches each stored layer
 //! to its image, and composites them into one PNG with the fonts the node holds (#548).
-use super::{LocalActions, flag, whole, word};
+use super::storage::Unread;
+use super::{LocalActions, Step, flag, whole, word};
 use nodecraft_actions::image::ImageLimits;
 use nodecraft_actions::layers::{self, Frame, Layers};
 use nodecraft_types::{ParamValues, Value};
@@ -25,35 +26,47 @@ pub(crate) fn sources(params: &ParamValues) -> Vec<String> {
     }
 }
 
+/// The fonts `held` draws with, and this computer's for what they and Lato lack.
+pub(crate) fn drawable(held: &[(String, Vec<u8>)]) -> layers::Fonts<'_> {
+    let mut fonts = layers::Fonts::default().with_fallback(crate::text_fonts::fallback());
+    for (name, bytes) in held {
+        // A font that can't be read draws as Lato, as a missing one does.
+        let _ = fonts.add(name, bytes);
+    }
+    fonts
+}
+
 impl LocalActions {
-    /// The bytes of each font the node holds, by name; a font that can't be read is left out.
-    fn fonts(&self, params: &ParamValues) -> Vec<(String, Vec<u8>)> {
-        let Some(Value::List(fonts)) = params.get(nodecraft_nodes::layers::FONTS_PARAM) else { return Vec::new() };
-        fonts
-            .iter()
-            .take(layers::MAX_FONTS)
-            .filter_map(|font| {
-                let Value::List(pair) = font else { return None };
-                let (Some(Value::Text(name)), Some(media @ Value::Media(asset))) = (pair.first(), pair.get(1)) else { return None };
-                // A font larger than any font may be is left out before any of it is read.
-                if self.stored_len(asset)? > layers::MAX_FONT_BYTES as u64 {
-                    return None;
-                }
-                let bytes = self.media_bytes(Some(media), "font").ok()?;
-                (bytes.len() <= layers::MAX_FONT_BYTES).then(|| (name.clone(), bytes))
-            })
-            .collect()
+    /// The bytes of each font the node holds, by name. A font that isn't there, or isn't one, is
+    /// left out; one that can't be read yet ends the step, which would draw in another otherwise.
+    pub(super) fn fonts(&self, params: &ParamValues, step: &Step<'_>) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let Some(Value::List(fonts)) = params.get(nodecraft_nodes::layers::FONTS_PARAM) else { return Ok(Vec::new()) };
+        let mut held = Vec::new();
+        for font in fonts.iter().take(layers::MAX_FONTS) {
+            let Value::List(pair) = font else { continue };
+            let (Some(Value::Text(name)), Some(Value::Media(asset))) = (pair.first(), pair.get(1)) else { continue };
+            // A font larger than any font may be is left out before any of it is read.
+            if self.stored_len(asset).is_none_or(|bytes| bytes > layers::MAX_FONT_BYTES as u64) {
+                continue;
+            }
+            match self.input_bytes(asset, step) {
+                Ok(bytes) if bytes.len() <= layers::MAX_FONT_BYTES => held.push((name.clone(), bytes)),
+                Ok(_) | Err(Unread::Input(_)) => {}
+                Err(Unread::Step(reason)) => return Err(reason),
+            }
+        }
+        Ok(held)
     }
 
     /// How large an asset is, without reading it; None when it isn't in this project.
     fn stored_len(&self, asset: &nodecraft_types::AssetRef) -> Option<u64> {
-        if let Some(resident) = self.assets.get(&asset.hash) {
+        if let Some(resident) = self.resident(&asset.hash) {
             return u64::try_from(resident.len()).ok();
         }
-        self.assets.preview_read(asset).ok().map(|read| read.byte_len())
+        self.stored(asset).ok().map(|read| read.byte_len())
     }
 
-    pub(super) fn layers(&self, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    pub(super) fn layers(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         let json = match params.get(nodecraft_nodes::layers::SPEC_PARAM) {
             None => nodecraft_nodes::layers::EMPTY,
             Some(Value::Text(json)) => json,
@@ -64,29 +77,31 @@ impl LocalActions {
         let mut sources = sources(params);
         sources.resize(inputs.len(), String::new());
         let resolved = stored.resolve(&sources, frame).map_err(|e| format!("the layers can't be drawn: {e}"))?;
-        // Decode only what a visible layer shows, and stop before the decoded images alone are
-        // over the working budget the compositor would refuse anyway.
+        // Read only what a visible layer shows, and stop before the images alone are over the
+        // working budget the compositor would refuse anyway.
         let limits = ImageLimits::default();
-        let mut decoded = 0u64;
-        let mut images = Vec::new();
+        let (mut read, mut decoded) = (0u64, 0u64);
+        let mut files = Vec::new();
         for (value, shown) in inputs.iter().zip(resolved.shown(inputs.len())) {
-            images.push(if shown {
-                let image = self.raster(Some(value))?;
-                decoded = decoded.saturating_add(image.pixels().len() as u64);
-                if decoded > limits.working_bytes {
+            files.push(if shown {
+                let file = self.encoded(Some(value), false, limits, step)?;
+                read = read.saturating_add(file.bytes.len() as u64);
+                decoded = decoded.saturating_add(file.pixels.saturating_mul(4));
+                if read.max(decoded) > limits.working_bytes {
                     return Err("the connected images are too large to draw together; make some smaller first (Resize)".into());
                 }
-                Some(image)
+                Some(file)
             } else {
                 None
             });
         }
-        let bytes = self.fonts(params);
-        let mut fonts = layers::Fonts::default();
-        for (name, bytes) in &bytes {
-            // A font that can't be read draws as Lato, as a missing one does.
-            let _ = fonts.add(name, bytes);
+        let bytes = self.fonts(params, step)?;
+        let _turn = self.turn(step)?;
+        let mut images = Vec::with_capacity(files.len());
+        for file in files {
+            images.push(file.map(|file| self.decode(file, None, limits)).transpose()?.map(|(image, _)| image));
         }
+        let fonts = drawable(&bytes);
         let out = layers::composite_controlled(frame, &resolved, &images, &fonts, 1.0, limits, self.work_check().as_ref())
             .map_err(|e| self.control_error(format!("image.layers failed: {e}")))?;
         self.stage(&out)

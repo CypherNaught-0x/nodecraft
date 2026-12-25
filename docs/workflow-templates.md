@@ -9,6 +9,10 @@ CLI/MCP/control callers use the same `template.list {}` and `template.add {"id":
 commands. Pin `version` and `blake3` from the list to reproduce an exact selection. Adding a starter
 is one undoable project edit and never starts a provider run.
 
+A starter saved before cards were as tall as what they show gets the room its cards need as it is added,
+as **Tidy up all cards** would make it; one saved with `card_layout` `roomy` opens exactly as it was saved. See the
+[decision](decisions/2026-12-24-room-for-template-cards.md).
+
 The authoritative files live in [nodecraft-templates](https://github.com/CypherNaught-0x/nodecraft-templates).
 Its README documents authoring, licensing, validation and publication; SOURCE.md preserves the
 migration provenance and filtered #952 history. Ordinary `.ncraft` files can still be opened directly,
@@ -150,9 +154,19 @@ To re-author graphs after an intentional data or schema change, run the ignored 
 `templates952_author::templates952_author` test with `TEMPLATE952_WRITE_DIR` set to the absolute
 temporary output directory. This reconstructs the original seed examples, not a license to replace
 published version-1 bytes. New published versions need distinct canvas IDs and immutable paths;
+save their canvases as `roomy`, with the cards apart as they are drawn today, so that they open as arranged;
 follow the external repository authoring/release instructions, review the graph/index/static-table
 diff and run its pinned validator. The author performs no generation, network request or credential
 read. No screenshots are committed.
+
+The author now writes `openai.gpt-6-luna` where version 1 of eight starters uses
+`openai.gpt-4.1-mini`, which OpenAI switches off on January 14, 2027. Publish their version 2 and move
+the pin before that day; see `docs/decisions/2026-12-22-model-retirement.md`. An authored starter that
+uses a model with an announced end fails `templates952_authored_starters_use_no_model_with_an_announced_end`.
+
+Version 1 of `generate-3d` holds Tripo's v2.5, which Tripo switched off on December 1, 2026. It still
+opens, and its card offers the update to v3.1; the author writes v3.5. Publish its version 2 with the
+others; see `docs/decisions/2026-12-23-tripo-api-v3.md`.
 
 ## Updates, offline availability and validation
 
@@ -200,7 +214,8 @@ Fetch owns its redirect policy. Late results from a replaced Session are discard
 changes project history or starts a paid request. Debug builds can point the desktop at a local
 fixture server with `NODECRAFT_TEMPLATES_FEED=http://127.0.0.1:<port>/`; release builds read only the
 official repository. See the [decision](decisions/2026-11-03-template-updates-verified-cache.md) for
-the trust model and the optional index signature.
+the trust model. Once the app carries a key, the index must be signed and may not be older than the
+one held ([decision](decisions/2026-12-22-signed-template-index.md)); no key is in the build yet.
 
 The external repository CI pins an exact NodeCraft validator source commit and invokes the same
 production parser, digest, archive/asset and kind validation used by the client. Its

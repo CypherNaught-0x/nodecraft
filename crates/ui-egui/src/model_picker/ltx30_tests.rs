@@ -1,5 +1,5 @@
 //! LTX catalog rows are discoverable, typed and honest about unknown cost.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 struct View {
     catalog: Catalog,
@@ -39,7 +39,7 @@ fn ltx30_model_picker_selects_the_mode_fitting_the_wired_frames_in_both_themes()
             let mut h = scene(Harness::builder(), theme, true, images);
             assert_eq!(price_label(h.state().catalog.get("fal.ltx23").unwrap()), "Usage based (USD)");
             let (id, label) = if images == 0 { ("fal.ltx23", "LTX 2.3 Pro (fal)") } else { ("fal.ltx23-i2v", "LTX 2.3 Pro frames (fal)") };
-            assert!(h.query_all_by_label_contains("time depends on the clip").next().is_some());
+            assert!(facts(&h, label).contains("time depends on the clip"));
             h.get_by_label(label).click();
             h.run();
             assert_eq!(h.state().outcome, Outcome::Chosen(id.into()));

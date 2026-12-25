@@ -1,5 +1,8 @@
 use super::*;
-use crate::app::web_files::{Detached, WebFiles};
+use crate::app::web_files::{
+    Detached, Named, WebFiles,
+    tests::{Fake, Script},
+};
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -73,6 +76,7 @@ impl Shelf for FakeShelf {
                 }
                 Write::Frame { slot, seq, bytes } => disk.slots.entry(slot).or_default().frames.push((seq, bytes)),
                 Write::Hold { slot } => disk.slots.entry(slot).or_default().held = true,
+                Write::Release { slot } => disk.slots.entry(slot).or_default().held = false,
                 Write::Remove { slot } => {
                     disk.slots.remove(&slot);
                 }
@@ -104,14 +108,23 @@ fn tab(disk: &Rc<RefCell<Disk>>, n: u32) -> NodeCraftApp {
     tab_with_budget(disk, n, MAX_RECOVERY_BYTES)
 }
 
+/// A tab whose browser writes files as `script` says.
+fn tab_with_files(disk: &Rc<RefCell<Disk>>, n: u32, script: &Rc<RefCell<Script>>) -> NodeCraftApp {
+    tab_over(disk, n, MAX_RECOVERY_BYTES, Box::new(Fake(Rc::clone(script))))
+}
+
 fn tab_with_budget(disk: &Rc<RefCell<Disk>>, n: u32, budget: usize) -> NodeCraftApp {
+    tab_over(disk, n, budget, Box::new(Detached))
+}
+
+fn tab_over(disk: &Rc<RefCell<Disk>>, n: u32, budget: usize, port: Box<dyn crate::app::web_files::Port>) -> NodeCraftApp {
     let shelf = FakeShelf { disk: Rc::clone(disk), tab: n };
     let recovery = if budget == MAX_RECOVERY_BYTES {
         WebRecovery::new(Box::new(shelf), format!("{n:013x}-00000000"))
     } else {
         WebRecovery::with_budget(Box::new(shelf), format!("{n:013x}-00000000"), budget)
     };
-    NodeCraftApp::with_web_files(nodecraft_engine::commands::Services::default(), WebFiles::new(Box::new(Detached)), Some(recovery)).unwrap()
+    NodeCraftApp::with_web_files(nodecraft_engine::commands::Services::default(), WebFiles::new(port), Some(recovery)).unwrap()
 }
 
 fn slot(n: u32) -> String {
@@ -386,6 +399,56 @@ fn a_damaged_slot_offers_what_replays() {
 }
 
 #[test]
+fn a_slot_with_an_unreadable_change_offers_the_part_before_it_and_is_kept() {
+    let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
+    let _ = crashed_tab(&disk, &ctx);
+    let json = br#"{"from":"a newer version"}"#;
+    let mut payload = (json.len() as u64).to_le_bytes().to_vec();
+    payload.extend_from_slice(json);
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    let mut bytes = (payload.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
+    bytes.extend_from_slice(&payload);
+    if let Some((_, last)) = disk.borrow_mut().slots.get_mut(&slot(1)).and_then(|stored| stored.frames.last_mut()) {
+        *last = bytes;
+    }
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    let found = offer(&app).unwrap().found.as_ref().unwrap();
+    assert_eq!((found.changes, found.damaged, found.partial), (1, true, true));
+    app.decide_web_recovery(Choice::Recover);
+    for _ in 0..4 {
+        frame(&mut app, &ctx);
+    }
+    assert!(app.notice.as_ref().is_some_and(|notice| notice.contains("Recovered a part of")));
+    assert!(disk.borrow().slots.contains_key(&slot(1)), "the rest stays in the browser");
+    assert!(disk.borrow().slots.contains_key(&slot(2)), "and the recovered part is in this tab's slot");
+}
+
+/// A copy of a kept version may be the only place that state is in: leaving asks, and a tab that goes
+/// all the same leaves it to be offered.
+#[test]
+fn an_opened_copy_is_unsaved_work_and_is_offered_after_a_reload() {
+    let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
+    let mut app = tab(&disk, 1);
+    frame(&mut app, &ctx);
+    add_text(&mut app, 1);
+    let id = nodecraft_types::VersionId::from_bytes([9; 16]);
+    app.session.dispatch("version.save", &json!({"id": id, "name": "First cut", "at_ms": 1u64})).unwrap();
+    add_text(&mut app, 2);
+    let kept = crate::app::versions::Kept { command: "version.open", params: json!({"id": id}), name: "“First cut”".into() };
+    app.web_open_kept(&kept);
+    assert!(app.notice.as_deref().is_some_and(|said| said.contains("open as an unsaved copy")), "{:?}", app.notice);
+    assert!(app.web_unsaved(), "leaving the page, or opening something else, asks");
+    frame(&mut app, &ctx);
+    let copy = app.session.document().clone();
+    drop(app);
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    assert_eq!(offer(&app).unwrap().found.as_ref().unwrap().snapshot.project, copy);
+}
+
+#[test]
 fn an_unreadable_slot_can_be_kept_for_later() {
     let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
     disk.borrow_mut().slots.insert(slot(1), Stored { checkpoint: Some(b"not a checkpoint".to_vec()), ..Stored::default() });
@@ -546,6 +609,8 @@ fn deferred_or_failed_recovery_stays_reserved_when_pruning_cannot_reach_the_budg
         assert_eq!(offer(&app).unwrap().slot, slot(2));
         assert_eq!(offer(&app).unwrap().found.is_ok(), failed_recover, "the Later case exercises the corrupt-record Keep choice");
         if failed_recover {
+            // The question refuses edits; one that got past it makes the recovery fail.
+            app.session.hold_for_recovery(false);
             add_text(&mut app, 3);
             app.decide_web_recovery(Choice::Recover);
             assert!(app.notice.as_deref().unwrap().contains("offered again next time"));
@@ -698,4 +763,116 @@ fn render_browser_recovery_budget_evidence() {
     h.step();
     h.get_by_label_contains("Removed 1 old recovery copy");
     h.render().unwrap().save(folder.join("recovered-budget-guidance-final.png")).unwrap();
+}
+
+/// A frame as the page draws it: the files' turn, then recovery's.
+fn page_frame(app: &mut NodeCraftApp, ctx: &egui::Context, time: f64) {
+    let input = egui::RawInput { time: Some(time), ..egui::RawInput::default() };
+    let mut output = ctx.run_ui(input, |ui| {
+        app.web_files_frame(ui.ctx());
+        app.web_recovery_frame(ui.ctx());
+    });
+    output.textures_delta.clear();
+}
+
+/// Saves as a file named "forest.ncraft", which the browser answers with `written`.
+fn save_as(app: &mut NodeCraftApp, ctx: &egui::Context, script: &Rc<RefCell<Script>>, written: Result<(), String>) {
+    script.borrow_mut().names.push_back(Ok(Some(Named { name: "forest.ncraft".into(), target: Some(1) })));
+    script.borrow_mut().writes.push_back(written);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.web_file("file.save_as", ui.ctx());
+    });
+    output.textures_delta.clear();
+}
+
+/// documents-4: the session counts a save done before the browser has written the file, so its
+/// clean checkpoint is unsaved work until then, and a reload must offer it.
+#[test]
+fn a_save_the_browser_did_not_write_is_offered_after_a_reload() {
+    let (disk, ctx, script) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default(), Rc::<RefCell<Script>>::default());
+    let mut app = tab_with_files(&disk, 1, &script);
+    page_frame(&mut app, &ctx, 0.0);
+    add_text(&mut app, 1);
+    save_as(&mut app, &ctx, &script, Err("There isn't enough space to write the file.".into()));
+    page_frame(&mut app, &ctx, 1.0);
+    page_frame(&mut app, &ctx, 2.0);
+    assert!(app.notice.as_deref().unwrap().contains("forest.ncraft wasn't saved"), "{:?}", app.notice);
+    assert!(!app.session.file_status().dirty, "the session thinks it is saved");
+    let edited = app.session.document().clone();
+    drop(app);
+
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    assert!(offer(&app).is_some(), "the work is offered");
+    assert!(disk.borrow().slots.contains_key(&slot(1)), "and still kept");
+    app.decide_web_recovery(Choice::Recover);
+    assert_eq!(app.session.document(), &edited);
+}
+
+/// The same when the page goes while the browser is still writing, or the save came from somewhere
+/// other than the File menu; and nothing is offered once the file has the work.
+#[test]
+fn a_written_save_leaves_nothing_to_offer_and_an_unfinished_one_does() {
+    let (disk, ctx, script) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default(), Rc::<RefCell<Script>>::default());
+    let mut app = tab_with_files(&disk, 1, &script);
+    page_frame(&mut app, &ctx, 0.0);
+    add_text(&mut app, 1);
+    save_as(&mut app, &ctx, &script, Ok(()));
+    frame(&mut app, &ctx);
+    assert!(disk.borrow().slots[&slot(1)].held, "kept until the browser has written the file");
+    page_frame(&mut app, &ctx, 1.0);
+    page_frame(&mut app, &ctx, 2.0);
+    assert!(!disk.borrow().slots[&slot(1)].held);
+    assert_eq!(script.borrow().written.len(), 1);
+
+    // Saved again, as the canvas agent would.
+    add_text(&mut app, 2);
+    script.borrow_mut().writes.extend([Err("The file is in use.".into()), Ok(())]);
+    app.session.dispatch("file.save", &json!({})).unwrap();
+    page_frame(&mut app, &ctx, 3.0);
+    page_frame(&mut app, &ctx, 4.0);
+    page_frame(&mut app, &ctx, 5.0);
+    assert!(disk.borrow().slots[&slot(1)].held, "that write failed");
+    app.session.dispatch("file.save", &json!({})).unwrap();
+    page_frame(&mut app, &ctx, 6.0);
+    page_frame(&mut app, &ctx, 7.0);
+    page_frame(&mut app, &ctx, 8.0);
+    assert!(!disk.borrow().slots[&slot(1)].held);
+    drop(app);
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    assert!(offer(&app).is_none(), "the file has it all");
+    assert!(!disk.borrow().slots.contains_key(&slot(1)));
+}
+
+#[test]
+fn letting_go_of_a_hold_never_lets_go_of_a_later_one() {
+    let mut journal = Journal::new(slot(1));
+    journal.checkpoint(b"saved").unwrap();
+    let saved = journal.hold();
+    journal.checkpoint(b"recovered").unwrap();
+    let recovered = journal.hold();
+    let _ = journal.take();
+    journal.release(saved);
+    assert!(journal.held && journal.take().is_empty());
+    // While the shelf refuses writes, the slot is only written again whole: without the hold.
+    journal.failed(Vec::new());
+    journal.release(recovered);
+    assert!(journal.take().is_empty());
+    journal.rebuild().unwrap();
+    assert_eq!(journal.take(), [Write::Checkpoint { slot: slot(1), bytes: b"recovered".to_vec() }]);
+}
+
+#[test]
+fn nothing_else_edits_the_document_while_the_question_is_open() {
+    let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
+    let edited = crashed_tab(&disk, &ctx);
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([0x60; 16]), "source.text");
+    let error = app.session.dispatch("node.add", &json!({"canvas": app.canvas, "node": node})).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Busy);
+    app.decide_web_recovery(Choice::Recover);
+    assert_eq!(app.session.document(), &edited);
+    add_text(&mut app, 3);
 }

@@ -1,0 +1,56 @@
+{
+  "Editor": {
+    "outputs": [
+      {
+        "type": "text",
+        "value": "mock-text: mock-text: a fox in the snow #1bb4ca46 #7ae3db41"
+      }
+    ],
+    "requests": [
+      {
+        "inputs": [
+          {
+            "role": "prompt",
+            "text": "mock-text: a fox in the snow #1bb4ca46"
+          }
+        ],
+        "key": "nodecraft:60606060606060606060606060606060:1",
+        "model": "mock-text",
+        "params": {
+          "style": ""
+        },
+        "provider": "mock"
+      }
+    ],
+    "stamped": true
+  },
+  "Painter": {
+    "outputs": [
+      {
+        "type": "media",
+        "value": {
+          "hash": "e3296fa2f0686bf94db959c05abf80a7bff6fd68defff364689847b09781f44e",
+          "meta": {},
+          "mime": "image/png"
+        }
+      }
+    ],
+    "requests": [
+      {
+        "inputs": [
+          {
+            "role": "prompt",
+            "text": "mock-text: mock-text: a fox in the snow #1bb4ca46 #7ae3db41"
+          }
+        ],
+        "key": "nodecraft:60606060606060606060606060606060:2",
+        "model": "mock-image",
+        "params": {
+          "style": ""
+        },
+        "provider": "mock"
+      }
+    ],
+    "stamped": true
+  }
+}

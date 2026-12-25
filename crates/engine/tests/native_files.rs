@@ -130,7 +130,8 @@ fn readonly_source_status_disables_save_but_local_edit_and_save_as_remain_availa
     let restore = Restore(readonly.clone(), std::fs::metadata(&readonly).unwrap().permissions());
     std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o555)).unwrap();
     let (mut session, _storage) = setup(dir.path());
-    assert_eq!(session.dispatch("file.open", &params(&source)).unwrap(), json!({"opened":true,"read_only":true}));
+    let opened = session.dispatch("file.open", &params(&source)).unwrap();
+    assert_eq!((&opened["read_only"], &opened["read_only_reason"]["code"]), (&json!(true), &json!("folder_marked")));
     assert!(session.file_status().read_only);
     assert!(!session.file_status().dirty);
     assert!(session.enabled("file.save", &json!({})).is_err());
@@ -152,4 +153,127 @@ fn readonly_source_status_disables_save_but_local_edit_and_save_as_remain_availa
     let mut probe = NativeStorage::new(dir.path().join("probe-recovery")).unwrap();
     assert!(probe.load(&StorageLocation::Path(source)).is_ok());
     drop(restore);
+}
+
+fn native(dir: &Path, recovery: &str) -> Session {
+    Session::with_storage(snapshot(), Box::new(NativeStorage::new(dir.join(recovery)).unwrap())).unwrap()
+}
+/// A valid project that isn't the session's own, as a second machine would sync over it.
+fn external(name: &str) -> Vec<u8> {
+    use nodecraft_graph::{Canvas, Change, Project};
+    let mut project = Project::new(nodecraft_types::ProjectId::from_bytes([77; 16]), name).unwrap();
+    Change::AddCanvas { canvas: Canvas::new(common::canvas(), "Canvas") }.apply(&mut project).unwrap();
+    Change::AddNode { canvas: common::canvas(), node: common::node(1) }.apply(&mut project).unwrap();
+    encode(&Snapshot { project, assets: AssetStore::default(), epoch: 0 }).unwrap()
+}
+fn rename(session: &mut Session, title: &str) {
+    session.dispatch("node.title", &json!({"canvas": common::canvas(), "id": common::node_id(1), "title": title})).unwrap();
+}
+
+/// documents-1: saving over a file something else changed is refused before anything is written,
+/// and only an explicit overwrite, or a copy elsewhere, gets the work out.
+#[test]
+fn a_save_refuses_a_project_changed_on_disk_until_overwrite_is_asked_for() {
+    use nodecraft_format::is_changed_on_disk;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ncraft");
+    let location = path.to_str().unwrap();
+    let mut session = native(dir.path(), "recovery");
+    session.dispatch("file.save_as", &json!({"location": location})).unwrap();
+    assert!(session.file_baseline().is_some());
+    let theirs = external("Theirs");
+    std::fs::write(&path, &theirs).unwrap();
+    rename(&mut session, "Mine");
+    for (id, params) in [("file.save", json!({})), ("file.save_as", json!({"location": location})), ("file.save", json!({"overwrite": false}))] {
+        let error = session.dispatch(id, &params).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert!(is_changed_on_disk(&error), "{id}: {error}");
+        assert!(error.message.contains("overwrite: true") && error.message.contains("file.save_as") && !error.message.contains(location));
+        assert_eq!(std::fs::read(&path).unwrap(), theirs, "nothing was written");
+        assert!(session.file_status().dirty);
+    }
+    let last = session.dispatch("file.status", &json!({})).unwrap();
+    assert_eq!((&last["last"]["ok"], &last["last"]["error"]["kind"]), (&json!(false), &json!("conflict")));
+    // Editing goes on, and a copy can be saved beside it.
+    rename(&mut session, "Mine too");
+    let copy = dir.path().join("copy.ncraft");
+    session.dispatch("file.save_as", &json!({"location": copy.to_str().unwrap()})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    // The copy is the project's file now, and it is watched the same way.
+    std::fs::write(&copy, &theirs).unwrap();
+    rename(&mut session, "Mine again");
+    assert!(is_changed_on_disk(&session.dispatch("file.save", &json!({})).unwrap_err()));
+    session.dispatch("file.save", &json!({"overwrite": true})).unwrap();
+    assert!(!session.file_status().dirty);
+    assert_ne!(std::fs::read(&copy).unwrap(), theirs);
+    // Overwriting was for that one save.
+    std::fs::write(&copy, &theirs).unwrap();
+    rename(&mut session, "Once more");
+    assert!(is_changed_on_disk(&session.dispatch("file.save", &json!({})).unwrap_err()));
+}
+
+/// A sync client that only moves the file's times, or writes the same bytes again, is no reason
+/// to stop a save.
+#[test]
+fn a_save_goes_ahead_when_only_the_files_times_changed_or_it_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ncraft");
+    let mut session = native(dir.path(), "recovery");
+    std::fs::write(&path, external("Opened")).unwrap();
+    session.dispatch("file.open", &params(&path)).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    rename(&mut session, "Edited");
+    session.dispatch("file.save", &json!({})).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::remove_file(&path).unwrap();
+    session.dispatch("file.save", &json!({})).unwrap();
+    assert!(path.exists(), "a deleted file is written again");
+}
+
+/// documents-1 and documents-2: recovered work carries what its session last saw of the file.
+#[test]
+fn saving_recovered_work_compares_the_file_with_what_the_earlier_session_saw() {
+    use nodecraft_format::is_changed_on_disk;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ncraft");
+    let location = StorageLocation::Path(path.clone());
+    let baseline = {
+        let mut session = native(dir.path(), "first");
+        session.dispatch("file.save_as", &json!({"location": path.to_str().unwrap()})).unwrap();
+        session.file_baseline().cloned().unwrap()
+    };
+    let theirs = external("Theirs");
+    std::fs::write(&path, &theirs).unwrap();
+    let mut session = native(dir.path(), "second");
+    session.recover_from(snapshot(), Some((location.clone(), Some(baseline.clone())))).unwrap();
+    assert_eq!(session.file_baseline(), Some(&baseline), "kept for another crash");
+    assert!(is_changed_on_disk(&session.dispatch("file.save", &json!({})).unwrap_err()));
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    session.dispatch("file.save", &json!({"overwrite": true})).unwrap();
+    session.dispatch("file.save", &json!({})).unwrap();
+}
+
+/// The project was opened through a link that another tool has since pointed at a newer version.
+#[cfg(unix)]
+#[test]
+fn a_save_never_follows_a_moved_link_onto_another_version() {
+    use nodecraft_format::is_changed_on_disk;
+    let dir = tempfile::tempdir().unwrap();
+    let (v1, v2, current) = (dir.path().join("v1.ncraft"), dir.path().join("v2.ncraft"), dir.path().join("current.ncraft"));
+    let newer = external("Newer");
+    std::fs::write(&v1, external("Older")).unwrap();
+    std::fs::write(&v2, &newer).unwrap();
+    std::os::unix::fs::symlink(&v1, &current).unwrap();
+    let mut session = native(dir.path(), "recovery");
+    session.dispatch("file.open", &params(&current)).unwrap();
+    rename(&mut session, "Mine");
+    std::fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink(&v2, &current).unwrap();
+    assert!(is_changed_on_disk(&session.dispatch("file.save", &json!({})).unwrap_err()));
+    assert_eq!(std::fs::read(&v2).unwrap(), newer);
+    session.dispatch("file.save", &json!({"overwrite": true})).unwrap();
+    assert_ne!(std::fs::read(&v2).unwrap(), newer);
 }

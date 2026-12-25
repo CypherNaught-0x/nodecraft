@@ -16,7 +16,12 @@
 //! then runs without project storage, and the next launch keeps the journal aside again.
 //!
 //! [`Session::attach_storage`]: nodecraft_engine::Session::attach_storage
-use super::{NodeCraftApp, recovery::RecoveryOffer, storage};
+use super::{
+    NodeCraftApp,
+    recovery::{RecoveryOffer, origin},
+    storage,
+};
+use crate::controls;
 use nodecraft_format::{
     NativeStorage, ProjectStorage,
     asset_source::{StreamMetrics, TransferCancel},
@@ -103,16 +108,18 @@ pub(super) struct Kept {
     /// Looking for an earlier copy to offer was stopped: the live journal held nothing, so the
     /// session may still take it over, and the copies stay to be offered next time.
     pub skipped: bool,
+    /// Why, when it wasn't a cancel (a copy's replay wouldn't fit): said with the notice.
+    pub skipped_why: Option<String>,
 }
 
 /// Whether there is nothing to keep aside or offer: no journal (or an empty one) and no kept
-/// copies. Metadata only, so it is cheap enough for the UI thread at startup.
+/// copies but those already found unreadable. Metadata and small records only, so it is cheap enough for the UI thread at startup.
 pub(super) fn nothing_to_keep(recovery: &Path) -> bool {
     let empty = match std::fs::metadata(recovery) {
         Ok(metadata) => metadata.len() == 0,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     };
-    empty && storage::kept_journals(recovery).is_empty()
+    empty && origin::offerable(recovery).is_empty()
 }
 
 /// The live journal's work: `None` when it holds none (confirmed absent or empty, or a replay
@@ -156,25 +163,28 @@ pub(super) fn keep(recovery: &Path, storage: &NativeStorage, cancel: &TransferCa
     }
     let Some(replayed) = work else {
         if !earlier {
-            return Ok(Kept { kept: None, offer: None, skipped: false });
+            return Ok(Kept { kept: None, offer: None, skipped: false, skipped_why: None });
         }
         progress.set(Step::Earlier);
-        return Ok(match RecoveryOffer::earlier(recovery, cancel) {
-            Ok(offer) => Kept { kept: None, offer, skipped: false },
-            Err(error) if TransferCancel::is_cancellation(&error) => Kept { kept: None, offer: None, skipped: true },
-            Err(error) => return Err(error),
+        // Stopped (cancelled, or a copy's replay wouldn't fit): the copies stay for next time,
+        // and the window takes the journal over all the same.
+        return Ok(match RecoveryOffer::earlier(recovery, cancel, &probe) {
+            Ok(offer) => Kept { kept: None, offer, skipped: false, skipped_why: None },
+            Err(error) => {
+                let why = (!TransferCancel::is_cancellation(&error)).then(|| error.message.clone());
+                if let Some(why) = &why {
+                    log::warn!("earlier unsaved work wasn't checked: {why}");
+                }
+                Kept { kept: None, offer: None, skipped: true, skipped_why: why }
+            }
         });
     };
     let kept = keep_copy(recovery, cancel, progress, &probe)?;
-    // The project file it belongs to goes with it; without it, the work is recovered untitled,
-    // which loses nothing.
-    if let Some(location) = storage::recorded_location(recovery)
-        && let Err(error) = storage::record_location(&kept, Some(&location))
-    {
-        log::warn!("the kept journal's project file wasn't recorded: {error}");
-    }
-    let offer = RecoveryOffer::from_replay(kept.clone(), replayed);
-    Ok(Kept { kept: Some(kept), offer: Some(offer), skipped: false })
+    // The project file it belongs to goes with it, and what is known of that file; without them,
+    // the work is recovered untitled, which loses nothing.
+    origin::carry(recovery, &kept);
+    let offer = RecoveryOffer::from_replay(kept.clone(), replayed, false, cancel);
+    Ok(Kept { kept: Some(kept), offer: Some(offer), skipped: false, skipped_why: None })
 }
 
 fn unkeepable(_: impl std::fmt::Debug) -> Error {
@@ -201,7 +211,7 @@ fn keep_copy(recovery: &Path, cancel: &TransferCancel, progress: &Progress, prob
     }
     Err(Error::new(
         ErrorKind::Conflict,
-        "all recovery safety-copy slots are occupied, so this session's journal was not replaced and earlier work is untouched; move or delete old session.journal.unrecovered-* copies in the recovery folder, then restart",
+        "all recovery safety-copy slots are occupied, so this session's journal was not replaced and earlier work is untouched; delete copies you no longer need under File > Copies and backups (they are the session.journal.unrecovered-* files in the recovery folder), then restart",
     ))
 }
 
@@ -235,6 +245,11 @@ pub(super) fn copy_aside(from: &Path, to: &Path, cancel: &TransferCancel, copied
             done = done.saturating_add(n as u64);
             copied(done);
         }
+        // The copy keeps the time of the last edit it holds, which the question shows and later
+        // launches compare with the project's file. Without it, the time of the copy.
+        if let Ok(edited) = source.metadata().and_then(|metadata| metadata.modified()) {
+            let _ = target.set_modified(edited);
+        }
         // On disk before the original can be checkpointed over. Windows flushes only files
         // opened for writing, as this one is.
         target.sync_all().map_err(unkeepable)?;
@@ -255,8 +270,10 @@ pub(super) fn copy_aside(from: &Path, to: &Path, cancel: &TransferCancel, copied
 
 /// How a keep-aside ended.
 pub(super) enum Outcome {
-    /// Settled: the storage, its lock still held, for the session to take over.
-    Kept(Box<(NativeStorage, Kept)>),
+    /// Settled: the storage, its lock still held and its first checkpoint already written off
+    /// the UI thread (#367), for the session to take over; or why that checkpoint failed after
+    /// the journal was kept aside.
+    Kept(Box<(Result<nodecraft_engine::PreparedStorage, Error>, Kept)>),
     Failed(Error),
     /// "Decide later" or quitting stopped it; the journal is as it was.
     Cancelled,
@@ -283,7 +300,9 @@ pub(super) struct KeepAside {
 
 impl KeepAside {
     /// Starts keeping the journal at `journal` aside on `spawn`, `storage` holding its lock.
-    pub(super) fn start(journal: PathBuf, storage: NativeStorage, spawn: &Spawn) -> Self {
+    /// Once it is kept, the same thread checkpoints `snapshot` (what the held session shows)
+    /// into the storage, so taking it over on the UI thread writes nothing.
+    pub(super) fn start(journal: PathBuf, storage: NativeStorage, snapshot: nodecraft_format::Snapshot, spawn: &Spawn) -> Self {
         let cancel = TransferCancel::default();
         let progress = Arc::new(Progress::default());
         let (send, settled) = mpsc::channel();
@@ -291,7 +310,7 @@ impl KeepAside {
             let (journal, cancel, progress) = (journal.clone(), cancel.clone(), Arc::clone(&progress));
             Box::new(move || {
                 let outcome = match keep(&journal, &storage, &cancel, &progress, true) {
-                    Ok(kept) => Outcome::Kept(Box::new((storage, kept))),
+                    Ok(kept) => Outcome::Kept(Box::new((nodecraft_engine::Session::prepare_storage(Box::new(storage), snapshot), kept))),
                     // The storage, and with it the journal's lock, goes before the window hears.
                     Err(error) => {
                         drop(storage);
@@ -389,22 +408,20 @@ impl NodeCraftApp {
         } else {
             (
                 "Keeping unsaved work safe…",
-                "NodeCraft didn't close cleanly last time. Before this window can save projects, it keeps a copy of that session's unsaved work.",
+                "NodeCraft ended with unsaved work last time. Before this window can save projects, it keeps a copy of that session's unsaved work.",
                 "Stop now. The unsaved work stays where it is and is offered the next time NodeCraft starts; until then this window can't save projects.",
             )
         };
-        egui::Modal::new(egui::Id::new("keep_aside1053")).show(ctx, |ui| {
-            ui.set_max_width(t.dialog_width);
-            ui.heading(heading);
+        crate::floating::ask(ctx, egui::Id::new("keep_aside1053"), heading, &t, |ui| {
             ui.label(why);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(said);
-            });
+            controls::busy(ui, &t, &said);
             if let Some(fraction) = fraction {
-                ui.add(egui::ProgressBar::new(fraction));
+                crate::controls::progress(ui, &t, fraction);
             }
-            later = ui.add_enabled(!cancelling, egui::Button::new("Decide later")).on_hover_text(later_hover).clicked();
+            crate::floating::answers(ui, &t, |ui| {
+                let why_not = cancelling.then_some("Cancelling; it stops in a moment");
+                later = controls::button("Decide later").enabled(why_not).show(ui, &t).on_hover_text(later_hover).clicked();
+            });
         });
         if later && let Some(job) = &self.keep_aside {
             job.cancel();
@@ -432,8 +449,8 @@ impl NodeCraftApp {
         let mut owns = false;
         let problem = match outcome {
             Outcome::Kept(settled) => {
-                let (storage, kept) = *settled;
-                let attached = self.session.attach_storage(Box::new(storage)).map(|()| kept);
+                let (prepared, kept) = *settled;
+                let attached = prepared.and_then(|prepared| self.session.attach_prepared(prepared)).map(|()| kept);
                 match attached {
                 Ok(kept) => {
                     owns = true;
@@ -441,9 +458,11 @@ impl NodeCraftApp {
                         log::info!("recovery: kept the earlier session's journal as {}", kept.display());
                     }
                     if kept.skipped {
-                        self.notice = Some(
-                            "Earlier unsaved work wasn't checked. It stays in the recovery folder and is offered the next time NodeCraft starts.".into(),
-                        );
+                        // A space refusal says what is short and by how much (sizes, never paths).
+                        let why = kept.skipped_why.as_deref().map(|why| format!(" {}", sentence(why))).unwrap_or_default();
+                        self.notice = self.notices.warning(format!(
+                            "Earlier unsaved work wasn't checked.{why} It stays in the recovery folder and is offered the next time NodeCraft starts."
+                        ));
                     }
                     self.attach_recovery_offer(journal, kept.offer);
                     None
@@ -478,12 +497,17 @@ impl NodeCraftApp {
             if let Some(name) = after.open.as_ref().and_then(|path| path.file_name()) {
                 problem = format!("{problem} {} wasn't opened.", name.to_string_lossy());
             }
-            self.notice = Some(self.remember_storage_problem(problem, false));
+            let problem = self.remember_storage_problem(problem, false);
+            self.notice = self.notices.error(problem);
         }
         // Only a window that owns project storage (and so its folder's lock) keeps runs.
         if let Some(mut runs) = after.runs {
-            if owns && let Some(path) = after.runs_journal {
-                runs.open_journal(path);
+            let journal = after.runs_journal.filter(|_| owns);
+            if let Some(path) = &journal {
+                runs.open_journal(path.clone());
+            }
+            if let Some(settings) = self.store.as_ref().and_then(|store| store.dir()) {
+                runs.share_spending(settings, journal.as_deref());
             }
             runs.install(&mut self.session);
             self.runs = Some(runs);

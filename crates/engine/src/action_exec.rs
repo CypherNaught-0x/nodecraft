@@ -11,13 +11,16 @@
 //! project's resident limit, so it is staged on its own ([`LocalActions::staged_videos`]) and
 //! the host streams it in.
 //! Retained rendered media and in-flight read-back reservations share a 1 GiB, 4,096-result
-//! budget for this run. A refusal tells the person to render fewer nodes or lower the quality.
+//! budget for this run. A refusal tells the person to render fewer cards or lower the quality.
 use nodecraft_actions::image::{CpuExecutor, ImageLimits, ImageRequest, ImageResult, Raster};
 use nodecraft_actions::text::{self, ConcatOptions, MatchMode, ReplaceOptions, SplitMode, TextRequest, TextResult};
-use nodecraft_exec::run::ActionExecutor;
-use nodecraft_format::AssetStore;
+use nodecraft_exec::run::{ActionExecutor, Watch};
+use nodecraft_format::{AssetStore, PreviewAssetRead, PreviewReadError};
+use nodecraft_nodes::JobSpec;
 use nodecraft_types::{AssetRef, Blake3, MediaMeta, ParamValues, Value};
 use serde_json::{Map, Value as Json, json};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,6 +28,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// Actions run against a snapshot of the project's assets.
 pub struct LocalActions {
     assets: AssetStore,
+    /// A later snapshot, once an action was given media that came after the first
+    /// ([`Self::see_inputs`]).
+    later: Mutex<AssetStore>,
     staged: Mutex<AssetStore>,
     /// Rendered videos, by content hash.
     videos: Mutex<video_staging::Videos>,
@@ -33,9 +39,14 @@ pub struct LocalActions {
     /// For a drag preview (#88): input images larger than this, in pixels on their longer edge,
     /// are scaled down to it before an action works on them.
     preview_edge: Option<u32>,
+    /// In a drag preview, how much smaller than its full-size self each staged image is, by
+    /// content hash; one that isn't listed is full size.
+    scales: Mutex<BTreeMap<Blake3, f64>>,
     /// Closing the owning live round or run stops later GPU views and queued captures.
     capture_cancel: Arc<AtomicBool>,
     work: Option<Arc<control::Work>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    patience: storage::Patience,
 }
 
 impl LocalActions {
@@ -43,12 +54,16 @@ impl LocalActions {
     pub fn new(assets: AssetStore) -> Self {
         Self {
             assets,
+            later: Mutex::default(),
             staged: Mutex::new(AssetStore::default()),
             videos: Mutex::default(),
             video: None,
             preview_edge: None,
+            scales: Mutex::default(),
             capture_cancel: Arc::default(),
             work: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            patience: Default::default(),
         }
     }
 
@@ -69,6 +84,41 @@ impl LocalActions {
     pub fn with_video_tools(mut self, tools: Option<(PathBuf, PathBuf)>) -> Self {
         self.video = tools;
         self
+    }
+
+    /// Lets `work` read media that came to the project after these actions were made: what a model
+    /// made for a card before it, in the same run. `now` are the project's assets.
+    pub(crate) fn see_inputs(&self, work: &JobSpec, now: &AssetStore) {
+        let JobSpec::Action { params, inputs, .. } = work else { return };
+        let mut later = self.later.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut values: Vec<&Value> = params.values().chain(inputs).collect();
+        while let Some(value) = values.pop() {
+            match value {
+                Value::Media(asset) if !self.assets.contains(&asset.hash) && !later.contains(&asset.hash) && now.contains(&asset.hash) => {
+                    // Everything there is by now, so the next items of a batch find theirs in it.
+                    *later = now.clone();
+                    return;
+                }
+                Value::List(items) => values.extend(items),
+                _ => {}
+            }
+        }
+    }
+
+    /// The bytes of a project asset that is in memory.
+    fn resident(&self, hash: &Blake3) -> Option<Cow<'_, [u8]>> {
+        if let Some(bytes) = self.assets.get(hash) {
+            return Some(Cow::Borrowed(bytes));
+        }
+        self.later.lock().unwrap_or_else(PoisonError::into_inner).get(hash).map(|bytes| Cow::Owned(bytes.to_vec()))
+    }
+
+    /// A project asset, to be read from storage.
+    fn stored(&self, asset: &AssetRef) -> Result<PreviewAssetRead, PreviewReadError> {
+        match self.assets.preview_read(asset) {
+            Err(PreviewReadError::Missing) => self.later.lock().unwrap_or_else(PoisonError::into_inner).preview_read(asset),
+            read => read,
+        }
     }
 
     /// The videos rendered so far, kept for later actions in the run, for the host to import
@@ -130,10 +180,18 @@ fn matcher(p: &ParamValues) -> Result<Json, String> {
     Ok(json!({"target": color(word(p, "target")?)?, "tolerance": number(p, "tolerance")?, "softness": number(p, "softness")?}))
 }
 
-/// The image request for action `action` with `params`.
-fn image_request(action: &str, p: &ParamValues) -> Result<ImageRequest, String> {
+/// A blur strength of `sigma` full-size pixels on an image at `scale`: weaker than the actions
+/// accept is no blur.
+fn scaled_sigma(sigma: f64, scale: f64) -> f64 {
+    let scaled = sigma * scale;
+    if scale < 1.0 && scaled < 1.0 / 256.0 { 0.0 } else { scaled }
+}
+
+/// The image request for action `action` with `params`, for an input at `scale`
+/// ([`LocalActions::decode`]).
+fn image_request(action: &str, p: &ParamValues, scale: f64) -> Result<ImageRequest, String> {
     let body = match action {
-        "image.blur" => json!({"options": {"kind": "gaussian", "sigma": number(p, "sigma")?}}),
+        "image.blur" => json!({"options": {"kind": "gaussian", "sigma": scaled_sigma(number(p, "sigma")?, scale)}}),
         "image.grade" => {
             json!({"options": {"warmth": number(p, "warmth")?, "contrast": number(p, "contrast")?, "saturation": number(p, "saturation")?, "brightness": number(p, "brightness")?}})
         }
@@ -162,7 +220,7 @@ fn image_request(action: &str, p: &ParamValues) -> Result<ImageRequest, String> 
         }
         "image.overlay" => json!({"options": {
             "anchor": {"kind": word(p, "anchor")?}, "offset_x": 0, "offset_y": 0,
-            "size": {"kind": "relative_width", "fraction": number(p, "size")?}, "opacity": number(p, "opacity")?, "resampling": "bilinear"}}),
+            "size": {"kind": "relative_width", "fraction": number(p, "size")?}, "opacity": number(p, "opacity")?, "resampling": "area"}}),
         "image.duplicate" => json!({"count": whole(p, "count")?}),
         "image.resize" => json!({"options": {"size": {"kind": "scale", "factor": number(p, "factor")?}, "resampling": word(p, "resampling")?}}),
         _ => return Err(format!("{action} isn't an image action this host runs")),
@@ -242,20 +300,41 @@ fn text_request(action: &str, p: &ParamValues, inputs: &[Value]) -> Result<TextR
     })
 }
 
+/// An image as its file holds it, before a step takes its turn to decode it.
+struct Encoded<'a> {
+    source: &'a AssetRef,
+    bytes: Cow<'a, [u8]>,
+    /// The most pixels it decodes to; 0 for an SVG, which is drawn at the size asked for.
+    pixels: u64,
+}
+
 impl LocalActions {
     /// The image `value` names, decoded within the actions' limits: one of the project's, or one
     /// an earlier action in this run made (chains).
-    fn raster(&self, value: Option<&Value>) -> Result<Raster, String> {
-        self.raster_with_svg(value, None)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn raster(&self, value: Option<&Value>, step: &Step<'_>) -> Result<Raster, String> {
+        self.raster_within(value, None, ImageLimits::default(), step).map(|(raster, _)| raster)
     }
 
-    fn raster_with_svg(&self, value: Option<&Value>, svg_edge: Option<u32>) -> Result<Raster, String> {
+    /// [`Self::raster`] of a photo of up to 50 megapixels, for what makes it smaller first.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn large_raster(&self, value: Option<&Value>, step: &Step<'_>) -> Result<Raster, String> {
+        self.raster_within(value, None, ImageLimits::large(), step).map(|(raster, _)| raster)
+    }
+
+    fn raster_within(&self, value: Option<&Value>, svg_edge: Option<u32>, actions: ImageLimits, step: &Step<'_>) -> Result<(Raster, f64), String> {
+        self.decode(self.encoded(value, svg_edge.is_some(), actions, step)?, svg_edge, actions)
+    }
+
+    /// The file of the image `value` names, or with `svg` of the SVG, once the storage is free.
+    /// Its size is within `actions`. Decode it with [`Self::decode`] and the same limits.
+    fn encoded<'a>(&'a self, value: Option<&'a Value>, svg: bool, actions: ImageLimits, step: &Step<'_>) -> Result<Encoded<'a>, String> {
         self.check_work()?;
         let Some(Value::Media(source)) = value else { return Err("connect an image first".into()) };
-        if svg_edge.is_some() && source.mime.essence() != nodecraft_media::svg::MIME {
+        if svg && source.mime.essence() != nodecraft_media::svg::MIME {
             return Err("Rasterize SVG requires an SVG image".into());
         }
-        if svg_edge.is_none() && source.mime.essence() == nodecraft_media::svg::MIME {
+        if !svg && source.mime.essence() == nodecraft_media::svg::MIME {
             return Err("This tool needs a raster image; connect a Rasterize SVG action first".into());
         }
         let staged = self
@@ -270,86 +349,193 @@ impl LocalActions {
             .transpose()?;
         // This executes on the action worker. The same bounded image capability as card
         // previews pins native sources and authenticates encoded bytes before decoding.
-        let native = if staged.is_none() && self.assets.get(&source.hash).is_none() {
-            let input = self.assets.preview_read(source).map_err(|error| match error {
-                nodecraft_format::PreviewReadError::Missing => "the input image isn't in this project",
+        let bytes = if let Some(staged) = staged {
+            Cow::Owned(staged)
+        } else if let Some(resident) = self.resident(&source.hash) {
+            self.charge_work(u64::try_from(resident.len()).unwrap_or(u64::MAX))?;
+            resident
+        } else {
+            let input = self.stored(source).map_err(|error| match error {
+                PreviewReadError::Missing => "the input image isn't in this project",
                 _ => "the input image can't be read",
             })?;
             self.charge_work(input.byte_len())?;
-            Some(input.read_verified(&Default::default(), &Default::default()).map_err(|_| "the input image can't be read")?)
-        } else {
-            None
+            Cow::Owned(self.read_stored(&input, step).map_err(|unread| unread.reason(|_| "the input image can't be read".into()))?)
         };
-        let bytes = staged.as_deref().or(native.as_deref()).or_else(|| self.assets.get(&source.hash)).ok_or("the input image isn't in this project")?;
-        if staged.is_none() && native.is_none() {
-            self.charge_work(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
+        if svg {
+            return Ok(Encoded { source, bytes, pixels: 0 });
         }
-        let actions = ImageLimits::default();
-        let limits = decode_limits();
+        // The size first, from the header alone and within what an import takes: the memory this
+        // action may use would refuse a photo that is too large, or turned, without saying so.
+        let meta = nodecraft_media::probe_image(&bytes, &Default::default()).map_err(|e| format!("the input image can't be read: {e}"))?;
+        let pixels = u64::from(meta.width).saturating_mul(u64::from(meta.height));
+        if pixels > actions.pixels {
+            return Err(too_large(meta.width, meta.height, actions));
+        }
+        // A drag preview works on a smaller copy.
+        let most = self.preview_edge.map_or(u64::MAX, |edge| u64::from(edge).saturating_mul(u64::from(edge)));
+        Ok(Encoded { source, bytes, pixels: pixels.min(most) })
+    }
+
+    /// `image` within `actions`, or as an SVG drawn `svg_edge` across, and how many of its pixels
+    /// stand for one of the full-size image: 1, or less in a drag preview that works on a smaller
+    /// copy. Settings counted in pixels are multiplied by it, so the preview shows what the
+    /// recorded result will.
+    fn decode(&self, image: Encoded<'_>, svg_edge: Option<u32>, actions: ImageLimits) -> Result<(Raster, f64), String> {
+        let (source, bytes) = (image.source, &*image.bytes);
+        let limits = decode_limits(actions);
         if let Some(edge) = svg_edge {
             let svg = nodecraft_media::svg::render(bytes, edge, &limits).map_err(|e| format!("the SVG can't be rasterized: {e}"))?;
             self.check_work()?;
-            return Raster::new(svg.width, svg.height, svg.rgba, actions).map_err(|e| format!("the SVG can't be processed: {e}"));
+            let raster = Raster::new(svg.width, svg.height, svg.rgba, actions).map_err(|e| format!("the SVG can't be processed: {e}"))?;
+            return Ok((raster, 1.0));
         }
-        let meta = nodecraft_media::probe_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
-        if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > actions.pixels {
-            return Err(format!("the input image is larger than {} megapixels", actions.pixels / 1_000_000));
-        }
-        let (_, decoded) = nodecraft_media::decode_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
-        if let Some(edge) = self.preview_edge.filter(|edge| decoded.width().max(decoded.height()) > *edge) {
+        let (_, decoded) = nodecraft_format::decode_image(&source.meta, bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
+        let scale = self.scales.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash).copied().unwrap_or(1.0);
+        let longer = decoded.width().max(decoded.height());
+        if let Some(edge) = self.preview_edge.filter(|edge| longer > *edge) {
             let small = nodecraft_media::thumbnail(&decoded, edge).map_err(|e| format!("the input image can't be read: {e}"))?;
-            return Raster::new(small.width(), small.height(), small.into_rgba(), actions).map_err(|e| format!("the image can't be processed: {e}"));
+            let scale = scale * f64::from(small.width().max(small.height())) / f64::from(longer);
+            let raster = Raster::new(small.width(), small.height(), small.into_rgba(), actions).map_err(|e| format!("the image can't be processed: {e}"))?;
+            return Ok((raster, scale));
         }
         let rgba = decoded.into_rgba8();
-        Raster::new(rgba.width(), rgba.height(), rgba.into_raw(), actions).map_err(|e| format!("the image can't be processed: {e}"))
+        let raster = Raster::new(rgba.width(), rgba.height(), rgba.into_raw(), actions).map_err(|e| format!("the image can't be processed: {e}"))?;
+        Ok((raster, scale))
     }
 
-    /// Encodes `out` as PNG into staging; its reference.
+    /// Encodes `out` into staging; its reference. It is a PNG, or a JPEG where that would be
+    /// larger than a project keeps and nothing in the image is transparent: a large photo.
     fn stage(&self, out: &Raster) -> Result<Value, String> {
         self.charge_work(u64::from(out.width()).saturating_mul(u64::from(out.height())))?;
-        let png =
-            nodecraft_media::encode_png(out.width(), out.height(), out.pixels(), &decode_limits()).map_err(|e| format!("the result can't be encoded: {e}"))?;
-        if png.len() > nodecraft_format::MAX_ASSET_BYTES {
-            return Err(format!("the result is larger than {} MiB; make it smaller first (Resize)", nodecraft_format::MAX_ASSET_BYTES / (1024 * 1024)));
-        }
+        let most = nodecraft_format::MAX_ASSET_BYTES;
+        let file = nodecraft_media::encode_within(out.width(), out.height(), out.pixels(), &decode_limits(ImageLimits::large()), most)
+            .map_err(|e| format!("the result can't be encoded: {e}"))?
+            .ok_or_else(|| format!("the result is larger than {} MiB; {SMALLER_FIRST} (Resize)", most / (1024 * 1024)))?;
         self.check_work()?;
-        let hash = self.staged.lock().unwrap_or_else(PoisonError::into_inner).insert(&png).map_err(|e| e.message)?;
-        let mime = "image/png".parse().map_err(|_| "image/png isn't a media type".to_owned())?;
+        let hash = self.staged.lock().unwrap_or_else(PoisonError::into_inner).insert(&file.bytes).map_err(|e| e.message)?;
+        let mime = file.mime.parse().map_err(|_| format!("{} isn't a media type", file.mime))?;
         Ok(Value::Media(AssetRef { hash, mime, meta: MediaMeta { width: Some(out.width()), height: Some(out.height()), ..MediaMeta::default() } }))
     }
 
-    fn image(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    /// [`Self::stage`] for a result made from an image at `scale` ([`Self::decode`]), so an
+    /// action after it scales its settings too.
+    fn stage_scaled(&self, out: &Raster, scale: f64) -> Result<Value, String> {
+        let staged = self.stage(out)?;
+        if let Value::Media(asset) = &staged {
+            let mut scales = self.scales.lock().unwrap_or_else(PoisonError::into_inner);
+            if scale == 1.0 {
+                scales.remove(&asset.hash);
+            } else {
+                scales.insert(asset.hash, scale);
+            }
+        }
+        Ok(staged)
+    }
+
+    fn image(&self, action: &str, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         if action == nodecraft_nodes::svg::RASTERIZE {
             let edge = u32::try_from(whole(params, "edge")?).ok().filter(|n| (1..=2048).contains(n)).ok_or("SVG raster edge must be 1 to 2048")?;
             if params.len() != 1 || inputs.len() != 1 {
                 return Err("SVG rasterization requires one image and one edge setting".into());
             }
-            return self.stage(&self.raster_with_svg(inputs.first(), Some(edge))?);
+            let source = self.encoded(inputs.first(), true, ImageLimits::default(), step)?;
+            let _turn = self.turn(step)?;
+            return self.stage(&self.decode(source, Some(edge), ImageLimits::default())?.0);
         }
-        let request = image_request(action, params)?;
-        let source = self.raster(inputs.first())?;
-        let overlay = if action == "image.overlay" { Some(self.raster(inputs.get(1))?) } else { None };
+        // What an action takes doesn't depend on the scale of its input.
+        let most = if image_request(action, params, 1.0).is_ok_and(|request| request.takes_large()) { ImageLimits::large() } else { ImageLimits::default() };
+        let source = self.encoded(inputs.first(), false, most, step)?;
+        let overlay = if action == "image.overlay" { Some(self.encoded(inputs.get(1), false, ImageLimits::default(), step)?) } else { None };
+        let _turn = self.turn(step)?;
+        let (source, scale) = self.decode(source, None, most)?;
+        let limits = if ImageLimits::is_large(source.width(), source.height()) { most } else { ImageLimits::default() };
+        let request = image_request(action, params, scale)?;
+        let overlay = overlay.map(|overlay| self.decode(overlay, None, ImageLimits::default())).transpose()?.map(|(raster, _)| raster);
         let inputs = nodecraft_actions::image::ImageInputs { source: &source, overlay: overlay.as_ref() };
-        let mut executor = CpuExecutor::serial().with_work_check(self.work_check());
-        let result = request.execute(inputs, &mut executor, ImageLimits::default()).map_err(|e| self.control_error(format!("{action} failed: {e}")))?;
+        // The GPU path keeps to the ordinary limits, so a larger photo goes to the CPU.
+        let result = match self.image_on_gpu(&request, inputs)? {
+            Some(result) => result,
+            None => {
+                let mut executor = CpuExecutor::serial().with_work_check(self.work_check());
+                request.execute(inputs, &mut executor, limits).map_err(|e| self.control_error(format!("{action} failed: {e}")))?
+            }
+        };
         match result {
-            ImageResult::Image(out) => self.stage(&out),
+            ImageResult::Image(out) => self.stage_scaled(&out, scale),
             // Duplicate's copies are the same image: encode once, refer to it as often as asked.
             ImageResult::Images(all) => match all.first() {
                 Some(first) if all.iter().all(|r| r.width() == first.width() && r.height() == first.height() && r.pixels() == first.pixels()) => {
-                    let one = self.stage(first)?;
+                    let one = self.stage_scaled(first, scale)?;
                     Ok(Value::List(vec![one; all.len()]))
                 }
-                _ => all.iter().map(|out| self.stage(out)).collect::<Result<Vec<_>, _>>().map(Value::List),
+                _ => all.iter().map(|out| self.stage_scaled(out, scale)).collect::<Result<Vec<_>, _>>().map(Value::List),
             },
         }
     }
 }
 
-/// Decoding and encoding limits matching what the actions accept: their edge, and their pixel
+impl LocalActions {
+    /// `request` on the GPU, when the desktop app turned it on and one is there (#1058); `None`
+    /// runs it on the CPU. A result is charged the work it would take on the CPU, so a live round's
+    /// budget counts it the same way; one that falls back is charged by the CPU as it goes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn image_on_gpu(&self, request: &ImageRequest, inputs: nodecraft_actions::image::ImageInputs<'_>) -> Result<Option<ImageResult>, String> {
+        if !image_gpu::enabled() {
+            return Ok(None);
+        }
+        // A request the CPU would refuse is left to it, which says why.
+        let Ok(work) = request.prepare(inputs, ImageLimits::default()).and_then(|prepared| prepared.reference_work()) else { return Ok(None) };
+        self.check_work()?;
+        let Some(result) = image_gpu::execute(request, inputs, ImageLimits::default(), &|| self.check_work().is_err()) else { return Ok(None) };
+        self.charge_work(work)?;
+        Ok(Some(result))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn image_on_gpu(&self, _: &ImageRequest, _: nodecraft_actions::image::ImageInputs<'_>) -> Result<Option<ImageResult>, String> {
+        Ok(None)
+    }
+}
+
+const REDUCE_FIRST: &str = "reduce it first";
+const SMALLER_FIRST: &str = "make it smaller first";
+const SMALLER_ELSEWHERE: &str = "use a smaller copy made in another app";
+
+/// Why an action refuses an image of this size, and what to do about it.
+fn too_large(width: u32, height: u32, limits: ImageLimits) -> String {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let has = pixels as f64 / 1_000_000.0;
+    let most = ImageLimits::large().pixels;
+    if pixels > most {
+        // No card takes it, the one that would reduce it included.
+        return format!("the input image has {has:.1} megapixels, and NodeCraft works on at most {}; {SMALLER_ELSEWHERE}", most / 1_000_000);
+    }
+    format!("the input image has {has:.1} megapixels, and this takes at most {}; {REDUCE_FIRST}", limits.pixels / 1_000_000)
+}
+
+/// Whether an action failed for `reason` because a photo is too large for it, which `image.reduce`
+/// puts right.
+pub fn is_too_large(reason: &str) -> bool {
+    reason.contains(REDUCE_FIRST) || reason.contains(SMALLER_FIRST)
+}
+
+/// Whether an action failed for `reason` because a photo is too large for every card here.
+pub fn is_too_large_to_reduce(reason: &str) -> bool {
+    reason.contains(SMALLER_ELSEWHERE)
+}
+
+const CONVERT_FIRST: &str = "convert it for editing first";
+
+/// Whether an action failed for `reason` because a video has to be converted before it can be
+/// edited, which `video.convert` puts right.
+pub fn needs_conversion(reason: &str) -> bool {
+    reason.contains(CONVERT_FIRST)
+}
+
+/// Decoding and encoding limits matching what `actions` accept: their edge, and their pixel
 /// count at four bytes each plus the decoder's working copy.
-pub(crate) fn decode_limits() -> nodecraft_media::Limits {
-    let actions = ImageLimits::default();
+pub(crate) fn decode_limits(actions: ImageLimits) -> nodecraft_media::Limits {
     nodecraft_media::Limits {
         max_width: actions.edge,
         max_height: actions.edge,
@@ -360,11 +546,16 @@ pub(crate) fn decode_limits() -> nodecraft_media::Limits {
 
 impl LocalActions {
     /// A brush mask over its image, or an image on an expanded canvas (#102).
-    fn mask(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    fn mask(&self, action: &str, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         use nodecraft_actions::mask::{self, Margins, MaskOptions, Strokes};
-        let source = self.raster(inputs.first())?;
+        let source = self.encoded(inputs.first(), false, ImageLimits::default(), step)?;
+        let _turn = self.turn(step)?;
+        let (source, scale) = self.decode(source, None, ImageLimits::default())?;
         let out = if action == "image.expand" {
-            let side = |name| whole(params, name).and_then(|v| u32::try_from(v).map_err(|_| format!("the {name} margin is too large")));
+            let side = |name| {
+                let margin = whole(params, name).and_then(|v| u32::try_from(v).map_err(|_| format!("the {name} margin is too large")))?;
+                Ok::<_, String>(if scale < 1.0 { (f64::from(margin) * scale).round() as u32 } else { margin })
+            };
             let margins = Margins { left: side("left")?, top: side("top")?, right: side("right")?, bottom: side("bottom")? };
             mask::expand_controlled(&source, margins, ImageLimits::default(), self.work_check().as_ref())
         } else {
@@ -374,7 +565,7 @@ impl LocalActions {
             mask::render_controlled(&strokes, options, &source, ImageLimits::default(), self.work_check().as_ref())
         }
         .map_err(|e| self.control_error(format!("{action} failed: {e}")))?;
-        self.stage(&out)
+        self.stage_scaled(&out, scale)
     }
 }
 
@@ -383,21 +574,31 @@ mod capture_state;
 pub use capture_state::{CLOSE_WAIT as CAPTURE_CLOSE_WAIT, Shutdown as CaptureShutdown, shutdown as shutdown_captures};
 pub(crate) mod control;
 mod document;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod image_gpu;
 pub(crate) mod layers;
 mod mesh;
 mod mesh_capture;
 mod mesh_turntable;
 mod shader_state;
+mod storage;
+use storage::Step;
+pub use storage::{STORAGE_BUSY, is_storage_busy};
 pub(crate) mod timeline;
 mod video;
+#[cfg(not(target_arch = "wasm32"))]
+mod video_batch;
+mod video_convert;
 mod video_frames;
 mod video_look;
+#[cfg(not(target_arch = "wasm32"))]
+mod video_progress;
 mod video_split;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod video_staging;
 
 impl LocalActions {
-    fn shader(&self, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
+    fn shader(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
         let Some(Value::Text(json)) = params.get(nodecraft_nodes::shader::SPEC_PARAM) else { return Err("the shader is missing".into()) };
         let stored: nodecraft_nodes::shader::StoredShader = serde_json::from_str(json).map_err(|_| "the shader can't be read".to_owned())?;
         let valid = nodecraft_gpu::shader::validate(&crate::shader_cmds::spec(&stored)).map_err(|e| format!("the shader isn't valid: {e}"))?;
@@ -409,7 +610,9 @@ impl LocalActions {
                 _ => p.default as f32,
             })
             .collect();
-        let source = self.raster(inputs.first())?;
+        let source = self.encoded(inputs.first(), false, ImageLimits::default(), step)?;
+        let _turn = self.turn(step)?;
+        let (source, scale) = self.decode(source, None, ImageLimits::default())?;
         shader_state::with(|gpu| {
             if gpu.as_ref().is_none_or(nodecraft_gpu::shader::ShaderRunner::is_lost) {
                 *gpu = Some(nodecraft_gpu::shader::ShaderRunner::request().map_err(|_| "custom shaders need a GPU, and none is available".to_owned())?);
@@ -434,95 +637,73 @@ impl LocalActions {
             };
             let out =
                 Raster::new(source.width(), source.height(), pixels, ImageLimits::default()).map_err(|e| format!("the shader's result can't be used: {e}"))?;
-            self.stage(&out)
+            self.stage_scaled(&out, scale)
         })
     }
 }
 
 impl ActionExecutor for LocalActions {
+    /// Everything but text, which reads no file, and Duplicate, which only refers to its video:
+    /// a step may have to wait for its files, and the runtime's few threads poll every other job.
     fn long_running(&self, action: &str) -> bool {
-        action == nodecraft_nodes::mesh::PHOTO
-            || action == nodecraft_nodes::mesh::VIEWS
-            || action == nodecraft_nodes::mesh::TURNTABLE
-            || action == nodecraft_nodes::timeline::ID
-            || nodecraft_nodes::video_edit::IDS.contains(&action)
-            || nodecraft_nodes::video_frames::IDS.contains(&action)
-            || nodecraft_nodes::video_look::IDS.contains(&action)
-            || nodecraft_nodes::video_split::IDS.contains(&action)
+        !action.starts_with("text.") && action != nodecraft_nodes::video_look::DUPLICATE
     }
 
     fn execute_cancellable(&self, action: &str, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
-        self.check_work()?;
-        if cancelled() {
-            return Err(self.control_error("action was cancelled".into()));
-        }
-        if action == nodecraft_nodes::mesh::TURNTABLE {
-            return self.turntable(params, inputs, &|| cancelled() || self.capture_cancel.load(Ordering::Acquire));
-        }
-        if action == nodecraft_nodes::mesh::PHOTO || action == nodecraft_nodes::mesh::VIEWS {
-            return self.capture_mesh(action, params, inputs, &|| cancelled() || self.capture_cancel.load(Ordering::Acquire));
-        }
-        if action == nodecraft_nodes::timeline::ID {
-            return self.timeline(params, inputs, cancelled);
-        }
-        if nodecraft_nodes::video_edit::IDS.contains(&action) {
-            return self.video_edit(action, params, inputs, cancelled);
-        }
-        if nodecraft_nodes::video_frames::IDS.contains(&action) {
-            return self.video_frames(action, params, inputs, cancelled);
-        }
-        if nodecraft_nodes::video_look::IDS.contains(&action) {
-            return self.video_look(action, params, inputs, cancelled);
-        }
-        if nodecraft_nodes::video_split::IDS.contains(&action) {
-            return self.video_split(action, params, inputs, cancelled);
-        }
-        self.execute(action, params, inputs)
+        self.execute_watched(action, params, inputs, Watch::quiet(cancelled))
     }
 
     fn execute(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
-        self.check_work()?;
-        if action == nodecraft_nodes::timeline::ID {
-            return self.timeline(params, inputs, &|| false);
-        }
-        if nodecraft_nodes::video_edit::IDS.contains(&action) {
-            return self.video_edit(action, params, inputs, &|| false);
-        }
-        if nodecraft_nodes::video_frames::IDS.contains(&action) {
-            return self.video_frames(action, params, inputs, &|| false);
-        }
-        if nodecraft_nodes::video_look::IDS.contains(&action) || action == nodecraft_nodes::video_look::DUPLICATE {
-            return self.video_look(action, params, inputs, &|| false);
-        }
-        if nodecraft_nodes::video_split::IDS.contains(&action) {
-            return self.video_split(action, params, inputs, &|| false);
-        }
-        if action == nodecraft_nodes::shader::ID {
-            return self.shader(params, inputs);
-        }
-        if action == nodecraft_nodes::mask::ID || action == "image.expand" {
-            return self.mask(action, params, inputs);
-        }
-        if action == nodecraft_nodes::mesh::CONVERT {
-            return self.convert_mesh(params, inputs);
-        }
+        self.execute_watched(action, params, inputs, Watch::quiet(&|| false))
+    }
+
+    fn execute_watched(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        let step = &Step::new(watch);
+        self.check_step(step)?;
         if action == nodecraft_nodes::mesh::TURNTABLE {
-            return self.turntable(params, inputs, &|| self.capture_cancel.load(Ordering::Acquire));
+            return self.turntable(params, inputs, step);
         }
         if action == nodecraft_nodes::mesh::PHOTO || action == nodecraft_nodes::mesh::VIEWS {
-            return self.capture_mesh(action, params, inputs, &|| self.capture_cancel.load(Ordering::Acquire));
+            return self.capture_mesh(action, params, inputs, step);
+        }
+        if action == nodecraft_nodes::timeline::ID {
+            return self.timeline(params, inputs, step);
+        }
+        if nodecraft_nodes::video_edit::IDS.contains(&action) {
+            return self.video_edit(action, params, inputs, step);
+        }
+        if nodecraft_nodes::video_frames::IDS.contains(&action) {
+            return self.video_frames(action, params, inputs, step);
+        }
+        if nodecraft_nodes::video_look::IDS.contains(&action) || action == nodecraft_nodes::video_look::DUPLICATE {
+            return self.video_look(action, params, inputs, step);
+        }
+        if nodecraft_nodes::video_split::IDS.contains(&action) {
+            return self.video_split(action, params, inputs, step);
+        }
+        if action == nodecraft_nodes::video_convert::ID {
+            return self.video_convert(params, inputs, step);
+        }
+        if action == nodecraft_nodes::shader::ID {
+            return self.shader(params, inputs, step);
+        }
+        if action == nodecraft_nodes::mask::ID || action == "image.expand" {
+            return self.mask(action, params, inputs, step);
+        }
+        if action == nodecraft_nodes::mesh::CONVERT {
+            return self.convert_mesh(params, inputs, step);
         }
         if action == nodecraft_nodes::document::PAGES {
-            return self.document_pages(params, inputs);
+            return self.document_pages(params, inputs, step);
         }
         if action == nodecraft_nodes::document::TEXT {
-            return self.document_text(params, inputs);
+            return self.document_text(params, inputs, step);
         }
         if action == nodecraft_nodes::layers::ID {
-            return self.layers(params, inputs);
+            return self.layers(params, inputs, step);
         }
         if action.starts_with("image.") {
-            return self.image(action, params, inputs);
+            return self.image(action, params, inputs, step);
         }
         // A Replace node with nothing to find yet passes its text through.
         if action == "text.replace" && params.get("find").is_some_and(|f| *f == Value::Text(String::new())) {

@@ -34,6 +34,29 @@ fn three_cards() -> (NodeCraftApp, egui::Context, Vec<NodeId>) {
     (app, ctx, ids)
 }
 
+/// #1107: the interface size changes and saves the person's setting, so it isn't a read an
+/// assisting agent may run without asking.
+#[test]
+fn interface_size_commands_are_host_effects_not_reads() {
+    let (mut app, ctx, _) = three_cards();
+    let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
+    for (id, params) in [("view.ui_scale.increase", json!({})), ("view.ui_scale.decrease", json!({})), ("view.ui_scale.set", json!({"percent": 150}))] {
+        assert!(matches!(live.impact(id, &params).unwrap(), nodecraft_engine::impact::Impact::Host(_)), "{id}");
+    }
+    assert_eq!(app.interface_size().percent(), 100, "judging the impact changes nothing");
+}
+
+/// The theme and motion are the person's settings too.
+#[test]
+fn appearance_commands_are_host_effects_not_reads() {
+    let (mut app, ctx, _) = three_cards();
+    let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
+    for (id, params) in [("view.theme.set", json!({"theme": "light"})), ("view.motion.set", json!({"motion": "less"}))] {
+        assert!(matches!(live.impact(id, &params).unwrap(), nodecraft_engine::impact::Impact::Host(_)), "{id}");
+    }
+    assert_eq!(app.theme, nodecraft_ui_egui::theme::ThemeKind::Dark, "judging the impact changes nothing");
+}
+
 #[test]
 fn an_agent_formats_named_cards_it_never_selected_in_one_undo_step() {
     let (mut app, ctx, ids) = three_cards();
@@ -46,7 +69,7 @@ fn an_agent_formats_named_cards_it_never_selected_in_one_undo_step() {
     {
         let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
         live.enabled("canvas.auto_format", &params).unwrap();
-        assert_eq!(live.impact("canvas.auto_format", &params).unwrap(), nodecraft_engine::impact::Impact::Edit);
+        assert!(matches!(live.impact("canvas.auto_format", &params).unwrap(), nodecraft_engine::impact::Impact::Edit(_)));
     }
     assert_eq!(positions(&app), before, "judging a format moves nothing");
     let mut connection = connection();
@@ -151,6 +174,33 @@ fn an_agent_opens_discussions_and_the_tag_filter_in_the_window() {
     assert_eq!((app.session.document(), app.session.revision()), (&document, revision), "view commands leave the document alone");
     let refused = run(&mut app, &ctx, &mut connection, "comment.compose", json!({"pos":{"x":0,"y":0}})).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Unsupported);
+}
+
+/// Over the control channel, and so for MCP clients: what is on the list changes the window, the rest
+/// is refused with the reason, and says nothing of what a person chose.
+#[test]
+fn an_agent_sets_only_the_settings_on_the_list() {
+    use nodecraft_engine::settings::schema::{AGENTS_MAY_SET, PERSON_ONLY, SETTINGS};
+    let (mut app, ctx, _) = three_cards();
+    let (document, revision) = (app.session.document().clone(), app.session.revision());
+    let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
+    let zoom = json!({"name": "canvas.scroll", "value": "zoom"});
+    assert!(matches!(live.impact("settings.set", &zoom).unwrap(), nodecraft_engine::impact::Impact::Host(_)));
+    let mut connection = connection();
+    let scroll =
+        |app: &mut NodeCraftApp, connection: &mut Connection| run(app, &ctx, connection, "settings.get", json!({"name": "canvas.scroll"})).unwrap().to_string();
+    assert!(scroll(&mut app, &mut connection).contains("\"pan\""), "judging the impact changes nothing");
+    run(&mut app, &ctx, &mut connection, "settings.set", zoom).unwrap();
+    draw(&mut app, &ctx);
+    assert!(scroll(&mut app, &mut connection).contains("\"zoom\""));
+    for (name, _) in PERSON_ONLY {
+        let error = run(&mut app, &ctx, &mut connection, "settings.set", json!({"name": name, "value": null})).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Forbidden | ErrorKind::NotFound), "{name}: {error:?}");
+    }
+    let unknown = run(&mut app, &ctx, &mut connection, "settings.set", json!({"name": "automation.mcp_server", "value": true})).unwrap_err();
+    assert!(unknown.kind == ErrorKind::NotFound && AGENTS_MAY_SET.iter().all(|name| unknown.message.contains(name)), "{unknown:?}");
+    assert_eq!(AGENTS_MAY_SET.len() + PERSON_ONLY.len(), SETTINGS.len());
+    assert_eq!((app.session.document(), app.session.revision()), (&document, revision), "settings are no part of the project");
 }
 
 #[test]

@@ -49,9 +49,9 @@ runs:
         sudo apt-get install -y --no-install-recommends \
           libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev
 
-    - name: toolchain
+    - name: toolchain (rust-toolchain.toml, with its components and the wasm target)
       shell: bash
-      run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup target add wasm32-unknown-unknown
+      run: rustup toolchain install --no-self-update
 
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
@@ -87,11 +87,20 @@ runs:
     # only compiles on Linux is still a broken provider.
     - name: clippy
       shell: bash
-      run: cargo clippy --workspace --all-targets --features nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/gemini-images -- -D warnings
+      run: cargo clippy --workspace --all-targets --features nodecraft-providers/all-adapters -- -D warnings
 
     - name: tests
       shell: bash
-      run: cargo nextest run --workspace --features nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/gemini-images --profile ci
+      run: cargo nextest run --workspace --features nodecraft-providers/all-adapters --profile ci
+
+    # A few seconds, with what the step above built. Its slow sibling, which fuzzes the templates, runs
+    # in nightly.yml. nextest fails when the filter matches nothing, so a rename can't skip it.
+    - name: panic hunt (every command with hostile parameters)
+      if: steps.plat.outputs.once == 'true'
+      shell: bash
+      run: >-
+        cargo nextest run --workspace --features nodecraft-providers/all-adapters --profile ci
+        --run-ignored only -E 'package(=nodecraft-engine) & binary(=panic_hunt) & test(=panic_hunt)'
 
     - name: Native video protocol (no external tools required)
       shell: bash
@@ -129,7 +138,7 @@ runs:
 
     - name: doctests
       shell: bash
-      run: cargo test --doc --workspace --features nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/gemini-images
+      run: cargo test --doc --workspace --features nodecraft-providers/all-adapters
 
     # `cargo xtask layers` does not validate decision records on its own: only `cargo xtask ci` wires
     # decisions into it (xtask/src/main.rs). So the validator is named here. It runs on Linux only,
@@ -139,3 +148,15 @@ runs:
       if: steps.plat.outputs.once == 'true'
       shell: bash
       run: cargo xtask layers && cargo run -p xtask -- decisions && cargo xtask wasm
+
+    # The browser tests (#1038) compiled to wasm32 and run in headless Chrome. The runner must be the
+    # wasm-bindgen version in Cargo.lock, so it is installed at exactly that version; the image's
+    # chromedriver matches its preinstalled Chrome.
+    - name: browser tests (headless Chrome)
+      if: steps.plat.outputs.once == 'true'
+      shell: bash
+      run: |
+        set -eu
+        version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+        cargo install wasm-bindgen-cli --version "$version" --locked
+        CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo xtask browser

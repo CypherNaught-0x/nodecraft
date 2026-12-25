@@ -41,7 +41,7 @@ const ADDED: nodecraft_types::NodeId = nodecraft_types::NodeId::from_bytes([83; 
 
 /// A session that edits and "crashes" (no clean close): its journal holds the edit.
 fn crash(dir: &Scratch) -> Vec<u8> {
-    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
     let canvas = app.canvas;
     let node = nodecraft_graph::Node::new(ADDED, "source.text");
     app.session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": node})).unwrap();
@@ -73,7 +73,7 @@ impl Held {
 }
 
 fn launch(dir: &Scratch, spawn: &Spawn) -> Harness<'static, NodeCraftApp> {
-    let setup = StorageSetup { recovery: dir.journal(), open: None };
+    let setup = StorageSetup { recovery: dir.journal(), locks: None, open: None };
     let (app, kept, _) = NodeCraftApp::from_storage_setup_with(Default::default(), Some(setup), "unused", spawn).unwrap();
     assert!(kept.is_none(), "nothing is kept on the calling thread");
     Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app)
@@ -104,7 +104,7 @@ fn the_first_frame_shows_the_keep_aside_and_frames_go_on_while_it_is_held() {
     let mut h = launch(&dir, &held.spawn());
     // The first frame: the window is up, and nothing has been read or written yet.
     h.step();
-    assert!(h.query_by_label("Keeping unsaved work safe…").is_some(), "the first frame shows the keep-aside");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Keeping unsaved work safe…").is_some(), "the first frame shows the keep-aside");
     assert!(h.query_by_label("Decide later").is_some());
     let started = Instant::now();
     for _ in 0..30 {
@@ -119,12 +119,12 @@ fn the_first_frame_shows_the_keep_aside_and_frames_go_on_while_it_is_held() {
     assert!(h.state().recovery_deciding(), "nothing that could replace the document runs meanwhile");
     let canvas = h.state().canvas;
     let refused = h.state_mut().session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": nodecraft_graph::Node::new(ADDED, "source.text")}));
-    assert_eq!(refused.unwrap_err().kind, ErrorKind::Busy, "no surface changes the sample project meanwhile");
+    assert_eq!(refused.unwrap_err().kind, ErrorKind::Busy, "no surface changes the starter project meanwhile");
 
     held.release();
     settle(&mut h);
-    assert!(h.query_by_label("Keeping unsaved work safe…").is_none());
-    assert!(h.query_by_label("Recover unsaved work?").is_some(), "then the question is asked");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Keeping unsaved work safe…").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some(), "then the question is asked");
     assert!(h.query_by_label_contains("1 unsaved change to").is_some());
     assert!(h.state().session.file_status().available, "and the session owns the journal");
     assert_eq!(dir.copies(), ["session.journal.unrecovered-1"], "no partial copy is left");
@@ -138,7 +138,7 @@ fn recover_after_a_background_keep_aside_brings_the_work_back() {
     crash(&dir);
     let mut h = launch(&dir, &thread_spawn());
     settle(&mut h);
-    assert!(h.query_by_label("Recover unsaved work?").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some());
     h.get_by_label("Recover").click();
     let deadline = Instant::now() + Duration::from_secs(20);
     while h.state().session.file_status().operation.is_some() || h.state().recovery.is_some() {
@@ -173,7 +173,7 @@ fn decide_later_keeps_every_byte_and_leaves_the_journal_for_the_next_launch() {
     // The next launch keeps it aside as usual.
     let mut next = launch(&dir, &thread_spawn());
     settle(&mut next);
-    assert!(next.query_by_label("Recover unsaved work?").is_some());
+    assert!(next.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some());
     assert_eq!(std::fs::read(dir.0.join("session.journal.unrecovered-1")).unwrap(), before);
 }
 
@@ -225,7 +225,7 @@ fn quitting_after_it_finished_but_before_a_frame_took_it_in_decides_the_journal_
     // The kept copy is offered next time, and the live journal isn't kept a second time.
     let mut next = launch(&dir, &thread_spawn());
     settle(&mut next);
-    assert!(next.query_by_label("Recover unsaved work?").is_some());
+    assert!(next.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some());
     assert_eq!(dir.copies(), ["session.journal.unrecovered-1"]);
 }
 
@@ -242,12 +242,30 @@ fn a_damaged_earlier_copy_is_skipped_off_the_ui_thread() {
     let held = Held::default();
     let mut h = launch(&dir, &held.spawn());
     h.step();
-    assert!(h.query_by_label("Keeping unsaved work safe…").is_some(), "the window is up before any copy is read");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Keeping unsaved work safe…").is_some(), "the window is up before any copy is read");
     held.release();
     settle(&mut h);
-    assert!(h.query_by_label("Recover unsaved work?").is_some(), "the copy that replays is offered");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some(), "the copy that replays is offered");
     assert_eq!(h.state().recovery.as_ref().map(|offer| offer.kept.clone()), Some(dir.0.join("session.journal.unrecovered-1")));
     assert_eq!(std::fs::read(dir.0.join("session.journal.unrecovered-2")).unwrap(), b"not a journal", "the damaged copy is left for the person");
+}
+
+/// The window's start handed its own (empty) answer on while the search ran, looking at the copies
+/// itself: it held their locks, the search found them in use, and nobody was asked.
+#[test]
+fn only_the_search_in_the_background_looks_at_earlier_copies() {
+    let dir = Scratch::new("once");
+    let good = crash(&dir);
+    let copy = dir.0.join("session.journal.unrecovered-1");
+    std::fs::write(&copy, &good).unwrap();
+    std::fs::remove_file(dir.journal()).unwrap();
+    let held = Held::default();
+    let mut h = launch(&dir, &held.spawn());
+    h.state_mut().attach_recovery(dir.journal(), None);
+    assert!(!dir.0.join("session.journal.unrecovered-1.lock").exists(), "the copy isn't opened while the search is still to come");
+    held.release();
+    settle(&mut h);
+    assert_eq!(h.state().recovery.as_ref().map(|offer| offer.kept.clone()), Some(copy));
 }
 
 #[test]
@@ -343,7 +361,7 @@ fn render_keep_aside1053_evidence() {
     let dir = Scratch::new("evidence");
     crash(&dir);
     let held = Held::default();
-    let setup = StorageSetup { recovery: dir.journal(), open: None };
+    let setup = StorageSetup { recovery: dir.journal(), locks: None, open: None };
     let (app, _, _) = NodeCraftApp::from_storage_setup_with(Default::default(), Some(setup), "unused", &held.spawn()).unwrap();
     let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
@@ -363,7 +381,7 @@ fn render_keep_aside1053_evidence() {
     h.render().unwrap().save(output.join("keep-aside-decided-later.png")).unwrap();
     drop(h);
     // The next launch keeps it aside and asks.
-    let setup = StorageSetup { recovery: dir.journal(), open: None };
+    let setup = StorageSetup { recovery: dir.journal(), locks: None, open: None };
     let (app, _, _) = NodeCraftApp::from_storage_setup_with(Default::default(), Some(setup), "unused", &thread_spawn()).unwrap();
     let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
@@ -373,7 +391,7 @@ fn render_keep_aside1053_evidence() {
 
 /// A crashed session with media: images imported and placed, saved to `file` first when given.
 fn crash_with_media(dir: &Scratch, file: Option<&Path>) -> Vec<nodecraft_types::Blake3> {
-    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
     let canvas = app.canvas;
     let mut hashes = Vec::new();
     for n in 0..6u8 {
@@ -447,6 +465,8 @@ fn start_from_last_save_opens_beside_the_reused_replays_media() {
     let hashes = crash_with_media(&dir, Some(&file));
     let mut h = launch(&dir, &thread_spawn());
     settle(&mut h);
+    // An answer that loses the work waits until the question has been there for a second.
+    h.run_steps(5);
     h.get_by_label("Start from last save").click();
     h.step();
     until_idle(&mut h);
@@ -475,4 +495,70 @@ fn decide_later_while_only_looking_for_earlier_copies_still_takes_the_journal_ov
     assert_eq!(std::fs::read(dir.0.join("session.journal.unrecovered-1")).unwrap(), good, "the copy stays");
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": nodecraft_graph::Node::new(ADDED, "source.text")})).unwrap();
+}
+
+/// #367: each replay of an earlier copy is charged, as the live journal's is. A copy whose replay
+/// wouldn't fit stops the scan: the window still takes the journal over, says the earlier work
+/// wasn't checked, and the copy stays.
+#[test]
+fn an_earlier_copy_whose_replay_would_not_fit_is_left_for_next_time() {
+    let dir = Scratch::new("earlier-space");
+    let good = crash(&dir);
+    std::fs::write(dir.0.join("session.journal.unrecovered-1"), &good).unwrap();
+    std::fs::remove_file(dir.journal()).unwrap();
+    let mut storage = NativeStorage::new(dir.journal()).unwrap();
+    storage.set_space_probe(Arc::new(|_| SpaceProbe { recovery_free: Some(1), ..SpaceProbe::default() }));
+    let kept = keep(&dir.journal(), &storage, &TransferCancel::default(), &Progress::default(), true).unwrap();
+    assert!(kept.skipped && kept.offer.is_none() && kept.kept.is_none());
+    let why = kept.skipped_why.expect("the reason is kept for the notice");
+    assert!(why.contains("free") && !why.contains(dir.0.to_str().unwrap()), "sizes, never paths: {why}");
+    assert_eq!(std::fs::read(dir.0.join("session.journal.unrecovered-1")).unwrap(), good, "the copy is left as it was");
+}
+
+/// documents-8: a copy proven unreadable is said once, then never read, copied or scanned for
+/// again, and stays where it is.
+#[test]
+fn an_unreadable_copy_is_not_looked_at_again_once_said() {
+    let dir = Scratch::new("unreadable");
+    std::fs::write(dir.journal(), b"not a journal at all").unwrap();
+    let mut h = launch(&dir, &thread_spawn());
+    settle(&mut h);
+    assert!(h.query_by_label_contains("can't be replayed").is_some());
+    h.get_by_label("Continue").click();
+    h.step();
+    h.step();
+    assert!(h.state().recovery.is_none());
+    h.state_mut().close_storage();
+    drop(h);
+    let copy = dir.0.join("session.journal.unrecovered-1");
+    let held = Held::default();
+    let h = launch(&dir, &held.spawn());
+    assert!(!h.state().keeping_aside(), "nothing to keep or offer");
+    assert!(held.0.lock().unwrap().is_empty(), "and nothing was spawned to find that out");
+    assert!(h.state().session.file_status().available);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"not a journal at all", "the copy is the person's to deal with");
+    drop(h);
+    // Its slot stays taken: other work is kept beside it.
+    let work = crash(&dir);
+    let mut h = launch(&dir, &thread_spawn());
+    settle(&mut h);
+    assert_eq!(std::fs::read(dir.0.join("session.journal.unrecovered-2")).unwrap(), work);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"not a journal at all");
+}
+
+/// Only a replay that proves the copy unreadable marks it: work that couldn't be looked at (here
+/// for want of space, and for a cancel) is offered another time.
+#[test]
+fn a_copy_that_could_not_be_looked_at_is_never_marked_unreadable() {
+    let dir = Scratch::new("unmarked");
+    let good = crash(&dir);
+    std::fs::write(dir.0.join("session.journal.unrecovered-1"), &good).unwrap();
+    std::fs::remove_file(dir.journal()).unwrap();
+    let full = || SpaceProbe { recovery_free: Some(1), ..SpaceProbe::default() };
+    assert!(RecoveryOffer::earlier(&dir.journal(), &TransferCancel::default(), &full).is_err());
+    let cancelled = TransferCancel::default();
+    cancelled.cancel();
+    assert!(RecoveryOffer::earlier(&dir.journal(), &cancelled, &SpaceProbe::default).is_err());
+    let offer = RecoveryOffer::earlier(&dir.journal(), &TransferCancel::default(), &SpaceProbe::default).unwrap().expect("still offered");
+    assert!(offer.found.is_ok());
 }

@@ -2,8 +2,9 @@
 //! through results, delete one or all of them, and extract one to the canvas as a source node.
 //! History is kept oldest first; every edit is one undo step.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::source_grid::{Card, source_card};
 use nodecraft_graph::{Change, Changeset, Node, Position};
-use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, Modality, NodeId, ParamValues, Value};
+use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, Modality, NodeId, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -124,7 +125,7 @@ fn delete(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     Ok(edit(changes, json!({"active": active})))
 }
 
-/// "Clear node": every result goes, in one undo step.
+/// "Clear card": every result goes, in one undo step.
 fn clear(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: NodeParams = params(value)?;
     let node = node(c, p.canvas, p.id)?;
@@ -158,7 +159,7 @@ pub(crate) fn result_value<'a>(
     let port = source.outputs.get(port_index).ok_or_else(|| Error::new(ErrorKind::NotFound, "the node has no outputs"))?;
     // Results are positional: one recorded for a different port layout can't be read by port.
     if generation.outputs.len() != source.outputs.len() {
-        return Err(Error::new(ErrorKind::Conflict, "this result was made for different outputs than the node has now"));
+        return Err(Error::new(ErrorKind::Conflict, "this result was made for different outputs than the card has now"));
     }
     let output = generation.outputs.get(port_index).ok_or_else(|| Error::new(ErrorKind::NotFound, "the result has no value for that output"))?;
     let value = match (output, item) {
@@ -193,10 +194,8 @@ fn extract(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(invalid("position is outside the canvas"));
     }
     let (value, modality) = result_value(c, p.canvas, p.id, p.generation, p.port.as_deref(), p.item)?;
-    let (kind, parameter) = source_kind(modality)?;
-    let supplied: ParamValues = [(parameter.to_owned(), value.clone())].into_iter().collect();
-    let mut extracted = c.kinds.get(kind)?.instantiate_instance(p.node, BTreeMap::new(), &supplied)?;
-    extracted.pos = p.pos;
+    let card = Card { id: p.node, modality, value, config: BTreeMap::new(), title: String::new() };
+    let extracted = source_card(c.kinds, card, p.pos)?;
     let changes = Changeset::new(vec![Change::AddNode { canvas: p.canvas, node: extracted }]);
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result: json!({"id": p.node}), gesture: None })
@@ -209,6 +208,16 @@ pub fn list_items(items: &[Value], fanned: bool) -> impl Iterator<Item = &Value>
         Value::List(inner) if fanned => inner.iter(),
         single => std::slice::from_ref(single).iter(),
     })
+}
+
+/// The batch item that made value `item` of [`list_items`] on output `port`; `None` when the
+/// result isn't a batch's.
+pub(crate) fn fan_of(node: &Node, generation: GenerationId, port: &str, item: usize) -> Option<usize> {
+    let generation = node.history.iter().find(|result| result.id == generation).filter(|result| !result.items.is_empty())?;
+    let output = node.outputs.iter().position(|output| output.name == port)?;
+    let Value::List(items) = generation.outputs.get(output)? else { return None };
+    let counts = items.iter().map(|value| if let Value::List(inner) = value { inner.len() } else { 1 });
+    counts.enumerate().flat_map(|(fan, count)| std::iter::repeat_n(fan, count)).nth(item)
 }
 
 fn enabled(c: &Context<'_>, value: &Json, run: fn(&Context<'_>, &Json) -> Result<Effect, Error>) -> Result<(), Error> {
@@ -237,10 +246,10 @@ fn enabled_extract(c: &Context<'_>, v: &Json) -> Result<(), Error> {
     enabled(c, v, extract)
 }
 
-fn uuid() -> Json {
+pub(crate) fn uuid() -> Json {
     json!({"type": "string", "format": "uuid"})
 }
-fn object(properties: Json, required: &[&str]) -> Json {
+pub(crate) fn object(properties: Json, required: &[&str]) -> Json {
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": required, "properties": properties})
 }
@@ -254,11 +263,10 @@ fn delete_schema() -> Json {
     object(json!({"canvas": uuid(), "id": uuid(), "generation": uuid()}), &["canvas", "id", "generation"])
 }
 fn extract_schema() -> Json {
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     object(
         json!({"canvas": uuid(), "id": uuid(), "generation": uuid(), "port": {"type": "string", "maxLength": 256},
             "item": {"type": "integer", "minimum": 0}, "node": uuid(),
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}}}),
+            "pos": crate::command_schemas::position()}),
         &["canvas", "id", "generation", "node", "pos"],
     )
 }
@@ -307,7 +315,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             id: "history.clear",
-            label: "Clear node",
+            label: "Clear card",
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: node_schema,

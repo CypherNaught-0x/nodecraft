@@ -108,6 +108,35 @@ fn separable(pos:vec2<u32>,which:u32,phase:u32){
   let i=global_pos.y*w+pos.x;if params[4]==6u{output[i]=pack(straight(sum));}else{output[i]=pack(straight(blur_post(global_pos,sum)));}
  }
 }
+// A Gaussian too wide to compute tap by tap: averaged down by params[33], blurred there, and
+// enlarged again. The reduced copy is params[34] by params[35], with two blocks of margin on
+// every side; it lies in scratch twice, one plane for each pass to read while the other is written.
+fn wide_blur(pos:vec2<u32>,which:u32,phase:u32){
+ let k=i32(params[33]);let w=params[34];let h=params[35];let plane=w*h;let cell=pos.y*w+pos.x;let radius=i32(params[31]);
+ if phase==0u{
+  let taps=3*k-2;let start=(vec2<i32>(pos)-vec2<i32>(2))*k-vec2<i32>(k-1);var sum=vec4<f32>(0.0);
+  for(var y=0;y<taps;y++){var row=vec4<f32>(0.0);for(var x=0;x<taps;x++){row+=at(start+vec2<i32>(x,y),which,true)*f(128u+u32(x));}sum+=row*f(128u+u32(y));}
+  scratch[cell]=sum;return;
+ }
+ if phase==1u||phase==2u{
+  var sum=vec4<f32>(0.0);
+  for(var offset=-radius;offset<=radius;offset++){
+   let weight=f(64u+u32(offset+radius));
+   if phase==1u{sum+=scratch[pos.y*w+u32(clamp(i32(pos.x)+offset,0,i32(w)-1))]*weight;}
+   else{sum+=scratch[plane+u32(clamp(i32(pos.y)+offset,0,i32(h)-1))*w+pos.x]*weight;}
+  }
+  if phase==1u{scratch[plane+cell]=sum;}else{scratch[cell]=sum;}return;
+ }
+ let block=pos/vec2<u32>(params[33])+vec2<u32>(2u);let d=(vec2<f32>(pos%vec2<u32>(params[33]))+vec2<f32>(0.5))/f32(params[33])-vec2<f32>(0.5);
+ let before=0.5*(vec2<f32>(0.5)-d)*(vec2<f32>(0.5)-d);let here=vec2<f32>(0.75)-d*d;let after=0.5*(vec2<f32>(0.5)+d)*(vec2<f32>(0.5)+d);
+ var sum=vec4<f32>(0.0);
+ for(var j=0u;j<3u;j++){
+  let row=(block.y+j-1u)*w+block.x;
+  let line=scratch[row-1u]*before.x+scratch[row]*here.x+scratch[row+1u]*after.x;
+  sum+=line*select(select(after.y,here.y,j==1u),before.y,j==0u);
+ }
+ let i=pos.y*params[0]+pos.x;if params[4]==6u{output[i]=pack(straight(sum));}else{output[i]=pack(straight(blur_post(pos,sum)));}
+}
 fn sampled_blur(pos:vec2<u32>)->u32{
  let kind=params[5];let fp=vec2<f32>(pos);var sum=vec4<f32>(0.0);var total=0.0;
  if kind==5u{
@@ -124,7 +153,10 @@ fn sampled_blur(pos:vec2<u32>)->u32{
  if total>0.0{return pack(straight(sum/total));}return pack(straight(at(vec2<i32>(pos),0u,false)));
 }
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3<u32>){
- if id.x>=params[0]||id.y>=stage.dispatch_rows{return;}let pos=id.xy;let i=pos.y*params[0]+pos.x;let mode=params[4];
+ let reduced=stage.phase>=10u&&stage.phase<13u;
+ if id.x>=select(params[0],params[34],reduced)||id.y>=stage.dispatch_rows{return;}let pos=id.xy;
+ if stage.phase>=10u{wide_blur(pos,select(0u,2u,params[4]==6u),stage.phase-10u);return;}
+ let i=pos.y*params[0]+pos.x;let mode=params[4];
  if mode<5u{output[i]=color_pixel(i);return;}
  if mode==5u{if params[5]==0u||params[5]==1u||params[5]>=7u{separable(pos,0u,stage.phase);}else{output[i]=sampled_blur(pos);}return;}
  if mode==6u&&params[5]==2u{

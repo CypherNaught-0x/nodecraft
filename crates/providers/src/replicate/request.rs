@@ -1,6 +1,5 @@
 use super::*;
 use crate::JobInput;
-use base64::Engine;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Serialize)]
@@ -83,15 +82,8 @@ fn uri_len(m: Media<'_>) -> Result<usize, ProviderError> {
         .ok_or_else(|| invalid("Replicate data URI length overflow"))
 }
 fn uri(m: Media<'_>) -> Result<String, ProviderError> {
-    let n = uri_len(m)?;
-    let mut s = String::new();
-    s.try_reserve_exact(n).map_err(|_| invalid("Replicate input encoding allocation refused"))?;
-    s.push_str("data:");
-    s.push_str(m.mime);
-    s.push_str(";base64,");
     observe(2);
-    base64::engine::general_purpose::STANDARD.encode_string(m.bytes, &mut s);
-    Ok(s)
+    crate::common::data_uri(m.mime, m.bytes).ok_or_else(|| invalid("Replicate input encoding allocation refused"))
 }
 struct Count {
     n: usize,

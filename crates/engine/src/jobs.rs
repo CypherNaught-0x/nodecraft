@@ -25,11 +25,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nodecraft_exec::cost::{
-    Budgets, Charge, ChargeOwnership, LedgerIdentity, MAX_METADATA_SHELLS, MetadataPermit, StepQuote, UsageEntry, UsageLog, UsageMetadata, check,
+    Basis, Budgets, Charge, ChargeOwnership, LedgerIdentity, MAX_METADATA_SHELLS, MetadataPermit, StepQuote, UnpricedOutcome, UsageEntry, UsageLog,
+    UsageMetadata, check,
 };
 
 mod accounting;
 mod restore;
+use crate::key_marks::KeyMark;
+use crate::spending::{Outside, SharedSpending, Wait};
 pub use accounting::{AccountingFailure, AccountingRetry, AccountingRetryError, CompletionAccounting, CompletionDelivery};
 use nodecraft_types::{Money, NodeId};
 pub use restore::RestoreHandleError;
@@ -60,10 +63,15 @@ pub struct Sent<'a> {
     pub generation: u32,
     /// The scheduler's attempt, 1 for the first: what a streamed piece of text belongs to.
     pub attempt: u32,
+    /// The mark of the key it was sent with, where that is known.
+    pub with: Option<KeyMark>,
 }
 
 /// Start of every error for a job the budgets refused; such jobs are never retried.
 pub const REFUSAL_PREFIX: &str = "budget: ";
+
+/// How often a job looks whether the one that goes ahead of it said what it cost.
+const AHEAD_POLL_MS: u64 = 25;
 
 /// Whether a failed job's error is a budget refusal.
 pub fn is_budget_refusal(error: &str) -> bool {
@@ -130,29 +138,75 @@ pub struct JobPrice {
     /// The project the run started in (#847), whose own cap the job is held to and charged in.
     /// Only an authorized run attaches one.
     pub(crate) project: Option<nodecraft_types::ProjectId>,
+    /// `estimate` is the most the job can cost, not its price.
+    pub(crate) up_to: bool,
+}
+
+/// What a finished job is charged, and where the amount comes from (`None`: nobody stands for it,
+/// so it is an estimate).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Amount {
+    cost: Money,
+    basis: Option<Basis>,
 }
 
 /// What a finished job is charged as reported: the provider's own cost, or else its measured
 /// tokens at the model's catalog rates (#595). `None` (charge the estimate) when neither is known.
-fn measured(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage) -> Option<Money> {
-    usage.cost.or_else(|| {
+fn measured(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage) -> Option<Amount> {
+    let reported = usage.cost.map(|cost| Amount { cost, basis: Some(Basis::Reported) });
+    reported.or_else(|| {
         let rates = price?.rates.as_ref()?;
-        rates.cost(usage.input_tokens?, usage.output_tokens?).ok()
+        let cost = rates.cost(usage.input_tokens?, usage.output_tokens?).ok()?;
+        Some(Amount { cost, basis: Some(Basis::Measured) })
     })
 }
 
 /// [`measured`] for the provider that ran the job. A server at a custom base URL (#960) reports
 /// usage NodeCraft can't check, so it may raise the charge but never lower it below the
-/// estimate: a job there is settled at the larger of the two.
-fn settled(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage, custom_endpoint: bool) -> Option<Money> {
+/// estimate: a job there is settled at the larger of the two, and either stays an estimate.
+fn settled(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage, custom_endpoint: bool) -> Option<Amount> {
     let reported = measured(price, usage)?;
     if !custom_endpoint {
         return Some(reported);
     }
-    match price.and_then(|price| price.estimate) {
-        Some(estimate) if estimate.currency == reported.currency && estimate.micros > reported.micros => Some(estimate),
-        Some(estimate) if estimate.currency != reported.currency => Some(estimate),
-        _ => Some(reported),
+    let cost = match price.and_then(|price| price.estimate) {
+        Some(estimate) if estimate.currency == reported.cost.currency && estimate.micros > reported.cost.micros => estimate,
+        Some(estimate) if estimate.currency != reported.cost.currency => estimate,
+        _ => reported.cost,
+    };
+    Some(Amount { cost, basis: None })
+}
+
+/// Notes in the usage log that a job of unknown price (one holding `permit`) may be billed. It is
+/// no amount, so no budget changes.
+fn note_sent(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>) {
+    if let (Some(budget), Some(permit)) = (budget, permit) {
+        lock_log(budget).note_unpriced(permit, UnpricedOutcome::Unknown);
+    }
+}
+
+/// The same before it is sent, so that what is saved then says so if this program ends without a word (#1264).
+/// A program that keeps no journal writes it down for the others. Returns whether that is new: then
+/// [`note_not_sent`] takes it back once it is proven that the provider took nothing.
+fn note_out(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>, shared: Option<&dyn SharedSpending>) -> bool {
+    let (Some(budget), Some(permit)) = (budget, permit) else { return false };
+    let new = lock_log(budget).note_out(permit);
+    if let Some(shared) = crate::run_journal::on_disk(shared).filter(|shared| new && shared.keeps_log()) {
+        let told = shared.hold(Wait::Long).and_then(|record| {
+            let told = shared.told(&lock_log(budget));
+            record.publish(&told)
+        });
+        // No cap counts it, so it is sent all the same.
+        if let Err(e) = told {
+            shared.trouble(&e.message);
+        }
+    }
+    new
+}
+
+fn note_not_sent(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>) {
+    if let (Some(budget), Some(permit)) = (budget, permit) {
+        lock_log(budget).take_back(permit);
     }
 }
 
@@ -161,7 +215,7 @@ impl JobPrice {
     /// apply. Like the estimate itself, this is the trusted host's statement; prices for an
     /// authorized run come from [`crate::run_cmds::AuthorizedRun::queued_job`].
     pub fn new(node: NodeId, model: String, estimate: Option<Money>) -> Self {
-        Self { node, model, estimate, ceiling: None, rates: None, project: None }
+        Self { node, model, estimate, ceiling: None, rates: None, project: None, up_to: false }
     }
     /// The run ceiling this price is bound to, if it came from an authorized run.
     pub fn ceiling(&self) -> Option<&crate::run_ceiling::RunCeiling> {
@@ -233,6 +287,8 @@ struct RegisteredJob {
     queued: QueuedJob,
     identity: Arc<()>,
     scheduler: Option<SchedulerLease>,
+    /// See [`ProviderRunner::withdraw`].
+    withdrawn: bool,
 }
 
 impl std::ops::Deref for RegisteredJob {
@@ -269,45 +325,57 @@ struct State {
     invocations: HashMap<u64, (JobId, Attempt)>,
     next_invocation: u64,
     metadata: HashMap<Attempt, RetainedMetadata>,
-    /// Jobs whose last attempt failed although the provider may have billed it (#517): the
-    /// provider, the key it went under and any handle the provider issued, until the run host
-    /// takes them ([`ProviderRunner::take_billed`]).
-    billed: HashMap<JobId, (nodecraft_types::ProviderTarget, String, Option<JobHandle>)>,
+    /// Jobs whose last attempt failed although the provider may have billed it (#517), or was
+    /// refused, until the run host takes them ([`ProviderRunner::take_billed`]).
+    billed: HashMap<JobId, Billed>,
+    /// Jobs whose provider was asked last time and left nothing to ask for again; `true`: the reply was
+    /// lost, so whether it took the job isn't known.
+    over: HashMap<JobId, bool>,
+    /// Jobs whose provider was called for them, until they are forgotten ([`ProviderRunner::was_called`]).
+    called: std::collections::HashSet<JobId>,
+    /// The key each job was last sent under, and the adapter it went out with, while the provider has or
+    /// may have it: that one is asked about it, and sends it again (#1264).
+    sent_by: HashMap<JobId, SentBy>,
 }
 
-/// The handles of jobs that may have been billed although they failed here (#517), oldest first,
-/// at most [`MAX_KEPT_HANDLES`]: a later run that sends one again under its key follows the
-/// handle instead of submitting anew. Owned by the run host and shared by its runs' runners, as
-/// each run has a runner of its own.
-#[derive(Default)]
-pub struct KeptHandles(std::collections::VecDeque<((nodecraft_types::ProviderTarget, String), JobHandle)>);
+/// See [`State::sent_by`].
+struct SentBy {
+    key: String,
+    /// The job's registration: under another one it is other work, which may go to another provider.
+    registration: Arc<()>,
+    provider: Arc<dyn nodecraft_providers::Provider>,
+    /// An earlier run or session sent it, so a refusal now doesn't say that it isn't there.
+    before: bool,
+}
 
-impl KeptHandles {
-    fn keep(&mut self, at: (nodecraft_types::ProviderTarget, String), handle: JobHandle) {
-        self.0.retain(|(kept, _)| *kept != at);
-        if self.0.len() >= MAX_KEPT_HANDLES {
-            self.0.pop_front();
-        }
-        self.0.push_back((at, handle));
-    }
-
-    /// The handle kept for `at`. It stays kept: a run refused before it follows the handle
-    /// (by its budget, say) leaves it for the next run.
-    fn find(&self, at: &(nodecraft_types::ProviderTarget, String)) -> Option<JobHandle> {
-        self.0.iter().find(|(kept, _)| kept == at).map(|(_, handle)| handle.clone())
-    }
-
-    /// Whether a handle is kept for the job sent under `key` on `provider`/`instance` (#298).
-    pub(crate) fn holds(&self, provider: &str, instance: Option<nodecraft_types::ProviderInstanceId>, key: &str) -> bool {
-        self.0.iter().any(|((target, sent), _)| target.adapter() == provider && target.instance() == instance && sent == key)
-    }
+/// What is left of a job that failed here although its provider may have billed it (#517).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Billed {
+    /// The key it went under.
+    pub key: String,
+    /// The handle of a job the provider accepted and may still finish: following it fetches the
+    /// result at any provider, without sending anything.
+    pub handle: Option<JobHandle>,
+    /// Whether the job may be sent again under `key`: its provider's policy says it answers with
+    /// the job it already has rather than running, and billing, it again.
+    pub resend: bool,
+    /// The provider answered, and its answer can't be used, or is too large to fetch: asking again
+    /// usually brings the same.
+    pub unusable: bool,
+    /// The provider answered about the job or the account: a refused key, a result it no longer
+    /// has, a fault of its own. False when it was out of reach, or put the request off (a rate
+    /// limit, an overload).
+    pub answered: bool,
+    /// Nothing of the last attempt was taken: the provider refused it, or it was never sent. It
+    /// left nothing of its own, but says nothing about a job sent under `key` before.
+    pub refused: bool,
+    /// Sent again under `key`, the job is found only while its provider remembers it, and could
+    /// otherwise run and be billed once more ([`nodecraft_providers::Provider::may_bill_again`]).
+    pub bills_again: bool,
 }
 
 /// Longest idempotency key sent to a provider.
 pub const MAX_SENT_KEY: usize = nodecraft_graph::MAX_SENT_KEY;
-
-/// The most handles of possibly billed jobs kept for a later run (#517).
-const MAX_KEPT_HANDLES: usize = 256;
 
 /// The key a job's next submission is sent under: the scheduler's `base` key at first, then
 /// `base#n` after the provider reported `n` generations failed, so a provider that dedupes on the
@@ -394,8 +462,8 @@ pub struct ProviderRunner {
     on_update: Arc<UpdateSink>,
     budget: Option<JobBudget>,
     write_ahead: Option<Arc<WriteAhead>>,
+    shared: Option<Arc<dyn SharedSpending>>,
     stage: Option<Arc<Stage>>,
-    kept: Arc<Mutex<KeptHandles>>,
 }
 
 /// Called before every job is first sent, with whether it is paid (a paid one's estimate is
@@ -436,8 +504,75 @@ fn close(budget: &JobBudget, r: &Reserved) {
     }
 }
 
-/// Reserves (or adopts) a priced job's estimate. `Err` is the refusal message.
-fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: bool, at_ms: u64) -> Result<Option<Reserved>, String> {
+/// [`reserve`] against what every program on this computer spends (#1239). While the common record is
+/// held, what the others spent is read, the job is checked and reserved, and the others are told: two
+/// programs never both take the last of a budget. A record that can't be read or written refuses the
+/// job if a cap counts it, and is only noted otherwise.
+fn reserve_shared(
+    shared: Option<&dyn SharedSpending>,
+    budget: &JobBudget,
+    attempt: &Attempt,
+    price: &JobPrice,
+    resumed: bool,
+    at_ms: u64,
+) -> Result<Option<Reserved>, String> {
+    let nothing = Outside::default();
+    let Some(shared) = crate::run_journal::on_disk(shared).filter(|_| !resumed) else { return reserve(budget, attempt, price, resumed, at_ms, &nothing) };
+    // The caps as they are saved now. Read outside the budgets' lock: a disk may be slow.
+    let now = budget.budgets.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    // Free work and a job already written down take nothing more.
+    let known = lock_log(budget).has_recorded_target(&attempt.provider, &attempt.key).unwrap_or(false);
+    let costs = !known && price.estimate.is_none_or(|estimate| estimate.micros > 0);
+    let caps = match shared.caps(&now) {
+        Ok(caps) => caps,
+        Err(e) if costs => return Err(format!("{REFUSAL_PREFIX}{}", e.message)),
+        Err(_) => now.clone(),
+    };
+    if caps != now {
+        *budget.budgets.lock().unwrap_or_else(PoisonError::into_inner) = caps.clone();
+    }
+    // Neither does a job without a price: any cap refuses it.
+    if !costs || price.estimate.is_none() {
+        return reserve(budget, attempt, price, resumed, at_ms, &nothing);
+    }
+    let counted = caps.counts_everywhere();
+    let refused = |e: &nodecraft_types::Error| format!("{REFUSAL_PREFIX}{}", e.message);
+    let record = match shared.hold(Wait::Long) {
+        Ok(record) => record,
+        Err(e) if counted => return Err(refused(&e)),
+        Err(e) => {
+            shared.trouble(&e.message);
+            return reserve(budget, attempt, price, resumed, at_ms, &nothing);
+        }
+    };
+    let others = match record.others() {
+        Ok(others) => others,
+        Err(e) if counted => return Err(refused(&e)),
+        Err(e) => {
+            shared.trouble(&e.message);
+            nothing
+        }
+    };
+    let reserved = reserve(budget, attempt, price, resumed, at_ms, &others)?;
+    let told = shared.told(&lock_log(budget));
+    match (record.publish(&told), &reserved) {
+        (Err(e), Some(taken)) if counted => {
+            // Nothing was sent, so what was just taken is given back.
+            let _ = lock_log(budget).release_target(&taken.provider, &taken.key);
+            undo_debit(taken.debited, price, &taken.provider, &taken.key);
+            Err(refused(&e))
+        }
+        (Err(e), _) => {
+            shared.trouble(&e.message);
+            Ok(reserved)
+        }
+        (Ok(()), _) => Ok(reserved),
+    }
+}
+
+/// Reserves (or adopts) a priced job's estimate, `others` being what other programs spent. `Err` is
+/// the refusal message.
+fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: bool, at_ms: u64, others: &Outside) -> Result<Option<Reserved>, String> {
     if budget.session.is_empty() {
         return Err(format!("{REFUSAL_PREFIX}the budget has no session id, so charges can't be recorded (a host setup error)"));
     }
@@ -477,14 +612,17 @@ fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: boo
         }
         // An authorized run admits only as many unknown-price jobs as were accepted.
         if let Some(ceiling) = &price.ceiling {
-            ceiling.admit_unpriced(provider, key, resumed).map_err(|e| format!("{REFUSAL_PREFIX}{e}"))?;
+            ceiling.admit_unpriced(provider, key, &price.model, resumed).map_err(|e| format!("{REFUSAL_PREFIX}{e}"))?;
         }
         return Ok(None);
     };
     if !resumed {
-        let step = StepQuote { node: price.node, models: vec![price.model.clone()], per_job: Ok(Some(estimate)), jobs: 1, jobs_known: true };
+        let step =
+            StepQuote { node: price.node, models: vec![price.model.clone()], per_job: Ok(Some(estimate)), jobs: 1, jobs_known: true, up_to: price.up_to };
         let quote = nodecraft_exec::cost::Quote { steps: vec![step], totals: [(estimate.currency, estimate)].into_iter().collect() };
-        let blocks = check(&quote, &budgets, &log.spent_in(&budget.session, price.project)).map_err(|e| format!("{REFUSAL_PREFIX}{}", e.message))?.blocks;
+        let mut spent = log.spent_in(&budget.session, price.project);
+        others.count_in(&mut spent, price.project);
+        let blocks = check(&quote, &budgets, &spent).map_err(|e| format!("{REFUSAL_PREFIX}{}", e.message))?.blocks;
         if let Some(block) = blocks.first() {
             return Err(format!("{REFUSAL_PREFIX}{}", block.message()));
         }
@@ -506,6 +644,8 @@ fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: boo
         cost: estimate,
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     };
     // A log that can't take the charge (it is at its ceiling) refuses new work; an adopted job
     // already ran, so it goes ahead uncharged rather than being abandoned.
@@ -550,12 +690,15 @@ fn account_in_run(price: &JobPrice, provider: &nodecraft_types::ProviderTarget, 
         None => false,
     };
     if price.estimate.is_none()
-        && let Err(e) = ceiling.admit_unpriced(provider, key, resumed)
+        && let Err(e) = ceiling.admit_unpriced(provider, key, &price.model, resumed)
     {
         if debited && !resumed {
             ceiling.credit(provider, key);
         }
         return Err(refusal(e));
+    }
+    if exposure.is_some() {
+        ceiling.debited_as_known(provider, key);
     }
     Ok(())
 }
@@ -646,7 +789,14 @@ impl Drop for RunGuard {
 
 impl ProviderRunner {
     pub fn new(runtime: Arc<dyn Runtime>, limits: RunLimits, on_output: Arc<OutputSink>, on_update: Arc<UpdateSink>) -> Self {
-        Self { state: Arc::default(), runtime, limits, on_output, on_update, budget: None, write_ahead: None, stage: None, kept: Arc::default() }
+        Self { state: Arc::default(), runtime, limits, on_output, on_update, budget: None, write_ahead: None, shared: None, stage: None }
+    }
+
+    /// Counts what other programs spend against the same budgets, and tells them what is spent here
+    /// (#1239).
+    pub fn with_shared_spending(mut self, shared: Option<Arc<dyn SharedSpending>>) -> Self {
+        self.shared = shared;
+        self
     }
 
     /// Calls `write_ahead` before each job is first sent (see [`WriteAhead`]).
@@ -658,12 +808,6 @@ impl ProviderRunner {
     /// Calls `stage` with each request a provider stages before sending it (see [`Stage`]).
     pub fn with_stage(mut self, stage: Arc<Stage>) -> Self {
         self.stage = Some(stage);
-        self
-    }
-
-    /// Keeps the handles of possibly billed jobs in `kept`, shared with other runs' runners.
-    pub fn with_kept_handles(mut self, kept: Arc<Mutex<KeptHandles>>) -> Self {
-        self.kept = kept;
         self
     }
 
@@ -724,7 +868,7 @@ impl ProviderRunner {
         let incoming = s.registered(job.provider.target(), job.job.idempotency_key.clone());
         let scheduler = s.jobs.get_mut(&id).filter(|old| old.provider.target() == job.provider.target()).and_then(|old| old.scheduler.take());
         s.metadata.retain(|attempt, held| held.job != id || *attempt == incoming || scheduler.as_ref().is_some_and(|lease| lease.attempt == *attempt));
-        if let Some(old) = s.jobs.insert(id, RegisteredJob { queued: job, identity: Arc::new(()), scheduler }) {
+        if let Some(old) = s.jobs.insert(id, RegisteredJob { queued: job, identity: Arc::new(()), scheduler, withdrawn: false }) {
             let attempt = s.registered(old.queued.provider.target(), old.queued.job.idempotency_key);
             s.prune_handle(&attempt);
             if let Some(lease) = old.scheduler {
@@ -812,21 +956,75 @@ impl ProviderRunner {
         s.handles.insert((provider, key), handle);
     }
 
-    /// The key `id` was last sent under, when its last attempt failed although the provider may
-    /// have billed it (#517): a reply lost on submit by a provider whose policy allows sending
-    /// it again, or a job the provider accepted that didn't finish here (a failed download, an
-    /// invalid output, a deadline) without the provider reporting it failed. Sending the job
-    /// again under this key lets a provider that keeps jobs by key answer with it; a handle it
-    /// issued is kept for the session, so a run that does resumes it rather than submitting.
-    /// Take it before [`Self::forget`].
-    pub fn take_billed(&self, id: JobId) -> Option<String> {
+    /// What is left of `id` when its last attempt failed although the provider may have billed it
+    /// (#517): a job the provider accepted that didn't finish here (no connection, a failed
+    /// download, an output that can't be read) without the provider reporting it failed or
+    /// stopped, or a reply lost on submit by a provider whose policy allows sending it again.
+    /// The host keeps it for a later run that asks for the same. An attempt the provider refused
+    /// is reported as well ([`Billed::refused`]), for a job an earlier run may have been billed
+    /// for. Take it before [`Self::forget`].
+    pub fn take_billed(&self, id: JobId) -> Option<Billed> {
+        self.lock().billed.remove(&id)
+    }
+
+    /// Whether `id`'s provider was asked for it and left nothing to ask for again (it failed or
+    /// stopped the job, or doesn't know it), rather than `id` having ended before
+    /// that. Ask before [`Self::forget`].
+    pub fn is_over(&self, id: JobId) -> bool {
+        self.lock().over.contains_key(&id)
+    }
+
+    /// Whether that is because the reply was lost, at a provider that would run the job once more if it were
+    /// asked under the same key. Ask before [`Self::forget`].
+    pub fn is_lost(&self, id: JobId) -> bool {
+        self.lock().over.get(&id).copied().unwrap_or(false)
+    }
+
+    /// Whether `id`'s provider was called for it. `false` proves that nothing was sent: it was stopped, or
+    /// refused here, before its first request. Ask before [`Self::forget`].
+    pub fn was_called(&self, id: JobId) -> bool {
+        self.lock().called.contains(&id)
+    }
+
+    /// `id`, which is registered, was sent under `base` by an earlier run or session, and no handle came back:
+    /// it is asked for with the key it was `sent_with`, whichever replaces that one before its turn comes.
+    /// Another account wouldn't know it, and sell it again. `false`, and nothing is noted, where nobody has
+    /// that key.
+    pub(crate) fn sent_earlier(&self, id: JobId, base: &str, generation: u32, sent_with: Option<KeyMark>) -> bool {
         let mut s = self.lock();
-        let (provider, key, handle) = s.billed.remove(&id)?;
-        drop(s);
-        if let Some(handle) = handle {
-            self.kept.lock().unwrap_or_else(PoisonError::into_inner).keep((provider, key.clone()), handle);
+        let known = s.jobs.get(&id).and_then(|job| Some((job.provider.keys().that_sent(sent_with)?, Arc::clone(&job.identity))));
+        let Some((provider, registration)) = known else { return false };
+        s.sent_by.insert(id, SentBy { key: sent_key(base, generation), registration, provider, before: true });
+        true
+    }
+
+    /// The mark of the key `id` was last sent with, and of the one that holds now. Ask before
+    /// [`Self::forget`].
+    pub(crate) fn sent_with(&self, id: JobId) -> (Option<KeyMark>, Option<KeyMark>) {
+        let s = self.lock();
+        let Some(job) = s.jobs.get(&id) else { return (None, None) };
+        let keys = job.provider.keys();
+        (s.sent_by.get(&id).and_then(|sent| keys.mark_of(&sent.provider)), keys.mark())
+    }
+
+    /// Keeps `id` from sending another request: an attempt that would send one ends as cancelled
+    /// instead. One that is out goes on, and a job its provider has is followed by its handle as
+    /// before. Asked by the attempt itself, so it holds however late the host learns that an earlier
+    /// one failed.
+    pub fn withdraw(&self, id: JobId) {
+        if let Some(job) = self.lock().jobs.get_mut(&id) {
+            job.withdrawn = true;
         }
-        Some(key)
+    }
+
+    /// Whether the next attempt at `id` follows a job its provider has, by its handle, rather than
+    /// sending a request.
+    pub fn has_handle(&self, id: JobId) -> bool {
+        let s = self.lock();
+        s.jobs.get(&id).is_some_and(|q| {
+            let Attempt { provider, key, .. } = s.registered(q.queued.provider.target(), q.queued.job.idempotency_key.clone());
+            s.handles.contains_key(&(provider, key))
+        })
     }
 
     /// Drops a finished job's registration and handle (call when the scheduler forgets it).
@@ -834,6 +1032,9 @@ impl ProviderRunner {
         self.settle(id);
         let mut s = self.lock();
         s.billed.remove(&id);
+        s.over.remove(&id);
+        s.called.remove(&id);
+        s.sent_by.remove(&id);
         if s.running.contains_key(&id) {
             // Dropped when the run ends (with its reservation settled).
             s.forget_after.insert(id);
@@ -893,8 +1094,8 @@ impl JobRunner for ProviderRunner {
         let on_update = Arc::clone(&self.on_update);
         let budget = self.budget.clone();
         let write_ahead = self.write_ahead.clone();
+        let shared = self.shared.clone();
         let stage = self.stage.clone();
-        let kept = Arc::clone(&self.kept);
         Box::pin(async move {
             let lock = || state.lock().unwrap_or_else(PoisonError::into_inner);
             if start.idempotency_key.is_empty() || start.idempotency_key.len() > crate::generate::MAX_IDEMPOTENCY_KEY_BYTES || !start.idempotency_key.is_ascii()
@@ -939,22 +1140,8 @@ impl JobRunner for ProviderRunner {
                 let key = sent_key(&start.idempotency_key, generation);
                 (key, generation)
             };
-            // Only a handle this job's current provider issued, under the key now sent, resumes:
-            // one of this run's, or one kept from a job an earlier run may have been billed for.
-            let handle = {
-                let mut s = lock();
-                let at = (provider_id.clone(), key.clone());
-                match s.handles.get(&at).cloned() {
-                    Some(handle) => Some(handle),
-                    None => {
-                        let kept = kept.lock().unwrap_or_else(PoisonError::into_inner).find(&at);
-                        if let Some(handle) = &kept {
-                            s.handles.insert(at, handle.clone());
-                        }
-                        kept
-                    }
-                }
-            };
+            // Only a handle this job's current provider issued, under the key now sent, resumes.
+            let handle = lock().handles.get(&(provider_id.clone(), key.clone())).cloned();
             // A request staged before a restart is sent again as it was, never staged afresh.
             let staged = if handle.is_none() { lock().staged.get(&(provider_id.clone(), key.clone())).cloned() } else { None };
             if handle.is_none() && staged.is_none() && queued.resume_only {
@@ -987,8 +1174,11 @@ impl JobRunner for ProviderRunner {
                     close(budget, &old);
                 }
             }
-            // A separate cancelled Start owns no active invocation's lease or metadata.
-            if signal.is_cancelled() {
+            // A separate cancelled Start owns no active invocation's lease or metadata. A job restored
+            // by its handle goes on: it was sent before the restart, so its provider is asked to stop
+            // it, and it is followed to its end when that is refused.
+            let withdrawn = handle.is_none() && lock().jobs.get(&job_id).is_some_and(|job| job.withdrawn);
+            if withdrawn || signal.is_cancelled() && !(queued.resume_only && handle.is_some()) {
                 let mut s = lock();
                 let active = s.invocations.values().any(|(id, active)| *id == job_id && active.provider == attempt.provider && active.base == attempt.base);
                 if !active {
@@ -1105,12 +1295,50 @@ impl JobRunner for ProviderRunner {
                         guard.metadata = Some(held.permit);
                     }
                 }
+                // Until this job ended, others of its model may wait to learn what one costs.
+                let mut _ahead = None;
+                if handle.is_none()
+                    && staged.is_none()
+                    && let Some(price) = queued.charged_price().filter(|price| price.estimate.is_none())
+                    && let Some(ceiling) = &price.ceiling
+                {
+                    loop {
+                        match ceiling.turn(&price.model) {
+                            crate::run_ceiling::Turn::Go(ahead) => {
+                                _ahead = ahead;
+                                break;
+                            }
+                            crate::run_ceiling::Turn::Wait => clock.sleep(AHEAD_POLL_MS).await,
+                        }
+                        if signal.is_cancelled() || lock().jobs.get(&job_id).is_none_or(|job| job.withdrawn) {
+                            return Outcome::Cancelled;
+                        }
+                    }
+                }
+                // Whose key it goes out with. A job the provider has, or may have, belongs to the account it
+                // was sent with: under another one its idempotency key says nothing, and it would be
+                // bought twice. Everything else goes out with the key that holds now.
+                let sent_with = {
+                    let s = lock();
+                    let sent = s.sent_by.get(&job_id).filter(|sent| sent.key == key && Arc::ptr_eq(&sent.registration, &registration));
+                    sent.map(|sent| Arc::clone(&sent.provider))
+                };
+                let provider = match sent_with {
+                    Some(provider) => provider,
+                    None if handle.is_some() => queued.provider.keys().newest().unwrap_or_else(|| Arc::clone(queued.provider.provider())),
+                    None => match queued.provider.keys().to_send(&signal).await {
+                        Some(Ok(provider)) => provider,
+                        Some(Err(reason)) => return Outcome::Failed { error: reason, transient: false },
+                        None => return Outcome::Cancelled,
+                    },
+                };
+                let with = queued.provider.keys().mark_of(&provider);
                 if guard.metadata.is_none()
                     && let (Some(budget), Some(price)) = (&budget, queued.charged_price())
                 {
                     // A staged request may have been accepted before the restart, like a handled one: its
                     // charge stays possibly billed even if the replay is refused (#664).
-                    match reserve(budget, &attempt, price, handle.is_some() || staged.is_some(), at_ms) {
+                    match reserve_shared(shared.as_deref(), budget, &attempt, price, handle.is_some() || staged.is_some(), at_ms) {
                         Ok(Some(r)) => {
                             let mut s = lock();
                             let maybe = s.reserved.get(&job_id).is_some_and(|old| old.matches(&attempt) && old.maybe_billed) || r.maybe_billed;
@@ -1181,20 +1409,27 @@ impl JobRunner for ProviderRunner {
                     s.forget_after.remove(&job_id);
                     guard.published = true;
                 }
-                let record = |update: RunUpdate| {
+                let mut record = |update: RunUpdate| {
                     if let RunUpdate::Submitted(h) = &update {
                         let mut s = lock();
                         s.handles.insert((provider_id.clone(), key.clone()), h.clone());
                         if let Some(r) = s.reserved.get_mut(&job_id).filter(|r| r.matches(&attempt)) {
                             r.maybe_billed = true;
                         }
+                        drop(s);
+                        note_sent(budget.as_ref(), guard.metadata.as_ref());
                     }
-                    on_update(job_id, Sent { key: &key, base: &start.idempotency_key, generation, target: &provider_id, attempt: start.attempt }, update);
+                    let sent = Sent { key: &key, base: &start.idempotency_key, generation, target: &provider_id, attempt: start.attempt, with };
+                    on_update(job_id, sent, update);
                 };
+                let noted = handle.is_none() && note_out(budget.as_ref(), guard.metadata.as_ref(), shared.as_deref());
                 if handle.is_none()
                     && let Some(write_ahead) = &write_ahead
                     && let Err(reason) = write_ahead(queued.charged_price().is_some())
                 {
+                    if noted {
+                        note_not_sent(budget.as_ref(), guard.metadata.as_ref());
+                    }
                     // Nothing was sent: any estimate is released.
                     let reserved = lock().take_reserved(job_id, &attempt);
                     if let (Some(budget), Some(r)) = (&budget, reserved) {
@@ -1202,18 +1437,34 @@ impl JobRunner for ProviderRunner {
                     }
                     return Outcome::Failed { error: reason, transient: false };
                 }
-                let provider = queued.provider.provider();
+                // What the person agreed to pay for, and waiting out an outage only for work that
+                // costs something: a local server that went away is reported soon.
+                let charged = queued.charged_price().is_some();
+                let limits = RunLimits { charged, outlast_outages: limits.outlast_outages && charged, ..limits };
+                let first_call = {
+                    let mut s = lock();
+                    let earlier_run =
+                        s.sent_by.get(&job_id).is_some_and(|sent| sent.before && sent.key == key && Arc::ptr_eq(&sent.registration, &registration));
+                    let sent = SentBy { key: key.clone(), registration: Arc::clone(&registration), provider: Arc::clone(&provider), before: earlier_run };
+                    s.sent_by.insert(job_id, sent);
+                    s.called.insert(job_id)
+                };
                 let result = match (handle, &staged) {
-                    (Some(handle), _) => nodecraft_providers::resume(provider.as_ref(), &handle, &signal, &clock, limits, record).await,
-                    (None, Some(staged)) => nodecraft_providers::replay(provider.as_ref(), &queued.job, staged, &signal, &clock, limits, record).await,
+                    (Some(handle), _) => nodecraft_providers::resume(provider.as_ref(), &handle, &signal, &clock, limits, &mut record).await,
+                    (None, Some(staged)) => nodecraft_providers::replay(provider.as_ref(), &queued.job, staged, &signal, &clock, limits, &mut record).await,
                     (None, None) => {
                         let stager = stage.clone().map(|stage| {
                             let (job, key, base, target, attempt) = (job_id, key.clone(), start.idempotency_key.clone(), provider_id.clone(), start.attempt);
-                            Arc::new(move |staged: &StagedSubmit| stage(job, Sent { key: &key, base: &base, generation, target: &target, attempt }, staged))
-                                as Arc<nodecraft_providers::Stager>
+                            Arc::new(move |staged: &StagedSubmit| {
+                                stage(job, Sent { key: &key, base: &base, generation, target: &target, attempt, with }, staged)
+                            }) as Arc<nodecraft_providers::Stager>
                         });
-                        nodecraft_providers::run_to_completion_staged(provider.as_ref(), &queued.job, stager, &signal, &clock, limits, record).await
+                        nodecraft_providers::run_to_completion_staged(provider.as_ref(), &queued.job, stager, &signal, &clock, limits, &mut record).await
                     }
+                };
+                let result = match result {
+                    Err(refused) => queued.provider.keys().follow(&provider, refused, &signal, &clock, limits, &mut record).await,
+                    done => done,
                 };
                 // Sent again once: a handle now follows it, and a refusal ends it.
                 let replayed = staged.is_some();
@@ -1225,6 +1476,7 @@ impl JobRunner for ProviderRunner {
                         let reserved = {
                             let mut s = lock();
                             s.billed.remove(&job_id);
+                            s.sent_by.remove(&job_id);
                             if s.jobs.get(&job_id).is_some_and(|job| attempt.matches_job(job))
                                 && s.jobs.get(&job_id).is_some_and(|job| Arc::ptr_eq(&job.identity, &registration))
                                 && guard.scheduler.as_ref().is_some_and(|lease| s.owns_scheduler(job_id, lease))
@@ -1270,24 +1522,60 @@ impl JobRunner for ProviderRunner {
                         let lost = failure.uncertain;
                         // Use the captured provider that executed this attempt, even if its job
                         // registration was replaced while awaiting the response.
-                        let will_retry = failure.error.is_transient()
-                            && (failure.handle.is_some() || !failure.uncertain || queued.provider.provider().retry_ambiguous_submit());
-                        // May have been billed although it didn't finish (#517), at a provider
-                        // whose policy allows sending a job again under its key: one that ignores
-                        // keys would bill the job again while the usage log kept one charge. A
-                        // provider that reported the job failed, a cancel, or a deadline (the
-                        // provider was asked to stop it) is over: none is sent again under this
-                        // key.
-                        let billed = queued.provider.provider().retry_ambiguous_submit()
+                        let will_retry = failure.error.is_transient() && (failure.handle.is_some() || !failure.uncertain || provider.retry_ambiguous_submit());
+                        // May have been billed although it didn't finish (#517). A handle is worth
+                        // keeping at any provider: following it sends nothing. Sending the job again
+                        // needs one whose policy allows it: one that ignores keys would bill the job
+                        // again while the usage log kept one charge. A provider that reported the
+                        // job failed is over, and so is one it was asked to stop, by a cancel or at a
+                        // deadline: none is sent again under this key. A cancel before the reply came
+                        // stopped nothing at the provider: whatever has that key there is still so.
+                        let asked_to_stop = failure.handle.is_some() && matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired);
+                        // Nor is one whose provider forgot it: the key would buy it again, unseen.
+                        let forgotten = failure.bills_again && failure.error.kind == ErrorKind::NotFound;
+                        let resend = provider.retry_ambiguous_submit()
                             && !failure.finished
-                            && !matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired)
+                            && !asked_to_stop
+                            && !forgotten
                             && (failure.handle.is_some() || failure.uncertain);
+                        let left = failure.unfinished().cloned();
                         {
                             let mut s = lock();
-                            if billed {
-                                s.billed.insert(job_id, (provider_id.clone(), key.clone(), failure.handle.clone()));
+                            // Stopped before its first request went out.
+                            if first_call && failure.error.kind == ErrorKind::Cancelled && failure.handle.is_none() && !failure.uncertain {
+                                s.called.remove(&job_id);
+                            }
+                            let refused = failure.handle.is_none() && !failure.uncertain;
+                            // A refused attempt takes nothing back from an earlier one of this job
+                            // whose reply was lost.
+                            let earlier = refused && s.billed.get(&job_id).is_some_and(|billed| !billed.refused && billed.key == key);
+                            if refused && !earlier && !s.sent_by.get(&job_id).is_some_and(|sent| sent.before) {
+                                // Nothing of it is there: sent again, it goes out with the key that holds then.
+                                s.sent_by.remove(&job_id);
+                            }
+                            if earlier {
+                                // Still to be asked for, as that attempt left it.
+                            } else if resend || left.is_some() || refused {
+                                let unusable = matches!(
+                                    failure.error.kind,
+                                    ErrorKind::Malformed | ErrorKind::TooLarge | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
+                                );
+                                s.billed.insert(
+                                    job_id,
+                                    Billed {
+                                        key: key.clone(),
+                                        handle: left,
+                                        resend,
+                                        unusable,
+                                        answered: failure.answered,
+                                        refused,
+                                        bills_again: failure.bills_again,
+                                    },
+                                );
+                                s.over.remove(&job_id);
                             } else {
                                 s.billed.remove(&job_id);
+                                s.over.insert(job_id, failure.uncertain && failure.handle.is_none());
                             }
                         }
                         let reserved = {
@@ -1300,6 +1588,11 @@ impl JobRunner for ProviderRunner {
                         };
                         if let (Some(budget), Some(r)) = (&budget, reserved) {
                             close(budget, &r);
+                        }
+                        if failure.handle.is_some() || lost {
+                            note_sent(budget.as_ref(), guard.metadata.as_ref());
+                        } else if noted {
+                            note_not_sent(budget.as_ref(), guard.metadata.as_ref());
                         }
                         guard.retry = will_retry;
                         if will_retry && let Some(permit) = guard.metadata.take() {
@@ -1551,6 +1844,7 @@ mod tests {
                 estimate: micros.map(usd),
                 ceiling: None,
                 rates: None,
+                up_to: false,
             }),
             bound: None,
             resume_only: false,
@@ -1566,6 +1860,17 @@ mod tests {
     }
 
     #[test]
+    fn a_job_refused_at_its_highest_price_says_so() {
+        let (_, budget) = budgeted(Some(10));
+        let target = nodecraft_types::ProviderTarget::default_instance("p").unwrap();
+        let attempt = Attempt { provider: target, key: "a".into(), base: "a".into() };
+        let price = JobPrice::new(NodeId::from_bytes([5; 16]), "test.img".into(), Some(usd(20)));
+        let refused = |up_to| reserve(&budget, &attempt, &JobPrice { up_to, ..price.clone() }, false, 1, &Outside::default()).unwrap_err();
+        assert_eq!(refused(true), "budget: This could exceed the session budget: up to 0.00002 USD of 0.00001 USD.");
+        assert_eq!(refused(false), "budget: This would exceed the session budget: 0.00002 USD of 0.00001 USD.");
+    }
+
+    #[test]
     fn the_run_ceiling_is_debited_once_and_credited_only_by_its_owner() {
         let (_, budget) = budgeted(None);
         let ceiling = crate::run_ceiling::RunCeiling::new([(nodecraft_types::Currency::USD, 20)].into(), 0);
@@ -1576,17 +1881,18 @@ mod tests {
             estimate: Some(usd(20)),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let target = nodecraft_types::ProviderTarget::default_instance("p").unwrap();
         let attempt = |key: &str| Attempt { provider: target.clone(), key: key.into(), base: key.into() };
         let usd_status = || ceiling.status(nodecraft_types::Currency::USD);
         // The owner's debit; a second job finding the key reserved takes none.
-        let owner = reserve(&budget, &attempt("a"), &price, false, 1).unwrap().unwrap();
+        let owner = reserve(&budget, &attempt("a"), &price, false, 1, &Outside::default()).unwrap().unwrap();
         assert!(owner.debited);
-        let finder = reserve(&budget, &attempt("a"), &price, false, 1).unwrap().unwrap();
+        let finder = reserve(&budget, &attempt("a"), &price, false, 1, &Outside::default()).unwrap().unwrap();
         assert!(!finder.debited);
         assert_eq!(usd_status(), (20, 20));
-        assert!(reserve(&budget, &attempt("b"), &price, false, 1).unwrap_err().contains("accepted"), "one over the ceiling");
+        assert!(reserve(&budget, &attempt("b"), &price, false, 1, &Outside::default()).unwrap_err().contains("accepted"), "one over the ceiling");
         assert_eq!(budget.log.lock().unwrap().entries().count(), 1, "the refused job recorded nothing");
         // A possibly billed release keeps the debit; a no-delivery release by the owner frees it.
         let billed = Reserved { maybe_billed: true, ..owner.clone() };
@@ -1595,21 +1901,114 @@ mod tests {
         let (_, budget) = budgeted(None);
         let ceiling = crate::run_ceiling::RunCeiling::new([(nodecraft_types::Currency::USD, 20)].into(), 0);
         let price = JobPrice { ceiling: Some(ceiling.clone()), ..price };
-        let owner = reserve(&budget, &attempt("a"), &price, false, 1).unwrap().unwrap();
+        let owner = reserve(&budget, &attempt("a"), &price, false, 1, &Outside::default()).unwrap().unwrap();
         close(&budget, &Reserved { debited: false, ..owner.clone() });
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (20, 20), "only the debit's owner credits it");
-        let owner = reserve(&budget, &attempt("c"), &price, false, 1);
+        let owner = reserve(&budget, &attempt("c"), &price, false, 1, &Outside::default());
         assert!(owner.is_err(), "the non-owner close released the estimate but kept the debit");
         let (_, budget) = budgeted(None);
         let ceiling = crate::run_ceiling::RunCeiling::new([(nodecraft_types::Currency::USD, 20)].into(), 0);
         let price = JobPrice { ceiling: Some(ceiling.clone()), ..price };
-        let owner = reserve(&budget, &attempt("a"), &price, false, 1).unwrap().unwrap();
+        let owner = reserve(&budget, &attempt("a"), &price, false, 1, &Outside::default()).unwrap().unwrap();
         close(&budget, &owner);
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (20, 0));
-        assert!(reserve(&budget, &attempt("b"), &price, false, 1).unwrap().unwrap().debited, "the room is used again");
+        assert!(reserve(&budget, &attempt("b"), &price, false, 1, &Outside::default()).unwrap().unwrap().debited, "the room is used again");
         // Adopted work is debited past the ceiling, never refused.
-        assert!(reserve(&budget, &attempt("d"), &price, true, 1).unwrap().unwrap().debited);
+        assert!(reserve(&budget, &attempt("d"), &price, true, 1, &Outside::default()).unwrap().unwrap().debited);
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (20, 40));
+    }
+
+    fn shared_job(n: usize) -> (Attempt, JobPrice) {
+        let provider = nodecraft_types::ProviderTarget::default_instance("mock").unwrap();
+        let key = format!("job-{n}");
+        (Attempt { provider, key: key.clone(), base: key }, JobPrice::new(NodeId::from_bytes([1; 16]), "m".into(), Some(usd(10))))
+    }
+
+    #[test]
+    fn what_other_programs_spent_counts_and_a_record_that_fails_refuses_only_under_a_cap_that_counts_it() {
+        use crate::spending::tests::Fake;
+        let caps = |project: Option<u64>, session: Option<u64>| Budgets { project: project.map(usd), session: session.map(usd), ..Budgets::default() };
+        let take = |shared: &Arc<Fake>, budgets: Budgets| {
+            let (_, budget) = budgeted(None);
+            *budget.budgets.lock().unwrap() = budgets;
+            let (attempt, price) = shared_job(1);
+            let taken = reserve_shared(Some(shared.as_ref()), &budget, &attempt, &price, false, 1).map(|r| r.is_some());
+            let listed = budget.log.lock().unwrap().entries().count();
+            (taken, listed)
+        };
+        let shared = Fake::new();
+        shared.others.lock().unwrap().total.insert(nodecraft_types::Currency::USD, usd(95));
+        let (taken, listed) = take(&shared, caps(Some(100), None));
+        assert_eq!((taken.unwrap_err().as_str(), listed), ("budget: This would exceed the total budget: 0.000105 USD of 0.0001 USD.", 0));
+        assert_eq!(take(&shared, caps(Some(105), None)), (Ok(true), 1), "exactly up to the cap");
+        assert_eq!(shared.told.lock().unwrap().last().unwrap().total[&nodecraft_types::Currency::USD], usd(10), "the others are told before it is sent");
+        assert_eq!(take(&shared, caps(None, Some(10))), (Ok(true), 1), "a session is this program's own");
+        for fails in ["hold", "read", "write"] {
+            let shared = Fake::new();
+            *shared.fails.lock().unwrap() = Some(fails);
+            let (taken, listed) = take(&shared, caps(Some(1_000), None));
+            assert_eq!((taken.unwrap_err(), listed), (format!("budget: it can't {fails}"), 0), "nothing stays reserved for a job that isn't sent");
+            assert_eq!(take(&shared, caps(None, None)), (Ok(true), 1), "{fails}: nothing is capped");
+            assert_eq!(*shared.troubles.lock().unwrap(), [format!("it can't {fails}")], "and it is said");
+        }
+        // The caps are those saved now, and one that can't be read is never no cap.
+        let shared = Fake::new();
+        *shared.caps.lock().unwrap() = Some(Ok(caps(Some(9), None)));
+        assert!(take(&shared, caps(None, None)).0.unwrap_err().contains("total budget"));
+        *shared.caps.lock().unwrap() = Some(Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Budget, "the caps can't be read")));
+        assert_eq!(take(&shared, caps(None, None)), (Err("budget: the caps can't be read".into()), 0));
+        // What costs nothing runs all the same, and so does one that was written down before.
+        let (_, budget) = budgeted(None);
+        let (attempt, price) = shared_job(1);
+        let free = JobPrice { estimate: Some(usd(0)), ..price.clone() };
+        assert!(reserve_shared(Some(shared.as_ref()), &budget, &attempt, &free, false, 1).is_ok());
+        let unknown = JobPrice { estimate: None, ..price.clone() };
+        let (attempt, _) = shared_job(2);
+        assert_eq!(reserve_shared(Some(shared.as_ref()), &budget, &attempt, &unknown, false, 1).unwrap_err(), "budget: the caps can't be read");
+        *shared.caps.lock().unwrap() = None;
+        let taken = reserve_shared(Some(shared.as_ref()), &budget, &attempt, &price, false, 1).unwrap();
+        assert!(taken.is_some());
+        *shared.caps.lock().unwrap() = Some(Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Budget, "the caps can't be read")));
+        assert!(reserve_shared(Some(shared.as_ref()), &budget, &attempt, &price, false, 1).is_ok(), "a retry of it is no new charge");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn programs_that_spend_at_the_same_time_never_pass_one_cap_together() {
+        use crate::spending::record::SpendingRecord;
+        let dir = tempfile::tempdir().unwrap();
+        // Eight programs want five jobs each, at 10; the cap leaves room for thirteen.
+        let sent: usize = std::thread::scope(|scope| {
+            let programs: Vec<_> = (0..8)
+                .map(|program| {
+                    let dir = dir.path();
+                    scope.spawn(move || {
+                        let shared = SpendingRecord::guest(dir, false).unwrap();
+                        let (_, budget) = budgeted(None);
+                        budget.budgets.lock().unwrap().project = Some(usd(135));
+                        let sent = (0..5)
+                            .filter(|job| {
+                                let (attempt, price) = shared_job(program * 10 + job);
+                                match reserve_shared(Some(&shared), &budget, &attempt, &price, false, 1) {
+                                    Ok(reserved) => reserved.is_some(),
+                                    Err(refusal) => {
+                                        assert!(refusal.contains("total budget"), "{refusal}");
+                                        false
+                                    }
+                                }
+                            })
+                            .count();
+                        (sent, shared)
+                    })
+                })
+                .collect();
+            // Kept until all are done, as programs that still run.
+            let ended: Vec<_> = programs.into_iter().map(|program| program.join().unwrap()).collect();
+            ended.iter().map(|(sent, _)| sent).sum()
+        });
+        assert_eq!(sent, 13);
+        let all = SpendingRecord::look(dir.path()).unwrap();
+        assert_eq!(all.total[&nodecraft_types::Currency::USD], usd(130), "and what they spent is there after they ended");
     }
 
     #[test]
@@ -1629,16 +2028,17 @@ mod tests {
             estimate: Some(usd(80)),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let target = nodecraft_types::ProviderTarget::default_instance("p").unwrap();
         let attempt = |key: &str| Attempt { provider: target.clone(), key: key.into(), base: key.into() };
         // New work that can't be recorded is refused and leaves no debit.
-        assert!(reserve(&budget, &attempt("fresh"), &price, false, 1).is_err());
+        assert!(reserve(&budget, &attempt("fresh"), &price, false, 1, &Outside::default()).is_err());
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (100, 0));
         // Adopted work already ran: it goes ahead uncharged, but its exposure stays on the run.
-        assert!(reserve(&budget, &attempt("adopted"), &price, true, 1).unwrap().is_none());
+        assert!(reserve(&budget, &attempt("adopted"), &price, true, 1, &Outside::default()).unwrap().is_none());
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (100, 80));
-        assert!(reserve(&budget, &attempt("next"), &price, false, 1).is_err(), "80 + 80 would pass 100");
+        assert!(reserve(&budget, &attempt("next"), &price, false, 1, &Outside::default()).is_err(), "80 + 80 would pass 100");
     }
 
     #[test]
@@ -1651,6 +2051,7 @@ mod tests {
             estimate: Some(usd(80)),
             ceiling: Some(ceiling),
             rates: None,
+            up_to: false,
         };
         let provider = Arc::new(Flaky { submits: AtomicU64::new(0), polls: AtomicU64::new(0), fail_polls: 0 });
         let mut queued = priced(provider.clone(), Some(80));
@@ -1685,30 +2086,31 @@ mod tests {
             estimate: estimate.map(usd),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
         let run_a = usd_ceiling(100, 0);
-        reserve(&budget, &attempt("old"), &price(Some(80), &run_a), false, 1).unwrap().unwrap();
+        reserve(&budget, &attempt("old"), &price(Some(80), &run_a), false, 1, &Outside::default()).unwrap().unwrap();
         let run_b = usd_ceiling(100, 0);
-        let adopted = reserve(&budget, &attempt("old"), &price(Some(80), &run_b), true, 1).unwrap().unwrap();
+        let adopted = reserve(&budget, &attempt("old"), &price(Some(80), &run_b), true, 1, &Outside::default()).unwrap().unwrap();
         assert!(!adopted.debited, "never credited from the adoption path");
         assert_eq!(run_b.status(nodecraft_types::Currency::USD), (100, 80));
         assert_eq!(run_b.unpriced_status(), (0, 0), "priced work never touches the count");
-        assert!(reserve(&budget, &attempt("fresh"), &price(Some(80), &run_b), false, 1).unwrap_err().contains("accepted"));
+        assert!(reserve(&budget, &attempt("fresh"), &price(Some(80), &run_b), false, 1, &Outside::default()).unwrap_err().contains("accepted"));
         // Re-adopting the same submission in run B accounts nothing more.
-        reserve(&budget, &attempt("old"), &price(Some(80), &run_b), true, 1).unwrap();
+        reserve(&budget, &attempt("old"), &price(Some(80), &run_b), true, 1, &Outside::default()).unwrap();
         assert_eq!(run_b.status(nodecraft_types::Currency::USD), (100, 80));
         // Once settled, the row still counts in a run that adopts it, priced or not.
         budget.log.lock().unwrap().settle_target(&target, "old", usd(80), Charge::Actual).unwrap();
         let run_c = usd_ceiling(100, 0);
-        assert!(reserve(&budget, &attempt("old"), &price(Some(80), &run_c), true, 1).unwrap().is_none());
+        assert!(reserve(&budget, &attempt("old"), &price(Some(80), &run_c), true, 1, &Outside::default()).unwrap().is_none());
         assert_eq!(run_c.status(nodecraft_types::Currency::USD), (100, 80));
         let run_d = usd_ceiling(100, 1);
-        reserve(&budget, &attempt("old"), &price(None, &run_d), true, 1).unwrap();
+        reserve(&budget, &attempt("old"), &price(None, &run_d), true, 1, &Outside::default()).unwrap();
         assert_eq!(run_d.status(nodecraft_types::Currency::USD), (100, 80), "the row's own amount is accounted");
         assert_eq!(run_d.unpriced_status(), (1, 1), "and the authorized unknown-price job is counted");
         // New work on a key another run holds is admitted only within this run's room.
         let run_e = usd_ceiling(50, 0);
-        assert!(reserve(&budget, &attempt("old"), &price(Some(80), &run_e), false, 1).is_err());
+        assert!(reserve(&budget, &attempt("old"), &price(Some(80), &run_e), false, 1, &Outside::default()).is_err());
     }
 
     #[test]
@@ -1729,7 +2131,7 @@ mod tests {
             .clone();
             let attempt = |key: &str| Attempt { provider: target.clone(), key: key.into(), base: key.into() };
             let earlier = JobPrice::new(NodeId::from_bytes([5; 16]), "test.img".into(), Some(usd(80)));
-            reserve(&budget, &attempt("old"), &earlier, false, 1).unwrap().unwrap();
+            reserve(&budget, &attempt("old"), &earlier, false, 1, &Outside::default()).unwrap().unwrap();
             if unresolved {
                 budget.log.lock().unwrap().settle_target(&target, "old", usd(80), Charge::Unresolved).unwrap();
             }
@@ -1741,13 +2143,14 @@ mod tests {
                 estimate: None,
                 ceiling: Some(ceiling.clone()),
                 rates: None,
+                up_to: false,
             };
             // (a) The adoption uses the count and (c) keeps the row's money.
-            reserve(&budget, &attempt("old"), &unknown, true, 1).unwrap();
+            reserve(&budget, &attempt("old"), &unknown, true, 1, &Outside::default()).unwrap();
             assert_eq!(ceiling.unpriced_status(), (1, 1), "unresolved: {unresolved}");
             assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (0, 80));
             // (b) Adopting the same submission again uses nothing more.
-            reserve(&budget, &attempt("old"), &unknown, true, 1).unwrap();
+            reserve(&budget, &attempt("old"), &unknown, true, 1, &Outside::default()).unwrap();
             assert_eq!(ceiling.unpriced_status(), (1, 1));
             assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (0, 80));
             // (d) A fresh-key unknown-price job of the run is refused by the runner before the
@@ -1778,17 +2181,18 @@ mod tests {
             estimate: Some(usd(micros)),
             ceiling: Some(ceiling.clone()),
             rates: None,
+            up_to: false,
         };
-        let legit = reserve(&budget, &attempt("legit"), &price(100), false, 1).unwrap().unwrap();
+        let legit = reserve(&budget, &attempt("legit"), &price(100), false, 1, &Outside::default()).unwrap().unwrap();
         for key in ["h1", "h2"] {
-            assert!(reserve(&budget, &attempt(key), &price(u64::MAX - 100), true, 1).unwrap().is_none(), "adopted, uncharged");
+            assert!(reserve(&budget, &attempt(key), &price(u64::MAX - 100), true, 1, &Outside::default()).unwrap().is_none(), "adopted, uncharged");
         }
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (u64::MAX, u64::MAX));
         // The legitimate reservation is released on no-delivery evidence: the room stays shut.
         close(&budget, &legit);
         assert_eq!(budget.log.lock().unwrap().entries().count(), 0, "released");
         assert_eq!(ceiling.status(nodecraft_types::Currency::USD), (u64::MAX, u64::MAX));
-        assert!(reserve(&budget, &attempt("fresh"), &price(100), false, 1).unwrap_err().contains("accepted"));
+        assert!(reserve(&budget, &attempt("fresh"), &price(100), false, 1, &Outside::default()).unwrap_err().contains("accepted"));
     }
 
     #[test]
@@ -2348,6 +2752,7 @@ mod tests {
     mod refused_submit_tests;
     mod reregister_retry_tests;
     mod restore_tests;
+    mod spending_tests;
     mod stale_handle_tests;
     mod strict257_tests;
 }

@@ -26,6 +26,9 @@ struct NodeRequest {
     /// Write on the shared background export worker; see `export.local_run`.
     #[serde(default)]
     background: bool,
+    /// Store how each image was made with it: a person's setting, not part of the card.
+    #[serde(default)]
+    recipe: bool,
 }
 
 fn invalid(message: &'static str) -> Error {
@@ -79,11 +82,14 @@ fn sources(c: &Context<'_>, canvas: &nodecraft_graph::Canvas, card: NodeId) -> R
     Ok(found)
 }
 
-/// The `export.local_*` request this card stands for.
-fn request(c: &Context<'_>, parameters: &Json) -> Result<Request, Error> {
-    let p: NodeRequest = params(parameters)?;
-    let canvas = c.document.canvases().get(&p.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "no canvas with this id is open in this project"))?;
-    let node = canvas.nodes().get(&p.node).ok_or_else(|| Error::new(ErrorKind::NotFound, reasons::UNKNOWN_NODE))?;
+fn canvas<'a>(c: &Context<'a>, id: CanvasId) -> Result<&'a nodecraft_graph::Canvas, Error> {
+    c.document.canvases().get(&id).ok_or_else(|| Error::new(ErrorKind::NotFound, "no canvas with this id is open in this project"))
+}
+
+/// The `export.local_*` request a card's settings stand for, and the subfolder it writes into:
+/// still without its sources and the folder that is in.
+fn described(c: &Context<'_>, on: CanvasId, card: NodeId, recipe: bool) -> Result<(Request, Vec<String>), Error> {
+    let node = canvas(c, on)?.nodes().get(&card).ok_or_else(|| Error::new(ErrorKind::NotFound, reasons::UNKNOWN_NODE))?;
     if node.kind != export::ID {
         return Err(invalid("this is not an Export to folder card"));
     }
@@ -97,24 +103,40 @@ fn request(c: &Context<'_>, parameters: &Json) -> Result<Request, Error> {
     if settings.format != "original" {
         return Err(Error::new(ErrorKind::Unsupported, "only the original file format is available in this build"));
     }
+    let request = Request {
+        canvas: on,
+        sources: Vec::new(),
+        destination: String::new(),
+        template: Some(settings.template),
+        on_collision: Some(on_collision),
+        format: Some(FormatRequest::default()),
+        background: false,
+        recipe,
+    };
+    Ok((request, settings.subfolder))
+}
+
+/// What the card would write as a ZIP (`export.node_zip`, #1224), and the subfolder it goes into.
+pub(crate) fn archive(c: &Context<'_>, on: CanvasId, card: NodeId, recipe: bool) -> Result<(nodecraft_format::export::ExportPlan, Vec<String>), Error> {
+    let (mut request, subfolder) = described(c, on, card, recipe)?;
+    request.sources = sources(c, canvas(c, on)?, card)?;
+    Ok((crate::local_export::entries(c, &request)?, subfolder))
+}
+
+/// The card's request for the folder the host granted.
+fn request(c: &Context<'_>, parameters: &Json) -> Result<Request, Error> {
+    let p: NodeRequest = params(parameters)?;
+    let (request, subfolder) = described(c, p.canvas, p.node, p.recipe)?;
     // The grant first: without a folder a person chose there is nothing to plan against, and the
     // reason (desktop app, or no folder chosen yet) is the actionable one.
     let grant = host(c)?;
     let mut destination = grant.primary().ok_or_else(|| Error::new(ErrorKind::Unsupported, reasons::NO_HOST))?.to_path_buf();
-    for part in &settings.subfolder {
+    for part in &subfolder {
         destination.push(part);
     }
     let destination = destination.to_str().ok_or_else(|| invalid("the chosen folder's name can't be used for export; choose another folder"))?.to_owned();
-    let sources = sources(c, canvas, node.id)?;
-    Ok(Request {
-        canvas: p.canvas,
-        sources,
-        destination,
-        template: Some(settings.template),
-        on_collision: Some(on_collision),
-        format: Some(FormatRequest::default()),
-        background: p.background,
-    })
+    let sources = sources(c, canvas(c, p.canvas)?, p.node)?;
+    Ok(Request { sources, destination, background: p.background, ..request })
 }
 
 fn plan(c: &Context<'_>, parameters: &Json) -> Result<Json, Error> {
@@ -132,24 +154,25 @@ fn run(c: &Context<'_>, parameters: &Json) -> Result<Effect, Error> {
     Ok(Effect::LocalExport { plan, background: request.background })
 }
 
-fn schema() -> Json {
+pub(crate) fn schema() -> Json {
     let uuid = json!({"type":"string","format":"uuid"});
     json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,
         "required":["canvas","node"],
         "properties":{"canvas":uuid,"node":uuid,
             "background":{"type":"boolean","default":false,
-                "description":"Write on the background export worker and return {pending:id}; poll export.status and stop with export.cancel."}}})
+                "description":"Write on the background export worker and return {pending:id}; poll export.status and stop with export.cancel."},
+            "recipe":{"type":"boolean","default":false,"description":"Store how each image was made, as export.local_run does."}}})
 }
 
 const PLAN_DOC: &str = "Preview what an Export to folder card (media.export) would write, without writing. Params: {canvas:uuid, \
-    node:uuid}. The sources are the active results wired into the card (each item of a list output), its template, \
+    node:uuid, recipe?:bool}. The sources are the active results wired into the card (each item of a list output), its template, \
     on_collision and format parameters, and its subfolder inside the folder a person chose for the card in the desktop app. \
     Returns the same entries as export.local_plan, plus existing: how many intended names already exist in the \
     folder (what overwrite would replace; null when unknown). Without a chosen folder it is Unsupported: only a person can choose one, \
     in the desktop app, so callers without an export host (MCP, the CLI, the in-canvas agent) always get Unsupported.";
 
 const RUN_DOC: &str = "Write what an Export to folder card (media.export) describes into the folder a person chose for it. \
-    Params: {canvas:uuid, node:uuid, background?:bool}. Same request, outcome and guarantees as export.local_run; the card \
+    Params: {canvas:uuid, node:uuid, background?:bool, recipe?:bool}. Same request, outcome and guarantees as export.local_run; the card \
     itself never runs, so runs, recompute, undo and autosave never write files. No dialogs; without a chosen folder it is \
     Unsupported.";
 

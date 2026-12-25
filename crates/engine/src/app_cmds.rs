@@ -18,7 +18,7 @@ const MAX_COORDINATE: f32 = 10_000_000.0;
 const MAX_VALUES: usize = 64;
 /// Where form sources sit, relative to the technique node: one column to its left.
 const SOURCE_OFFSET_X: f32 = -360.0;
-const SOURCE_STEP_Y: f32 = 160.0;
+const SOURCE_STEP_Y: f32 = crate::card_layout_cmds::LOW_SOURCE_STEP;
 
 fn canvas<'a>(c: &'a Context<'_>, id: CanvasId) -> Result<&'a Canvas, Error> {
     c.document.canvases().get(&id).ok_or_else(|| Error::new(ErrorKind::NotFound, "canvas does not exist"))
@@ -35,7 +35,7 @@ fn instance<'a>(c: &'a Context<'_>, canvas_id: CanvasId, id: NodeId) -> Result<(
 }
 
 /// The source kind a form fills an input of this type with, and its value parameter.
-fn source_kind(port_type: PortType) -> Result<(&'static str, &'static str), Error> {
+pub(crate) fn source_kind(port_type: PortType) -> Result<(&'static str, &'static str), Error> {
     match port_type.modality {
         Modality::Text => Ok(("source.text", "text")),
         Modality::Image => Ok(("source.image", "asset")),
@@ -85,7 +85,10 @@ struct FormParams {
 }
 
 /// Why the node can't run its version now, as the planner would say it; `None` when it can.
-fn blocked(c: &Context<'_>, interface: &Interface) -> Option<&'static str> {
+fn blocked(c: &Context<'_>, canvas: &Canvas, node: &Node, interface: &Interface) -> Option<&'static str> {
+    if nodecraft_nodes::bypass::is_on(canvas, c.kinds, node) {
+        return Some("it is bypassed on its canvas; switch bypass off there to run it");
+    }
     let Some((version, info)) = c.document.canvases().get(&interface.canvas).and_then(|version| Some((version, version.technique_info()?))) else {
         return Some("its technique version isn't in this project");
     };
@@ -139,7 +142,8 @@ fn form(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             let values: Vec<&Value> = feeds.form.iter().filter_map(|(_, source)| source_value(source)).collect();
             let sources: Vec<NodeId> = feeds.form.iter().map(|(_, source)| source.id).collect();
             let from: Vec<NodeId> = feeds.other.iter().map(|edge| edge.from.node).collect();
-            json!({"port": input.port, "name": input.name, "port_type": input.port_type, "fillable": source_kind(input.port_type).is_ok(),
+            let description = info.and_then(|info| info.inputs.get(index)).map_or("", |input| input.description.as_str());
+            json!({"port": input.port, "name": input.name, "description": description, "port_type": input.port_type, "fillable": source_kind(input.port_type).is_ok(),
                 "feed": feed, "values": values, "sources": sources, "from": from, "example": example(c, &interface, index)})
         })
         .collect();
@@ -153,7 +157,7 @@ fn form(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             json!({"spec": spec, "value": value})
         })
         .collect();
-    let blocked = blocked(c, &interface);
+    let blocked = blocked(c, canvas, node, &interface);
     let issues: Vec<&str> = resolution.issues.iter().map(|issue| issue.message.as_str()).collect();
     let result = json!({
         "node": node.id, "title": node.title, "technique": interface.technique, "version": interface.version, "name": interface.name,
@@ -199,6 +203,7 @@ fn input_set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::Conflict, "this input is wired on the canvas; take its wires off to fill it from the form"));
     }
     let kind = c.kinds.get(kind_id)?;
+    let down = crate::card_layout_cmds::source_step(canvas, SOURCE_STEP_Y);
     let mut changes = Vec::new();
     let mut sources = Vec::with_capacity(p.values.len());
     for (n, value) in p.values.iter().enumerate() {
@@ -221,7 +226,7 @@ fn input_set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         }
         let mut source = kind.instantiate_instance(id, Default::default(), &supplied)?;
         let row = f32::from(u16::try_from(n).unwrap_or(u16::MAX));
-        source.pos = Position { x: node.pos.x + SOURCE_OFFSET_X, y: node.pos.y + row * SOURCE_STEP_Y };
+        source.pos = Position { x: node.pos.x + SOURCE_OFFSET_X, y: node.pos.y + row * down };
         if !(source.pos.x.is_finite() && source.pos.y.is_finite() && source.pos.x.abs() <= MAX_COORDINATE && source.pos.y.abs() <= MAX_COORDINATE) {
             return Err(invalid("the form's input would land outside the canvas"));
         }
@@ -261,7 +266,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: || schema(&["canvas", "id"], json!({"canvas": uuid(), "id": uuid()})),
-            params_doc: "{canvas, id: a technique node} -> {node, title, technique, version, name, description, inputs: [{port, name, port_type, fillable, feed: form|wired|example, values, sources, from, example}], params: [{spec, value}], outputs, ready, blocked, issues, results: {count, active}}; the form App mode shows for the node: each input with what feeds it (form sources, other wires, or the version's example when nothing does), its parameters and their values, and whether it can run. Read-only.",
+            params_doc: "{canvas, id: a technique node} -> {node, title, technique, version, name, description, inputs: [{port, name, description, port_type, fillable, feed: form|wired|example, values, sources, from, example}], params: [{spec, value}], outputs, ready, blocked, issues, results: {count, active}}; the form App mode shows for the node: each input with what feeds it (form sources, other wires, or the version's example when nothing does), its parameters and their values, and whether it can run. Read-only.",
             enabled: |c, v| form(c, v).map(|_| ()),
             run: form,
         },

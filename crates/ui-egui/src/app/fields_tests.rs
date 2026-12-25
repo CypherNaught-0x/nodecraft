@@ -44,7 +44,7 @@ fn open_menu(h: &mut Harness<'static, NodeCraftApp>, at: Pos2) {
 fn field_around_card(h: &mut Harness<'static, NodeCraftApp>) -> FieldId {
     let id = member(h);
     h.state_mut().selection.only(id);
-    h.hover_at(Pos2::new(20.0, 680.0));
+    h.hover_at(Pos2::new(120.0, 680.0));
     h.key_press(egui::Key::F);
     h.run();
     only_field(h)
@@ -52,16 +52,16 @@ fn field_around_card(h: &mut Harness<'static, NodeCraftApp>) -> FieldId {
 
 #[test]
 fn f_makes_an_empty_field_at_the_pointer_in_one_undo_step() {
-    // Empty canvas below the application and tag-filter row.
+    // Empty canvas between the tools and the card.
     let mut h = harness();
     h.run();
     let before = h.state().session.document().clone();
-    h.hover_at(Pos2::new(40.0, 180.0));
+    h.hover_at(Pos2::new(120.0, 180.0));
     h.key_press(egui::Key::F);
     h.run();
     let id = only_field(&h);
     let field = canvas(&h).fields().get(&id).unwrap().clone();
-    let at = h.state().view.to_world(h.state().viewport.min, Pos2::new(40.0, 180.0));
+    let at = h.state().view.to_world(h.state().viewport.min, Pos2::new(120.0, 180.0));
     assert_eq!((field.rect.pos.x, field.rect.pos.y), (at.x, at.y));
     assert_eq!((field.rect.width, field.rect.height), (320.0, 240.0));
     assert_eq!(h.state().fields.selected, Some(id));
@@ -183,7 +183,7 @@ fn collapse_from_the_header_menu_hides_members_until_expanded() {
     h.run();
     assert!(canvas(&h).fields().get(&id).unwrap().collapsed);
     assert!(card(&h).is_none(), "a collapsed field hides its cards");
-    h.hover_at(Pos2::new(20.0, 680.0));
+    h.hover_at(Pos2::new(120.0, 680.0));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run();
     assert!(!h.state().selection.contains(node), "select all skips hidden cards");
@@ -220,16 +220,16 @@ fn card_menu_moves_nodes_into_a_field_and_out_again() {
         .unwrap();
     h.run();
     let node = member(&h);
-    let at = card(&h).unwrap().left_top() + Vec2::new(30.0, 12.0);
+    let at = super::tests::grip(card(&h).unwrap(), h.state().view.zoom);
     open_menu(&mut h, at);
-    h.get_by_role_and_label(Role::Button, "Field ⏵").click();
+    h.get_by_role_and_label(Role::Button, "Field").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Move into Shots").click();
     h.run();
     assert_eq!(canvas(&h).nodes().get(&node).unwrap().field, Some(id));
-    let at = card(&h).unwrap().left_top() + Vec2::new(30.0, 12.0);
+    let at = super::tests::grip(card(&h).unwrap(), h.state().view.zoom);
     open_menu(&mut h, at);
-    h.get_by_role_and_label(Role::Button, "Field ⏵").click();
+    h.get_by_role_and_label(Role::Button, "Field").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Remove from field").click();
     h.run();
@@ -241,7 +241,7 @@ fn card_menu_moves_nodes_into_a_field_and_out_again() {
 fn rename_saves_through_the_dialog_and_oversized_titles_keep_the_draft() {
     let mut h = harness();
     h.run();
-    h.hover_at(Pos2::new(40.0, 180.0));
+    h.hover_at(Pos2::new(120.0, 180.0));
     h.key_press(egui::Key::F);
     h.run();
     let id = only_field(&h);
@@ -249,6 +249,7 @@ fn rename_saves_through_the_dialog_and_oversized_titles_keep_the_draft() {
     open_menu(&mut h, at);
     h.get_by_role_and_label(Role::Button, "Rename field…").click();
     h.run();
+    crate::app::panel_check::check_question(&h, egui::Id::new("nodecraft.rename_field"), "Rename field");
     h.get_by_role_and_label(Role::TextInput, "Field name").click();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -638,4 +639,79 @@ fn fit_all_from_far_out_frames_a_collapsed_header_the_same_twice() {
     h.run();
     let second = h.state().view;
     assert!((first.zoom - second.zoom).abs() < 1e-4 && (first.pan - second.pan).length() < 0.5, "Fit all is stable: {first:?} then {second:?}");
+}
+
+/// #1116: Rename field is a question, on the screen at 640 × 400: Escape cancels without
+/// clearing the canvas selection, and Enter saves.
+#[test]
+fn dialogs1116_rename_is_a_question_escape_cancels_enter_saves() {
+    let mut h = harness();
+    h.run();
+    h.hover_at(Pos2::new(120.0, 180.0));
+    h.key_press(egui::Key::F);
+    h.run();
+    let id = only_field(&h);
+    h.set_size(Vec2::new(640.0, 400.0));
+    h.state_mut().fields.rename = Some((id, "Hero shots".into()));
+    h.run();
+    crate::app::panel_check::check_question(&h, egui::Id::new("nodecraft.rename_field"), "Rename field at 640 × 400");
+    h.get_by_role_and_label(Role::Dialog, "Rename field").get_by_role_and_label(Role::TextInput, "Field name");
+    let before = h.state().session.document().clone();
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().fields.rename.is_none());
+    assert_eq!(h.state().session.document(), &before);
+    assert_eq!(h.state().fields.selected, Some(id), "Escape cancelled without reaching the canvas");
+
+    h.state_mut().fields.rename = Some((id, "Hero shots".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.state().fields.rename.is_none());
+    assert_eq!(canvas(&h).fields().get(&id).unwrap().title, "Hero shots");
+}
+
+/// #1116: Tab from the name to Cancel, then Enter cancels the rename instead of saving it.
+#[test]
+fn dialogs1116_enter_on_a_tabbed_to_cancel_cancels_the_rename() {
+    let mut h = harness();
+    h.run();
+    h.hover_at(Pos2::new(120.0, 180.0));
+    h.key_press(egui::Key::F);
+    h.run();
+    let id = only_field(&h);
+    let title = canvas(&h).fields().get(&id).unwrap().title.clone();
+    h.state_mut().fields.rename = Some((id, "Hero shots".into()));
+    h.run();
+    for _ in 0..2 {
+        h.key_press(egui::Key::Tab);
+        h.run();
+    }
+    assert!(h.get_by_label("Cancel rename").accesskit_node().is_focused(), "Tab reaches Cancel");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.state().fields.rename.is_none());
+    assert_eq!(canvas(&h).fields().get(&id).unwrap().title, title, "Enter on Cancel keeps the name");
+}
+
+#[test]
+fn a_header_has_its_name_and_its_count_apart_and_square_corners_over_an_open_field() {
+    let mut h = harness();
+    let field = field_around_card(&mut h);
+    let canvas = h.state().canvas;
+    for collapsed in [false, true] {
+        h.state_mut().session.dispatch("field.update", &json!({"canvas": canvas, "field": field, "collapsed": collapsed, "title": "Shots"})).unwrap();
+        h.run();
+        let top = header(&h, "Shots");
+        let texts: Vec<_> = super::overview_tests::texts(&h).into_iter().filter(|(_, at)| top.contains(at.center())).collect();
+        let [(name, at), (count, after)] = &texts[..] else { panic!("{texts:?}") };
+        assert_eq!((name.as_str(), count.as_str()), ("Shots", "1"));
+        assert!(after.left() > at.right() && at.left() > top.left() + 24.0, "{texts:?} in {top:?}");
+        let corner = h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.rect == top && rect.fill != egui::Color32::TRANSPARENT => Some(rect.corner_radius),
+            _ => None,
+        });
+        let corner = corner.unwrap();
+        assert!(corner.nw > 0 && (corner.sw > 0) == collapsed, "{corner:?}");
+    }
 }

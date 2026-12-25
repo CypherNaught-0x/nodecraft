@@ -53,11 +53,14 @@ fn scene(path: &std::path::Path) -> Harness<'static, NodeCraftApp> {
 }
 
 fn press(h: &mut Harness<'_, NodeCraftApp>, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).scroll_to_me();
+    h.run_steps(12);
     let pos = h.get_by_role_and_label(role, label).rect().center();
     h.hover_at(pos);
     h.run();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-    h.run();
+    // One step while it is held: each is a quarter of a second, and a long press is no click.
+    h.step();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run();
 }
@@ -76,6 +79,7 @@ fn a_person_reviews_previews_and_confirms_who_holds_a_quarantined_charge() {
     h.get_by_label("Session a");
     h.get_by_label("1 charge");
     press(&mut h, Role::Button, "Review");
+    crate::app::panel_check::check_open_panels(&h, "Charges to review");
 
     // What was known at import, then the charge itself.
     h.get_by_label("The earlier total could hold up to");
@@ -256,6 +260,8 @@ fn left_open() -> nodecraft_exec::cost::UsageLog {
         cost: nodecraft_types::Money::new(nodecraft_types::Currency::USD, 40_000),
         idempotency_key: "lost".into(),
         status: nodecraft_exec::cost::Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log
@@ -316,6 +322,27 @@ fn a_person_settles_a_charge_that_may_have_been_billed_at_the_billed_amount() {
 }
 
 #[test]
+fn a_charge_left_open_by_the_last_start_is_in_the_bar_and_the_queue_until_it_is_settled() {
+    let path = journal_holding(left_open());
+    let mut h = scene(&path);
+    // No job of it is left in this start: only the log knows it.
+    assert!(h.state().runs.as_ref().unwrap().jobs().is_empty());
+    let said = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, "Queue").accesskit_node().value();
+    assert_eq!(said(&h).as_deref(), Some("1 needs you"));
+    press(&mut h, Role::Button, "Queue");
+    h.get_by_label("1 charge may have been billed");
+    press(&mut h, Role::Button, "Review charges");
+    h.get_by_label("Charges that may have been billed");
+    press(&mut h, Role::Button, "Resolve");
+    press(&mut h, Role::RadioButton, "Never billed");
+    press(&mut h, Role::Button, "Preview");
+    press(&mut h, Role::Button, "Confirm");
+    assert_eq!(said(&h), None, "settled: nothing needs the person");
+    drop(h);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn a_charge_released_elsewhere_meanwhile_is_refused_in_the_panel_and_released_once() {
     let path = journal_holding(left_open());
     let mut h = scene(&path);
@@ -356,5 +383,44 @@ fn billing298_visual() {
     press(&mut shot, Role::Button, "Preview");
     shot.render().unwrap().save(dir.join("billing298-preview.png")).unwrap();
     drop(shot);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_charges() {
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let sharp = |h: Harness<'static, NodeCraftApp>, size| {
+        let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).with_max_steps(120);
+        let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+        h.run_steps(8);
+        h
+    };
+    let save = |h: &mut Harness<'static, NodeCraftApp>, name: &str| super::super::appearance::look_tests::save_both(h, &dir, name);
+    let (wide, small) = (Vec2::new(1000.0, 850.0), Vec2::new(480.0, 420.0));
+    let path = journal();
+    let mut h = scene(&path);
+    h.state_mut().dispatch_palette_command("usage.ownership");
+    h.run();
+    let mut h = sharp(h, wide);
+    save(&mut h, "charges-groups");
+    press(&mut h, Role::Button, "Review");
+    press(&mut h, Role::Button, "Preview");
+    save(&mut h, "charges-group");
+    drop(h);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    let path = journal_holding(left_open());
+    let mut h = scene(&path);
+    h.state_mut().dispatch_palette_command("usage.unresolved");
+    h.run();
+    let mut h = sharp(h, wide);
+    save(&mut h, "charges-open");
+    press(&mut h, Role::Button, "Resolve");
+    save(&mut h, "charges-resolve");
+    press(&mut h, Role::Button, "Preview");
+    save(&mut h, "charges-preview");
+    let mut h = sharp(h, small);
+    save(&mut h, "charges-preview-small");
+    drop(h);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

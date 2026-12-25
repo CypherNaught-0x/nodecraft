@@ -14,6 +14,26 @@ The exact same prepared archive bytes feed Save and its recovery checkpoint. A p
 with a failed checkpoint still reports `saved: true`, adopts its savepoint, and requires another
 successful checkpoint before editing.
 
+A project's [named versions](decisions/2026-12-22-named-versions.md) (`version.*`) are records in the
+manifest whose states are assets, so the media they name is held once and counts as the project's
+wherever assets do. A file that holds any is manifest version 5 in either container; older builds
+refuse it instead of dropping them. So is a file with a [bypassed card](decisions/2026-12-24-bypassed-cards-and-run-from-here.md),
+which older builds would run and bill. Without either the numbers stay 3 and 4. For the same reason the
+technique library's file is version 2 instead of 1 while a version in it has a bypassed card.
+
+On the desktop each save first links the file it replaces into `earlier-saves/` beside the recovery
+journal ([decision](decisions/2026-12-22-earlier-saves.md)): the last ten saves of a project and then one a
+day for a month, within 5 GiB a project and 20 GiB in all. `file.versions` lists them,
+`file.restore_version` opens one as an untitled copy and `file.forget_versions` deletes them. They are kept
+under the resolved path of the file, so a project that is moved starts a new list.
+A host that saves in order to open one calls `hold_earlier_save` first, so that save doesn't make room by
+dropping it. Whatever opens as a copy is checkpointed as unsaved work, and is offered back after a crash.
+
+Unsaved work of a session that ended uncleanly is kept beside the journal, as
+`<journal>.unrecovered-1` to `-99` ([decision](decisions/2026-12-22-recovery-window.md)). `recovery.list` lists the
+copies, `recovery.open_copy` opens one as an untitled project and leaves it there, and `recovery.delete`
+deletes one with its records. `nodecraft_format::kept_copies::glance` reads what one holds without its media, for showing only.
+
 Native output selects current graph version v3 when the actual stored-ZIP layout fits every
 small limit and uses no ZIP64 field or footer; otherwise it selects streaming container v4,
 carrying the same current graph vocabulary. Both outputs stay sealed StreamingV2 plans;
@@ -37,6 +57,11 @@ Version admission precedes typed graph decoding. V1 and v2 apply their landed co
 role gates; v3 and streaming v4 admit the current graph model. Classic NCRJ0001/2/3 recovery
 replays against the original embedded archive hash. Native hosts checkpoint the recovered
 project into NCRJ0004 before publishing new edits; a classic envelope is never parsed as v4.
+
+`Session::storage_use` (`project.storage`) reports the retained media and the recovery copy against
+these limits, and `project.remove_unused_media` lets go of media only undo and redo keep, with the
+steps that need it, unless a run is in progress. `run.quote` refuses a run whose media would not fit, before anything is sent
+([decision](decisions/2026-12-22-project-storage-limits-and-packing.md)).
 
 The historical physical runs below used the unmerged prototype v2 headers. They establish
 streaming mechanics and byte counts, not a fresh physical run of the v4 allocation.
@@ -124,7 +149,9 @@ materializes that single input in reads of at most 64 KiB with exact length/EOF 
 1,024 total Interrupted results are retried. The existing decoder's size, orientation and
 allocation limits remain; this is neither whole-project eager loading nor a higher `read_small`
 cap. The encoded source buffer ends before tile encoding. Codec internals and pixel/crop/RGBA/
-encoder copies are separate phase owners, not a constant-RSS guarantee.
+encoder copies are separate phase owners, not a constant-RSS guarantee. The desktop app does all
+of this on a worker thread that can be cancelled (`split::plan_split`, `cut_split`), and only adds
+the finished tiles on the UI thread (`place_split`).
 
 A split keeps at most 64 tile descriptors and one shared immutable encoded body per hash/length,
 with at most 48 MiB of completed unique input bodies. A checked tile may temporarily overlap
@@ -144,7 +171,12 @@ though the live graph, history and logical asset map were not published.
 
 Packing uses only already verified bytes and publishes cache relocation atomically. Old readers
 retain their old ranges and charges. Old plus new disk/backing capacity is reserved before work;
-slot exhaustion refuses safely rather than temporarily exceeding limits. Internal compaction and
+slot exhaustion refuses safely rather than temporarily exceeding limits. A background thread
+packs from 24 backings on, once two seconds have passed without a new one: a few of similar size at a
+time, without the operation lock or the staging gate, so the session's edits, imports and saves go on
+meanwhile. It waits while the disk has less room than the copy and 1 GiB more. An import that finds
+30 in use packs first.
+Internal compaction and
 metadata probes add reads beyond caller bytes; metrics and the physical harness report them.
 
 ## Disk, recovery and failures
@@ -169,17 +201,27 @@ NCRJ0004 begins with an 80-byte envelope: magic, archive length, archive BLAKE3 
 header digest. Checkpoint identity binds archive length/digest; every tail frame binds identity
 and monotonic sequence. Frames are at most 65 GiB, tails 65 GiB, journals 132 GiB and record JSON
 16 MiB. Distinct recorded asset identities/lengths stay within 1,024/64 GiB until a successful
-checkpoint resets the ledger. Save after GC can reset it; failed Save cannot. Restored undo assets
+checkpoint resets the ledger. Save after GC can reset it; failed Save cannot. So does the checkpoint
+that replaces a long journal in a pause ([decision](decisions/2026-12-22-journal-checkpoints.md)),
+which is written in one piece with its first frame, so that it counts as unsaved work. Restored undo assets
 absent from the new checkpoint are re-emitted in later frames.
 
 Recovery rechecks copied checkpoint metadata/digest before state installation and verifies newly
 persistent references. Proven stored body mismatches are corruption and require a fresh
-checkpoint before append. Outer torn framing returns the validated prefix plus typed damage;
-semantic violations are hard errors. Operational I/O/cancellation/quota and foreign association
+checkpoint before append. Outer torn framing returns the validated prefix plus typed damage, and so
+does a whole frame whose change can't be read or applied (`UnreadableChange`: a newer NodeCraft wrote
+it, or it was wrong when written); nothing after it is replayed, and nothing of it stays. A checkpoint
+that can't be read is a hard error. The app offers such a prefix as partial and keeps the copy even
+after the work is saved. Frames are replayed onto one draft, with a copy from at most 64 frames
+earlier to go back to when one is refused. Operational I/O/cancellation/quota and foreign association
 errors are not classified by error message and do not blanket-latch all conflicts.
 
 Native operation serialization uses a nonblocking try_lock: overlapping operations return
-Busy rather than waiting; it does not move synchronous storage I/O off the UI thread. Save
+Busy rather than waiting; it does not move synchronous storage I/O off the UI thread. Who may wait
+decides how long: a run step does, on its own thread
+([decision](decisions/2026-12-24-steps-wait-for-storage.md)). What arrives by
+itself is sealed on a thread of its own without that lock (`AssetStore::seal_aside`), so that a result
+never makes an edit or a save Busy, nor holds a thread that polls other jobs. Save
 may retain a private prepared base plus a same-directory publication stage alongside the old
 file, and self-contained recovery keeps its own archive/journal owners. Streaming bounds
 transfer buffers, not total disk copies; off-UI cancellation/progress and copy reduction remain
@@ -252,7 +294,8 @@ Only the new protocol is automatically reclaimable. Legacy `nodecraft-assets-<pi
 partial/unknown markers and unknown files remain untouched. Preupgrade residues need explicit
 human inspection/removal with all old instances closed; no PID/age/size heuristic is authority.
 Recovery journals/locks, original archives, Save destinations and external atomic stages are
-outside the sweep namespace. NCRJ0004 retains complete checkpoint/frame bodies; tiny real crash
+outside this sweep's namespace; the app's own sweep of unused lock files and cut-off atomic writes
+is described in [architecture.md](architecture.md). NCRJ0004 retains complete checkpoint/frame bodies; tiny real crash
 fixtures verify recovery after private orphan files are removed. Tests never sweep preexisting
 user directories. The cooperative private-namespace contract excludes hostile same-user gate/
 path replacement; metadata and same-file equality are mismatch diagnostics, not a universal

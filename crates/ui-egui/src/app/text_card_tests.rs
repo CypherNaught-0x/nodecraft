@@ -119,6 +119,7 @@ fn a_wired_prompt_is_locked_and_keeps_its_draft() {
     let wired = format!("Prompt · {}", crate::card::generate::WIRED);
     let field = h.get_by_role_and_label(Role::TextInput, &wired);
     assert!(field.accesskit_node().is_disabled(), "connected text owns the prompt");
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("A limerick about snow"), "what a run is asked with is what is shown");
     assert_eq!(card(h.state()).params.get("prompt"), Some(&Value::Text("A haiku about rain".into())), "the draft is kept");
     let t = h.state().theme.tokens();
     let plain = scene(false, false);
@@ -126,6 +127,40 @@ fn a_wired_prompt_is_locked_and_keeps_its_draft() {
 
     assert!(plain.query_by_label_contains(crate::card::generate::WIRED).is_none());
     assert!(!plain.get_by_role_and_label(Role::TextInput, "Prompt").accesskit_node().is_disabled(), "an unwired prompt is editable");
+}
+
+/// What the locked prompt says it is and what it reads.
+fn prompt(h: &Harness<'static, NodeCraftApp>) -> (String, String) {
+    let node = h.get_all_by_role(Role::TextInput).find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Prompt"))).unwrap();
+    let node = node.accesskit_node();
+    assert!(node.is_disabled());
+    (node.label().unwrap_or_default(), node.value().unwrap_or_default())
+}
+
+#[test]
+fn a_wired_prompt_shows_what_the_run_will_be_asked_with() {
+    let mut h = scene(false, true);
+    let says = |h: &mut Harness<'static, NodeCraftApp>, words: &str| {
+        let set = json!({"canvas": C, "id": S, "name": "text", "value": {"type": "text", "value": words}});
+        h.state_mut().session.dispatch("node.param_set", &set).unwrap();
+        h.run();
+        prompt(h)
+    };
+    assert_eq!(says(&mut h, "An ode to fog"), ("Prompt · from connected text".into(), "An ode to fog".into()));
+    // An empty text leaves the card its own prompt, as `compose_text` does.
+    assert_eq!(says(&mut h, ""), ("Prompt · connected text is empty".into(), "A haiku about rain".into()));
+    // A second text comes under the first, in the order of the wires.
+    says(&mut h, "An ode to fog");
+    let more = NodeId::from_bytes([92; 16]);
+    let create = json!({"canvas": C, "id": more, "kind": "text.concat", "pos": {"x": 60, "y": 500}});
+    h.state_mut().session.dispatch("node.create", &create).unwrap();
+    h.state_mut().session.dispatch("node.title", &json!({"canvas": C, "id": more, "title": "Mood"})).unwrap();
+    h.state_mut().session.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([89; 16])})).unwrap();
+    let edge = json!({"id": EdgeId::from_bytes([93; 16]), "from": {"node": more, "port": "out"}, "to": {"node": N, "port": "prompt"}, "order": 0});
+    h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    h.run();
+    assert_eq!(prompt(&h), ("Prompt · from connected text".into(), String::new()));
+    assert_eq!(card(h.state()).params.get("prompt"), Some(&Value::Text("A haiku about rain".into())), "nothing of it is stored on the card");
 }
 
 #[test]
@@ -258,8 +293,8 @@ fn wired_images_show_as_thumbnails_above_the_answer_without_resizing_the_card() 
     assert_eq!(card::world_size(card(h.state()), None, t), card::world_size(card(plain.state()), None, t), "the row takes no extra room");
     // Connected text is in the prompt, not the row; the media are what the planner would read.
     let canvas = h.state().session.document().canvases().get(&C).unwrap();
-    let wires = crate::card::connected::incoming(canvas);
-    let wired = crate::card::connected::assets(canvas, h.state().session.kinds(), card(h.state()), &wires[&N]);
+    let wires = crate::card::Wires::of(canvas);
+    let wired = crate::card::connected::assets(canvas, h.state().session.kinds(), card(h.state()), &wires);
     assert_eq!(wired.len(), 2);
     assert!(wired.iter().all(|asset| crate::card::connected::MediaKind::of(asset) == crate::card::connected::MediaKind::Image));
 }
@@ -305,8 +340,8 @@ fn a_source_counts_its_current_asset_and_other_cards_their_usable_result() {
         };
         Change::Connect { canvas: C, edge }.apply(&mut project).unwrap();
         let canvas = project.canvases().get(&C).unwrap();
-        let wires = crate::card::connected::incoming(canvas);
-        crate::card::connected::assets(canvas, &kinds, canvas.nodes().get(&N).unwrap(), &wires[&N]).into_iter().map(|a| a.hash.to_string()).collect::<Vec<_>>()
+        let wires = crate::card::Wires::of(canvas);
+        crate::card::connected::assets(canvas, &kinds, canvas.nodes().get(&N).unwrap(), &wires).into_iter().map(|a| a.hash.to_string()).collect::<Vec<_>>()
     };
     let hash = |n: u8| nodecraft_types::Blake3::from_bytes([n; 32]).to_string();
     assert_eq!(wired(&source), vec![hash(5)], "a source that hasn't run gives its asset");

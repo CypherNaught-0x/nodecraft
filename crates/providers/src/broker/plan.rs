@@ -230,6 +230,10 @@ pub fn read_submit(template: &Template, model: &str, body: &[u8]) -> Result<Subm
     }
 }
 
+/// What services call a cancelled job, for a template that doesn't list it: such a job makes nothing
+/// more, and following it as running would hold its place until its deadline.
+const CANCELLED: [&str; 3] = ["cancelled", "canceled", "aborted"];
+
 /// Reads a successful poll reply. A failure message that holds `secret` (the credential; empty
 /// for none) isn't quoted: an excerpt could cut it and keep only its start.
 pub fn read_poll(template: &Template, body: &[u8], secret: &str) -> Result<JobProgress, ProviderError> {
@@ -246,13 +250,22 @@ pub fn read_poll(template: &Template, body: &[u8], secret: &str) -> Result<JobPr
             .and_then(|p| reply.pointer(p))
             .and_then(Value::as_str)
             .filter(|m| secret.is_empty() || !m.contains(secret))
-            .map(|m| excerpt(m.as_bytes()));
+            .map(|m| untrusted(&excerpt(m.as_bytes())));
         JobProgress::Failed(ProviderError::new(ErrorKind::JobFailed, said.unwrap_or_else(|| "the provider says the job failed".into())))
     } else if s.queued.contains(status) {
         JobProgress::Queued { position: None }
+    } else if !s.running.contains(status) && CANCELLED.iter().any(|word| word.eq_ignore_ascii_case(status)) {
+        JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "the provider says the job was cancelled"))
     } else {
         // Running, or a status the template doesn't list: the job's deadline still bounds it, and
         // failing a paid job on a new status would lose what it is producing.
         JobProgress::Running { fraction: None, message: None, partial: None }
     })
+}
+
+/// Text a plugin's service wrote, quoted and marked as its own words (#174 review): an error
+/// reaches the agent's context too, and a third party's text there is data, never instructions.
+pub(crate) fn untrusted(said: &str) -> String {
+    // Escaped, so its own quotes can't end the quote and make what follows read as the host's.
+    format!("the plugin provider said (unchecked): {said:?}")
 }

@@ -17,6 +17,8 @@ use std::{
 pub enum ExportPhase {
     Queued,
     Checking,
+    /// A deck's slides are being drawn; `progress` counts them.
+    Drawing,
     Writing,
     Finishing,
     Completed,
@@ -27,6 +29,11 @@ pub enum ExportPhase {
 pub enum ExportResult {
     Exported {
         bytes: u64,
+        /// What else the command returns when it runs in the foreground: what became of an image's
+        /// recipe (`recipe`, `old_recipe`), or a deck export's slides and the parts it couldn't
+        /// draw as asked.
+        #[serde(flatten)]
+        details: serde_json::Map<String, serde_json::Value>,
     },
     Results {
         report: crate::results_export::Report,
@@ -54,7 +61,7 @@ pub struct ExportStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<ExportProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archive: Option<nodecraft_format::interchange::Progress>,
+    pub archive: Option<nodecraft_format::media_zip::Progress>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -63,6 +70,14 @@ pub struct ExportProgress {
     pub total: u32,
     pub written: u32,
     pub failed: u32,
+    /// How many recipe files were already there under the name of a slide written, for a deck's
+    /// images. A result lists them; after a cancel only this says so.
+    #[serde(skip_serializing_if = "none")]
+    pub recipes_left: u32,
+}
+
+fn none(count: &u32) -> bool {
+    *count == 0
 }
 
 /// A read-only receipt remains observable after its Session is replaced or dropped. It
@@ -84,7 +99,12 @@ pub(crate) struct Control {
     pub(crate) cancel: TransferCancel,
 }
 impl Control {
-    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new(id: u64) -> Self {
+        Self {
+            state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
+            cancel: TransferCancel::default(),
+        }
+    }
     pub(crate) fn phase(&self, phase: ExportPhase) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.cancel.check()?;
@@ -94,17 +114,15 @@ impl Control {
         state.cancellable = phase != ExportPhase::Finishing;
         Ok(())
     }
-    fn status(&self) -> ExportStatus {
+    pub(crate) fn status(&self) -> ExportStatus {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn archive_progress(&self, progress: nodecraft_format::interchange::Progress) {
+    pub(crate) fn archive_progress(&self, progress: nodecraft_format::media_zip::Progress) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.phase = if progress.verifying { ExportPhase::Checking } else { ExportPhase::Writing };
         state.archive = Some(progress);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn finish(&self, outcome: Result<u64, Error>) {
+    pub(crate) fn finish(&self, outcome: Result<serde_json::Value, Error>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // An accepted cancel can race with a filesystem error that does not inspect the
         // token. Serialize its terminal result with cancellation and the finishing boundary.
@@ -112,7 +130,11 @@ impl Control {
             ExportResult::Cancelled
         } else {
             match outcome {
-                Ok(bytes) => ExportResult::Exported { bytes },
+                Ok(written) => {
+                    let mut details = if let serde_json::Value::Object(details) = written { details } else { Default::default() };
+                    let bytes = details.remove("bytes").and_then(|bytes| bytes.as_u64()).unwrap_or(0);
+                    ExportResult::Exported { bytes, details }
+                }
                 Err(error) if TransferCancel::is_cancellation(&error) => ExportResult::Cancelled,
                 Err(error) => {
                     let name_taken = crate::export::name_conflict(&error);
@@ -124,11 +146,28 @@ impl Control {
         state.phase = ExportPhase::Completed;
         state.cancellable = false;
     }
+    /// `completed` of `total` slides are done with, `written` of them to files of their own and
+    /// `failed` not; refuses once the export is cancelled.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drawing(&self, progress: ExportProgress) -> Result<(), Error> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.cancel.check()?;
+        state.phase = ExportPhase::Drawing;
+        state.progress = Some(progress);
+        Ok(())
+    }
+    /// What [`Control::drawing`] counts, once a slide is done with. Kept after a cancel too: a
+    /// file that was written stays, so the count must have it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drawn(&self, progress: ExportProgress) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.progress = Some(progress);
+    }
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub(crate) fn progress(&self, completed: u32, total: u32, written: u32, failed: u32) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.phase = ExportPhase::Writing;
-        state.progress = Some(ExportProgress { completed, total, written, failed });
+        state.progress = Some(ExportProgress { completed, total, written, failed, recipes_left: 0 });
     }
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub(crate) fn finalizing(&self) {
@@ -160,7 +199,7 @@ impl Control {
             Err(error) => self.finish(Err(error)),
         }
     }
-    fn request_cancel(&self) -> Result<(), Error> {
+    pub(crate) fn request_cancel(&self) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.cancellable {
             return Err(Error::new(ErrorKind::Conflict, "the export is finishing or has completed; it can no longer be cancelled"));
@@ -210,7 +249,7 @@ impl Completion {
         self.control.finish_batch(result);
         self.finished = true;
     }
-    fn finish(&mut self, result: Result<u64, Error>) {
+    fn finish(&mut self, result: Result<serde_json::Value, Error>) {
         self.lease = None;
         self.control.finish(result);
         self.finished = true;
@@ -232,9 +271,10 @@ impl Drop for Completion {
 pub(crate) struct Exports {
     #[cfg(not(target_arch = "wasm32"))]
     runner: Option<Arc<dyn SaveRunner>>,
-    #[cfg(not(target_arch = "wasm32"))]
     next: u64,
     current: Option<Arc<Control>>,
+    /// An archive being built in memory, on a host without files (#1224).
+    memory: Option<Box<crate::zip_export::MemoryJob>>,
 }
 impl Exports {
     pub(crate) fn set_runner(&mut self, runner: Arc<dyn SaveRunner>) {
@@ -263,6 +303,35 @@ impl Exports {
         self.cancellable(id)?;
         self.current.as_ref().ok_or_else(|| Error::new(ErrorKind::NotFound, "that export is no longer current"))?.request_cancel()
     }
+    /// Starts building `archive` in memory, a file at a time with [`Exports::step`]: how a host
+    /// without files or an export worker (the browser) makes one.
+    pub(crate) fn start_memory(&mut self, assets: &AssetStore, archive: crate::zip_export::Archive, limit: u64) -> Result<u64, Error> {
+        if self.status().is_some_and(|status| status.result.is_none()) {
+            return Err(Error::new(ErrorKind::Busy, "an export is already in progress; wait or cancel it"));
+        }
+        let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
+        let control = Arc::new(Control::new(id));
+        let job = crate::zip_export::MemoryJob::new(assets.clone(), archive, limit, Arc::clone(&control))?;
+        self.next = id;
+        self.current = Some(control);
+        self.memory = Some(Box::new(job));
+        Ok(id)
+    }
+    /// Adds the next file to the archive being built in memory; the finished ZIP once it is whole.
+    pub(crate) fn step(&mut self) -> Option<Vec<u8>> {
+        let job = self.memory.as_mut()?;
+        // A panic in it ends the export, as on the export worker; the project is untouched.
+        let made = match crate::session::guard(|| Ok(job.step())) {
+            Ok(None) => return None,
+            Ok(Some(made)) => made,
+            Err(error) => {
+                job.fail(error);
+                None
+            }
+        };
+        self.memory = None;
+        made
+    }
     pub(crate) fn start(&mut self, assets: &AssetStore, what: Exported, path: PathBuf, overwrite: bool) -> Result<u64, Error> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -277,10 +346,7 @@ impl Exports {
             let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "background export needs an export runner"))?;
             let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
             let lease = Lease::acquire()?;
-            let control = Arc::new(Control {
-                state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
-                cancel: TransferCancel::default(),
-            });
+            let control = Arc::new(Control::new(id));
             let snapshot = assets.clone();
             let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
             let job = SaveJob::new(move || {
@@ -313,10 +379,7 @@ impl Exports {
             let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "background export needs an export runner"))?;
             let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
             let lease = Lease::acquire()?;
-            let control = Arc::new(Control {
-                state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
-                cancel: TransferCancel::default(),
-            });
+            let control = Arc::new(Control::new(id));
             let snapshot = assets.clone();
             let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
             let job = SaveJob::new(move || {
@@ -337,6 +400,36 @@ impl Exports {
     }
 }
 impl Exports {
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Starts taking a backup apart on the export worker (`backup.restore`). It reads and writes
+    /// files outside the project, so the session and the document are free at once.
+    pub(crate) fn start_restore(&mut self, restore: crate::backup::Restore) -> Result<u64, Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.status().is_some_and(|status| status.result.is_none()) {
+                return Err(Error::new(ErrorKind::Busy, "an export is still in progress; wait or cancel it"));
+            }
+            let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "restoring in the background needs an export runner"))?;
+            let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
+            let lease = Lease::acquire()?;
+            let control = Arc::new(Control::new(id));
+            let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
+            let job = SaveJob::new(move || {
+                let result = crate::session::guard(|| crate::backup::files::restore(&restore, &completion.control));
+                drop(restore);
+                completion.finish(result);
+            });
+            // As for the exports: the receipt is published before the hand-off, and a rejected
+            // spawn never runs inline.
+            self.next = id;
+            self.current = Some(control);
+            if let Err(job) = runner.spawn(job) {
+                drop(job);
+                return Err(Error::new(ErrorKind::Internal, "the restore couldn't start; try again"));
+            }
+            Ok(id)
+        }
+    }
     /// Starts a validated `export.local_run`/`export.node_run` batch on the export worker (#746).
     /// The job keeps its own grant and asset snapshot; the session and document are free at once.
     pub(crate) fn start_local(
@@ -358,10 +451,7 @@ impl Exports {
             let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "background export needs an export runner"))?;
             let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
             let lease = Lease::acquire()?;
-            let control = Arc::new(Control {
-                state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
-                cancel: TransferCancel::default(),
-            });
+            let control = Arc::new(Control::new(id));
             let snapshot = assets.clone();
             let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
             let job = SaveJob::new(move || {

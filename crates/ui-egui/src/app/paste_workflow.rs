@@ -12,12 +12,13 @@ impl NodeCraftApp {
             return false;
         }
         let Some(id) = ids::node_id(self.session.document(), ("paste-workflow", self.session.revision(), text.len())) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return true;
         };
         let t = self.theme.tokens();
         // egui's text clipboard event supplies no filename. File drops retain their own names.
         let incoming = [Incoming { name: "Pasted workflow", bytes: text.as_bytes() }];
+        let heights = self.card_heights();
         match import_files_positioned(
             &mut self.session,
             self.canvas,
@@ -26,15 +27,18 @@ impl NodeCraftApp {
             &incoming,
             &[id],
             &[],
-            &|node, kinds| Self::creation_position(node, kinds, t),
+            &|node, kinds| Self::creation_position(node, kinds, heights, t),
         ) {
             Ok(imported) => {
                 if !imported.nodes.is_empty() {
                     self.selection.only(id);
                 }
-                self.notice = imported.notice();
+                // Only a file left out is told. A paste is one file, so when nothing was placed it is
+                // an error, as for a pasted file (paste_media); a warning if something still landed.
+                let kind = if imported.nodes.is_empty() { NoticeKind::Error } else { NoticeKind::Warning };
+                self.notice = imported.notice().and_then(|notice| self.notices.notify(kind, notice));
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
         true
     }

@@ -77,7 +77,7 @@ fn a_late_keychain_answer_reaches_saved_settings() {
     assert_eq!(saved_accounts(&dir), std::slice::from_ref(&openai));
 
     // If the list filled up underneath the panel, the person is told the account won't stay listed.
-    let full = KeySettings { accounts: (0..KeySettings::MAX_ACCOUNTS).map(|i| format!("p{i}")).collect() };
+    let full = KeySettings { accounts: (0..KeySettings::MAX_ACCOUNTS).map(|i| format!("p{i}")).collect(), ..Default::default() };
     app.key_accounts = full.clone();
     app.store.as_mut().unwrap().update(|settings| settings.keys = full.clone());
     app.save_accounts(vec![AccountChange::Remember(openai.clone())]);
@@ -93,7 +93,7 @@ fn a_key_found_by_a_check_never_takes_a_place_held_for_a_save_in_flight() {
     let temp = tempfile::tempdir().unwrap();
     let (mut app, keychain) = app_with_keychain(temp.path());
     let ctx = egui::Context::default();
-    let listed = KeySettings { accounts: (0..KeySettings::MAX_ACCOUNTS - 1).map(|i| format!("p{i}")).collect() };
+    let listed = KeySettings { accounts: (0..KeySettings::MAX_ACCOUNTS - 1).map(|i| format!("p{i}")).collect(), ..Default::default() };
     app.key_accounts = listed.clone();
     app.store.as_mut().unwrap().update(|settings| settings.keys = listed.clone());
     let (fal, found) = (Account::new("fal").unwrap(), Account::new("openai").unwrap());

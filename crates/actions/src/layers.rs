@@ -10,15 +10,18 @@
 //! naming a font that isn't available falls back to Lato.
 use crate::image::{ImageError, ImageLimits, Raster};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use vello_cpu::kurbo::{Affine, BezPath, Ellipse, Rect, Shape as _, Stroke};
 use vello_cpu::peniko::{Extend, ImageQuality, ImageSampler};
 use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, Resources, color};
 
 pub mod caption;
 mod fonts;
+mod shaping;
 mod text;
-pub use fonts::{BUILTIN_FONT, FontInfo, Fonts, MAX_FONT_BYTES, MAX_FONTS, font_info, same_name};
-pub use text::text_size;
+pub use fonts::{BUILTIN_FONT, FallbackFont, FallbackFonts, FontInfo, Fonts, MAX_FONT_BYTES, MAX_FONTS, font_characters, font_draws, font_info, same_name};
+pub use shaping::{TextReport, blank as needs_no_glyph, script_tag};
+pub use text::{string_report, text_report, text_size};
 
 /// Most layers one node holds.
 pub const MAX_LAYERS: usize = 64;
@@ -155,6 +158,30 @@ fn is_one(v: &f64) -> bool {
 }
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Most characters a message names.
+const NAMED: usize = 5;
+
+/// `characters` as a message names them: “é” (U+00E9), so one the app's own font lacks can still
+/// be told apart, with the rest counted.
+pub fn quoted(characters: &[String]) -> String {
+    let named: Vec<String> = characters
+        .iter()
+        .take(NAMED)
+        .map(|c| {
+            let codes: Vec<String> = c.chars().take(4).map(|c| format!("U+{:04X}", u32::from(c))).collect();
+            format!("“{c}” ({})", codes.join(" "))
+        })
+        .collect();
+    let more = characters.len().saturating_sub(NAMED);
+    if more > 0 {
+        return format!("{} or {more} more", named.join(", "));
+    }
+    match named.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => named.join(", "),
+    }
 }
 
 fn bad(what: &'static str) -> ImageError {
@@ -516,32 +543,11 @@ pub fn composite_controlled(
     let out_bytes = u64::from(w) * u64::from(h) * 4;
     let visible: Vec<&Layer> = layers.layers.iter().filter(|l| l.visible && l.opacity > 0.0).collect();
 
-    // Budgets before anything is allocated: the scene's pixmap and the output raster, plus a
-    // premultiplied copy of each image drawn; one pass over the frame per layer, plus text
-    // outlines and image conversion.
-    let mut working = out_bytes.saturating_mul(2);
-    let mut work = out_bytes / 4;
-    let mut used = Vec::new();
-    used.try_reserve_exact(images.len()).map_err(|_| ImageError::Allocation)?;
-    used.resize(images.len(), false);
-    for layer in &visible {
-        work = work.saturating_add(out_bytes / 4);
-        match &layer.content {
-            Content::Image { input, .. } => {
-                let slot = used.get_mut(*input as usize).ok_or(bad("image layer"))?;
-                if !*slot {
-                    *slot = true;
-                    let image = images.get(*input as usize).and_then(Option::as_ref).ok_or(bad("image layer"))?;
-                    let bytes = u64::from(image.width()) * u64::from(image.height()) * 4;
-                    working = working.saturating_add(bytes);
-                    work = work.saturating_add(bytes / 4);
-                }
-            }
-            Content::Text { text, .. } => work = work.saturating_add((text.len() as u64).saturating_mul(4096)),
-            Content::Source { .. } => return Err(bad("unresolved source layer")),
-            Content::Shape { .. } => {}
-        }
-    }
+    // Budgets before anything is allocated. A scene too large to draw with its images averaged
+    // down is drawn without, as if they weren't much smaller than their pictures.
+    let plan = Pictures::plan(&visible, images, scale, true, out_bytes)?;
+    let plan = if plan.fits(limits) { plan } else { Pictures::plan(&visible, images, scale, false, out_bytes)? };
+    let Pictures { used, working, work } = plan;
     if working > limits.working_bytes {
         return Err(ImageError::ScratchLimit);
     }
@@ -552,16 +558,18 @@ pub fn composite_controlled(
         return Err(ImageError::Cancelled);
     }
 
-    let mut pixmaps = Vec::new();
-    pixmaps.try_reserve_exact(images.len()).map_err(|_| ImageError::Allocation)?;
-    for (image, used) in images.iter().zip(&used) {
+    let mut pixmaps = BTreeMap::new();
+    for key @ (input, w, h) in used {
         if check(0) {
             return Err(ImageError::Cancelled);
         }
-        pixmaps.push(match image {
-            Some(image) if *used => Some(std::sync::Arc::new(premultiplied(image)?)),
-            _ => None,
-        });
+        let image = images.get(input as usize).and_then(Option::as_ref).ok_or(bad("image layer"))?;
+        let pixmap = if (w, h) == (image.width(), image.height()) {
+            premultiplied(image)?
+        } else {
+            premultiplied(&crate::image::shrink(image, w, h, limits, &|| check(0))?)?
+        };
+        pixmaps.insert(key, std::sync::Arc::new(pixmap));
     }
 
     // The baseline SIMD level renders the same pixels on every machine.
@@ -579,14 +587,14 @@ pub fn composite_controlled(
         let at = view * layer.transform();
         match &layer.content {
             Content::Image { input, fit } => {
-                let pixmap = pixmaps.get(*input as usize).and_then(Option::as_ref).ok_or(bad("image layer"))?;
+                let image = images.get(*input as usize).and_then(Option::as_ref).ok_or(bad("image layer"))?;
+                let (width, height) = drawn_size(layer, *fit, image);
+                // The averaged copy this layer was planned with, or the picture itself.
+                let (sw, sh) = averaged_size(image, width * scale, height * scale);
+                let pixmap = pixmaps.get(&(*input, sw, sh)).or_else(|| pixmaps.get(&(*input, image.width(), image.height()))).ok_or(bad("image layer"))?;
                 let (iw, ih) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
-                let place = if *fit {
-                    let s = (layer.width / iw).min(layer.height / ih);
-                    Affine::translate(((layer.width - iw * s) / 2.0, (layer.height - ih * s) / 2.0)) * Affine::scale(s)
-                } else {
-                    Affine::scale_non_uniform(layer.width / iw, layer.height / ih)
-                };
+                let place =
+                    Affine::translate(((layer.width - width) / 2.0, (layer.height - height) / 2.0)) * Affine::scale_non_uniform(width / iw, height / ih);
                 ctx.set_transform(at * place);
                 ctx.set_paint(vello_cpu::Image {
                     image: vello_cpu::ImageSource::Pixmap(pixmap.clone()),
@@ -612,6 +620,70 @@ pub fn composite_controlled(
         out.copy_from_slice(&[px.r, px.g, px.b, px.a]);
     }
     Raster::new(u32::from(w), u32::from(h), pixels, limits)
+}
+
+/// How large `image` is drawn in its layer's box, in frame pixels.
+fn drawn_size(layer: &Layer, fit: bool, image: &Raster) -> (f64, f64) {
+    if !fit {
+        return (layer.width, layer.height);
+    }
+    let (iw, ih) = (f64::from(image.width()), f64::from(image.height()));
+    let s = (layer.width / iw).min(layer.height / ih);
+    (iw * s, ih * s)
+}
+
+/// The size `image` is averaged down to before it is drawn `width` × `height` output pixels
+/// large. Drawing mixes only the four nearest pixels, so below half size it would skip most of
+/// the picture and fine detail would sparkle.
+fn averaged_size(image: &Raster, width: f64, height: f64) -> (u32, u32) {
+    let side = |from: u32, to: f64| if to < f64::from(from) / 2.0 { (to.ceil() as u32).clamp(1, from.max(1)) } else { from };
+    (side(image.width(), width), side(image.height(), height))
+}
+
+/// The pictures a scene draws, each at the sizes it is drawn from, and what drawing it takes.
+struct Pictures {
+    /// Image input and pixel size.
+    used: BTreeSet<(u32, u32, u32)>,
+    working: u64,
+    work: u64,
+}
+
+impl Pictures {
+    /// The scene's pixmap and the output raster, plus a premultiplied copy of each picture drawn;
+    /// one pass over the frame per layer, plus text outlines and picture conversion.
+    fn plan(visible: &[&Layer], images: &[Option<Raster>], scale: f64, average: bool, out_bytes: u64) -> Result<Self, ImageError> {
+        let mut plan = Self { used: BTreeSet::new(), working: out_bytes.saturating_mul(2), work: out_bytes / 4 };
+        for layer in visible {
+            plan.work = plan.work.saturating_add(out_bytes / 4);
+            match &layer.content {
+                Content::Image { input, fit } => {
+                    let image = images.get(*input as usize).and_then(Option::as_ref).ok_or(bad("image layer"))?;
+                    let (width, height) = drawn_size(layer, *fit, image);
+                    let whole = (image.width(), image.height());
+                    let (w, h) = if average { averaged_size(image, width * scale, height * scale) } else { whole };
+                    if !plan.used.insert((*input, w, h)) {
+                        continue;
+                    }
+                    let pixels = u64::from(w) * u64::from(h);
+                    plan.work = plan.work.saturating_add(pixels);
+                    // An averaged picture is briefly held as a raster too.
+                    let copies = if (w, h) == whole { 1 } else { 2 };
+                    plan.working = plan.working.saturating_add(pixels.saturating_mul(4 * copies));
+                    if copies == 2 {
+                        plan.work = plan.work.saturating_add(crate::image::shrink_work(image, w, h));
+                    }
+                }
+                Content::Text { text, .. } => plan.work = plan.work.saturating_add((text.len() as u64).saturating_mul(4096)),
+                Content::Source { .. } => return Err(bad("unresolved source layer")),
+                Content::Shape { .. } => {}
+            }
+        }
+        Ok(plan)
+    }
+
+    fn fits(&self, limits: ImageLimits) -> bool {
+        self.working <= limits.working_bytes && self.work <= limits.work
+    }
 }
 
 /// Draws a text or shape layer's content, mapped by `at`, at `opacity`.

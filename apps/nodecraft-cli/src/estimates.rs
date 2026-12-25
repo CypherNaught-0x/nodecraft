@@ -2,7 +2,7 @@
 use nodecraft_automation::commands::CommandHost;
 use nodecraft_engine::Session;
 use nodecraft_types::{CanvasId, Error, ErrorKind, FieldId, NodeId};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::quote::Maker;
 use crate::run::Runner;
@@ -79,7 +79,7 @@ fn prepare(session: &mut Session, params: &Value, maker: &mut Maker<'_>, routing
     let canvas: CanvasId = serde_json::from_value(params.get("canvas").cloned().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let mode = params.get("mode").and_then(Value::as_str).ok_or_else(invalid)?;
     let nodes: Vec<NodeId> = match mode {
-        "selected" | "with_upstream" => {
+        "selected" | "with_upstream" | "from_here" => {
             let nodes: Vec<NodeId> = match params.get("nodes") {
                 Some(nodes) => serde_json::from_value(nodes.clone()).map_err(|_| invalid())?,
                 None => Vec::new(),
@@ -102,14 +102,15 @@ fn prepare(session: &mut Session, params: &Value, maker: &mut Maker<'_>, routing
         "all_stale" => crate::quote::targets(session, canvas, &[])?,
         _ => return Err(invalid()),
     };
+    if mode == "from_here" {
+        return routing.prepare_from(session, canvas, &nodes, maker);
+    }
     routing.prepare(session, canvas, &nodes, maker, matches!(mode, "with_upstream" | "all_stale"))
 }
 
-/// The CLI's same targets/upstream request, submitted before it reads the final run quote.
-pub fn for_targets(runner: &mut Runner, session: &mut Session, canvas: CanvasId, targets: &[NodeId]) -> Result<Value, Error> {
-    let params =
-        if targets.is_empty() { json!({"canvas": canvas, "mode": "all_stale"}) } else { json!({"canvas": canvas, "mode": "with_upstream", "nodes": targets}) };
-    runner.estimate(session, &params)
+/// The CLI's same request, submitted before it reads the final run quote.
+pub fn for_targets<'a>(runner: &mut Runner, session: &mut Session, canvas: CanvasId, cards: impl Into<crate::quote::Cards<'a>>) -> Result<Value, Error> {
+    runner.estimate(session, &cards.into().request(canvas))
 }
 
 /// An explicitly requested provider estimate for `quote`; assets stay in memory.
@@ -119,11 +120,13 @@ pub fn quote(path: &std::path::Path, options: &crate::Options) -> std::process::
         let mut runner = Runner::estimates_only(&mut services, "cli-estimate".into())?;
         let (mut session, canvas, wanted) = crate::inputs::open_session(path, options, services)?;
         let targets = crate::quote::targets(&session, canvas, &wanted)?;
+        let targets = options.cards(&targets);
         let mut maker = crate::providers::keychain_maker(nodecraft_engine::settings::peek().providers)?;
-        crate::quote::prepare(&mut session, canvas, &targets, &mut maker)?;
+        crate::quote::prepare(&mut session, canvas, targets, &mut maker)?;
         runner.install(&mut session);
-        let estimate = for_targets(&mut runner, &mut session, canvas, &targets)?;
-        let mut quoted = crate::quote::quote(&mut session, canvas, &targets)?;
+        let estimate = for_targets(&mut runner, &mut session, canvas, targets)?;
+        crate::run::show_caps(&mut session);
+        let mut quoted = crate::quote::quote(&mut session, canvas, targets)?;
         quoted.as_object_mut().ok_or_else(|| Error::new(ErrorKind::Internal, "run.quote returned an invalid response"))?.insert("estimate".into(), estimate);
         Ok::<_, Error>(crate::print(options.json, &quoted, |value| {
             format!("{}{}", summary(&value["estimate"]), crate::quote::quote_text(&session, canvas, value))

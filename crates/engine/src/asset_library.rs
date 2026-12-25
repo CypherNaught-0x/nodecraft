@@ -213,6 +213,7 @@ pub trait AssetLibraryStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Most damaged indexes kept aside.
 const MAX_ASIDE: usize = 20;
 
@@ -670,6 +671,46 @@ pub fn handle(shelf: &AssetShelf, assets: &nodecraft_format::AssetStore, request
     }
     shelf.put(Ok(index));
     Ok(result)
+}
+
+/// Adds the entries of the index `bytes`, from a backup, that `store` lacks, their files read
+/// with `media`. An entry whose file the backup lacks is left out and counted.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn restore(store: &dyn AssetLibraryStore, bytes: &[u8], media: &crate::backup::Media<'_>) -> Result<crate::backup::Merged, Error> {
+    let theirs = Index::from_bytes(bytes)?;
+    let _lock = store.lock()?;
+    let mut index = match read(store)? {
+        Read::Index(index) => index,
+        Read::Damaged { .. } => return Err(needs_repair()),
+    };
+    let mut merged = crate::backup::Merged { missing: theirs.damaged.len(), ..Default::default() };
+    let (here, new): (Vec<Entry>, Vec<Entry>) = theirs.entries.into_iter().partition(|entry| index.get(&entry.asset.hash).is_some());
+    merged.kept = here.len();
+    let bytes = new.iter().map(|entry| entry.bytes).fold(index.used_bytes(), u64::saturating_add);
+    if index.len().saturating_add(new.len()) > MAX_ENTRIES || bytes > MAX_LIBRARY_BYTES {
+        return Err(invalid("My library has no room for the backup's files; remove entries you no longer use and restore again"));
+    }
+    for entry in new {
+        match media(&entry.asset.hash)? {
+            Some(bytes) if bytes.len() as u64 == entry.bytes => {
+                store.put_media(&entry.asset.hash, &bytes)?;
+                index.entries.push(entry);
+                merged.added = merged.added.saturating_add(1);
+            }
+            _ => merged.missing = merged.missing.saturating_add(1),
+        }
+    }
+    if merged.added > 0 {
+        store.save(&index.to_bytes()?)?;
+    }
+    Ok(merged)
+}
+
+/// How many entries the index `bytes` holds, and the files they name.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn contents(bytes: &[u8]) -> Result<(usize, BTreeSet<Blake3>), Error> {
+    let index = Index::from_bytes(bytes)?;
+    Ok((index.len(), index.entries.iter().map(|entry| entry.asset.hash).collect()))
 }
 
 /// Copies one project file into the store; its size, or why it wasn't saved.

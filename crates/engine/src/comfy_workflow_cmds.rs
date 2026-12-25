@@ -15,6 +15,7 @@ use nodecraft_comfy::ApiWorkflow;
 pub use nodecraft_comfy::NodeCatalog;
 use nodecraft_graph::{Change, Changeset, Position};
 use nodecraft_nodes::comfy_workflow;
+use nodecraft_providers::base_url::ServerUrl;
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, OptionLists, ParamValues};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -97,7 +98,7 @@ pub async fn fetch(env: &HostEnv<'_>) -> Result<Fetched, Error> {
     let nodes = provider
         .catalog()
         .await
-        .map_err(|error| Error::new(crate::option_fetch::provider_kind(error.kind), format!("ComfyUI's node list couldn't be read: {}", error.message)))?;
+        .map_err(|error| Error::new(crate::option_fetch::provider_kind(error.kind), crate::provider_guide::comfy_unread(default_url(env), &error)))?;
     let crate::provider_setup::comfy_profile::CatalogProvider::Local(provider) = provider else {
         return Ok(Fetched { nodes, health: None });
     };
@@ -114,6 +115,11 @@ pub async fn fetch(env: &HostEnv<'_>) -> Result<Fetched, Error> {
         Err(_) => None,
     };
     Ok(Fetched { nodes, health })
+}
+
+/// The address of the server that is read, which is the default one; none for Comfy Cloud's.
+pub(crate) fn default_url<'a>(env: &'a HostEnv<'_>) -> Option<&'a str> {
+    env.settings.default_comfy().filter(|server| !server.is_cloud()).map(|server| server.url.trim())
 }
 
 /// The longest server-reported text (version, device name) shown in a notice or the panel.
@@ -187,12 +193,20 @@ pub fn check_url(url: &str) -> Result<Option<String>, Error> {
     if url.len() > MAX_URL {
         return Err(Error::new(ErrorKind::InvalidInput, format!("the ComfyUI address is longer than {MAX_URL} characters")));
     }
-    nodecraft_comfy::Server::new(url).map_err(|error| Error::new(ErrorKind::InvalidInput, error.to_string()))?;
-    // The client drops a query, so a token put there would silently never be sent.
-    if url.contains(['?', '#']) {
-        return Err(Error::new(ErrorKind::InvalidInput, "the ComfyUI address can't carry a query or fragment; add a token under API keys"));
-    }
+    ServerUrl::parse(url).map_err(|error| Error::new(ErrorKind::InvalidInput, error.message))?;
     Ok(Some(url.to_owned()))
+}
+
+/// Whether a token for the ComfyUI server at `url` would cross a network unencrypted, so it is
+/// sent only when the server's `allow_insecure_token` says so.
+pub fn token_in_clear(url: &str) -> bool {
+    ServerUrl::parse(url).is_ok_and(|url| !url.may_send_key())
+}
+
+/// Whether the person may let the server at `url` have their Comfy key (`send_comfy_key`): never
+/// one it would reach unencrypted over a network that isn't theirs.
+pub fn may_have_comfy_key(url: &str) -> bool {
+    ServerUrl::parse(url).is_ok_and(|url| url.may_send_key())
 }
 
 #[derive(Deserialize)]
@@ -257,6 +271,9 @@ struct ImportParams {
     params: Option<Vec<String>>,
 }
 
+/// Why a workflow can't be imported yet, for a frontend that offers to read the nodes.
+pub const NODES_UNREAD: &str = "NodeCraft hasn't read the ComfyUI server's nodes yet; refresh them (comfy.nodes.refresh), then import again";
+
 fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let p: ImportParams = params(value)?;
     if !(p.pos.x.is_finite() && p.pos.y.is_finite() && p.pos.x.abs() <= MAX_COORDINATE && p.pos.y.abs() <= MAX_COORDINATE) {
@@ -272,10 +289,7 @@ fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         return Err(invalid("the title is longer than 256 characters"));
     }
     let Some(ComfyNodes(catalog)) = c.resources.get::<ComfyNodes>() else {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "NodeCraft hasn't read the ComfyUI server's nodes yet; refresh them (comfy.nodes.refresh), then import again",
-        ));
+        return Err(Error::new(ErrorKind::Unsupported, NODES_UNREAD));
     };
     let (mut node, warnings) = card(catalog, c.kinds, p.id, &p.workflow, p.params.as_deref())?;
     node.pos = p.pos;
@@ -293,6 +307,22 @@ fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let changes = Changeset::new(vec![Change::AddNode { canvas: p.canvas, node }]);
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result, gesture: None })
+}
+
+/// The change that adds the card for a workflow found in an image (`recipe.rebuild`), through the
+/// same checks as an import, and what to tell the caller.
+pub(crate) fn card_changes(c: &Context<'_>, canvas: nodecraft_types::CanvasId, id: NodeId, at: Position, workflow: &str) -> Result<(Changeset, Value), Error> {
+    let Some(ComfyNodes(catalog)) = c.resources.get::<ComfyNodes>() else {
+        return Err(Error::new(ErrorKind::Unsupported, NODES_UNREAD));
+    };
+    let (mut node, warnings) = card(catalog, c.kinds, id, workflow, None)?;
+    node.pos = at;
+    let result = json!({
+        "placed": [{"id": id, "kind": node.kind, "model": null}],
+        "sources": [],
+        "notes": warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
+    });
+    Ok((Changeset::new(vec![Change::AddNode { canvas, node }]), result))
 }
 
 /// Whether dropped or pasted text is a ComfyUI workflow file, in either format: an editor save (`nodes` and
@@ -359,8 +389,13 @@ fn card(
     let mut exposed =
         nodecraft_comfy::discover(&workflow, catalog).map_err(|e| Error::new(ErrorKind::InvalidInput, format!("this ComfyUI workflow can't be read: {e}")))?;
     let media = |input: &nodecraft_comfy::ExposedInput| matches!(input.kind, nodecraft_comfy::ExposedKind::Media(_));
+    // A number ComfyUI changed after each run is one to show, whatever its name.
+    let changes = |input: &nodecraft_comfy::ExposedInput| {
+        matches!(input.kind, nodecraft_comfy::ExposedKind::Int { .. })
+            && conversion.controls.get(&(input.node.clone(), input.input.clone())).is_some_and(|mode| mode != "fixed" && comfy_workflow::follows_control(mode))
+    };
     match params {
-        None => exposed.inputs.retain(|input| media(input) || input.role.exposed_by_default()),
+        None => exposed.inputs.retain(|input| media(input) || input.role.exposed_by_default() || changes(input)),
         Some(names) => {
             let wanted: BTreeSet<&str> = names.iter().map(String::as_str).collect();
             let offered: BTreeSet<String> = exposed.inputs.iter().filter(|input| !media(input)).map(full_name).collect();
@@ -370,10 +405,12 @@ fn card(
             exposed.inputs.retain(|input| media(input) || wanted.contains(full_name(input).as_str()));
         }
     }
-    let proposal = comfy_workflow::propose(&workflow, &exposed)?;
+    let proposal = comfy_workflow::propose_with(&workflow, &exposed, &conversion.controls)?;
     let node = kinds.get(comfy_workflow::ID)?.instantiate_instance(id, proposal.config, &ParamValues::new())?;
-    // Seeds aren't re-randomised per run yet (docs/decisions/2026-10-23-comfy-workflow-card.md).
-    let modes = conversion.controls.iter().filter(|(_, mode)| mode.as_str() != "fixed").map(|((node, input), mode)| {
+    // An exposed seed has its mode on the card; anything else keeps the value it was saved with.
+    let mapping = comfy_workflow::mapping(&node)?;
+    let taken = |node: &str, input: &str| mapping.params.iter().any(|p| p.node == node && p.input == input && p.seed.is_some());
+    let modes = conversion.controls.iter().filter(|((node, input), mode)| mode.as_str() != "fixed" && !taken(node, input)).map(|((node, input), mode)| {
         bounded(&format!("{node}.{input} was set to \"{mode}\" in ComfyUI; the card keeps its value fixed until you change it"), 512)
     });
     let warnings: Vec<String> = conversion
@@ -417,11 +454,10 @@ fn empty_schema() -> Value {
 
 fn import_schema() -> Value {
     let uuid = json!({"type": "string", "format": "uuid"});
-    let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
         "required": ["canvas", "id", "pos", "workflow"],
         "properties": {"canvas": uuid, "id": uuid,
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}},
+            "pos": crate::command_schemas::position(),
             "workflow": {"type": "string", "maxLength": nodecraft_comfy::MAX_WORKFLOW_BYTES},
             "title": {"type": "string", "maxLength": 256},
             "params": {"type": "array", "maxItems": MAX_EXPOSE, "items": {"type": "string", "maxLength": 256}}}})
@@ -455,7 +491,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: import_schema,
-            params_doc: "{canvas, id, pos: {x, y}, workflow: string, title?: string, params?: [\"node.input\"]} -> {id, ports, params, outputs, warnings, more_warnings}; places a ComfyUI workflow file (API or UI format) as one card, read against the server's nodes from comfy.nodes.refresh. Its file inputs become ports, the inputs named in `params` (by default prompts, seeds, steps, CFG and image dimensions) become parameters, and its save nodes become results. Refused when the nodes haven't been read, the server lacks a node the workflow uses, or the workflow saves nothing. The caller supplies a new id.",
+            params_doc: "{canvas, id, pos: {x, y}, workflow: string, title?: string, params?: [\"node.input\"]} -> {id, ports, params, outputs, warnings, more_warnings}; places a ComfyUI workflow file (API or UI format) as one card, read against the server's nodes from comfy.nodes.refresh. Its file inputs become ports, the inputs named in `params` (by default prompts, seeds, steps, CFG, image dimensions and numbers ComfyUI changed after each run) become parameters, each seed with a mode parameter (fixed, randomize, increment or decrement; as the workflow saved it) that says which seed each run uses, and its save nodes become results. Refused when the nodes haven't been read, the server lacks a node the workflow uses, or the workflow saves nothing. The caller supplies a new id.",
             enabled: enabled_import,
             run: import,
         },

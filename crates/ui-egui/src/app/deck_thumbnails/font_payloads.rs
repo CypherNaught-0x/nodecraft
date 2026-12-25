@@ -1,5 +1,5 @@
 //! One shared payload allowance for card previews, independent of raster scale.
-use super::super::layer_fonts::{self, FontFiles, HeldFont};
+use super::super::layer_fonts::{self, FontFiles, HeldFont, StorageBusy};
 use nodecraft_actions::layers::{MAX_FONT_BYTES, MAX_FONTS};
 use nodecraft_format::AssetStore;
 use nodecraft_types::{AssetRef, Blake3};
@@ -43,36 +43,34 @@ impl Payloads {
         }
         let mut files = FontFiles::default();
         for font in held.iter().take(MAX_FONTS) {
-            let bytes = self.payload(assets, &font.font, clock);
-            files.bytes.insert(font.font.hash, bytes);
+            files.insert(font.font.hash, self.payload(assets, &font.font, clock));
         }
         files
     }
 
-    fn payload(&mut self, assets: &AssetStore, font: &AssetRef, clock: u64) -> Option<Arc<[u8]>> {
-        let size = assets.descriptor(&font.hash)?.bytes;
+    fn payload(&mut self, assets: &AssetStore, font: &AssetRef, clock: u64) -> Result<Option<Arc<[u8]>>, StorageBusy> {
+        let Some(size) = assets.descriptor(&font.hash).map(|stored| stored.bytes) else { return Ok(None) };
         if size > MAX_FONT_BYTES as u64 || size > self.limit {
-            return None;
+            return Ok(None);
         }
         let resident = assets.get(&font.hash).is_some();
-        if let Some(index) = self.entries.iter().position(|entry| entry.hash == font.hash) {
-            let entry = self.entries.get_mut(index)?;
+        if let Some((index, entry)) = self.entries.iter_mut().enumerate().find(|(_, entry)| entry.hash == font.hash) {
             let gap = entry.used.saturating_add(1) < clock;
             entry.used = clock;
             if entry.bytes.is_some() || entry.resident == resident && !gap {
-                return entry.bytes.clone();
+                return Ok(entry.bytes.clone());
             }
             // Retry a missing file on returning to view, or when resident bytes arrive.
             self.entries.remove(index);
         }
         if self.read_bytes.saturating_add(size) > self.limit || !self.make_room(size, clock) {
-            return None;
+            return Ok(None);
         }
+        let bytes = layer_fonts::read(assets, font)?.filter(|bytes| bytes.len() as u64 <= size);
         self.read_bytes = self.read_bytes.saturating_add(size);
-        let bytes = layer_fonts::read(assets, font).filter(|bytes| bytes.len() as u64 <= size);
         self.bytes = self.bytes.saturating_add(bytes.as_ref().map_or(0, |bytes| bytes.len() as u64));
         self.entries.push_back(Entry { hash: font.hash, bytes: bytes.clone(), resident, used: clock });
-        bytes
+        Ok(bytes)
     }
 
     fn make_room(&mut self, needed: u64, clock: u64) -> bool {
@@ -144,5 +142,41 @@ mod tests {
         cache.forget_missing();
         cache.files(&assets, &held, 13);
         assert_eq!(layer_fonts::PAYLOAD_READS.with(std::cell::Cell::get), 4);
+    }
+
+    /// Storage in use says nothing about a font: the text says that it waits, asks for another
+    /// frame, and the one after the storage is free draws with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_font_met_by_busy_storage_is_read_with_a_later_frame() {
+        use nodecraft_format::{NativeStorage, ProjectStorage};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+        let mut assets = AssetStore::with_context(storage.asset_context().unwrap());
+        let mut lato = std::io::Cursor::new(include_bytes!("../../../../../assets/fonts/Lato-Regular.ttf"));
+        let hash = assets.import_reader(&mut lato, &Default::default(), &Default::default()).unwrap();
+        let held = [HeldFont { name: "Display".into(), font: AssetRef { hash, mime: "font/ttf".parse().unwrap(), meta: Default::default() } }];
+
+        let hold = layer_fonts::busy::Hold::new(&assets);
+        let mut editor = FontFiles::default();
+        let mut cards = Payloads::default();
+        let ctx = egui::Context::default();
+        let asks = |files: &FontFiles| {
+            let mut made = ctx.run_ui(Default::default(), |ui| files.look_again(ui.ctx()));
+            made.textures_delta.clear();
+            made.viewport_output[&egui::ViewportId::ROOT].repaint_delay < std::time::Duration::from_secs(1)
+        };
+        // Egui itself asks for a frame or two at first.
+        while asks(&editor) {}
+        editor.load(&ctx, &assets, &held);
+        for files in [&editor, &cards.files(&assets, &held, 1)] {
+            assert!(files.waits(&held, "Display") && !files.readable(&held, "Display"));
+            assert!(asks(files));
+        }
+        drop(hold);
+        editor.load(&ctx, &assets, &held);
+        for files in [&editor, &cards.files(&assets, &held, 2)] {
+            assert!(files.readable(&held, "Display") && !files.waits(&held, "Display"));
+        }
     }
 }

@@ -65,8 +65,9 @@ the inputs, settings and connections beside the work instead of hiding them in a
   [FFmpeg and ffprobe](docs/install.md#optional-ffmpeg-tools).
 - **Present and share**: turn a selection into a Deck, edit its slides and export PDF or PNG.
   Use **Share** on desktop or in the browser to work on a canvas together. A relay carries edits,
-  images, discussions and named pointers. Links grant view, comment or edit access, and private
-  canvases stay out of the room. See [the relay setup](docs/install.md#live-sharing-in-the-browser).
+  images, discussions and named pointers. Give each person a link of their own, to look, comment or
+  edit, and change or revoke it while they are here. Canvases you keep private
+  are never sent to the others. See [sharing with other people](docs/install.md#sharing-with-other-people).
 - **Never lose work**: every edit is an invertible changeset, so undo/redo covers everything, and
   command dispatch runs under a panic guard. No `unsafe` and no `unwrap` outside tests.
 - **Keep your keys yours**: an API keys panel over the OS keychain.
@@ -144,7 +145,7 @@ node kind, and the CLI and the MCP server create the same card with the same `no
 
 ### Tags, and a filter that highlights what matches
 
-![The tag filter panel highlights the Look-tagged dawn treatment cards inside their coloured field.](assets/readme/tags.png)
+![The tag filter panel lists the canvas tags and highlights the Look-tagged cards across the coloured fields.](assets/readme/tags.png)
 
 Named colour tags per canvas, a bounded highlight filter, and a small colour marker on every
 tagged card.
@@ -184,10 +185,10 @@ Notes are cards too, so the brief travels with the work it describes.
 
 ![The dawn treatment framed with the app shell: dot grid, top bar, cards with previews, minimap and zoom badge.](assets/readme/chrome.png)
 
-The shell around the canvas: a minimap with zoom-to-fit and zoom-to-selection, a zoom badge, and a
-top bar of the same commands the shortcuts and the palette drive. Notices — what went wrong, or why
-a key did nothing — are painted into the bottom-left corner, and only when there is something to
-report, so an honest frame has none in it.
+The shell around the canvas: a project bar, a rail of tools, a bar that says what runs and what a run would cost, and a
+small zoom pill with a map to open, all driving the same commands as the shortcuts and the palette.
+Notices — what went wrong, or why a key did nothing — stand at the bottom centre, and only when there
+is something to report. (The picture shows an earlier arrangement.)
 
 </details>
 
@@ -212,8 +213,8 @@ and host, and several milestone exit criteria remain open.
   desktop and browser support differ.
 - **Deterministic actions** — colour grading, blur, crop, aspect ratio, split into grid, text
   operations, PDF pages and text — recompute live, with custom actions authored as GPU shaders;
-  video actions run when asked. Built-in image actions run on the CPU today; their tested wgpu
-  path is not yet used by the app.
+  video actions run when asked. The desktop app runs built-in image actions on the GPU and falls
+  back to the CPU (`NODECRAFT_IMAGE_GPU=0` keeps it on the CPU); the CLI and the browser use the CPU.
 - **Editors inside nodes**: a Layer Editor, a Timeline, Mask/Inpaint, and a 3D viewer that captures
   photos, turntables and multi-view sheets.
 - **Reuse**: Batch and Router nodes, Elements, Techniques and app mode have shipped in part; the

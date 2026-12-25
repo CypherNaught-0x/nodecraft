@@ -5,8 +5,9 @@
 //! (`[media]`), never ones a project names. Everything here is view state: which card plays, and
 //! where; nothing is written to the document. Natively, a video's bytes are read on a thread of
 //! their own, imported into the service, and frames are asked for one at a time per card, so a
-//! playing card shows the newest frame the service could make, not every frame. Browsers have no
-//! video service, so cards say playback needs the desktop app.
+//! playing card shows the newest frame the service could make, not every frame. The browser has
+//! no video service: there the page's own `<video>` element decodes the card's video and plays
+//! its sound, and its current frame is drawn into the card (#1069, [`web`]).
 use nodecraft_graph::Node;
 use nodecraft_types::{AssetRef, Value};
 
@@ -36,7 +37,9 @@ fn video(value: &Value) -> Option<&AssetRef> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum VideoView {
     /// A frame to show, and where playback is. `position_us` moves while playing.
-    Frame { texture: egui::TextureId, size: [u32; 2], position_us: u64, duration_us: u64, playing: bool },
+    /// `mean` is its average colour, clear where that isn't known, and `developed` how far it has come in
+    /// out of it: 1, but for a result that has just arrived.
+    Frame { texture: egui::TextureId, size: [u32; 2], position_us: u64, duration_us: u64, playing: bool, mean: egui::Color32, developed: f32 },
     /// Opening the tools or the video; nothing to show yet.
     Pending,
     /// Why there's no video: not set up, not supported here, or it can't be read.
@@ -53,8 +56,11 @@ pub enum VideoIntent {
 }
 
 /// Shown when no tools are set.
-pub const UNCONFIGURED: &str =
-    "Install FFmpeg (ffmpeg and ffprobe), or set their absolute paths under [media] in settings or NODECRAFT_FFMPEG / NODECRAFT_FFPROBE";
+pub const UNCONFIGURED: &str = "Install FFmpeg (ffmpeg and ffprobe), or choose both programs in Settings under Media tools";
+
+/// Shown for a video the tools can read, but that isn't one of the kinds that are played and edited.
+#[cfg(not(target_arch = "wasm32"))]
+const FOREIGN: &str = "This video can't be played as it is";
 
 /// `m:ss` (or `h:mm:ss`) for a time in microseconds.
 pub fn clock(us: u64) -> String {
@@ -73,40 +79,7 @@ pub(crate) mod import;
 pub use web::Videos;
 
 #[cfg(target_arch = "wasm32")]
-mod web {
-    use super::{VideoIntent, VideoView};
-    use nodecraft_types::NodeId;
-
-    /// Browsers have no video service yet.
-    #[derive(Default)]
-    pub struct Videos;
-
-    impl Videos {
-        pub fn configure(&mut self, _: Option<(&std::path::Path, &std::path::Path)>) {}
-        pub fn poll(&mut self, _: &egui::Context) {}
-        pub fn view(
-            &mut self,
-            _: &egui::Context,
-            _: NodeId,
-            _: &nodecraft_types::AssetRef,
-            _: f32,
-            _: impl FnOnce() -> Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>,
-        ) -> VideoView {
-            VideoView::Unavailable("Video playback needs the desktop app")
-        }
-        pub fn still(
-            &mut self,
-            _: &egui::Context,
-            _: &nodecraft_types::AssetRef,
-            _: f32,
-            _: impl FnOnce() -> Result<nodecraft_format::PreviewAssetRead, nodecraft_format::PreviewReadError>,
-        ) -> (Option<u64>, Option<(egui::TextureId, [u32; 2])>) {
-            (None, None)
-        }
-        pub fn act(&mut self, _: &egui::Context, _: NodeId, _: VideoIntent) {}
-        pub fn retain(&mut self, _: impl Fn(NodeId) -> bool) {}
-    }
-}
+mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -179,6 +152,8 @@ mod native {
         },
         Ready(VideoAsset),
         Failed(&'static str),
+        /// One the tools can decode, but that has to be converted: what it is.
+        Foreign(Arc<str>),
     }
 
     impl Drop for Source {
@@ -203,6 +178,7 @@ mod native {
         Ready {
             texture: TextureHandle,
             size: [u32; 2],
+            mean: egui::Color32,
         },
         /// Failed for now; tried again when due.
         Waiting(Retry),
@@ -318,8 +294,9 @@ mod native {
     fn message(error: VideoError) -> &'static str {
         match error {
             VideoError::Unsupported | VideoError::InvalidMetadata => "This video's format isn't supported",
+            VideoError::NeedsConversion => super::FOREIGN,
             VideoError::Limit => "This video is too large to play here",
-            VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check the installed tools, environment overrides or [media] settings",
+            VideoError::Unavailable => "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
             VideoError::Timeout => "This video took too long to load",
             _ => "Can't play this video",
         }
@@ -366,6 +343,20 @@ mod native {
             }
         }
 
+        /// What video `hash` is, when it has been looked at and has to be converted to play or edit it.
+        pub(crate) fn foreign(&self, hash: &Blake3) -> Option<&str> {
+            match &self.sources.get(hash)?.state {
+                Source::Foreign(name) => Some(name),
+                _ => None,
+            }
+        }
+
+        /// Whether there are tools to play with.
+        #[cfg(test)]
+        pub(crate) fn has_tools(&self) -> bool {
+            self.tools.is_some()
+        }
+
         fn service(&self) -> Option<&VideoService> {
             match &self.service {
                 Service::Ready(service) => Some(service),
@@ -394,7 +385,7 @@ mod native {
                         None
                     }
                     Err(VideoError::Unavailable | VideoError::Unsupported | VideoError::Process) => {
-                        Some("The selected ffmpeg or ffprobe can't play videos; check the installed tools, environment overrides or [media] settings")
+                        Some("This ffmpeg or ffprobe can't play videos; check them in Settings under Media tools")
                     }
                     Err(error) => Some(message(error)),
                 };
@@ -474,15 +465,20 @@ mod native {
                             if error == VideoError::Limit {
                                 refused = Some(*hash);
                             }
-                            Some(match Retry::after(*retry, error, now) {
-                                Some(retry) => Source::Read { bytes: Arc::clone(bytes), retry: Some(retry) },
-                                None => Source::Failed(message(error)),
+                            let name = job.detail().filter(|_| error == VideoError::NeedsConversion);
+                            Some(match (name, Retry::after(*retry, error, now)) {
+                                (Some(name), _) => Source::Foreign(name.into()),
+                                (None, Some(retry)) => Source::Read { bytes: Arc::clone(bytes), retry: Some(retry) },
+                                (None, None) => Source::Failed(message(error)),
                             })
                         }
                     },
-                    Source::Ready(_) | Source::Failed(_) => None,
+                    Source::Ready(_) | Source::Failed(_) | Source::Foreign(_) => None,
                 };
                 if let Some(next) = next {
+                    if matches!(next, Source::Foreign(_)) {
+                        entry.bytes = 0;
+                    }
                     entry.state = next;
                 }
             }
@@ -503,7 +499,9 @@ mod native {
             let oldest = self
                 .sources
                 .iter()
-                .filter(|(hash, entry)| Some(**hash) != keep && stale(entry.used, clock) && matches!(entry.state, Source::Ready(_) | Source::Failed(_)))
+                .filter(|(hash, entry)| {
+                    Some(**hash) != keep && stale(entry.used, clock) && matches!(entry.state, Source::Ready(_) | Source::Failed(_) | Source::Foreign(_))
+                })
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(hash, _)| *hash);
             oldest.is_some_and(|hash| self.sources.remove(&hash).is_some())
@@ -517,8 +515,9 @@ mod native {
                         Ok(Some(frame)) => {
                             entry.state = match texture_image(&frame) {
                                 Some(image) => {
+                                    let mean = crate::preview::mean(&image);
                                     let texture = ctx.load_texture(format!("video-poster-{hash:?}-{edge}"), image, TextureOptions::LINEAR);
-                                    Poster::Ready { texture, size: [frame.width, frame.height] }
+                                    Poster::Ready { texture, size: [frame.width, frame.height], mean }
                                 }
                                 None => Poster::Failed,
                             }
@@ -705,7 +704,13 @@ mod native {
             let duration_us = asset.metadata().duration_us;
             let poster = self.poster(hash, edge);
             match shown.or(poster) {
-                Some((texture, size)) => VideoView::Frame { texture, size, position_us, duration_us, playing },
+                Some((texture, size)) => {
+                    let mean = match self.posters.get(&(hash, edge)).map(|poster| &poster.state) {
+                        Some(Poster::Ready { mean, .. }) => *mean,
+                        _ => egui::Color32::TRANSPARENT,
+                    };
+                    VideoView::Frame { texture, size, position_us, duration_us, playing, mean, developed: 1.0 }
+                }
                 None if matches!(self.posters.get(&(hash, edge)).map(|p| &p.state), Some(Poster::Failed)) => VideoView::Unavailable("Can't play this video"),
                 None => VideoView::Pending,
             }
@@ -781,6 +786,7 @@ mod native {
             match &entry.state {
                 Source::Ready(asset) => Ok(asset.clone()),
                 Source::Failed(why) => Err(VideoView::Unavailable(why)),
+                Source::Foreign(_) => Err(VideoView::Unavailable(super::FOREIGN)),
                 _ => Err(VideoView::Pending),
             }
         }
@@ -790,7 +796,7 @@ mod native {
             let (clock, now) = (self.clock, self.now);
             if let Some(entry) = self.posters.get_mut(&(hash, edge)) {
                 entry.used = clock;
-                if let Poster::Ready { texture, size } = &entry.state {
+                if let Poster::Ready { texture, size, .. } = &entry.state {
                     return Some((texture.id(), *size));
                 }
             }
@@ -814,7 +820,7 @@ mod native {
             }
             // While a sharper one is made, any other size of the same video will do.
             self.posters.iter_mut().find_map(|((h, _), entry)| match &entry.state {
-                Poster::Ready { texture, size } if *h == hash => {
+                Poster::Ready { texture, size, .. } if *h == hash => {
                     entry.used = clock;
                     Some((texture.id(), *size))
                 }
@@ -849,9 +855,22 @@ mod native {
             ctx.request_repaint();
         }
 
+        /// Pauses every card where it is.
+        pub fn stop(&mut self) {
+            for player in self.players.values_mut() {
+                player.playing = false;
+            }
+        }
+
         /// Forgets the players of nodes `keep` says are gone.
         pub fn retain(&mut self, keep: impl Fn(NodeId) -> bool) {
             self.players.retain(|id, _| keep(*id));
+        }
+
+        /// Takes video `hash` as looked at and found to be `name`, without tools to look at it.
+        #[cfg(test)]
+        pub(crate) fn test_foreign(&mut self, hash: Blake3, name: &str) {
+            self.sources.insert(hash, SourceEntry { state: Source::Foreign(name.into()), bytes: 0, used: self.clock });
         }
 
         #[cfg(test)]
@@ -874,7 +893,7 @@ mod native {
                 Err(_) => Err("This video can't be read"),
             };
             let _ = send.send(result);
-            ctx.request_repaint();
+            crate::wake::wake(&ctx);
         });
         match spawned {
             Ok(_) => Source::Reading { done, cancel },

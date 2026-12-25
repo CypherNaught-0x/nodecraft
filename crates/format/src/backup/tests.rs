@@ -467,3 +467,26 @@ fn the_key_and_prefix_split_matches_a_recomputed_derivation() {
     let tag = chacha20poly1305::Tag::try_from(&sealed[header + BACKUP_CHUNK_BYTES..header + BACKUP_CHUNK_BYTES + 16]).unwrap();
     key.decrypt_inout_detached(&nonce(&prefix, 0, false), &sealed[..header], first.as_mut_slice().into(), &tag).unwrap();
 }
+
+#[test]
+fn an_entry_can_be_written_in_pieces_and_only_as_listed() {
+    let files = files();
+    let mut writer = BackupWriter::create(Vec::new(), protection("words"), &manifest(&files)).unwrap();
+    for (_, bytes) in &files {
+        writer.write_entry_with(|out| bytes.chunks(777).try_for_each(|part| out.write_all(part).map_err(|_| invalid("no room")))).unwrap();
+    }
+    let written = writer.finish().unwrap();
+    assert_eq!(written, write(protection("words"), &files), "the same file as from readers");
+    for (bytes, kind) in [(&b"project bytes and more"[..], ErrorKind::Conflict), (b"project", ErrorKind::Conflict), (b"PROJECT BYTES", ErrorKind::Conflict)] {
+        let mut writer = BackupWriter::create(Vec::new(), Protection::Unencrypted, &manifest(&files)).unwrap();
+        // Even if whoever writes it doesn't look at what became of it.
+        let error = writer.write_entry_with(|out| {
+            let _ = out.write_all(bytes);
+            Ok(())
+        });
+        assert_eq!(error.unwrap_err().kind, kind);
+        assert!(writer.finish().is_err(), "an incomplete backup is never finished");
+    }
+    let mut writer = BackupWriter::create(Vec::new(), Protection::Unencrypted, &manifest(&files)).unwrap();
+    assert_eq!(writer.write_entry_with(|_| Err(Error::new(ErrorKind::NotFound, "gone"))).unwrap_err().kind, ErrorKind::NotFound);
+}

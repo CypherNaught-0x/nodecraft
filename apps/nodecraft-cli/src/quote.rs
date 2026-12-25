@@ -45,14 +45,48 @@ pub fn canvas_of(session: &Session, wanted: Option<&str>) -> Result<CanvasId, Er
     }
 }
 
+/// The cards a run is asked for, and which others it takes along.
+#[derive(Clone, Copy)]
+pub enum Cards<'a> {
+    /// With their stale or never-run upstream; without any, every stale card.
+    WithUpstream(&'a [NodeId]),
+    /// With what follows them, and nothing before them (#1258).
+    FromHere(&'a [NodeId]),
+}
+
+impl<'a> From<&'a [NodeId]> for Cards<'a> {
+    fn from(nodes: &'a [NodeId]) -> Self {
+        Self::WithUpstream(nodes)
+    }
+}
+impl<'a> From<&'a Vec<NodeId>> for Cards<'a> {
+    fn from(nodes: &'a Vec<NodeId>) -> Self {
+        Self::WithUpstream(nodes)
+    }
+}
+impl<'a, const N: usize> From<&'a [NodeId; N]> for Cards<'a> {
+    fn from(nodes: &'a [NodeId; N]) -> Self {
+        Self::WithUpstream(nodes)
+    }
+}
+
+impl Cards<'_> {
+    /// The parameters `run.quote`, `run.estimate` and `run.start` share.
+    pub fn request(self, canvas: CanvasId) -> Value {
+        match self {
+            // Nothing to run still gets a (empty) quote: `all_stale` on a canvas with nothing stale.
+            Self::WithUpstream([]) => json!({"canvas": canvas, "mode": "all_stale"}),
+            Self::WithUpstream(nodes) => json!({"canvas": canvas, "mode": "with_upstream", "nodes": nodes}),
+            Self::FromHere(nodes) => json!({"canvas": canvas, "mode": nodecraft_engine::run_cmds::FROM_HERE_MODE, "nodes": nodes}),
+        }
+    }
+}
+
 /// `nodes` and the upstream cards a run of them also runs: those stale or without a result. The
 /// graph may have cycles; the seen-set ends the walk.
-fn with_upstream(canvas: &Canvas, nodes: &[NodeId], stale: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+fn with_upstream(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, nodes: &[NodeId], stale: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
     let mut seen: BTreeSet<NodeId> = nodes.iter().copied().collect();
-    let mut inputs: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        inputs.entry(edge.to.node).or_default().push(edge.from.node);
-    }
+    let inputs = nodecraft_exec::routing::reads(canvas, kinds);
     let mut next = nodes.to_vec();
     while let Some(node) = next.pop() {
         for from in inputs.get(&node).into_iter().flatten() {
@@ -76,12 +110,14 @@ fn adapters_of(session: &Session, canvas: &Canvas, settings: &ProviderSettings) 
         .canvas
         .nodes()
         .iter()
+        .filter(|(_, node)| !nodecraft_nodes::bypass::is_on(&expanded.canvas, session.kinds(), node))
         .filter_map(|(id, node)| catalog.catalog().get(model_of(node)?).map(|descriptor| (*id, slot_for(&descriptor.provider, node, settings))))
         .collect();
     Ok((adapters, expanded.inner))
 }
 
-/// The cards a quote is for: `nodes`, or every stale or never-run card when it is empty.
+/// The cards a quote is for: `nodes`, or every stale or never-run card that isn't bypassed when it is
+/// empty.
 pub fn targets(session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Result<Vec<NodeId>, Error> {
     let graph = session.document().canvases().get(&canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "no such canvas"))?;
     for node in nodes {
@@ -93,29 +129,41 @@ pub fn targets(session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Result<
         return Ok(nodes.to_vec());
     }
     let stale = nodecraft_exec::staleness::stale(graph, session.kinds())?;
-    Ok(graph.nodes().values().filter(|n| stale.contains(&n.id) || !has_result(n)).map(|n| n.id).collect())
+    let due = |n: &&nodecraft_graph::Node| (stale.contains(&n.id) || !has_result(n)) && !nodecraft_nodes::bypass::is_on(graph, session.kinds(), n);
+    Ok(graph.nodes().values().filter(due).map(|n| n.id).collect())
 }
 
-/// Builds the adapters a run of `targets` and their upstream needs with `maker`, routes the
-/// canvas's cards to them and installs empty budgets: what `run.quote` reads.
-pub fn prepare(session: &mut Session, canvas: CanvasId, targets: &[NodeId], maker: &mut Maker<'_>) -> Result<(), Error> {
-    prepare_selection(session, canvas, targets, maker, true)
-}
-
-/// The same routing setup for a command whose selected/field mode excludes upstream cards.
-pub fn prepare_selection(session: &mut Session, canvas: CanvasId, targets: &[NodeId], maker: &mut Maker<'_>, upstream: bool) -> Result<(), Error> {
-    Routing::new(nodecraft_engine::settings::peek().providers).prepare(session, canvas, targets, maker, upstream)?;
+/// Builds the adapters a run of `cards` needs with `maker`, routes the canvas's cards to them and
+/// installs empty budgets: what `run.quote` reads.
+pub fn prepare<'a>(session: &mut Session, canvas: CanvasId, cards: impl Into<Cards<'a>>, maker: &mut Maker<'_>) -> Result<(), Error> {
     // A one-shot CLI quote starts with an empty budget, including local-only or empty runs.
     session.swap_resource(Some(BudgetState { budgets: Budgets::default(), spent: Spent::default() }));
-    Ok(())
+    let mut routing = Routing::new(nodecraft_engine::settings::peek().providers);
+    match cards.into() {
+        Cards::WithUpstream(nodes) => routing.prepare(session, canvas, nodes, maker, true),
+        Cards::FromHere(nodes) => routing.prepare_from(session, canvas, nodes, maker),
+    }
 }
 
-/// The `run.quote` result for a run of `targets` with their upstream.
-pub fn quote(session: &mut Session, canvas: CanvasId, targets: &[NodeId]) -> Result<Value, Error> {
-    // Nothing to run still gets a (empty) quote: `all_stale` on a canvas with nothing stale.
-    let params =
-        if targets.is_empty() { json!({"canvas": canvas, "mode": "all_stale"}) } else { json!({"canvas": canvas, "mode": "with_upstream", "nodes": targets}) };
-    session.dispatch("run.quote", &params)
+/// The `run.quote` result for a run of `cards`.
+pub fn quote<'a>(session: &mut Session, canvas: CanvasId, cards: impl Into<Cards<'a>>) -> Result<Value, Error> {
+    session.dispatch("run.quote", &cards.into().request(canvas))
+}
+
+/// Whether some of `quote`'s price is the most it can cost, not what it will cost.
+pub fn up_to(quote: &Value) -> bool {
+    quote["up_to"].as_array().is_some_and(|nodes| !nodes.is_empty())
+}
+
+/// What a run at `quote` pays for although an earlier one may already have, if anything.
+pub fn pays_again(quote: &Value) -> Option<String> {
+    let again: u64 = quote["may_pay_again"].as_array().into_iter().flatten().filter_map(|node| node["requests"].as_u64()).fold(0, u64::saturating_add);
+    let said = match again {
+        0 => return None,
+        1 => "1 request of the last run may already have been charged without bringing a result. It is sent anew, and charged again".to_owned(),
+        _ => format!("{again} requests of the last run may already have been charged without bringing a result. They are sent anew, and charged again"),
+    };
+    Some(format!("{said}: look in your account at the provider first"))
 }
 
 /// A quote in words. Node titles come from `session`'s canvas.
@@ -139,11 +187,13 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
         1 => "1 step:\n".to_owned(),
         n => format!("{n} steps:\n"),
     });
+    let up_to = strings("up_to");
     for step in steps {
         let price = match (step["price"]["text"].as_str(), step["unpriced"].as_str()) {
+            (Some(text), _) if step["node"].as_str().is_some_and(|node| up_to.iter().any(|id| id == node)) => format!("up to {text}"),
             (Some(text), _) => text.to_owned(),
             (None, Some(why)) => format!("priced during the run: {why}"),
-            (None, None) => "no charge".to_owned(),
+            (None, None) => "free".to_owned(),
         };
         out.push_str(&format!("  {}  {price}\n", name(&step["node"])));
     }
@@ -153,9 +203,11 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
     let totals: Vec<String> = quote["totals"].as_object().into_iter().flatten().filter_map(|(_, t)| t["text"].as_str().map(str::to_owned)).collect();
     let complete = quote["complete"] == true;
     let total = match (totals.is_empty(), complete) {
-        (true, true) => "No charge".to_owned(),
+        (true, true) => "Free".to_owned(),
         (true, false) => "Unknown price".to_owned(),
+        (false, true) if !up_to.is_empty() => format!("up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),
+        (false, false) if !up_to.is_empty() => format!("up to {} so far; some steps are priced during the run", totals.join(" + ")),
         (false, false) => format!("{} so far; some steps are priced during the run", totals.join(" + ")),
     };
     out.push_str(&format!("Total: {total}\n"));
@@ -164,13 +216,29 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
             "Some nodes ask for several variations with a fixed seed: a model that follows its seed returns the same result each time, and each is charged\n",
         );
     }
+    if let Some(again) = pays_again(quote) {
+        out.push_str(&format!("{again}\n"));
+    }
     if quote["resumable"].as_array().is_some_and(|nodes| !nodes.is_empty()) {
         out.push_str("Some batches may run only the items they lack, so this total is an upper bound\n");
     }
-    for reason in strings("blocked").into_iter().chain(strings("blocks")) {
+    for read in quote["reads"].as_array().into_iter().flatten() {
+        let (node, from) = (name(&read["node"]), name(&read["from"]));
+        out.push_str(&match read["state"].as_str() {
+            Some("missing") => format!("{node} needs a result from {from}, which has none: run that first\n"),
+            Some("bypassed") => format!("{node} gets nothing from {from}, which is bypassed and has nothing to pass on\n"),
+            Some("outdated") => format!("{from} is out of date; its result is used as it is for {node}\n"),
+            _ => continue,
+        });
+    }
+    if let Some(waiting) = quote["waiting_total"].as_u64().filter(|waiting| *waiting > 0) {
+        out.push_str(&format!("Left for a run after this one, because they follow a batch it feeds: {waiting}\n"));
+    }
+    let reasons: Vec<_> = strings("blocked").into_iter().chain(strings("blocks")).chain(quote["no_room"].as_str().map(str::to_owned)).collect();
+    for reason in &reasons {
         out.push_str(&format!("Blocked: {reason}\n"));
     }
-    if quote["allowed"] != true && quote["blocked"].as_array().is_none_or(Vec::is_empty) && quote["blocks"].as_array().is_none_or(Vec::is_empty) {
+    if quote["allowed"] != true && reasons.is_empty() {
         out.push_str("Blocked: the run isn't allowed\n");
     }
     out
@@ -239,6 +307,19 @@ mod tests {
     }
 
     #[test]
+    fn a_total_that_is_a_bound_says_up_to_even_when_part_of_the_price_is_unknown() {
+        let session = Session::new(project(1, "")).unwrap();
+        let mut quote = json!({
+            "steps": [{"node": NODE, "price": {"text": "0.67 USD"}}, {"node": NodeId::from_bytes([4; 16]), "unpriced": "usage based"}],
+            "steps_total": 2, "totals": {"USD": {"text": "0.67 USD"}}, "complete": false, "allowed": true, "up_to": [NODE],
+        });
+        let text = quote_text(&session, CANVAS, &quote);
+        assert!(text.contains("Total: up to 0.67 USD so far; some steps are priced during the run\n"), "{text}");
+        quote["up_to"] = json!([]);
+        assert!(quote_text(&session, CANVAS, &quote).contains("Total: 0.67 USD so far;"));
+    }
+
+    #[test]
     fn an_unknown_node_is_refused() {
         let session = Session::new(project(1, "")).unwrap();
         let error = targets(&session, CANVAS, &[NodeId::from_bytes([7; 16])]).unwrap_err();
@@ -262,7 +343,7 @@ mod tests {
         assert_eq!(quote["steps"].as_array().map(Vec::len), Some(1), "{quote}");
         assert!(quote["totals"]["USD"]["micros"].as_u64().is_some_and(|m| m > 0), "{quote}");
         let text = quote_text(&session, CANVAS, &quote);
-        assert!(text.contains("1 step:") && !text.contains("Total: No charge") && !text.contains("Unknown"), "{text}");
+        assert!(text.contains("1 step:") && !text.contains("Total: Free") && !text.contains("Unknown"), "{text}");
     }
 
     #[test]
@@ -297,5 +378,82 @@ mod tests {
         assert!(canvas_of(&two, None).unwrap_err().message.contains("--canvas"));
         let second = CanvasId::from_bytes([2; 16]);
         assert_eq!(canvas_of(&two, Some(&second.to_string())).unwrap(), second);
+    }
+
+    const NEXT: NodeId = NodeId::from_bytes([4; 16]);
+
+    /// Two writers in a row, `model` and then `next`; the first with a result when `made`.
+    fn chain(model: &str, next: &str, made: bool) -> Session {
+        let mut project = project(1, "");
+        let blank = Session::new(project.clone()).unwrap();
+        Change::RemoveNode { canvas: CANVAS, id: NODE }.apply(&mut project).unwrap();
+        let writer = blank.kinds().get(nodecraft_nodes::generation::TEXT_KIND).unwrap();
+        for (id, model) in [(NODE, model), (NEXT, next)] {
+            let values = [("prompt".into(), V::Text("a fox".into())), ("model".into(), V::Text(model.into()))].into();
+            Change::AddNode { canvas: CANVAS, node: writer.instantiate_instance(id, Default::default(), &values).unwrap() }.apply(&mut project).unwrap();
+        }
+        let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([5; 16]), "from": {"node": NODE, "port": "out"}, "to": {"node": NEXT, "port": "prompt"}, "order": 0});
+        Change::Connect { canvas: CANVAS, edge: serde_json::from_value(edge).unwrap() }.apply(&mut project).unwrap();
+        if made {
+            let generation = nodecraft_types::GenerationId::from_bytes([5; 16]);
+            let result = nodecraft_graph::Generation::new(generation, vec![V::Text("a red fox".into())]);
+            Change::AddGeneration { canvas: CANVAS, id: NODE, index: 0, generation: result }.apply(&mut project).unwrap();
+            Change::SetActiveGeneration { canvas: CANVAS, id: NODE, generation: Some(generation) }.apply(&mut project).unwrap();
+        }
+        Session::new(project).unwrap()
+    }
+
+    fn writers() -> [(String, String); 2] {
+        let session = Session::new(project(1, "")).unwrap();
+        let catalog = session.generation_catalog().unwrap().run_catalog();
+        ["anthropic", "openai"].map(|adapter| {
+            let found = catalog.catalog().models().find(|m| m.provider == adapter);
+            let found = found.unwrap_or_else(|| panic!("no {adapter}"));
+            (found.provider.clone(), found.id.clone())
+        })
+    }
+
+    /// Which providers `cards` asks for, and its quote.
+    fn asked(session: &mut Session, cards: Cards<'_>) -> (Vec<String>, Value) {
+        let mut asked = Vec::new();
+        prepare(session, CANVAS, cards, &mut |adapter| {
+            asked.push(adapter.to_owned());
+            use nodecraft_testkit::mock::MockProvider;
+            Ok(Arc::new(MockProvider::new(adapter, [])))
+        })
+        .unwrap();
+        (asked, quote(session, CANVAS, cards).unwrap())
+    }
+
+    #[test]
+    fn a_run_from_a_node_asks_only_for_the_providers_of_what_it_runs() {
+        let [(first, a), (second, b)] = writers();
+        let mut session = chain(&a, &b, true);
+        let (providers, quote) = asked(&mut session, Cards::FromHere(&[NEXT]));
+        assert_eq!((providers, quote["steps_total"].clone()), (vec![second.clone()], json!(1)), "{quote}");
+        let (providers, quote) = asked(&mut session, Cards::FromHere(&[NODE]));
+        assert_eq!((providers.into_iter().collect::<BTreeSet<_>>(), quote["steps_total"].clone()), ([first, second.clone()].into(), json!(2)), "{quote}");
+
+        let mut session = chain(&a, &b, false);
+        let (providers, quote) = asked(&mut session, Cards::FromHere(&[NEXT]));
+        let text = quote_text(&session, CANVAS, &quote);
+        assert!(text.contains("which has none: run that first") && text.contains("Blocked:"), "{text}");
+        assert!(providers == [second.clone()] && !text.contains("endpoint"), "what is set up is no reason beside it: {providers:?} {text}");
+    }
+
+    #[test]
+    fn a_bypassed_node_needs_no_provider_and_is_no_target() {
+        let [(_, a), (second, b)] = writers();
+        let mut session = chain(&a, &b, false);
+        session.dispatch("node.bypass_set", &json!({"canvas": CANVAS, "nodes": [NODE], "bypassed": true})).unwrap();
+        let wanted = targets(&session, CANVAS, &[]).unwrap();
+        assert_eq!(wanted, [NEXT]);
+        let (providers, quote) = asked(&mut session, (&wanted).into());
+        // Nothing is wired into the bypassed one, so there is nothing for the next.
+        assert!(providers.is_empty() || providers == [second], "{providers:?}");
+        let text = quote_text(&session, CANVAS, &quote);
+        assert!(text.contains("which is bypassed and has nothing to pass on"), "{text}");
+        let listed = crate::inspect::inspect_text(&crate::inspect::inspect(&session).unwrap());
+        assert_eq!(listed.lines().filter(|line| line.ends_with("bypassed")).count(), 1, "{listed}");
     }
 }

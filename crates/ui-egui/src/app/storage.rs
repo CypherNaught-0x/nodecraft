@@ -4,6 +4,7 @@
 //! without a file is saved with an explicit `file.save_as` location.
 use super::NodeCraftApp;
 use nodecraft_engine::Session;
+pub use nodecraft_format::project_locks::AppDataSweep;
 use nodecraft_format::{AssetStore, NativeStorage, Snapshot};
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
@@ -38,7 +39,27 @@ pub struct StorageSetup {
     /// The recovery journal file (in the settings folder); its `.lock` sibling keeps a second
     /// window from writing the same journal.
     pub recovery: PathBuf,
+    /// The folder of project locks shared with this person's other windows; `None` keeps them
+    /// beside the journal, where only windows with the same settings folder look.
+    pub locks: Option<PathBuf>,
     pub open: Option<PathBuf>,
+}
+impl StorageSetup {
+    pub fn lock_folder(&self) -> PathBuf {
+        self.locks.clone().unwrap_or_else(|| nodecraft_format::project_locks::beside(&self.recovery))
+    }
+    /// Starts removing unused lock files, and cut-off writes in the folder `settings`, in the
+    /// background. The host stops it when it quits.
+    pub fn sweep(&self, settings: Option<PathBuf>) -> Result<AppDataSweep, Error> {
+        AppDataSweep::start(self.lock_folder(), settings)
+    }
+    /// The storage over [`Self::recovery`], which takes the journal's lock.
+    fn storage(&self) -> Result<NativeStorage, Error> {
+        let mut storage = NativeStorage::with_locks(self.recovery.clone(), self.lock_folder())?;
+        // Beside the journal, where every window with these settings looks.
+        storage.keep_earlier_saves(self.recovery.with_file_name("earlier-saves"), nodecraft_format::EarlierLimits::default());
+        Ok(storage)
+    }
 }
 
 /// How [`NodeCraftApp::start_storage`] began.
@@ -48,7 +69,7 @@ enum Started {
 }
 
 /// Canonical safety-copy slots. Exhaustion refuses replacement of the live journal.
-pub const MAX_KEPT: u32 = 99;
+pub const MAX_KEPT: u32 = nodecraft_format::kept_copies::MAX_KEPT;
 
 /// Whether a journal of `length` holds work worth keeping: edits after its checkpoint, or
 /// damage or an old format that recovery has to look at. A journal holding only the checkpoint
@@ -121,22 +142,9 @@ pub fn record_location(journal: &Path, location: Option<&Path>) -> std::io::Resu
 const MAX_LOCATION_BYTES: usize = 4096;
 const MAX_LOCATION_FILE_BYTES: usize = MAX_LOCATION_BYTES + 1;
 
-/// Canonical kept copies, ordered by slot number (not a proof of chronology).
-/// Unknown names are untouched. At most MAX_KEPT paths and metadata probes are retained.
+/// The kept copies, ordered by slot number (not a proof of chronology). Unknown names are untouched.
 pub fn kept_journals(recovery: &Path) -> Vec<PathBuf> {
-    let Some(name) = recovery.file_name().and_then(|n| n.to_str()) else {
-        return Vec::new();
-    };
-    (1..=MAX_KEPT)
-        .filter_map(|n| {
-            let path = recovery.with_file_name(format!("{name}.unrecovered-{n}"));
-            match std::fs::symlink_metadata(&path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                // An uncertain or nonregular name is not free or implicitly deletable.
-                _ => Some(path),
-            }
-        })
-        .collect()
+    nodecraft_format::kept_copies::paths(recovery)
 }
 
 impl NodeCraftApp {
@@ -154,6 +162,18 @@ impl NodeCraftApp {
     /// over once it has settled ([`Self::keep_aside_frame`]), so `kept` is `None` and the window
     /// doesn't yet own storage.
     pub(super) fn from_storage_setup_with(
+        services: nodecraft_engine::commands::Services,
+        setup: Option<StorageSetup>,
+        missing_reason: &str,
+        spawn: &super::keep_aside::Spawn,
+    ) -> Result<(Self, Option<PathBuf>, bool), Error> {
+        let journal = setup.as_ref().map(|setup| setup.recovery.clone());
+        let (mut app, kept, owns) = Self::start_from_setup(services, setup, missing_reason, spawn)?;
+        // Known even where the storage couldn't be had: the copies beside it can still be looked at.
+        app.recovery_window.journal = journal;
+        Ok((app, kept, owns))
+    }
+    fn start_from_setup(
         services: nodecraft_engine::commands::Services,
         setup: Option<StorageSetup>,
         missing_reason: &str,
@@ -186,8 +206,10 @@ impl NodeCraftApp {
                     }
                     _ => (missing_reason.to_owned(), false),
                 };
-                let mut app = Self::with_services(services)?;
-                app.notice = Some(app.remember_storage_problem(reason, owner_busy));
+                let (document, canvas) = Self::starter_document()?;
+                let mut app = Self::from_session(Session::new(document)?.with_services(services), canvas)?;
+                let problem = app.remember_storage_problem(reason, owner_busy);
+                app.notice = app.notices.error(problem);
                 Ok((app, None, false))
             }
         }
@@ -196,28 +218,29 @@ impl NodeCraftApp {
     /// to keep aside or offer, the session is built over it here; otherwise the keep-aside
     /// starts on `spawn` and the session starts without storage.
     fn start_storage(setup: StorageSetup, spawn: &super::keep_aside::Spawn) -> Result<Started, Error> {
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (document, canvas) = Self::starter_document()?;
         if let Some(folder) = setup.recovery.parent() {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
         // The lock comes first: once held, no other window is using this journal.
-        let storage = NativeStorage::new(setup.recovery.clone())?;
+        let storage = setup.storage()?;
         if super::keep_aside::nothing_to_keep(&setup.recovery) {
             let snapshot = Snapshot { project: document, assets: AssetStore::default(), epoch: 0 };
             let mut session = Session::with_sendable_storage(snapshot, Box::new(storage))?;
             session.set_save_runner(Arc::new(ThreadSaves));
             return Ok(Started::Ready(session, canvas, setup.open));
         }
+        // The keep-aside's thread checkpoints this same document once the journal is kept.
+        let snapshot = Snapshot { project: document.clone(), assets: AssetStore::default(), epoch: 0 };
         let mut session = Session::new(document)?;
         session.set_save_runner(Arc::new(ThreadSaves));
-        // Nothing may change the sample project meanwhile, from any surface (the control
+        // Nothing may change the starter project meanwhile, from any surface (the control
         // channel, MCP, the agent): the startup open and the question come once it settles.
         session.hold_for_storage(true);
-        let job = super::keep_aside::KeepAside::start(setup.recovery, storage, spawn);
+        let job = super::keep_aside::KeepAside::start(setup.recovery, storage, snapshot, spawn);
         Ok(Started::KeepingAside(Box::new(job), session, canvas, setup.open))
     }
-    /// A session over native storage, starting from the sample project, and the canvas to show,
+    /// A session over native storage, starting from the starter project, and the canvas to show,
     /// plus where an earlier session's unrecovered journal was kept and the file in `setup` still
     /// to open. That open is not made here (#367): it runs in the background from the window's
     /// first frame ([`Self::begin_startup_open`]), so a large project shows its progress and
@@ -227,19 +250,18 @@ impl NodeCraftApp {
     /// ([`Self::from_storage_setup`]).
     #[cfg(test)]
     pub(super) fn storage_session(setup: StorageSetup) -> Result<(Session, nodecraft_types::CanvasId, Option<PathBuf>, Option<PathBuf>), Error> {
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (document, canvas) = Self::starter_document()?;
         if let Some(folder) = setup.recovery.parent() {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
         // The lock comes first: once held, no other window is using this journal.
-        let storage = NativeStorage::new(setup.recovery.clone())?;
+        let storage = setup.storage()?;
         // A journal left by a session that didn't close cleanly holds unsaved work. Starting a
         // session checkpoints over it, so keep a copy first (recovery offers it, #408).
         let progress = super::keep_aside::Progress::default();
         let kept = super::keep_aside::keep(&setup.recovery, &storage, &nodecraft_format::asset_source::TransferCancel::default(), &progress, false)?.kept;
         let snapshot = Snapshot { project: document, assets: AssetStore::default(), epoch: 0 };
-        // This first checkpoint is of the small sample project, so it stays inline.
+        // This first checkpoint is of the small starter project, so it stays inline.
         let mut session = Session::with_sendable_storage(snapshot, Box::new(storage))?;
         session.set_save_runner(Arc::new(ThreadSaves));
         Ok((session, canvas, kept, setup.open))
@@ -261,6 +283,9 @@ impl NodeCraftApp {
     pub(super) fn close_storage(&mut self) {
         // A keep-aside still running is stopped first (#1053); the journal stays as it was.
         self.stop_keep_aside();
+        // Nothing else reaches the session any more: closing its journal is this window's to do,
+        // and the copy a question was about stays to be offered next time.
+        self.session.hold_for_recovery(false);
         // Quitting waits for a save still writing; until it publishes, the project is unsaved.
         // An open or a recovery is cancelled instead (#367): waiting would hold the closing
         // window for the whole read with no way to stop it, the open project stays as it was,
@@ -295,7 +320,8 @@ impl NodeCraftApp {
             }
         }
         let status = self.session.file_status();
-        let untouched = status.location.is_none() && !self.session.can_undo() && !self.session.can_redo();
+        // Shared work that arrived from others leaves no undo step, and is work all the same.
+        let untouched = status.location.is_none() && self.session.untouched();
         if status.available
             && (!status.dirty || untouched)
             && let Err(error) = self.session.close_recovery(untouched)
@@ -304,7 +330,8 @@ impl NodeCraftApp {
         }
     }
 
-    /// The window title: the project's file name (or "Untitled"), a dot while unsaved.
+    /// The window title: the project's file name (or "Untitled"), a dot while unsaved,
+    /// and how full the project's storage is once that is nearly full.
     pub(super) fn window_title(&self) -> String {
         let status = self.session.file_status();
         let name = match &status.location {
@@ -318,16 +345,31 @@ impl NodeCraftApp {
             Some(nodecraft_engine::file_cmds::FileOperationKind::Recover) => " (recovering…)",
             None => "",
         };
-        format!("{name}{dirty}{busy} — NodeCraft")
+        let full = self.storage_nearly_full().map(|percent| format!(" (storage {percent}% full)")).unwrap_or_default();
+        format!("{name}{dirty}{busy}{full} — NodeCraft")
     }
 
-    /// Picks up a background save's outcome (#461): a failure becomes the notice, and while
-    /// one is writing the frames keep coming so its end is seen promptly.
-    pub(super) fn poll_save(&mut self, ctx: &egui::Context) {
+    /// Takes in a background save, open or recovery that has finished (#461), without waiting for one
+    /// that hasn't: what was to follow follows, and how it went is told. While one is writing the
+    /// frames keep coming so its end is seen promptly.
+    ///
+    /// Hosts call it first in their frame logic, which also runs for a window that isn't drawn: before
+    /// commands of another surface, and before the results of runs, which wait for a save that writes
+    /// (#367). Those change the project, and would else be taken for changes made during the save.
+    pub fn take_in_files(&mut self, ctx: &egui::Context) {
         match self.session.poll_file() {
             Some(result) => self.file_save_completed(ctx, result),
             None if self.session.file_status().operation.is_some() => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
             None => {}
+        }
+    }
+
+    /// [`Self::take_in_files`] as a frame is drawn, for hosts that draw without calling `logic` first
+    /// (tests). A frame in which something finished gives its input to nothing else.
+    pub(super) fn poll_save(&mut self, ctx: &egui::Context) {
+        self.take_in_files(ctx);
+        if self.files.completed_in(ctx) {
+            self.clear_file_input(ctx);
         }
     }
 }

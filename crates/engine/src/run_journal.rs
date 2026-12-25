@@ -7,10 +7,15 @@
 //! its charge settled when it ends, and an open reservation with no handle (its submit may or may
 //! not have reached the provider) is charged as unresolved, unless its adapter staged the request
 //! before sending it (#664): that one is sent again byte for byte under the same key, so the
-//! provider answers with the request it may already have accepted.
+//! provider answers with the request it may already have accepted. One that was stopped is not
+//! sent again.
 use crate::jobs::sent_key;
+use crate::key_marks::{KeyMark, Whose};
+use crate::run_times::RunTimes;
+#[cfg(not(target_arch = "wasm32"))]
+use nodecraft_exec::cost::UsageEntry;
 use nodecraft_exec::cost::UsageLog;
-use nodecraft_exec::run::ResumeRecipe;
+use nodecraft_exec::run::{JobRequest, ResumeRecipe};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{JobHandle, StagedSubmit};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Money, NodeId, ProjectId, ProviderTarget};
@@ -24,9 +29,17 @@ pub const JOURNAL_VERSION: u32 = 1;
 pub const MAX_JOURNAL_BYTES: usize = 256 * 1024 * 1024;
 /// Most submitted jobs a journal holds; admission bounds what a host runs at once far below it.
 pub const MAX_SUBMITTED: usize = 4096;
-/// Launches a submitted job waits for its project to be open again before it is given up on and
-/// its charge settled as unresolved.
+/// Launches a submitted job waits for its project to be open again, or for its provider to be
+/// reached, before it is given up on and its charge settled as unresolved.
 pub const MAX_PARKED_LAUNCHES: u32 = 30;
+/// Times a job's provider may answer without giving its result (a refused key, a download link
+/// that expired) before NodeCraft stops asking for that job. Not reaching the provider at all
+/// doesn't count, nor does its putting us off (a rate limit, an overload).
+pub const MAX_ANSWERS: u32 = 5;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 /// See the module docs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -64,17 +77,77 @@ pub struct Submitted {
     /// several jobs), which is followed to its end so its charge settles, but not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<ResumeRecipe>,
-    /// Launches it has waited through without being followed (see [`MAX_PARKED_LAUNCHES`]).
+    /// Launches it has come back at without ending (see [`MAX_PARKED_LAUNCHES`]). A stopped request
+    /// that a launch looked at, and kept for its card's next run, counts from there again.
     #[serde(default)]
     pub launches: u32,
+    /// How often its provider was asked for the result, answered, and gave none (see
+    /// [`MAX_ANSWERS`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub answered: u32,
     /// The request its adapter staged before sending it, while no handle is known (#664).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<StagedSubmit>,
+    /// A person stopped it, or its card, before it ended: after a restart the provider is asked
+    /// to stop it again, and a request that may not have been sent yet isn't sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// It ended here without its result, and was shown so. It is kept for its card's next run, and a
+    /// launch that doesn't follow it says nothing more about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+    /// The mark of the key it was sent with, while no handle is known: whoever asks for it again compares
+    /// it with the key in use then ([`crate::key_marks`]). `None` in entries of earlier versions, and where
+    /// the key couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_with: Option<KeyMark>,
+    /// Whether that was another key than the one in use when it was last looked at, or nobody could tell:
+    /// a launch then doesn't wait for its provider and its project to look again, only its card's next run
+    /// does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginGrant>,
+    /// What it asked for, so that a run asking for the same follows it rather than sending
+    /// another, once it failed here without the provider saying it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<JobRequest>,
+    /// Set for a job of a card inside a technique, whose next run takes its result up if it can't go
+    /// on the card. `None` for any other card's, and in entries saved before NodeCraft noted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technique: Option<InTechnique>,
+}
+
+/// What a job of a card inside a technique made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InTechnique {
+    /// The batch item it was for; none outside a batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+}
+
+impl Submitted {
+    /// Whether it costs something, or may: what may be said to be paid for.
+    pub(crate) fn is_paid(&self) -> bool {
+        self.priced && crate::run_jobs::costs(self.estimate)
+    }
+
+    /// Whether the reply to it was lost, or it may not have been sent yet: there is no handle to ask by.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.handle.remote_id.is_empty()
+    }
+
+    /// Whether it can be asked for with the key `now`. Sent again under its idempotency key to another
+    /// account it would be a new job there, bought under the entry of the usage log that stands for this
+    /// one: so it isn't, neither by a launch nor by its card's next run. One with a handle is only
+    /// followed, whichever key works.
+    pub(crate) fn whose(&self, now: Option<KeyMark>) -> Whose {
+        if self.is_lost() { Whose::of(self.sent_with, now) } else { Whose::Same }
+    }
 }
 
 /// Which grant of which package version a plugin job was sent under.
@@ -126,6 +199,45 @@ impl Journal {
         }
         Ok(bytes)
     }
+
+    /// This journal with `before` in it: an earlier release couldn't read that one, moved it away and
+    /// began this one, empty. `None` when they can't be put together without losing a charge.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn joined(self, before: Self) -> Option<Self> {
+        let known = |entry: &UsageEntry| {
+            let target = ProviderTarget::new(&entry.provider, entry.instance);
+            target.is_ok_and(|target| self.usage.charge_target(&target, &entry.idempotency_key).is_some())
+        };
+        // It is in here already, and was only not removed: what is known since stands.
+        if before.usage.entries().chain(before.usage.pending()).any(known) {
+            return Some(self);
+        }
+        let usage = if before.usage.is_empty() {
+            self.usage.clone()
+        } else {
+            // Its job is in one of the two and goes on: its charge isn't for a person to decide.
+            let followed = |entry: &UsageEntry| {
+                let is = |job: &Submitted| {
+                    job.target.adapter() == entry.provider && job.target.instance() == entry.instance && job.sent_key() == entry.idempotency_key
+                };
+                before.submitted.iter().chain(&self.submitted).any(is)
+            };
+            // A log that let old charges go can only be the one that takes over.
+            let taken = |mut into: UsageLog, other: &UsageLog| into.take_over_with(other, followed).is_ok().then_some(into);
+            taken(before.usage.clone(), &self.usage).or_else(|| taken(self.usage.clone(), &before.usage))?
+        };
+        let mut submitted = before.submitted;
+        submitted.retain(|job| !self.submitted.iter().any(|mine| mine.target == job.target && mine.sent_key() == job.sent_key()));
+        submitted.extend(self.submitted);
+        (submitted.len() <= MAX_SUBMITTED).then_some(Self { version: JOURNAL_VERSION, usage, submitted })
+    }
+}
+
+/// `kept`: a place on disk to keep a host's journal, held results or shared spending in. In the
+/// browser there is none and nothing ever sets one, which the compiler can't see: read through this,
+/// the code that only fills such a place stays out of the browser build.
+pub(crate) fn on_disk<T>(kept: Option<T>) -> Option<T> {
+    if cfg!(target_arch = "wasm32") { None } else { kept }
 }
 
 /// Where a host keeps its journal.
@@ -138,6 +250,12 @@ pub trait JournalStore: Send {
     fn set_aside(&self) -> Result<(), Error> {
         Ok(())
     }
+    /// How long earlier runs took. Only a hint, so what can't be read is empty.
+    fn load_times(&self) -> RunTimes {
+        RunTimes::default()
+    }
+    /// Keeps the run times; one that can't be saved is only forgotten.
+    fn save_times(&self, _: &RunTimes) {}
 }
 
 /// A journal in memory: for tests, and hosts with nowhere to save (it doesn't survive the process).
@@ -165,25 +283,35 @@ impl JournalStore for MemoryJournal {
 }
 
 /// A journal in a file, replaced atomically on every save so a crash mid-write keeps the last one.
+///
+/// An earlier release that can't read it moves it aside and begins another, so that going back to one
+/// for a while would lose what was spent and the jobs that are followed. Loading puts what was moved
+/// aside and can be read back in, and the next save lets that file go.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct FileJournal {
     path: std::path::PathBuf,
+    /// The files moved aside whose journals are in what was loaded.
+    back: std::sync::Mutex<Vec<std::path::PathBuf>>,
 }
+
+/// Most journals moved aside that are kept; past it the last is replaced.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_ASIDE: u32 = 16;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FileJournal {
     /// A journal in `path`. One process at a time may use a path: the desktop keeps it beside
     /// its recovery journal, whose lock it holds.
     pub fn at(path: std::path::PathBuf) -> Self {
-        Self { path }
+        Self { path, back: Default::default() }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl JournalStore for FileJournal {
-    fn load(&self) -> Result<Option<Journal>, Error> {
+    /// The names of journals moved aside, in order; every release uses the first.
+    fn aside(&self) -> impl Iterator<Item = std::path::PathBuf> {
+        (0..MAX_ASIDE).map(|n| self.path.with_extension(if n == 0 { "json.damaged".into() } else { format!("json.damaged-{n}") }))
+    }
+    fn read(path: &std::path::Path) -> Result<Option<Journal>, Error> {
         use std::io::Read;
-        let file = match std::fs::File::open(&self.path) {
+        let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::new(ErrorKind::Internal, format!("the run journal can't be read: {e}"))),
@@ -193,15 +321,59 @@ impl JournalStore for FileJournal {
         file.take(cap).read_to_end(&mut bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be read: {e}")))?;
         Journal::from_bytes(&bytes).map(Some)
     }
+    /// The run times' file, beside the journal.
+    fn times(&self) -> std::path::PathBuf {
+        self.path.with_file_name("run-times.json")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl JournalStore for FileJournal {
+    fn load(&self) -> Result<Option<Journal>, Error> {
+        let mut journal = Self::read(&self.path)?;
+        let mut back = Vec::new();
+        for path in self.aside() {
+            let Ok(Some(before)) = Self::read(&path) else { continue };
+            let joined = match journal.clone() {
+                Some(journal) => journal.joined(before),
+                None => Some(before),
+            };
+            if joined.is_some() {
+                (journal, _) = (joined, back.push(path));
+            } else {
+                log::warn!("a run journal that was moved aside can't be put back: {}", path.display());
+            }
+        }
+        *self.back.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = back;
+        Ok(journal)
+    }
     fn save(&self, journal: &Journal) -> Result<(), Error> {
         let bytes = journal.to_bytes()?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal's folder can't be made: {e}")))?;
         }
-        craft_atomic::atomic_write(&self.path, &bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be saved: {e}")))
+        craft_atomic::atomic_write(&self.path, &bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be saved: {e}")))?;
+        for path in self.back.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+            // One that stays is known to be in here by its charges.
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+    fn load_times(&self) -> RunTimes {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let cap = u64::try_from(crate::run_times::MAX_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        match std::fs::File::open(self.times()).and_then(|file| file.take(cap).read_to_end(&mut bytes)) {
+            Ok(_) => RunTimes::from_bytes(&bytes),
+            Err(_) => RunTimes::default(),
+        }
+    }
+    fn save_times(&self, times: &RunTimes) {
+        let _ = craft_atomic::atomic_write(&self.times(), &times.to_bytes());
     }
     fn set_aside(&self) -> Result<(), Error> {
-        let aside = self.path.with_extension("json.damaged");
+        // Never over one that may be read again.
+        let Some(aside) = self.aside().find(|path| !path.exists()).or_else(|| self.aside().last()) else { return Ok(()) };
         match std::fs::rename(&self.path, aside) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -238,6 +410,45 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn joining_two_journals_leaves_the_charges_of_jobs_that_go_on_open() {
+        let job = |key: &str| -> Submitted {
+            serde_json::from_value(serde_json::json!({
+                "project": ProjectId::from_bytes([1; 16]), "canvas": CanvasId::from_bytes([2; 16]), "node": NodeId::from_bytes([3; 16]),
+                "target": {"adapter": "mock"}, "key": key, "generation": 0, "priced": true,
+                "handle": {"remote_id": key}, "model": "m", "routes": []
+            }))
+            .unwrap()
+        };
+        let journal = |followed: &str, lost: &str| {
+            let mut usage = UsageLog::default();
+            for key in [followed, lost] {
+                let entry = UsageEntry {
+                    at_ms: 1,
+                    session: "app".into(),
+                    node: NodeId::from_bytes([3; 16]),
+                    provider: "mock".into(),
+                    instance: None,
+                    project: None,
+                    model: "m".into(),
+                    cost: Money::new(nodecraft_types::Currency::USD, 10),
+                    idempotency_key: sent_key(key, 0),
+                    status: nodecraft_exec::cost::Charge::Estimate,
+                    basis: None,
+                    quoted: None,
+                };
+                usage.record(entry).unwrap();
+            }
+            Journal { version: JOURNAL_VERSION, usage, submitted: vec![job(followed)] }
+        };
+        let joined = journal("since", "since, lost").joined(journal("before", "before, lost")).unwrap();
+        let status = |key: &str| joined.usage.charge("mock", &sent_key(key, 0)).unwrap().status;
+        assert_eq!(joined.submitted.len(), 2);
+        assert_eq!([status("since"), status("before")], [nodecraft_exec::cost::Charge::Estimate; 2], "their jobs are followed");
+        assert_eq!(status("since, lost"), nodecraft_exec::cost::Charge::Unresolved, "nobody follows it, and it may have been billed");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_file_journal_is_none_until_saved() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileJournal::at(dir.path().join("nested").join("runs.json"));
@@ -245,6 +456,13 @@ mod tests {
         let journal = Journal { version: JOURNAL_VERSION, ..Journal::default() };
         store.save(&journal).unwrap();
         assert_eq!(store.load().unwrap(), Some(journal.clone()));
+        assert_eq!(store.load_times(), RunTimes::default());
+        let mut times = RunTimes::default();
+        times.note("fal", "wan", 90_000);
+        store.save_times(&times);
+        assert_eq!(store.load_times().typical_ms("fal", "wan", None), Some(90_000));
+        std::fs::write(dir.path().join("nested").join("run-times.json"), b"{").unwrap();
+        assert_eq!(store.load_times(), RunTimes::default(), "a damaged file is only forgotten");
         std::fs::write(dir.path().join("nested").join("runs.json"), b"{").unwrap();
         assert!(store.load().is_err());
         store.set_aside().unwrap();

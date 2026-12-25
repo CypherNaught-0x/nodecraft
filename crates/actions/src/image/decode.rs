@@ -83,7 +83,7 @@ impl ImageRequest {
     /// Encoded adapters probe action feasibility before decode, then retain decode/conversion
     /// reservations through each phase. Caller-owned encoded buffers remain charged throughout.
     pub fn execute_encoded(&self, source: &[u8], overlay: Option<&[u8]>, exec: &mut CpuExecutor, l: ImageLimits) -> Result<ImageResult, E> {
-        l.validate()?;
+        l.for_request(self)?;
         super::validate::parameters(self)?;
         if matches!(self, Self::Overlay { .. }) != overlay.is_some() {
             return Err(E::InputRoles);
@@ -157,7 +157,7 @@ impl ImageRequest {
     /// Borrowed decoded SDR input. Admit actual owned buffer capacities plus conversion overlap;
     /// unsupported float/HDR images fail before any RGBA normalization allocation.
     pub fn execute_decoded(&self, source: &DynamicImage, overlay: Option<&DynamicImage>, exec: &mut CpuExecutor, l: ImageLimits) -> Result<ImageResult, E> {
-        l.validate()?;
+        l.for_request(self)?;
         super::validate::parameters(self)?;
         if matches!(self, Self::Overlay { .. }) != overlay.is_some() {
             return Err(E::InputRoles);

@@ -1,23 +1,27 @@
 //! Workspace tooling: `cargo xtask <command>`.
 //!
-//! Pure Rust (std + serde_json). External tools (`cargo`) are invoked through
+//! Pure Rust. External tools (`cargo`) are invoked through
 //! `std::process::Command`.
 
+mod browser;
 mod decisions;
 mod layers;
 mod perf;
 mod shared_target;
+mod template_sign;
 mod test_layout;
 mod test_step;
 mod update_feed;
 mod version;
+mod web_boot;
+mod web_pack;
 mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Every optional provider adapter: clippy, tests and the wasm check build them all.
-const PROVIDER_FEATURES: &str = "nodecraft-providers/openai-audio,nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/runway,nodecraft-providers/seedream,nodecraft-providers/bfl,nodecraft-providers/gemini-images,nodecraft-providers/gemini-llm,nodecraft-providers/huggingface,nodecraft-providers/gemini-video,nodecraft-providers/google-veo,nodecraft-providers/google-tts,nodecraft-providers/google-gemini-images,nodecraft-providers/seedance,nodecraft-providers/fal,nodecraft-providers/tripo,nodecraft-providers/meshy,nodecraft-providers/higgsfield,nodecraft-providers/kling,nodecraft-providers/elevenlabs,nodecraft-providers/deepgram,nodecraft-providers/stability,nodecraft-providers/magnific,nodecraft-providers/comfy-cloud";
+const PROVIDER_FEATURES: &str = "nodecraft-providers/all-adapters";
 
 const USAGE: &str = "\
 usage: cargo xtask <command>
@@ -27,7 +31,18 @@ commands:
   layers          enforce the crate dependency layering (docs/architecture.md), and that every
                   integration test file is built
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
-  catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md)
+  browser         run the browser tests compiled to wasm32 in a headless browser (needs
+                  wasm-bindgen-test-runner at Cargo.lock's wasm-bindgen version, and chromedriver)
+  web-boot [SITE] [--shots DIR]
+                  start the packaged browser app (packaging/web/package.sh; SITE is another build's
+                  folder) in headless Chrome, and fail if it reports an error, stays blank or loses
+                  unsaved work in a crash. --shots keeps pictures. Needs Chrome (or CHROME)
+  web-pack <file.wasm>
+                  shrink a finished WebAssembly module: keep one copy of functions that do the same,
+                  and compress its data, which it then unpacks itself when it starts
+                  (packaging/web/package.sh does this to the browser app)
+  catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md),
+                  and warn about prices last checked more than 90 days ago
   decisions       check docs/decisions/: one dated file per decision, none in decisions.md
   ci [--quick [--base REF]]
                   fmt --check, clippy -D warnings, test, layers, wasm (stops at first failure;
@@ -44,10 +59,16 @@ commands:
                   NODECRAFT_SHARED_TARGET). Use `shared --clean` to remove an owned cache.
   version [set X.Y.Z[-pre]]
                   print the workspace version, or set it (Cargo.toml + Cargo.lock)
-  update-key <secret file>
-                  make an update signing key pair: the public key goes in packaging/update-key.pub
+  update-key <secret file> | --check
+                  make an update signing key pair: the public key goes in packaging/update-key.pub.
+                  `update-key --check` fails when a release has only one half of the pair
   update-feed <artifact folder> <version>
                   write and sign the release's update feed (NODECRAFT_UPDATE_SIGNING_KEY)
+  template-key <secret file>
+                  make a signing key pair for the workflow-template index: the public key goes in
+                  packaging/template-index-key.pub
+  template-sign <index.json>
+                  sign the templates repository's index beside it (NODECRAFT_TEMPLATES_SIGNING_KEY)
 
 NODECRAFT_SHARED_TARGET=<absolute dir> makes ci, wasm, catalog-check, slow-tests and shared
 build in one directory shared by every checkout: one build at a time, and the workspace
@@ -68,7 +89,7 @@ fn main() -> ExitCode {
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     // Held until main returns: the shared build directory stays locked for the whole command.
     let shared = match args.first().map(String::as_str) {
-        Some("ci" | "wasm" | "catalog-check" | "slow-tests") => match share() {
+        Some("ci" | "wasm" | "browser" | "catalog-check" | "slow-tests") => match share() {
             Ok(guard) => guard,
             Err(error) => {
                 eprintln!("error: {error}");
@@ -92,21 +113,28 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Some(command @ ("layers" | "wasm" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "update-key" | "update-feed")) => root()
-            .and_then(|root| {
-                eprintln!("xtask workspace: {}", root.display());
-                match command {
-                    "layers" => cmd_layers(&root),
-                    "wasm" => cmd_wasm(&root),
-                    "ci" => cmd_ci(&root, &rest),
-                    "catalog-check" => cmd_catalog_check(&root),
-                    "decisions" => decisions::check(&root),
-                    "slow-tests" => test_step::slow_tests(&root, &rest),
-                    "update-key" => update_feed::key(&root, &rest),
-                    "update-feed" => update_feed::feed(&root, &rest),
-                    _ => version::run(&root, &rest),
-                }
-            }),
+        Some(
+            command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "web-boot" | "web-pack" | "update-key"
+            | "update-feed" | "template-key" | "template-sign"),
+        ) => root().and_then(|root| {
+            eprintln!("xtask workspace: {}", root.display());
+            match command {
+                "layers" => cmd_layers(&root),
+                "wasm" => cmd_wasm(&root),
+                "browser" => browser::run(&root),
+                "web-boot" => web_boot::run(&root, &rest),
+                "web-pack" => web_pack::run(&rest),
+                "ci" => cmd_ci(&root, &rest),
+                "catalog-check" => cmd_catalog_check(&root),
+                "decisions" => decisions::check(&root),
+                "slow-tests" => test_step::slow_tests(&root, &rest),
+                "update-key" => update_feed::key(&root, &rest),
+                "update-feed" => update_feed::feed(&root, &rest),
+                "template-key" => template_sign::key(&root, &rest),
+                "template-sign" => template_sign::sign(&root, &rest),
+                _ => version::run(&root, &rest),
+            }
+        }),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())
@@ -259,6 +287,14 @@ fn cmd_layers(root: &Path) -> Result<(), String> {
     println!();
     if violations.is_empty() {
         println!("OK: {} crates, no layering violations.", crates.len());
+        let rig = layers::rig_mentions(root)?;
+        if !rig.is_empty() {
+            return Err(format!(
+                "the LLM client crate is named outside nodecraft-providers, or by a public item of it (its types stay inside it): {}",
+                rig.join(", ")
+            ));
+        }
+        println!("OK: the LLM client crate is used only inside nodecraft-providers.");
         test_layout::check(root)
     } else {
         println!("{} violation(s):", violations.len());
@@ -372,4 +408,24 @@ fn cmd_ci(root: &Path, args: &[&str]) -> Result<(), String> {
         println!("Quick: unaffected packages, slow tests, doctests and wasm were not checked. Run `cargo xtask ci` before a pull request.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Features of `nodecraft-providers` that aren't an optional adapter of their own: the defaults
+    /// (always on), what adapters share, the list itself and the test tooling.
+    const NOT_ADAPTERS: &[&str] = &["default", "http", "llm", "comfyui", "google-cloud", "all-adapters", "testkit"];
+
+    #[test]
+    fn all_adapters_lists_every_adapter_feature() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/providers/Cargo.toml");
+        let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
+        let features = manifest["features"].as_table().unwrap();
+        let listed: Vec<&str> = features["all-adapters"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        let missing: Vec<&String> = features.keys().filter(|f| !NOT_ADAPTERS.contains(&f.as_str()) && !listed.contains(&f.as_str())).collect();
+        assert!(missing.is_empty(), "add {missing:?} to all-adapters in crates/providers/Cargo.toml");
+        for name in &listed {
+            assert!(features.contains_key(*name) && !NOT_ADAPTERS.contains(name), "all-adapters lists {name}, which is no adapter's feature");
+        }
+    }
 }

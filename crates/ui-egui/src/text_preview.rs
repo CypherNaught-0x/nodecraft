@@ -1,9 +1,13 @@
 //! Bounded view-only inspection of local text actions. Values are read, never recomputed.
+use crate::controls::{Look, Size, button, icon_button};
+use crate::icons::Icon;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
-use egui::{Rect, RichText};
+use crate::type_roles::Role;
+use egui::Rect;
 use nodecraft_engine::Session;
 use nodecraft_graph::Canvas;
-use nodecraft_nodes::{Category, JobSpec, PlanCtx, Registry};
+use nodecraft_nodes::{Category, JobSpec, PlanCtx, Registry, generation::PROMPT};
 use nodecraft_types::{Blake3, CanvasId, NodeId, Value};
 use std::{
     borrow::Cow,
@@ -37,6 +41,125 @@ pub(crate) struct Row {
     reference: Option<Reference>,
 }
 
+/// What the footer of a card with too many values is called.
+const LIMIT: &str = "Preview limit";
+const NO_RESULT: &str = "No result yet";
+const NO_VALUE: &str = "No value yet, or too much to show here";
+
+impl Row {
+    #[cfg(test)]
+    pub fn value(label: &str, text: &str) -> Self {
+        let reference = Reference { node: NodeId::from_bytes([1; 16]), port: "out".into() };
+        Self { label: label.into(), text: text.into(), error: false, reference: Some(reference) }
+    }
+    /// It shows a value rather than what is said in place of one.
+    pub fn holds_value(&self) -> bool {
+        self.reference.is_some()
+    }
+}
+
+/// What a wire into a card's prompt brings it, which is used instead of the prompt typed on the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wired {
+    /// The start of it.
+    Text(String),
+    /// The card with this title has made none yet.
+    Missing(String),
+    /// All of it is empty: the card's own prompt is used after all.
+    Empty,
+    /// It can't be told here.
+    Unread,
+}
+
+/// The most lines a prompt block has room for.
+const PROMPT_LINES: usize = 8;
+
+/// Whether anything in `value` can be asked with.
+fn says_something(value: &Value) -> bool {
+    let mut stack = vec![value];
+    for _ in 0..MAX_ROWS {
+        match stack.pop() {
+            None => return false,
+            Some(Value::Text(text)) if text.is_empty() => {}
+            Some(Value::List(values)) => stack.extend(values.iter().take(MAX_ROWS)),
+            Some(_) => return true,
+        }
+    }
+    true
+}
+
+/// The wired prompts of `canvas`, as a run would read them now.
+fn wired(
+    canvas: &Canvas,
+    kinds: &Registry,
+    routing: Option<&nodecraft_exec::routing::Incoming<'_>>,
+    cards: &BTreeSet<NodeId>,
+    t: &Tokens,
+) -> BTreeMap<NodeId, Wired> {
+    // One text may feed many cards.
+    let mut memo = BTreeMap::<(NodeId, &str), Wired>::new();
+    let mut all = BTreeMap::new();
+    for card in cards {
+        let feeds = routing.filter(|routing| !routing.invalid.contains_key(&(*card, PROMPT))).and_then(|routing| routing.feeds.get(card));
+        let mut feeds: Vec<_> = feeds.into_iter().flatten().filter(|feed| feed.0 == PROMPT).collect();
+        feeds.sort_by_key(|feed| feed.1);
+        let mut whole = if feeds.is_empty() { Wired::Unread } else { Wired::Empty };
+        for (_, _, from, port) in feeds {
+            let part = memo.entry((*from, *port)).or_insert_with(|| match value(canvas, kinds, &Reference { node: *from, port: (*port).into() }, routing) {
+                None => Wired::Missing(source_name(canvas, kinds, *from)),
+                Some(value) if !says_something(&value) => Wired::Empty,
+                Some(value) => {
+                    let text = excerpt(&value, t.preview_chars, PROMPT_LINES);
+                    match value.as_ref() {
+                        // Each of them is a run of its own.
+                        Value::List(values) if values.len() > 1 => Wired::Text(format!("{} texts:\n{text}", values.len())),
+                        _ => Wired::Text(text),
+                    }
+                }
+            });
+            whole = match (whole, &*part) {
+                (missing @ Wired::Missing(_), _) | (missing, Wired::Empty | Wired::Unread) => missing,
+                (_, missing @ Wired::Missing(_)) => missing.clone(),
+                (Wired::Text(before), Wired::Text(next)) if before.chars().count() < t.preview_chars => Wired::Text(format!("{before}\n{next}")),
+                (before @ Wired::Text(_), Wired::Text(_)) => before,
+                (_, Wired::Text(next)) => Wired::Text(next.clone()),
+            };
+        }
+        all.insert(*card, whole);
+    }
+    all
+}
+
+/// What the card `id` is called beside a wire from it.
+fn source_name(canvas: &Canvas, kinds: &Registry, id: NodeId) -> String {
+    let name = canvas
+        .nodes()
+        .get(&id)
+        .map_or("Missing source", |n| if n.title.is_empty() { kinds.get(&n.kind).map_or("Source", |kind| kind.descriptor().label.as_str()) } else { &n.title });
+    name.chars().take(64).collect()
+}
+
+/// A port's name as a person reads it: `image_text` is "Image text".
+pub(crate) fn readable(port: &str) -> String {
+    let words = port.replace(['_', '-'], " ");
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// What an input that nothing is connected to asks for.
+fn connect_first(modality: nodecraft_types::Modality) -> &'static str {
+    use nodecraft_types::Modality;
+    match modality {
+        Modality::Text => "Connect a text first",
+        Modality::Image => "Connect an image first",
+        Modality::Video => "Connect a video first",
+        Modality::Audio => "Connect a sound first",
+        Modality::Mesh => "Connect a 3D model first",
+        Modality::Document => "Connect a document first",
+        Modality::Style => "Connect a style first",
+    }
+}
+
 struct Full {
     reference: Reference,
     title: String,
@@ -65,6 +188,7 @@ pub(crate) struct Cache {
     revision: u64,
     canvas: Option<CanvasId>,
     entries: BTreeMap<NodeId, Vec<Row>>,
+    prompts: BTreeMap<NodeId, Wired>,
     full: Option<Full>,
     #[cfg(test)]
     pub rebuilds: usize,
@@ -290,16 +414,27 @@ impl Cache {
         self.revision = session.revision();
         self.kinds = Some(Arc::clone(&kinds));
         self.entries.clear();
+        self.prompts.clear();
         #[cfg(test)]
         {
             self.rebuilds = self.rebuilds.saturating_add(1);
         }
         let Some(canvas) = session.document().canvases().get(&canvas_id) else { return };
-        if !canvas.nodes().values().any(|n| kinds.get(&n.kind).is_ok_and(|k| eligible(Some(k.descriptor())))) {
+        let composes =
+            |id: &NodeId| canvas.nodes().get(id).is_some_and(|n| kinds.get(&n.kind).is_ok_and(|k| crate::card::generate::has_composer(n, k.descriptor())));
+        let prompts: BTreeSet<NodeId> = canvas.edges().values().filter(|edge| edge.to.port == PROMPT).map(|edge| edge.to.node).filter(composes).collect();
+        let any = canvas.nodes().values().any(|n| kinds.get(&n.kind).is_ok_and(|k| eligible(Some(k.descriptor()))));
+        if !any {
             self.full = None;
-            return;
+            if prompts.is_empty() {
+                return;
+            }
         }
         let routing = nodecraft_exec::routing::incoming(canvas, &kinds);
+        self.prompts = wired(canvas, &kinds, routing.as_ref().ok(), &prompts, t);
+        if !any {
+            return;
+        }
         let mut hasher = nodecraft_exec::staleness::InputHasher::new(canvas, &kinds, nodecraft_exec::staleness::MAX_QUERY_BYTES).ok();
         let mut used = 0usize;
         let mut total = 0usize;
@@ -312,17 +447,7 @@ impl Cache {
             let mut limited = false;
             let hash = hasher.as_mut().and_then(|h| h.hash(canvas, &kinds, node.id, &BTreeMap::new()).ok()).flatten();
             if let Some((_, reason)) = failures.get(&(canvas_id, node.id)).filter(|(old, _)| Some(*old) == hash) {
-                limited = !admit(
-                    &mut rows,
-                    &mut used,
-                    &mut total,
-                    Row {
-                        label: format!("Error ({}):", node.inputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")),
-                        text: reason.clone(),
-                        error: true,
-                        reference: None,
-                    },
-                );
+                limited = !admit(&mut rows, &mut used, &mut total, Row { label: "Error".into(), text: reason.clone(), error: true, reference: None });
             }
             for port in &node.outputs {
                 if limited {
@@ -336,8 +461,12 @@ impl Cache {
                     &mut used,
                     &mut total,
                     Row {
-                        label: format!("Output {}{}", port.name, if stale { " (updating)" } else { "" }),
-                        text: output.as_ref().map_or_else(|| "No output yet".into(), |v| excerpt(v, t.preview_chars, 3)),
+                        label: format!(
+                            "Result{}{}",
+                            if node.outputs.len() > 1 { format!(": {}", readable(&port.name)) } else { String::new() },
+                            if stale { " (updating)" } else { "" }
+                        ),
+                        text: output.as_ref().map_or_else(|| NO_RESULT.into(), |v| excerpt(v, t.preview_chars, 3)),
                         error: false,
                         reference: output.is_some().then_some(reference),
                     },
@@ -347,6 +476,8 @@ impl Cache {
                 Ok(routing) => {
                     let feeds = routing.feeds.get(&node.id).map(Vec::as_slice).unwrap_or_default();
                     for port in &node.inputs {
+                        // One input is just that; several go by their names.
+                        let name = if node.inputs.len() > 1 { readable(&port.name) } else { "Input".into() };
                         if limited {
                             break;
                         }
@@ -357,15 +488,10 @@ impl Cache {
                             let summary = memo
                                 .entry((*from, (*output).to_owned()))
                                 .or_insert_with(|| {
-                                    value(canvas, &kinds, &reference, Some(routing))
-                                        .map_or_else(|| "Value unavailable: no completed result or preview limit".into(), |v| excerpt(&v, t.preview_chars, 3))
+                                    value(canvas, &kinds, &reference, Some(routing)).map_or_else(|| NO_VALUE.into(), |v| excerpt(&v, t.preview_chars, 3))
                                 })
                                 .clone();
-                            let source = canvas.nodes().get(from).map_or("Missing source", |n| {
-                                if n.title.is_empty() { kinds.get(&n.kind).map_or("Source", |kind| kind.descriptor().label.as_str()) } else { &n.title }
-                            });
-                            let source: String = source.chars().take(64).collect();
-                            let label = format!("Input {} · {} · {source}", port.name, order.saturating_add(1));
+                            let label = format!("{name} {} · {}", order.saturating_add(1), source_name(canvas, &kinds, *from));
                             limited = !admit(&mut rows, &mut used, &mut total, Row { label, text: summary, error: false, reference: Some(reference) });
                             if limited {
                                 break;
@@ -376,7 +502,7 @@ impl Cache {
                                 &mut rows,
                                 &mut used,
                                 &mut total,
-                                Row { label: format!("Input {}", port.name), text: "Connect an input first".into(), error: true, reference: None },
+                                Row { label: name, text: connect_first(port.port_type.modality).into(), error: false, reference: None },
                             );
                         }
                     }
@@ -401,12 +527,7 @@ impl Cache {
             }
             // One fixed-size footer is reserved outside the shared row budget; then stop.
             if limited {
-                rows.push(Row {
-                    label: "Preview limit".into(),
-                    text: "More values omitted; reduce the number of connections.".into(),
-                    error: false,
-                    reference: None,
-                });
+                rows.push(Row { label: LIMIT.into(), text: "More values omitted; reduce the number of connections.".into(), error: false, reference: None });
             }
             self.entries.insert(node.id, rows);
             if limited {
@@ -424,35 +545,48 @@ impl Cache {
         self.entries.get(&node).map(Vec::as_slice)
     }
 
+    /// What is wired into the prompt of `node`.
+    pub fn wired(&self, node: NodeId) -> &Wired {
+        self.prompts.get(&node).unwrap_or(&Wired::Unread)
+    }
+
     pub fn open(&mut self, session: &Session, node: NodeId, row: usize) {
         let Some(row) = self.entries.get(&node).and_then(|rows| rows.get(row)) else { return };
         let Some(reference) = row.reference.clone() else { return };
         let Some(canvas) = self.canvas.and_then(|id| session.document().canvases().get(&id)) else { return };
         let routing = nodecraft_exec::routing::incoming(canvas, session.kinds()).ok();
-        let text = value(canvas, session.kinds(), &reference, routing.as_ref())
-            .map_or_else(|| "Value unavailable: no completed result or preview limit".into(), |v| full_text(&v));
+        let text = value(canvas, session.kinds(), &reference, routing.as_ref()).map_or_else(|| NO_VALUE.into(), |v| full_text(&v));
         self.full = Some(Full::new(reference, row.label.clone(), text));
     }
 
     pub fn overlay(&mut self, ctx: &egui::Context, t: &Tokens) -> bool {
         let Some(full) = &self.full else { return false };
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("local_text_preview_full")).show(ctx, |ui| {
-            ui.set_width(t.viewer_width.min(ctx.content_rect().width() - t.card_padding * 2.0).max(t.card_width));
-            ui.heading(&full.title);
+        let modal = crate::floating::question(ctx, egui::Id::new("local_text_preview_full"), &full.title, t).show(ctx, |ui| {
+            let around = (t.navigation_margin + t.dialog_padding + t.stroke_hairline) * 2.0;
+            ui.set_width(t.viewer_width.min(ctx.content_rect().width() - around).max(t.navigation_margin));
+            ui.spacing_mut().item_spacing.y = t.space_s;
+            ui.title(&full.title);
             if full.display_end < full.text.len() {
-                ui.label(
-                    RichText::new(format!("Showing the first {} of {} bytes. Copy full text to access the rest.", full.display_end, full.text.len()))
-                        .color(t.text_muted),
-                );
+                let part = format!("Showing the first {} of {} bytes. Copy full text to access the rest.", full.display_end, full.text.len());
+                crate::controls::note(ui, t, &part);
             }
-            egui::ScrollArea::vertical().max_height(t.comments_height).show(ui, |ui| {
-                ui.add(egui::Label::new(if full.text.is_empty() { "(empty)" } else { full.displayed() }).selectable(true).wrap());
+            // The answers stay in view below it.
+            let below = t.space_m * 3.0 + t.control_height + t.space_s * 2.0;
+            let room = (crate::floating::question_height(ctx, t) - ui.min_rect().height() - below).clamp(t.control_height, t.comments_height);
+            crate::floating::facts(ui, t, |ui| {
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let shown = if full.text.is_empty() { "(empty)" } else { full.displayed() };
+                    ui.add(egui::Label::new(Role::Body.text(shown, t.text)).selectable(true).wrap());
+                });
             });
-            if ui.button("Copy full text").clicked() {
-                ctx.copy_text(full.text.clone());
-            }
-            close = ui.button("Close text preview").clicked();
+            crate::floating::answers(ui, t, |ui| {
+                close = button("Close").name("Close text preview").show(ui, t).clicked();
+                if button("Copy full text").icon(Icon::Copy).look(Look::Quiet).show(ui, t).clicked() {
+                    ctx.copy_text(full.text.clone());
+                }
+            });
         });
         if close || modal.should_close() {
             self.full = None;
@@ -461,13 +595,31 @@ impl Cache {
     }
 }
 
+/// What a card says that has made nothing, and has nothing to make it from; `None` for one with a value
+/// or a problem to show.
+pub(crate) fn nothing(rows: Option<&[Row]>) -> Option<&str> {
+    let rows = rows?;
+    if rows.iter().any(|row| row.error || row.holds_value() || row.label == LIMIT) {
+        return None;
+    }
+    // Its inputs come last, and one of them is what to begin with.
+    rows.iter().find(|row| row.text != NO_RESULT).or(rows.first()).map(|row| row.text.as_str())
+}
+
+/// How tall one of its rows is.
+pub(crate) fn row_height(t: &Tokens) -> f32 {
+    t.min_target + Role::Body.line_height() * 3.0 + t.space_xs * 2.0
+}
+
 pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Tokens) -> Option<usize> {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("local_text").max_rect(area));
     child.set_clip_rect(area.intersect(ui.clip_rect()));
     let mut open = None;
-    egui::Frame::NONE.fill(t.prompt_fill).inner_margin(t.control_gap).corner_radius(t.card_radius / 2).show(&mut child, |ui| {
+    egui::Frame::NONE.fill(t.prompt_fill).inner_margin(t.space_s).corner_radius(t.card_radius / 2).show(&mut child, |ui| {
         if let Some(rows) = rows {
-            let row_height = t.body_size * 4.0 + ui.spacing().interact_size.y + t.control_gap * 4.0;
+            let row_height = row_height(t);
+            // The room between them is in that, as it is in the card's height.
+            ui.spacing_mut().item_spacing.y = 0.0;
             // Under the rows, so the card layer's hit test says when the pointer is over them.
             let wheel = ui.interact(ui.available_rect_before_wrap(), ui.id().with("local_rows_wheel"), egui::Sense::hover());
             let out = egui::ScrollArea::vertical().id_salt("local_rows").max_height(ui.available_height()).auto_shrink([false, false]).show_rows(
@@ -478,19 +630,34 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Toke
                     for index in range {
                         let Some(row) = rows.get(index) else { continue };
                         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&row.label).color(if row.error { t.danger } else { t.text_muted })).truncate());
-                            let mut job = egui::text::LayoutJob::simple(
-                                row.text.clone(),
-                                egui::FontId::proportional(t.body_size),
-                                if row.error { t.danger } else { t.text },
-                                ui.available_width(),
-                            );
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let expands = row.reference.is_some();
+                            ui.horizontal(|ui| {
+                                ui.set_height(t.min_target);
+                                let room = ui.available_width() - if expands { t.min_target + t.space_xs } else { 0.0 };
+                                ui.scope(|ui| {
+                                    ui.set_max_width(room);
+                                    ui.add(egui::Label::new(Role::Label.text(&row.label, t.text_muted)).truncate());
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let name = format!("Expand {}", row.label);
+                                    if expands && icon_button(ui, t, Icon::Expand, &name, None, Size::Card, false).clicked() {
+                                        open = Some(index);
+                                    }
+                                });
+                            });
+                            // What is said in place of a value doesn't look like one.
+                            let ink = match (row.error, &row.reference) {
+                                (true, _) => t.danger,
+                                (false, None) => t.text_muted,
+                                (false, Some(_)) => t.text,
+                            };
+                            let mut job = egui::text::LayoutJob::single_section(row.text.clone(), Role::Body.format(ink));
+                            job.wrap.max_width = ui.available_width();
                             job.wrap.max_rows = 3;
                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                             ui.add(egui::Label::new(galley).selectable(true));
-                            if row.reference.is_some() && ui.add(egui::Button::new(format!("Expand {}", row.label)).truncate()).clicked() {
-                                open = Some(index);
-                            }
+                            ui.add_space(t.space_xs * 2.0);
                         });
                     }
                 },

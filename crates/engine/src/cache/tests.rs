@@ -228,6 +228,7 @@ fn a_copied_fanned_result_keeps_its_item_tags() {
         items: items.clone(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     nodecraft_graph::Change::AddGeneration { canvas: CANVAS, id: BLUR, index: 0, generation }.apply(&mut project).unwrap();
@@ -255,11 +256,14 @@ fn a_copied_result_was_billed_nothing() {
         provider: "fal".into(),
         instance: None,
         model: "fal-ai/model".into(),
+        catalog: None,
         params: BTreeMap::new(),
         inputs: Vec::new(),
         item: None,
         billable_units: Some(nodecraft_types::BillableUnits::parse("1.5").unwrap()),
         execution_ms: Some(2345),
+        cut_short: false,
+        drawn: None,
     };
     let generation = nodecraft_graph::Generation {
         id: nodecraft_types::GenerationId::from_bytes([40; 16]),
@@ -268,6 +272,7 @@ fn a_copied_result_was_billed_nothing() {
         items: Vec::new(),
         settings: vec![settings.clone()],
         source_versions: Vec::new(),
+        job_keys: Some(vec!["nodecraft:07:1".into()]),
         incomplete: None,
     };
     nodecraft_graph::Change::AddGeneration { canvas: CANVAS, id: BLUR, index: 0, generation }.apply(&mut project).unwrap();
@@ -278,4 +283,5 @@ fn a_copied_result_was_billed_nothing() {
         vec![nodecraft_graph::JobSettings { billable_units: None, execution_ms: None, ..settings }],
         "the rest of the settings are kept"
     );
+    assert_eq!(generation.job_keys, None, "the other result's charge isn't this one's");
 }

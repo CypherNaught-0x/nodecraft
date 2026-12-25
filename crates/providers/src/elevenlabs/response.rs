@@ -37,12 +37,9 @@ pub(super) fn refused(r: &HttpResponse) -> bool {
     }
 }
 
-/// ElevenLabs's own words, cleaned and shortened, unless they echo the key.
+/// ElevenLabs's own words, safe to show.
 fn said(text: &str, key: &Secret) -> String {
-    if text.contains(key.expose()) {
-        return "(message withheld)".into();
-    }
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect::<String>().trim().to_owned()
+    crate::reason::said(text, |text| crate::reason::repeats(text, key.expose()))
 }
 fn kind(status: &str, http: u16) -> ErrorKind {
     match status {
@@ -57,31 +54,37 @@ fn kind(status: &str, http: u16) -> ErrorKind {
 fn failure(r: &HttpResponse, key: &Secret) -> ProviderError {
     let secret = key.expose().as_bytes();
     let echoed = !secret.is_empty() && r.body.windows(secret.len()).any(|w| w == secret);
-    let (kind, message) = if echoed {
-        (ProviderError::from_status(r.status, b"").kind, format!("ElevenLabs failed (HTTP {}): (message withheld)", r.status))
-    } else if let Some((status, message)) = detail(&r.body) {
+    let detail = detail(&r.body);
+    // What kind of error it is doesn't depend on whether its words can be shown.
+    let kind = match &detail {
+        Some((status, _)) => kind(status, r.status),
+        None if validation(&r.body).is_some() => ErrorKind::UnsupportedInput,
+        None => ProviderError::from_status(r.status, b"").kind,
+    };
+    let message = if echoed {
+        format!("ElevenLabs failed (HTTP {}): (message withheld)", r.status)
+    } else if let Some((status, message)) = detail {
         let status = said(&status, key);
-        (kind(&status, r.status), format!("ElevenLabs refused the request (HTTP {}, {status}): {}", r.status, said(&message, key)))
+        format!("ElevenLabs refused the request (HTTP {}, {status}): {}", r.status, said(&message, key))
     } else if let Some(messages) = validation(&r.body) {
-        (ErrorKind::UnsupportedInput, format!("ElevenLabs refused the request (HTTP {}): {}", r.status, said(&messages.join("; "), key)))
+        format!("ElevenLabs refused the request (HTTP {}): {}", r.status, said(&messages.join("; "), key))
     } else {
         let excerpt = crate::error::excerpt(&r.body);
-        (ProviderError::from_status(r.status, b"").kind, format!("ElevenLabs failed (HTTP {}): {}", r.status, said(&excerpt, key)))
+        crate::reason::because(&format!("ElevenLabs failed (HTTP {})", r.status), &said(&excerpt, key))
     };
     let mut error = ProviderError::new(kind, message);
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r);
     error
 }
 
 /// The MP3 the request made, with the characters it billed when that's how it's priced.
 pub(super) fn parse(r: HttpResponse, l: Limits, key: &Secret, characters: Option<u64>) -> Result<Completed, ProviderError> {
     if !r.is_success() {
-        return Err(failure(&r, key));
+        let mut error = failure(&r, key);
+        if !refused(&r) {
+            error.message.push_str("; it may have been billed");
+        }
+        return Err(error);
     }
     if r.body.len() > l.output_bytes {
         return Err(malformed("ElevenLabs audio exceeds the size limit"));
@@ -90,7 +93,7 @@ pub(super) fn parse(r: HttpResponse, l: Limits, key: &Secret, characters: Option
         return Err(malformed("ElevenLabs reply isn't MP3 audio"));
     }
     let usage = Usage { billable_units: characters.and_then(|n| n.checked_mul(1_000_000)).and_then(BillableUnits::from_millionths), ..Usage::default() };
-    Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(r.body) }], usage })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(r.body) }], usage, notice: None, cut_short: None })
 }
 
 /// One page of the voice list: its voices, the entries that didn't read as one, and the token of
