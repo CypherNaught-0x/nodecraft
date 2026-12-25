@@ -181,6 +181,9 @@ fn changes_count_at_once_are_kept_and_can_be_reset() {
     click(&mut h, Role::Button, "Zooms");
     click(&mut h, Role::Button, "Raise zoom speed");
     assert_eq!((h.state().canvas_prefs.scroll, h.state().canvas_prefs.zoom_speed()), (nodecraft_engine::settings::ScrollAction::Zoom, 1.25));
+    click(&mut h, Role::CheckBox, "Start without asking");
+    click(&mut h, Role::Button, "Raise amount per run");
+    h.get_by_label("0.05 USD");
     let recipe = h.state().include_recipe();
     click(&mut h, Role::CheckBox, "Include recipe");
     assert_eq!(h.state().include_recipe(), !recipe);
@@ -194,15 +197,16 @@ fn changes_count_at_once_are_kept_and_can_be_reset() {
     assert_eq!(kept.appearance.motion, nodecraft_engine::settings::Motion::Less);
     assert_eq!(kept.appearance.interface_size.percent(), 110);
     assert_eq!((kept.canvas.scroll, kept.canvas.zoom_speed()), (nodecraft_engine::settings::ScrollAction::Zoom, 1.25));
+    assert_eq!((kept.runs.start_without_asking, kept.runs.at_most_usd_cents), (true, 5));
     assert_eq!(kept.export.include_recipe, !recipe);
     assert_eq!((kept.updates.check, kept.updates.channel), (!check, UpdateChannel::Prerelease));
     assert!(!kept.notices.runs, "on until it is turned off");
 
     // One Reset for each that differs, and each takes back its own.
-    assert_eq!(resets(&h), 9);
+    assert_eq!(resets(&h), 11);
     for (left, setting) in SETTINGS.iter().filter(|setting| !matches!(setting.control, Control::Program)).enumerate() {
         click(&mut h, Role::Button, &format!("Reset {}", setting.label.to_lowercase()));
-        assert_eq!(resets(&h), 8 - left, "{}", setting.name);
+        assert_eq!(resets(&h), 10 - left, "{}", setting.name);
     }
     let kept = saved(&mut h, dir.path());
     let fresh = NodeCraftSettings::default();

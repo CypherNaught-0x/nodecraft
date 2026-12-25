@@ -289,9 +289,9 @@ impl NodeCraftApp {
                 Some(quote) if quote.runs() => {
                     let jobs = quote.jobs().map(|jobs| if jobs == 1 { "1 job, ".into() } else { format!("{jobs} jobs, ") }).unwrap_or_default();
                     let price = quote.price();
-                    let free = price == "No charge";
+                    let free = price == "Free";
                     let price = match price.as_str() {
-                        "No charge" => "no charge".into(),
+                        "Free" => "no charge".into(),
                         "Unknown price" => "price unknown".into(),
                         price => price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}")),
                     };

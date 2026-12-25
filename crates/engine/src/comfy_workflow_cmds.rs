@@ -98,7 +98,7 @@ pub async fn fetch(env: &HostEnv<'_>) -> Result<Fetched, Error> {
     let nodes = provider
         .catalog()
         .await
-        .map_err(|error| Error::new(crate::option_fetch::provider_kind(error.kind), format!("ComfyUI's node list couldn't be read: {}", error.message)))?;
+        .map_err(|error| Error::new(crate::option_fetch::provider_kind(error.kind), crate::provider_guide::comfy_unread(default_url(env), &error)))?;
     let crate::provider_setup::comfy_profile::CatalogProvider::Local(provider) = provider else {
         return Ok(Fetched { nodes, health: None });
     };
@@ -115,6 +115,11 @@ pub async fn fetch(env: &HostEnv<'_>) -> Result<Fetched, Error> {
         Err(_) => None,
     };
     Ok(Fetched { nodes, health })
+}
+
+/// The address of the server that is read, which is the default one; none for Comfy Cloud's.
+pub(crate) fn default_url<'a>(env: &'a HostEnv<'_>) -> Option<&'a str> {
+    env.settings.default_comfy().filter(|server| !server.is_cloud()).map(|server| server.url.trim())
 }
 
 /// The longest server-reported text (version, device name) shown in a notice or the panel.

@@ -16,8 +16,9 @@ pub fn provider_name(adapter: &str) -> &str {
         "deepseek" => "DeepSeek",
         "elevenlabs" => "ElevenLabs",
         "fal" => "fal",
-        "gemini-images" | "gemini-llm" | "gemini-video" => "Gemini",
-        "google-gemini-images" | "google-gemini-llm" | "google-tts" | "google-veo" => "Google Cloud",
+        // `gemini` and `google-cloud` are what their keys are kept under.
+        "gemini" | "gemini-images" | "gemini-llm" | "gemini-video" => "Gemini",
+        "google-cloud" | "google-gemini-images" | "google-gemini-llm" | "google-tts" | "google-veo" => "Google Cloud",
         "groq" => "Groq",
         "higgsfield" => "Higgsfield",
         "huggingface" => "Hugging Face",
@@ -58,6 +59,9 @@ mod tests {
         // fal writes its own name in lower case.
         let unnamed: Vec<&str> = catalog.models().map(|model| model.provider.as_str()).filter(|id| provider_name(id) == *id && *id != "fal").collect();
         assert!(unnamed.is_empty(), "{unnamed:?}");
+        let accounts = catalog.models().filter_map(|model| crate::provider_setup::key_account(&model.provider));
+        let unnamed: Vec<&str> = accounts.filter(|id| provider_name(id) == *id && *id != "fal").collect();
+        assert!(unnamed.is_empty(), "the accounts of keys: {unnamed:?}");
         assert_eq!((provider_name("comfyui"), provider_name("plugin:studio")), ("ComfyUI", "plugin:studio"));
     }
 }

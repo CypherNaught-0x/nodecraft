@@ -2,7 +2,9 @@
 //! this one first takes over what another window (or a hand edit) changed since this one last saw
 //! the file, so that a window writes only what it changed itself.
 use super::{AgentSettings, AppearanceSettings, AutomationSettings, BudgetSettings, CanvasSettings, ExportSettings, KeySettings};
-use super::{Location, MediaSettings, NodeCraftSettings, NoticeSettings, OpenOptions, ProjectSettings, ProviderSettings, ShareSettings, UpdateSettings};
+use super::{
+    Location, MediaSettings, NodeCraftSettings, NoticeSettings, OpenOptions, ProjectSettings, ProviderSettings, RunSettings, ShareSettings, UpdateSettings,
+};
 use craft_settings::document;
 use craft_settings::migrate::{Upgrade, upgrade};
 use craft_settings::store::retry_delay;
@@ -55,6 +57,7 @@ every_key! {
     automation: AutomationSettings { mcp_server, mcp_port }
     export: ExportSettings { include_recipe }
     notices: NoticeSettings { runs }
+    runs: RunSettings { start_without_asking, at_most_usd_cents }
 }
 
 /// `mine` with what `theirs` added since `base`, and without what it removed.

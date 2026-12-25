@@ -84,8 +84,11 @@ pub(super) fn price(view: &JobView) -> String {
 }
 
 /// `amount` as a figure of NodeCraft's own: a bound where the job's price is one and nothing
-/// measured it.
+/// measured it, and free where the job was admitted at nothing.
 fn guess(view: &JobView, amount: Money) -> String {
+    if amount.micros == 0 && view.estimate == Some(amount) {
+        return "Free".into();
+    }
     let amount_words = format_money(amount);
     if view.up_to && view.estimate == Some(amount) { format!("Up to {amount_words}") } else { format!("{amount_words} est.") }
 }
@@ -226,6 +229,11 @@ mod tests {
         assert_eq!(says(&job(JobState::Cancelled, Some(moved))), ("With its newer job".into(), None));
         let free = with(job(JobState::Done, None), |job| (job.priced, job.estimate) = (false, Some(usd(0))));
         assert_eq!(says(&free), ("Free".into(), None));
+        for charge in [None, settled(0, false)] {
+            let nothing = with(job(JobState::Done, charge), |job| job.estimate = Some(usd(0)));
+            assert_eq!(says(&nothing), ("Free".into(), None), "a ComfyUI card's price is known, and nothing");
+        }
+        assert_eq!(says(&job(JobState::Done, settled(0, false))), ("0.00 USD est.".into(), Some("est. 0.50 USD".into())));
         // It uses what an earlier run paid for: it cost nothing, but isn't something for nothing.
         let before = with(job(JobState::Done, None), |job| (job.priced, job.sent, job.paid_before) = (false, false, true));
         assert_eq!((says(&before), status(&before)), (("Paid before".into(), None), "Done with a held result".into()));

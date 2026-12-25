@@ -5,9 +5,9 @@
 //! frame [`ComfyNodesFetcher::tick`] hands a queued request, with the current provider settings
 //! aimed at the server it names (the default when it names none, #864), to the fetch thread, which reads the server's token from the keychain and calls
 //! `/object_info`, then `/system_stats` and `/queue` for the server panel's health line. The answer is installed
-//! with `comfy_workflow_cmds::finish` and told as a notice. One fetch runs at a time; ordinary
+//! with `comfy_workflow_cmds::finish` and told as a notice, or by the server's row while that panel is open. One fetch runs at a time; ordinary
 //! concurrent requests are refused as busy, but panel changes queue bounded follow-up checks.
-use super::notices::NoticeKind;
+use super::notices::{NoticeKind, Target};
 use nodecraft_engine::comfy_server_cmds;
 use nodecraft_engine::comfy_workflow_cmds::{self, Fetched, NODES_SERVICE, Report};
 use nodecraft_engine::provider_setup::HostEnv;
@@ -31,6 +31,14 @@ type Done = (u64, Result<Fetched, Error>);
 
 /// The server a fetch reads, by name, and whether it is the default; `None` when there's no server.
 type Aim = Option<(String, bool)>;
+
+/// What came of a check, to tell the person.
+pub(super) struct Told {
+    pub(super) kind: NoticeKind,
+    pub(super) text: String,
+    /// It is about a server in settings, whose row in the ComfyUI panel says it too.
+    pub(super) in_its_row: bool,
+}
 
 /// The `comfy.nodes.fetch` handler [`ComfyNodesFetcher::spawn`] registers.
 pub(super) type Service = Box<dyn FnMut(&serde_json::Value) -> Result<serde_json::Value, Error>>;
@@ -164,7 +172,7 @@ impl ComfyNodesFetcher {
 
     /// Hands a queued request to the fetch thread and installs a finished fetch, returning what to
     /// tell the person about it.
-    pub(super) fn tick(&mut self, session: &mut Session, settings: impl FnOnce() -> ProviderSettings) -> Option<(NoticeKind, String)> {
+    pub(super) fn tick(&mut self, session: &mut Session, settings: impl FnOnce() -> ProviderSettings) -> Option<Told> {
         // Drain the previous answer before handing the thread another id. Otherwise a newly
         // started check could be cleared while settling the previous server's answer.
         let notice = match self.done.try_recv() {
@@ -198,7 +206,7 @@ impl ComfyNodesFetcher {
                 // Every accepted id gets a status, even if its server was removed while waiting.
                 let message = format!("There's no ComfyUI server called {}.", server.unwrap_or_default());
                 self.settle_all(session, ids, None, Err(Error::new(ErrorKind::NotFound, message.clone())));
-                return Some((NoticeKind::Error, message));
+                return Some(Told { kind: NoticeKind::Error, text: message, in_its_row: false });
             };
             let Some(&id) = ids.first() else {
                 return notice;
@@ -213,18 +221,18 @@ impl ComfyNodesFetcher {
     }
 
     /// Complete each accepted id exactly once, sharing one network outcome without another read.
-    fn settle_all(&mut self, session: &mut Session, ids: Vec<u64>, aim: Aim, result: Result<Fetched, Error>) -> (NoticeKind, String) {
-        let mut notice = (NoticeKind::Info, String::new());
+    fn settle_all(&mut self, session: &mut Session, ids: Vec<u64>, aim: Aim, result: Result<Fetched, Error>) -> Told {
+        let mut told = (NoticeKind::Info, String::new());
         for id in ids {
             let shared = match &result {
                 Ok(fetched) => Ok(Fetched { nodes: fetched.nodes.clone(), health: fetched.health.clone() }),
                 Err(error) => Err(error.clone()),
             };
-            notice = self.settle(session, id, aim.clone(), shared);
+            told = self.settle(session, id, aim.clone(), shared);
             #[cfg(test)]
             self.asked.borrow_mut().completed.push(id);
         }
-        notice
+        Told { kind: told.0, text: told.1, in_its_row: aim.is_some() }
     }
 
     fn settle(&mut self, session: &mut Session, id: u64, aim: Aim, result: Result<Fetched, Error>) -> (NoticeKind, String) {
@@ -300,10 +308,22 @@ impl super::NodeCraftApp {
             return;
         };
         let store = &self.store;
-        if let Some((kind, notice)) = fetcher.tick(&mut self.session, || store.as_ref().map(|store| store.get().providers.clone()).unwrap_or_default()) {
-            self.notice = self.notices.notify(kind, notice);
+        if let Some(told) = fetcher.tick(&mut self.session, || store.as_ref().map(|store| store.get().providers.clone()).unwrap_or_default()) {
+            if self.comfy_server.open {
+                // The person reads it in the server's row.
+                if !told.in_its_row {
+                    self.notice = self.notices.notify(told.kind, told.text);
+                }
+            } else if told.kind == NoticeKind::Error {
+                self.notice = self.notices.with_target(told.kind, told.text, "Open ComfyUI", Target::Comfy);
+            } else {
+                self.notice = self.notices.notify(told.kind, told.text);
+            }
+            if told.kind == NoticeKind::Success {
+                self.comfy_set_up();
+            }
         }
-        if fetcher.is_waiting() {
+        if self.comfy_nodes.as_ref().is_some_and(ComfyNodesFetcher::is_waiting) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }

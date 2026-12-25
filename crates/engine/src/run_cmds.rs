@@ -98,13 +98,17 @@ impl BudgetState {
 /// the host shares one: a project opened since the budget was last installed is checked against
 /// its own spending, not the previous project's (#847).
 fn admission_spent(c: &Context<'_>, budget: &BudgetState) -> Spent {
+    spent_so_far(budget, c.resources.get::<UsageSnapshot>(), c.resources.get::<crate::spending::Outside>(), c.document.id())
+}
+
+fn spent_so_far(budget: &BudgetState, usage: Option<&UsageSnapshot>, outside: Option<&crate::spending::Outside>, project: nodecraft_types::ProjectId) -> Spent {
     let mut spent = budget.spent.clone();
-    if let Some(usage) = c.resources.get::<UsageSnapshot>() {
-        spent.this_project = usage.0.reported_spent_in("", Some(c.document.id())).this_project;
+    if let Some(usage) = usage {
+        spent.this_project = usage.0.reported_spent_in("", Some(project)).this_project;
     }
     // What the computer's other programs spent counts too (#1239).
-    if let Some(outside) = c.resources.get::<crate::spending::Outside>() {
-        outside.count_in(&mut spent, Some(c.document.id()));
+    if let Some(outside) = outside {
+        outside.count_in(&mut spent, Some(project));
     }
     spent
 }
@@ -1163,6 +1167,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod ahead;
+mod caps;
 mod estimate;
 mod fewer;
 mod media_room;
@@ -1174,6 +1179,7 @@ mod usual;
 mod whole;
 pub(crate) use ahead::assumed;
 pub use ahead::quote_ahead;
+pub use caps::is_far_from_caps;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};
 pub(crate) use media_room::of_job as media_of_job;

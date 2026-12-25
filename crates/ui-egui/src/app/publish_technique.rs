@@ -748,7 +748,7 @@ fn each_use(check: &TechniqueCheck) -> [String; 2] {
         Some(n) => counted(n, "job", "jobs"),
     };
     let price = check.price.as_ref().map(|price| {
-        let totals: Vec<String> = price.totals.iter().map(|amount| nodecraft_exec::cost::format_money(*amount)).collect();
+        let totals = super::generate::amounts(price.totals.iter().copied(), price.complete);
         super::generate::price_words(&totals, price.complete, price.up_to)
     });
     match price {
@@ -1331,6 +1331,11 @@ impl NodeCraftApp {
         if let Some(at) = self.publishing_aside.iter().rposition(here) {
             self.publishing = Some(Publishing { front: true, ..self.publishing_aside.remove(at) });
         }
+    }
+
+    /// Whether a technique is being filled in from `canvas`.
+    pub(super) fn publishes_from(&self, canvas: CanvasId) -> bool {
+        self.publishing.iter().chain(&self.publishing_aside).any(|publishing| publishing.canvas == canvas)
     }
 
     /// Goes to what is being filled in to publish from `canvas`, from a notice about it. While another one is

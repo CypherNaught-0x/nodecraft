@@ -1,6 +1,6 @@
 //! The picker's list. Every row has a height that is known before it is drawn, so only those in view
 //! are laid out (a server can list thousands) and any of them can be scrolled to at once.
-use super::{ModelPicker, Outcome, Row, ServerSection, details, hidden_note, price};
+use super::{ModelPicker, Outcome, Row, ServerSection, details, hidden_note, price, unready_note};
 use crate::controls::{self, Look, MenuRow, ObjectRow, Size, Tile};
 use crate::icons::Icon;
 use crate::stock::StockUi as _;
@@ -82,11 +82,6 @@ impl ModelPicker {
         done
     }
 
-    fn show_all(&mut self, catalog: &Catalog) {
-        self.set_selectable_only(false, catalog);
-        self.focus = true;
-    }
-
     /// The rows in view, in the scrolled area. Returns what was asked for.
     fn rows(&mut self, ui: &mut egui::Ui, catalog: &Catalog, footer_below: bool, margin: f32, t: &Tokens) -> Option<Outcome> {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -130,7 +125,7 @@ impl ModelPicker {
                     if choice {
                         self.model_row(&mut place, model, chosen.unavailable.as_deref(), lit, low, t)
                     } else {
-                        controls::section_head(&mut place, t, provider_name(&model.provider), "");
+                        controls::section_head(&mut place, t, provider_name(&model.provider), self.setups.mark(&model.provider));
                         Touched::default()
                     }
                 }
@@ -156,14 +151,18 @@ impl ModelPicker {
         // Clear of the line below the list, which the outline of the one in use would touch.
         ui.add_space(t.space_xs);
         if !self.rows.iter().any(|row| row.is_choice()) {
-            controls::empty(ui, t, Icon::Search, "No matching models", "Try another word.", None);
+            let (title, hint) = match self.unready {
+                0 => ("No matching models", "Try another word."),
+                _ => ("No model is ready", "Add an API key or a ComfyUI server, or choose Fits for every model this card can take."),
+            };
+            controls::empty(ui, t, Icon::Search, title, hint, None);
         }
         if !footer_below {
             let place = ui.available_rect_before_wrap().shrink2(egui::vec2(margin, 0.0));
             let mut place = ui.new_child(egui::UiBuilder::new().max_rect(place));
             place.add_space(t.space_s);
-            if notes(&mut place, self.hidden, self.cards, t) {
-                self.show_all(catalog);
+            if notes(&mut place, (self.hidden, self.unready), self.cards, t) {
+                self.show_more(catalog);
             }
             place.add_space(t.space_s);
             ui.allocate_rect(place.min_rect(), egui::Sense::hover());
@@ -338,11 +337,11 @@ fn problem(ui: &mut egui::Ui, icon: Icon, text: &str, color: egui::Color32, t: &
     });
 }
 
-/// What stays below the list: how much it leaves out, and what its prices are. Returns whether to
-/// list everything.
-pub(super) fn notes(ui: &mut egui::Ui, hidden: usize, cards: usize, t: &Tokens) -> bool {
+/// What stays below the list: how much it leaves out because it doesn't fit or isn't set up, and what
+/// its prices are. Returns whether to list that too.
+pub(super) fn notes(ui: &mut egui::Ui, (hidden, unready): (usize, usize), cards: usize, t: &Tokens) -> bool {
     let mut all = false;
-    let note = hidden_note(hidden, cards);
+    let note = unready_note(unready).map(|note| (note, "Show them")).or_else(|| hidden_note(hidden, cards).map(|note| (note, "Show why")));
     let line = Role::Hint.line_height() + t.space_xs;
     let size = egui::vec2(ui.available_width(), if note.is_some() { line * 2.0 } else { line });
     ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -351,10 +350,10 @@ pub(super) fn notes(ui: &mut egui::Ui, hidden: usize, cards: usize, t: &Tokens) 
         ui.spacing_mut().interact_size.y = line;
         // The link is one of the words.
         ui.style_mut().text_styles.insert(egui::TextStyle::Body, Role::Hint.format(t.text).font_id);
-        if let Some(note) = note {
+        if let Some((note, link)) = note {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(Role::Hint.text(note, t.text_muted)).truncate());
-                all = ui.text_link("Show why").clicked();
+                all = ui.text_link(link).clicked();
             });
         }
         ui.add(egui::Label::new(Role::Hint.text(RATES, t.text_muted)).wrap());

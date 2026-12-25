@@ -11,7 +11,7 @@ use super::*;
 use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use nodecraft_engine::settings::schema::{Control, SETTINGS, Section, Setting};
+use nodecraft_engine::settings::schema::{Control, SETTINGS, Section, Setting, USD_CENTS};
 use nodecraft_engine::settings_cmds::{Desk, SET};
 use serde_json::Value as Json;
 
@@ -91,7 +91,7 @@ impl NodeCraftApp {
         let canvas = CanvasSettings { zoom_speed: self.canvas_prefs.zoom_speed(), ..self.canvas_prefs.clone() };
         let export = nodecraft_engine::settings::ExportSettings { include_recipe: self.include_recipe() };
         #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
-        let mut now = NodeCraftSettings { canvas, export, ..Default::default() };
+        let mut now = NodeCraftSettings { canvas, export, runs: self.start_at_once.settings.clone(), ..Default::default() };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &self.store {
             now.updates = store.get().updates.clone();
@@ -141,6 +141,7 @@ impl NodeCraftApp {
         change(&mut now);
         (self.canvas_prefs.scroll, self.canvas_prefs.zoom_speed) = (now.canvas.scroll, now.canvas.zoom_speed);
         self.recipes.include = now.export.include_recipe;
+        self.start_at_once.settings = now.runs.clone();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &mut self.store {
             store.update(change);
@@ -189,6 +190,15 @@ impl NodeCraftApp {
         let kept = browser::kept(&crate::web_storage::LocalStorage);
         self.canvas_prefs = CanvasSettings { minimap: self.canvas_prefs.minimap, ..kept.canvas };
         self.recipes.include = kept.export.include_recipe;
+        self.start_at_once.settings = kept.runs;
+        self.settle_desk();
+    }
+
+    /// Whether another tab took back that runs start without a question, or changed the amount.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn renew_browser_run_settings(&mut self) {
+        self.use_desk();
+        self.start_at_once.settings = browser::kept(&crate::web_storage::LocalStorage).runs;
         self.settle_desk();
     }
 
@@ -305,7 +315,7 @@ impl NodeCraftApp {
                     let number = value.as_f64().unwrap_or(min);
                     let label = setting.label.to_lowercase();
                     let (lower, raise) = (format!("Lower {label}"), format!("Raise {label}"));
-                    let by = controls::number_stepper(ui, t, &format!("{number}{unit}"), [number > min, number < max], [&lower, &raise]);
+                    let by = controls::number_stepper(ui, t, &amount(number, unit), [number > min, number < max], [&lower, &raise]);
                     if by != 0 {
                         *asked = Some(Asked::Set(setting.name, json!(next_step(number, step, by > 0))));
                     }
@@ -341,6 +351,11 @@ impl NodeCraftApp {
 const ELSEWHERE: &str = "API keys, budgets and provider servers have panels of their own in the project menu.";
 #[cfg(not(target_arch = "wasm32"))]
 const ELSEWHERE: &str = "API keys, budgets, servers and automation have panels of their own in the project menu.";
+
+/// A number with its unit, and money as it is written everywhere else.
+fn amount(number: f64, unit: &str) -> String {
+    if unit == USD_CENTS { format!("{:.2} USD", number / 100.0) } else { format!("{number}{unit}") }
+}
 
 /// The whole number of steps next to `number`, above or below. Out of range is the setting's to say.
 fn next_step(number: f64, step: f64, up: bool) -> f64 {

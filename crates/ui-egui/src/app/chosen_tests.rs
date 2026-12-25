@@ -295,11 +295,12 @@ fn ticked_results_go_on_in_one_step_and_say_how_many_jobs_and_what_they_cost() {
         "{said}"
     );
     assert!(runs.lock().unwrap().is_empty() && canvas(&h).nodes()[&TURN].history.is_empty());
-    // Its button asks the usual question, with the same number and price.
+    // Its button asks the usual question, with the same number and price, also where such a run may start without one.
+    h.state_mut().start_at_once.settings = nodecraft_engine::settings::RunSettings { start_without_asking: true, at_most_usd_cents: 200 };
     press(&mut h, Access::Button, "Review and run");
     let question: Vec<String> = h.query_all_by(|_| true).flat_map(|node| [node.accesskit_node().label(), node.accesskit_node().value()]).flatten().collect();
     let question = question.join(" | ");
-    assert!(question.contains("3 jobs · mock-turn") && question.contains("0.75 USD"), "{question}");
+    assert!(question.contains("3 jobs · Mock turnaround") && question.contains("0.75 USD"), "{question}");
     assert!(runs.lock().unwrap().is_empty(), "asking runs nothing");
     let accept = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap();
     assert!(accept.contains("0.75 USD"), "{accept}");

@@ -5,7 +5,7 @@
 //! ([`AGENTS_MAY_SET`]), only a person may ([`PERSON_ONLY`]), or it isn't one of these settings and
 //! is changed somewhere else ([`ELSEWHERE`]). What costs money, holds or names a key, lets others
 //! in, names a program to run or decides about updates never goes on the first list.
-use super::{CanvasSettings, InterfaceSize, NodeCraftSettings};
+use super::{CanvasSettings, InterfaceSize, NodeCraftSettings, RunSettings};
 use nodecraft_types::{Error, ErrorKind};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 pub enum Section {
     Appearance,
     Canvas,
+    /// What a run asks before it starts.
+    Runs,
     Exports,
     /// When NodeCraft speaks up by itself.
     Notices,
@@ -24,12 +26,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [Self::Appearance, Self::Canvas, Self::Exports, Self::Notices, Self::Updates, Self::MediaTools];
+    pub const ALL: [Self; 7] = [Self::Appearance, Self::Canvas, Self::Runs, Self::Exports, Self::Notices, Self::Updates, Self::MediaTools];
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Canvas => "Canvas",
+            Self::Runs => "Runs",
             Self::Exports => "Exports",
             Self::Notices => "Notices",
             Self::Updates => "Updates",
@@ -77,6 +80,8 @@ pub const AGENTS_MAY_SET: &[&str] = &["appearance.theme", "appearance.motion", "
 
 /// What only a person may set, in the panel, and why.
 pub const PERSON_ONLY: &[(&str, &str)] = &[
+    ("runs.start_without_asking", "it lets runs start, and cost money, without a question"),
+    ("runs.at_most_usd_cents", "it is how much a run may cost without a question"),
     ("export.include_recipe", "it decides what an exported image says about how it was made"),
     ("notices.runs", "it decides whether you hear of a run that ended or waits for you"),
     ("updates.check", "it decides whether NodeCraft looks for updates"),
@@ -115,6 +120,9 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
     ("automation.mcp_server", "the Automation panel"),
     ("automation.mcp_port", "the settings file"),
 ];
+
+/// The unit of an amount of money, which a person reads in dollars.
+pub const USD_CENTS: &str = " US cents";
 
 /// The longest path a program may have.
 const MAX_PATH: usize = 4096;
@@ -176,6 +184,30 @@ pub const SETTINGS: &[Setting] = &[
         web: true,
         get: |s| json!(rounded(f64::from(s.canvas.zoom_speed()), 2)),
         put: |s, v| set(&mut s.canvas.zoom_speed, v),
+    },
+    Setting {
+        name: "runs.start_without_asking",
+        section: Section::Runs,
+        label: "Start without asking",
+        about: "Runs you start yourself begin at once if their price is known and small enough.",
+        control: Control::Switch,
+        web: true,
+        get: |s| json!(s.runs.start_without_asking),
+        put: |s, v| set(&mut s.runs.start_without_asking, v),
+    },
+    Setting {
+        name: "runs.at_most_usd_cents",
+        section: Section::Runs,
+        label: "Amount per run",
+        about: "The most a run may cost to start without asking. At 0.00 USD, only free runs do.",
+        control: Control::Number { min: 0.0, max: RunSettings::MAX_USD_CENTS as f64, step: 5.0, digits: 0, unit: USD_CENTS },
+        web: true,
+        get: |s| json!(s.runs.at_most_usd_cents.min(RunSettings::MAX_USD_CENTS)),
+        put: |s, v| {
+            // Whole and in range already.
+            s.runs.at_most_usd_cents = v.as_u64().or_else(|| v.as_f64().map(|cents| cents.clamp(0.0, RunSettings::MAX_USD_CENTS as f64) as u64))?;
+            Some(())
+        },
     },
     Setting {
         name: "export.include_recipe",

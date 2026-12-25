@@ -369,6 +369,8 @@ pub(super) struct Runs {
     left: Left,
     /// Failed jobs whose card has its result by now without another run.
     put_right: BTreeSet<JobKey>,
+    /// The cards of such jobs whose failure said that they may be billed all the same, until they run again.
+    unsettled: BTreeSet<(CanvasId, NodeId)>,
     /// How the canvas shown is wired, while cards on it were left without their turn.
     links: Option<WiredAt>,
     /// The last run of a card that ended without all it was asked for.
@@ -544,6 +546,7 @@ impl Runs {
             left: Default::default(),
             links: None,
             put_right: BTreeSet::new(),
+            unsettled: BTreeSet::new(),
             short: BTreeMap::new(),
             asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
@@ -930,11 +933,13 @@ impl Runs {
                     for node in nodes {
                         self.failed.remove(&(canvas, node));
                         self.stopped.remove(&(canvas, node));
+                        self.unsettled.remove(&(canvas, node));
                     }
                 }
                 RunNotice::Recorded { canvas, node } => {
                     self.failed.remove(&(canvas, node));
                     self.stopped.remove(&(canvas, node));
+                    self.unsettled.remove(&(canvas, node));
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
                     tick.trained |= card.is_some_and(|card| matches!(card.params.get("model"), Some(Value::Text(model)) if model == SOUL_TRAINER));
                 }
@@ -956,7 +961,9 @@ impl Runs {
                             match nodecraft_engine::run_jobs::refused_for_money(&reason).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
                                 // What to do about it is on the card, in the words of its button.
                                 Some((_, limit)) => format!("“{title}” isn't finished: {}", limit.split_once(';').map_or(limit, |(limit, _)| limit)),
-                                None => format!("“{title}” failed: {reason}"),
+                                None => {
+                                    super::provider_guide::not_offered(session, card, &title, &reason).unwrap_or_else(|| format!("“{title}” failed: {reason}"))
+                                }
                             }
                         }
                         None => format!("A run failed: {reason}"),
@@ -1168,6 +1175,11 @@ impl Runs {
     pub(super) fn now_ms(&self) -> u64 {
         self.runtime.now_ms()
     }
+    /// Now, on the clock the runs are timed by.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn now_ms(&self) -> u64 {
+        browser::now_ms()
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_preparing_results(&self) -> bool {
         self.host.is_preparing_results()
@@ -1279,13 +1291,27 @@ impl Runs {
     /// [`LeftWaiting::with`]. Whether a notice of that failure is over as well: not when it may have been
     /// charged, which the new result doesn't settle.
     pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) -> bool {
-        let charged = self.card(canvas, node).maybe_charged || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed);
+        let charged = self.may_be_charged(canvas, node);
+        if charged {
+            self.unsettled.insert((canvas, node));
+        }
         self.failed.remove(&(canvas, node));
         self.stopped.remove(&(canvas, node));
         self.put_right.retain(|key| self.jobs.iter().any(|view| view.key == *key));
         let failed = self.jobs.iter().filter(|view| view.canvas == canvas && view.node == node && matches!(view.state, JobState::Failed { .. }));
         self.put_right.extend(failed.filter(|view| !view.may_have_been_charged()).map(|view| view.key));
         !charged
+    }
+
+    /// Whether the last run of a card may have been charged without a result: as its job or the account of
+    /// charges tells, or as its failure says, also where the card has a result that no run made since.
+    pub(super) fn may_be_charged(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.card(canvas, node).maybe_charged || self.said_to_be_billed(canvas, node)
+    }
+
+    /// Whether the failure of a card's last run said that it may be billed, which its job alone doesn't tell.
+    pub(super) fn said_to_be_billed(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.unsettled.contains(&(canvas, node)) || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed)
     }
 
     /// Whether live recompute made what this failed job didn't.

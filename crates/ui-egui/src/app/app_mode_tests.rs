@@ -191,7 +191,7 @@ fn run_asks_for_the_price_and_done_or_escape_closes() {
     let h = Harness::builder().with_size(Vec2::new(1000.0, 700.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     let mut h = swap(h);
     open(&mut h);
-    assert!(h.query_by_label("No charge").is_some(), "the form shows what a run costs");
+    assert!(h.query_by_label("Free").is_some(), "the form shows what a run costs");
     h.get_by_label("Run").click();
     h.run();
     assert!(h.state().run_confirm.is_some(), "the price is shown first: {:?}", h.state().notice);
@@ -314,8 +314,8 @@ fn the_form_fits_every_window_with_its_run_and_price_in_sight() {
         h.state_mut().notice = h.state_mut().notices.error("The file notes.txt is not a picture.");
         h.run_steps(20);
         let window = h.ctx.content_rect();
-        let (undo, redo, done, price, run) = (one(&h, "Undo"), one(&h, "Redo"), one(&h, "Done"), one(&h, "No charge"), one(&h, "Run"));
-        for (name, rect) in [("Undo", undo), ("Redo", redo), ("Done", done), ("No charge", price), ("Run", run)] {
+        let (undo, redo, done, price, run) = (one(&h, "Undo"), one(&h, "Redo"), one(&h, "Done"), one(&h, "Free"), one(&h, "Run"));
+        for (name, rect) in [("Undo", undo), ("Redo", redo), ("Done", done), ("Free", price), ("Run", run)] {
             assert!(window.contains_rect(rect), "{at}: {name} at {rect:?}");
         }
         assert!(undo.right() <= redo.left() && redo.right() <= done.left(), "{at}");

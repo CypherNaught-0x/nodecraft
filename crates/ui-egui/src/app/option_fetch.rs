@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) type Fetch = Box<dyn FnMut(&[String], &ProviderSettings) -> Result<Fetched, Error> + Send>;
 #[cfg(any(test, target_arch = "wasm32"))]
-type FetchFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Fetched, Error>>>>;
+pub(super) type FetchFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Fetched, Error>>>>;
 #[cfg(any(test, target_arch = "wasm32"))]
 type AsyncFetch = Box<dyn FnMut(Vec<String>, ProviderSettings) -> FetchFuture>;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,7 +100,7 @@ impl OptionFetcher {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    fn asynchronous(fetch: AsyncFetch) -> (Self, Service) {
+    pub(super) fn asynchronous(fetch: AsyncFetch) -> (Self, Service) {
         Self::with_worker(Worker::Async { fetch, pending: None })
     }
 
@@ -121,6 +121,18 @@ impl OptionFetcher {
             Ok(json!({"pending": id}))
         };
         (Self { asked, worker }, Box::new(service))
+    }
+
+    /// Reads `sources` next, as when a person asks for a check of the server that has them.
+    pub(super) fn ask(&mut self, sources: Vec<String>) -> Result<(), Error> {
+        let mut asked = self.asked.borrow_mut();
+        if asked.busy {
+            return Err(Error::new(ErrorKind::Busy, "option lists are already being fetched; try again when that finishes"));
+        }
+        asked.next = asked.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many option requests; reopen the app"))?;
+        asked.queued = Some((asked.next, sources));
+        asked.busy = true;
+        Ok(())
     }
 
     pub(super) fn is_waiting(&self) -> bool {
@@ -266,9 +278,13 @@ impl super::NodeCraftApp {
         if let Some((kind, notice)) = fetcher.tick(&mut self.session, || settings, ctx) {
             // Cards drawing a list resolve against the new lists (#676).
             self.schemas.forget_listed();
-            self.notice = self.notices.notify(kind, notice);
+            self.lists_answered(kind, notice);
+            // In the browser this is what says that the ComfyUI server answers.
+            if kind != NoticeKind::Error && self.browser_providers.as_ref().is_some_and(|_| self.provider_settings().default_comfy().is_some()) {
+                self.comfy_set_up();
+            }
         }
-        if fetcher.is_waiting() {
+        if self.option_fetch.as_ref().is_some_and(OptionFetcher::is_waiting) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
