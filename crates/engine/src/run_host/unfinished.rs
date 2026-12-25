@@ -177,20 +177,36 @@ impl Shared {
 /// Gives `spec` a key of its own when a partial result kept the key of a job that isn't asked for any more,
 /// so its item is bought again like a card alone: one whose charge a person decided, or that wasn't sent
 /// with the key in use now, as far as anybody knows ([`can_ask`]). Asked under its key, another account would
-/// sell it again, and the usage log would have one charge for both. Call after [`recall`].
+/// sell it again, and the usage log would have one charge for both, or all logs together would once the app
+/// has taken over those of other programs. Call after [`recall`].
+///
+/// Where no log on this computer has the job, it goes under the key it had: the project was made elsewhere,
+/// and whoever charged it there has a log of their own. This may be the same person's other computer, whose
+/// batch is finished here without paying twice.
 pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut Scheduled) {
+    if !active.run.is_sent_again(spec.id) {
+        return;
+    }
     let Ok(binding) = active.run.binding(spec.id) else { return };
     let (target, key) = (binding.target(), &spec.idempotency_key);
-    let kept = lock(&active.shared).unfinished.iter().find(|job| job.entry.target == *target && job.entry.key == *key).map(|job| can_ask(binding, &job.entry));
+    let (kept, elsewhere, unread) = {
+        let shared = lock(&active.shared);
+        let kept = shared.unfinished.iter().find(|job| job.entry.target == *target && job.entry.key == *key).map(|job| can_ask(binding, &job.entry));
+        let left = shared.left_elsewhere.contains(&(target.adapter().to_owned(), target.instance(), key.clone()));
+        (kept, left, shared.elsewhere_unread)
+    };
     let gone = {
         let log = lock(&budget.log);
         let unknown = |job: &UnpricedJob| {
             (job.outcome, job.idempotency_key.as_str(), job.provider.as_str(), job.instance)
                 == (UnpricedOutcome::Unknown, key.as_str(), target.adapter(), target.instance())
         };
-        // One that may have been charged and isn't kept was sent by an earlier version, or its journal is
-        // gone: nobody knows with which key.
-        let open = || log.charge_target(target, key).is_some_and(|charge| charge.status == Charge::Unresolved) || log.unpriced().any(unknown);
+        // One that may have been charged and isn't kept was sent by another program or an earlier version, or
+        // its journal is gone: nobody knows with which key.
+        let open = || match log.charge_target(target, key).map(|charge| charge.status) {
+            Some(status) => status == Charge::Unresolved,
+            None => elsewhere || unread || log.unpriced().any(unknown),
+        };
         log.is_decided(target, key) || !kept.unwrap_or_else(|| !open())
     };
     if gone && let Some(key) = active.run.job_afresh(spec.id) {

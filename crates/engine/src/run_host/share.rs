@@ -77,8 +77,16 @@ impl RunHost {
     pub(super) fn hear_last_runs(&self) {
         let Some(shared) = self.shared() else { return };
         match shared.last_runs() {
-            Ok(last_runs) => lock(&self.shown).last_runs = last_runs,
-            Err(error) => shared.trouble(&error.message),
+            Ok(mut last_runs) => {
+                let left = last_runs.take_left();
+                lock(&self.shown).last_runs = last_runs;
+                let mut journal = lock(&self.journal);
+                (journal.left_elsewhere, journal.elsewhere_unread) = (left, false);
+            }
+            Err(error) => {
+                lock(&self.journal).elsewhere_unread = true;
+                shared.trouble(&error.message);
+            }
         }
     }
 

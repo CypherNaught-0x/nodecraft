@@ -44,6 +44,8 @@ struct Lossy {
     keys: std::sync::Mutex<Vec<String>>,
     /// Says that it would not bill a key it knows again.
     knows_keys: bool,
+    /// Every reply comes back.
+    reliable: bool,
 }
 const BILLED: &str = "the provider billed it";
 impl nodecraft_providers::Provider for Lossy {
@@ -61,7 +63,7 @@ impl nodecraft_providers::Provider for Lossy {
         self.billed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.keys.lock().unwrap().push(job.idempotency_key.clone());
         eprintln!("{BILLED}");
-        let lost = job.inputs.iter().any(|input| matches!(input, JobInput::Text { text, .. } if text.starts_with("lost")));
+        let lost = !self.reliable && job.inputs.iter().any(|input| matches!(input, JobInput::Text { text, .. } if text.starts_with("lost")));
         Box::pin(async move {
             if lost {
                 return Err(ProviderError::new(Kind::Network, "the connection dropped"));
@@ -173,10 +175,87 @@ fn what_was_lost_with_another_key_is_never_asked_for_under_the_old_one() {
     }
 }
 
+/// Runs every card of the project at `path` as `nodecraft-cli run` does, held to the caps saved in `settings`.
+/// Returns the session, what the run reported, and the quote it was agreed to.
+fn run_project(path: &Path, settings: &Path, provider: &Arc<Lossy>) -> (nodecraft_engine::Session, crate::run::Ran, Value) {
+    let spend = Spend::in_folder(settings, false).unwrap();
+    let mut services = Services::default();
+    let mut runner = Runner::with_spend(&mut services, format!("cli-{}", crate::session_id()), &spend).unwrap();
+    let (mut session, canvas, wanted) = crate::inputs::open_session(path, &crate::Options::default(), services).unwrap();
+    let wanted = crate::quote::targets(&session, canvas, &wanted).unwrap();
+    crate::quote::prepare(&mut session, canvas, &wanted, &mut |_| Ok(Arc::clone(provider) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+    runner.install(&mut session);
+    let quote = crate::quote::quote(&mut session, canvas, &wanted).unwrap();
+    runner.warn(&quote);
+    let ran = runner.run_within(&mut session, canvas, &wanted, &quote, Consent { spend: true }, None).unwrap();
+    (session, ran, quote)
+}
+
+/// Writes the document of `session` where a program can open it.
+fn save(session: &nodecraft_engine::Session, path: &Path) {
+    let snapshot = nodecraft_format::Snapshot { project: session.document().clone(), assets: session.assets().clone(), epoch: 0 };
+    std::fs::write(path, nodecraft_format::encode(&snapshot).unwrap()).unwrap();
+}
+
+/// A saved project has a batch with a lost item, whose key it keeps, and meanwhile the provider's key became
+/// another account's (#1264). `nodecraft-cli run` can't tell, so it doesn't ask under the old one: it says that
+/// it buys the item again, and Spending has a charge for each of the three requests.
+#[test]
+fn a_batch_with_a_lost_item_is_finished_under_a_key_of_its_own_after_a_warning() {
+    let (dir, settings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    save_caps(settings.path(), "total_usd_cents = 500");
+    let (target, _) = prompted(dir.path(), &paid_config(dir.path()), &[vec!["unused"]]);
+    let (canvas, painter, list) = (target.canvas, NodeId::from_bytes([2; 16]), NodeId::from_bytes([9; 16]));
+    let path = dir.path().join("prompted.ncraft");
+    let mut session = crate::project::open_with_assets(&path).unwrap();
+    session.dispatch("node.create", &json!({"canvas": canvas, "id": list, "kind": nodecraft_nodes::batch::ID, "pos": {"x": 0, "y": 0}})).unwrap();
+    session.dispatch("node.param_set", &json!({"canvas": canvas, "id": list, "name": "text", "value": {"type": "text", "value": "a fox\nlost owl"}})).unwrap();
+    let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([10; 16]), "from": {"node": list, "port": "item"}, "to": {"node": painter, "port": "prompt"}, "order": 0});
+    session.dispatch("edge.connect", &json!({"canvas": canvas, "edge": edge})).unwrap();
+    save(&session, &path);
+
+    let first = Arc::new(Lossy { knows_keys: true, ..Lossy::default() });
+    let (session, _, _) = run_project(&path, settings.path(), &first);
+    let kept = session.document().canvases()[&canvas].nodes()[&painter].history[0].incomplete.clone().unwrap().missing[0].keys[0].key.clone();
+    let mut keys: std::collections::BTreeSet<String> = first.keys.lock().unwrap().iter().cloned().collect();
+    assert!(keys.len() == 2 && keys.contains(&kept), "{keys:?}");
+    assert_eq!(spent(settings.path()), 2 * PICTURE);
+    save(&session, &path);
+
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "batch::tests::shared_caps::child", "--nocapture"]).env(CHILD, settings.path()).env("NODECRAFT_TEST_FINISHES", &path);
+    let output = command.output().unwrap();
+    let (said, sent) = (String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "{said}");
+    let (warned, billed) = (said.find(WARNED), said.find(BILLED));
+    assert!(warned.is_some() && warned < billed, "before anything is sent: {said}");
+    let new: Vec<_> = sent.split("sent=").skip(1).map(|rest| rest.split(';').next().unwrap().to_owned()).collect();
+    assert!(new.len() == 1 && !keys.contains(&new[0]), "{new:?}, and not {kept}");
+    keys.extend(new);
+    assert_eq!((keys.len(), spent(settings.path())), (3, 3 * PICTURE));
+    // The app takes both logs over: each request that may have been billed is there once.
+    let mut joined = nodecraft_exec::cost::UsageLog::default();
+    let journal = nodecraft_engine::spending::record::app_journal(settings.path());
+    let app = SpendingRecord::app(settings.path(), &journal, &Outside::default(), false).unwrap();
+    let left = nodecraft_engine::spending::SharedSpending::hold(&app, nodecraft_engine::spending::Wait::Long).unwrap().left();
+    for (_, log) in &left {
+        joined.take_over(log).unwrap();
+    }
+    assert_eq!(joined.entries().map(|entry| entry.idempotency_key.clone()).collect::<Vec<_>>().len(), 3);
+    assert_eq!(joined.entries().map(|entry| entry.idempotency_key.clone()).collect::<std::collections::BTreeSet<_>>(), keys);
+}
+
 /// What a child process does; nothing in an ordinary test run.
 #[test]
 fn child() {
     let Some(settings) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
+    if let Some(path) = std::env::var_os("NODECRAFT_TEST_FINISHES").map(PathBuf::from) {
+        let provider = Arc::new(Lossy { knows_keys: true, reliable: true, ..Lossy::default() });
+        let (_, ran, quote) = run_project(&path, &settings, &provider);
+        assert_eq!((ran.status(&[]), quote["may_pay_again"][0]["requests"].clone()), ("done", json!(1)), "{quote}");
+        provider.keys.lock().unwrap().iter().for_each(|key| println!("sent={key};"));
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     if std::env::var_os("NODECRAFT_TEST_NEVER_DONE").is_some() {
         run(dir.path(), &settings, &[vec!["slow owl"]], false, Arc::new(ByPrompt::default())).unwrap();

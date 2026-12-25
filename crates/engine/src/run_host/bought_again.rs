@@ -15,6 +15,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How the usage log names a request: adapter, instance and key.
 type Request<'a> = (&'a str, Option<ProviderInstanceId>, &'a str);
 
+/// The same, kept.
+pub(super) type Named = (String, Option<ProviderInstanceId>, String);
+
+fn named((adapter, instance, key): Request<'_>) -> Named {
+    (adapter.to_owned(), instance, key.to_owned())
+}
+
 /// [`LastRun`] while it is read.
 type Read<'a> = (u64, &'a str, BTreeSet<Request<'a>>, Vec<&'a Kept>);
 
@@ -51,13 +58,48 @@ fn run_of<'a>(key: &'a str, session: &'a str) -> &'a str {
     if session.starts_with(crate::spending::ONE_RUN) { session } else { key.rsplit_once(':').map_or(key, |(run, _)| run) }
 }
 
+/// A request, as the usage log tells it.
+struct Sent<'a> {
+    project: Option<ProjectId>,
+    node: NodeId,
+    at_ms: u64,
+    run: &'a str,
+    name: Request<'a>,
+    /// It may have been billed, and nobody knows yet.
+    open: bool,
+}
+
+/// Every request in `log`, the log of a program that has `ended` or not.
+fn requests(log: &UsageLog, ended: bool) -> impl Iterator<Item = Sent<'_>> {
+    let charged = log.entries().chain(log.pending()).map(move |entry| {
+        let open = entry.status == Charge::Unresolved || ended && entry.status == Charge::Estimate;
+        Sent {
+            project: entry.project,
+            node: entry.node,
+            at_ms: entry.at_ms,
+            run: run_of(&entry.idempotency_key, &entry.session),
+            name: (&entry.provider, entry.instance, &entry.idempotency_key),
+            open: open && entry.cost.micros > 0,
+        }
+    });
+    let unpriced = log.unpriced().map(|job| Sent {
+        project: job.project,
+        node: job.node,
+        at_ms: job.at_ms,
+        run: run_of(&job.idempotency_key, &job.session),
+        name: (&job.provider, job.instance, &job.idempotency_key),
+        open: job.outcome == UnpricedOutcome::Unknown,
+    });
+    charged.chain(unpriced)
+}
+
 /// The last run that sent something for a step, and what may have been billed of it without a result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LastRun {
     /// When its last request went out.
     at_ms: u64,
     run: String,
-    open: BTreeSet<(String, Option<ProviderInstanceId>, String)>,
+    open: BTreeSet<Named>,
     /// The others, which are kept to be asked for again under the key they had.
     kept: Vec<Kept>,
 }
@@ -65,56 +107,63 @@ struct LastRun {
 /// The last run of each step, by project, as usage logs tell it: what an earlier run left has been bought
 /// again since, or was let be.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LastRuns(BTreeMap<(ProjectId, NodeId), LastRun>);
+pub struct LastRuns {
+    steps: BTreeMap<(ProjectId, NodeId), LastRun>,
+    /// The requests of other programs, of whichever run, that may have been charged or whose charge a person
+    /// decided. The key of one can be in a result that was saved with its project.
+    left: BTreeSet<Named>,
+}
 
 impl LastRuns {
     /// Those in the log of another program, which has `ended` or not: what one that ended had out may have
     /// been billed too.
     pub fn of(log: &UsageLog, ended: bool) -> Self {
-        Self::read(log, None, ended, &BTreeMap::new())
+        let open = requests(log, ended).filter(|request| request.open).map(|request| request.name);
+        let billing = log.billing_resolutions().map(|decided| (decided.provider.as_str(), decided.instance, decided.idempotency_key.as_str()));
+        // From before providers had instances.
+        let earlier = log.charge_resolutions().iter().map(|decided| (decided.provider.as_str(), None, decided.idempotency_key.as_str()));
+        let left = open.chain(billing).chain(earlier).map(named).collect();
+        Self { left, ..Self::read(log, None, ended, &BTreeMap::new()) }
+    }
+
+    /// Takes out the requests that may have been charged, or were decided, in another program.
+    pub(super) fn take_left(&mut self) -> BTreeSet<Named> {
+        std::mem::take(&mut self.left)
     }
 
     /// Those in `log`, of `project` alone if given. The requests `kept` to be asked for again aren't open.
     fn read(log: &UsageLog, project: Option<ProjectId>, ended: bool, kept: &BTreeMap<Request<'_>, Kept>) -> Self {
-        let charged = log.entries().chain(log.pending()).map(|entry| {
-            let request: Request<'_> = (&entry.provider, entry.instance, &entry.idempotency_key);
-            let open = entry.status == Charge::Unresolved || ended && entry.status == Charge::Estimate;
-            (entry.project, entry.node, entry.at_ms, run_of(&entry.idempotency_key, &entry.session), request, open && entry.cost.micros > 0)
-        });
-        let unpriced = log.unpriced().map(|job| {
-            let request: Request<'_> = (&job.provider, job.instance, &job.idempotency_key);
-            (job.project, job.node, job.at_ms, run_of(&job.idempotency_key, &job.session), request, job.outcome == UnpricedOutcome::Unknown)
-        });
-        let mut requests: Vec<_> = charged.chain(unpriced).filter(|(of, ..)| project.is_none_or(|project| *of == Some(project))).collect();
-        requests.sort_by_key(|(_, _, at, ..)| *at);
+        let mut requests: Vec<_> = requests(log, ended).filter(|request| project.is_none_or(|project| request.project == Some(project))).collect();
+        requests.sort_by_key(|request| request.at_ms);
         let mut last: BTreeMap<(ProjectId, NodeId), Read<'_>> = BTreeMap::new();
-        for (project, node, at, run, request, open) in requests {
+        for Sent { project, node, at_ms, run, name, open } in requests {
             let Some(project) = project else { continue };
-            let known = last.entry((project, node)).or_insert_with(|| (at, run, BTreeSet::new(), Vec::new()));
+            let known = last.entry((project, node)).or_insert_with(|| (at_ms, run, BTreeSet::new(), Vec::new()));
             if known.1 != run {
-                *known = (at, run, BTreeSet::new(), Vec::new());
+                *known = (at_ms, run, BTreeSet::new(), Vec::new());
             }
-            known.0 = at;
-            match kept.get(&request).filter(|_| open) {
+            known.0 = at_ms;
+            match kept.get(&name).filter(|_| open) {
                 Some(kept) => known.3.push(kept),
-                None if open => drop(known.2.insert(request)),
+                None if open => drop(known.2.insert(name)),
                 None => {}
             }
         }
         let owned = |(at_ms, run, open, kept): Read<'_>| LastRun {
             at_ms,
             run: run.to_owned(),
-            open: open.into_iter().map(|(adapter, instance, key)| (adapter.to_owned(), instance, key.to_owned())).collect(),
+            open: open.into_iter().map(named).collect(),
             kept: kept.into_iter().cloned().collect(),
         };
-        Self(last.into_iter().map(|(step, run)| (step, owned(run))).collect())
+        Self { steps: last.into_iter().map(|(step, run)| (step, owned(run))).collect(), left: BTreeSet::new() }
     }
 
     /// Those of another log too: the later run of a step counts, and one that is in both counts once.
     pub fn add(&mut self, more: Self) {
-        for (step, run) in more.0 {
-            match self.0.get_mut(&step) {
-                None => drop(self.0.insert(step, run)),
+        self.left.extend(more.left);
+        for (step, run) in more.steps {
+            match self.steps.get_mut(&step) {
+                None => drop(self.steps.insert(step, run)),
                 Some(known) if known.run == run.run => known.open.extend(run.open),
                 Some(known) if (run.at_ms, run.open.len()) > (known.at_ms, known.open.len()) => *known = run,
                 Some(_) => {}
@@ -162,9 +211,10 @@ impl MayPayAgain {
         let of = |entry: &Submitted| Kept { target: entry.target.clone(), lost: entry.is_lost(), sent_with: entry.sent_with, elsewhere: entry.elsewhere };
         let kept = kept.iter().map(|(entry, key)| ((entry.target.adapter(), entry.target.instance(), key.as_str()), of(entry))).collect();
         let mut last = LastRuns::read(log, Some(project), false, &kept);
-        last.add(LastRuns(elsewhere.0.iter().filter(|((of, _), _)| *of == project).map(|(step, run)| (*step, run.clone())).collect()));
+        let steps = elsewhere.steps.iter().filter(|((of, _), _)| *of == project).map(|(step, run)| (*step, run.clone())).collect();
+        last.add(LastRuns { steps, left: BTreeSet::new() });
         let left = |run: LastRun| Left { at_ms: run.at_ms, open: u32::try_from(run.open.len()).unwrap_or(u32::MAX), kept: run.kept };
-        Self(last.0.into_iter().map(|((_, node), run)| (node, left(run))).collect())
+        Self(last.steps.into_iter().map(|((_, node), run)| (node, left(run))).collect())
     }
 
     /// `steps`, given with the card each belongs to, and the card of each technique as well: what NodeCraft was

@@ -519,6 +519,10 @@ struct Shared {
     reconciled: bool,
     /// What may still settle a charge, as of the last pump (#298).
     following: Following,
+    /// The requests other programs sent that may have been charged, or whose charge a person decided: see
+    /// [`unfinished::leave_decided`]. `elsewhere_unread`: their logs couldn't be read.
+    left_elsewhere: BTreeSet<bought_again::Named>,
+    elsewhere_unread: bool,
 }
 
 /// What may still settle a charge on its own, so a person's decision for an unresolved charge
