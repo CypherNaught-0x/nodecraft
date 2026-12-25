@@ -63,6 +63,11 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection
     })
     .flatten()
 }
+/// Tells a screen reader what the number at the end of a row counts.
+fn say_cards(row: &egui::Response, cards: Option<usize>, keys: &str) {
+    let Some(cards) = cards else { return };
+    row.ctx.accesskit_node_builder(row.id, |node| node.set_description(format!("{cards} {}{keys}", if cards == 1 { "card" } else { "cards" })));
+}
 /// What the panel holds; in a `short` one all of it scrolls, not only the tags.
 fn whole(ui: &mut egui::Ui, rect: Rect, short: bool, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE.inner_margin(t.space_s).show(ui, |ui| {
@@ -139,8 +144,7 @@ impl NodeCraftApp {
             viewport_available: canvas::valid_rect(self.viewport) && self.viewport.width() > 0.0 && self.viewport.height() > 0.0,
             blocked: self.tag_definition.is_some()
                 || egui::Popup::is_any_open(ctx)
-                || canvas::text_input_focused(ctx)
-                || (self.text_focused && !self.tag_owns_focus(ctx))
+                || ((canvas::text_input_focused(ctx) || self.text_focused) && !self.tag_owns_focus(ctx))
                 || self.drag.is_some()
                 || self.marquee.is_some()
                 || self.comments.drag.is_some()
@@ -233,7 +237,7 @@ impl NodeCraftApp {
         let ctx = ui.ctx().clone();
         self.sync_tag_session();
         self.tag_filter.tick(self.session.document(), self.canvas, self.session.revision());
-        if self.tag_filter.scanning || self.tag_filter.indexing {
+        if self.tag_filter.scanning || self.tag_filter.indexing || self.tag_filter.listing() {
             ctx.request_repaint();
         }
         if !self.tag_filter.open {
@@ -265,17 +269,20 @@ impl NodeCraftApp {
         let mut focus_ids = Vec::new();
         let mut control_rects = Vec::new();
         if self.tag_filter.open && self.tag_owns_focus(&ctx) && allowed {
-            action = ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
-                    Some("canvas.tag_filter_close")
-                } else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter) {
-                    Some("canvas.tag_filter_previous")
-                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
-                    Some("canvas.tag_filter_next")
-                } else {
-                    None
-                }
-            });
+            action = ui
+                .input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                        Some("canvas.tag_filter_close")
+                    } else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter) {
+                        Some("canvas.tag_filter_previous")
+                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                        Some("canvas.tag_filter_next")
+                    } else {
+                        None
+                    }
+                })
+                // The key is the panel's even where there is no match to go to.
+                .filter(|id| steps || *id == "canvas.tag_filter_close");
         }
         let area = egui::Area::new(ui.id().with("tag_filter_overlay")).order(egui::Order::Foreground).fixed_pos(rect.min).movable(false).constrain(false).show(
             &ctx,
@@ -315,66 +322,54 @@ impl NodeCraftApp {
                                 ui.data_mut(|data| data.insert_temp(given, true));
                                 self.tag_focus_pending = false;
                             }
-                            ui.add_space((ui.available_width() - 3.0 * t.icon_button_height - 3.0 * t.space_xs).max(0.0));
-                            for (icon, label, id, enabled) in [
-                                (Icon::Up, "Previous tag", "canvas.tag_filter_previous", steps),
-                                (Icon::Down, "Next tag", "canvas.tag_filter_next", steps),
-                                (Icon::Close, "Close tags", "canvas.tag_filter_close", allowed),
-                            ] {
-                                let r = ui.add_enabled_ui(enabled, |ui| controls::icon_button(ui, t, icon, label, None, Size::Card, false)).inner;
-                                keep(&r);
-                                if r.clicked() {
-                                    action = Some(id);
-                                }
+                            ui.add_space((ui.available_width() - t.icon_button_height).max(0.0));
+                            let close = ui.add_enabled_ui(allowed, |ui| controls::icon_button(ui, t, Icon::Close, "Close tags", None, Size::Card, false)).inner;
+                            keep(&close);
+                            if close.clicked() {
+                                action = Some("canvas.tag_filter_close");
                             }
                         });
-                        let mut untagged = self.tag_filter.untagged;
-                        ui.horizontal(|ui| {
-                            ui.add_space(t.space_s);
-                            let found = self.tag_filter.results.len();
-                            let status = match (self.tag_filter.scanning, self.tag_filter.active()) {
-                                (true, _) => format!("Scanning… {found} matches"),
-                                (false, true) => format!("{found} tag matches"),
-                                (false, false) => "Choose what to highlight".to_owned(),
-                            };
-                            ui.label(Type::Hint.text(status, t.text_muted));
-                            let clear = controls::button("Clear tag filter").look(Look::Quiet).size(Size::Card);
-                            let clear = clear.enabled((!self.tag_filter.active()).then_some("Nothing is highlighted"));
-                            let wide = clear.width(ui, t);
-                            ui.add_space((ui.available_width() - wide).max(0.0));
-                            let r = clear.show(ui, t);
-                            keep(&r);
-                            if r.clicked() {
-                                filter = Some((BTreeSet::new(), false));
+                        if !self.tag_filter.presentation.is_empty() {
+                            let draft = &mut self.tag_filter.query_draft;
+                            let find = controls::search_field(ui, t, draft, "Find a tag", crate::tags::QUERY_CHARS, ui.available_width());
+                            ui.ctx().accesskit_node_builder(find.id, |node| node.set_label("Find a tag"));
+                            keep(&find);
+                            if find.changed() {
+                                self.tag_filter.update_query();
+                                ui.ctx().request_repaint();
                             }
-                        });
+                        }
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        crate::floating::rule(ui, t);
-                        ui.add_space(t.space_xs);
-                        let r = MenuRow { name: "Untagged", ticked: Some(untagged), ..Default::default() }.show(ui, t);
-                        keep(&r);
-                        if r.clicked() {
-                            untagged = !untagged;
-                            filter = Some((self.tag_filter.tags.clone(), untagged));
-                        }
+                        // Below the list stand the cards without a tag, and what can be done with the matches.
+                        let below = t.control_height + t.card_row_height + t.space_xs * 3.0 + t.stroke_hairline * 2.0;
+                        let room = (rect.bottom() - t.space_s - ui.cursor().min.y - below).max(if short { t.control_height * 3.0 } else { t.control_height });
                         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
-                        let order = &self.tag_filter.presentation;
-                        if order.is_empty() && !self.tag_filter.indexing {
-                            controls::empty(ui, t, Icon::Tag, "No tags here yet", "Right-click a card and choose Tag selected cards.", None);
-                            return;
-                        }
-                        let hint = Type::Hint.line_height() + t.space_xs;
-                        let room = (rect.bottom() - ui.cursor().min.y - t.space_s - hint).max(if short { t.control_height * 3.0 } else { 1.0 });
-                        egui::ScrollArea::vertical().id_salt("filter_tags").min_scrolled_height(room).max_height(room).auto_shrink([false; 2]).show_rows(
-                            ui,
-                            t.control_height,
-                            order.len(),
-                            |ui, range| {
+                        let order = self.tag_filter.visible_tags();
+                        let place = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), room));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                            ui.set_min_size(place.size());
+                            if order.is_empty() {
+                                if !self.tag_filter.lists_nothing() {
+                                    return;
+                                }
+                                if self.tag_filter.presentation.is_empty() {
+                                    controls::empty(ui, t, Icon::Tag, "No tags here yet", "Right-click a card and choose Tag selected cards.", None);
+                                } else {
+                                    controls::empty(ui, t, Icon::Search, "No tag is called that", "Try fewer letters.", None);
+                                }
+                                return;
+                            }
+                            let list = egui::ScrollArea::vertical().id_salt("filter_tags").min_scrolled_height(room).max_height(room).auto_shrink([false; 2]);
+                            list.show_rows(ui, t.control_height, order.len(), |ui, range| {
                                 for at in range {
                                     let Some(tag) = order.get(at).and_then(|id| canvas.tags().get(id)) else { continue };
                                     let selected = self.tag_filter.tags.contains(&tag.id);
-                                    let words = tag_definitions::Words::of(canvas, order, at, tag, "");
+                                    let cards = self.tag_filter.count(Some(tag.id));
+                                    let shown = cards.map(|cards| cards.to_string()).unwrap_or_default();
+                                    let words = tag_definitions::Words::of(canvas, order, at, tag, &shown);
                                     let r = MenuRow { ticked: Some(selected), ..words.row(t, tag) }.show(ui, t);
+                                    say_cards(&r, cards, ". Shift+F10: rename or delete");
+                                    let r = r.on_hover_text("Right-click or Shift+F10: rename or delete");
                                     let keyboard_menu = allowed && r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
                                     if keyboard_menu {
                                         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
@@ -399,14 +394,65 @@ impl NodeCraftApp {
                                         if !tags.remove(&tag.id) {
                                             tags.insert(tag.id);
                                         }
-                                        filter = Some((tags, untagged));
+                                        filter = Some((tags, self.tag_filter.untagged));
                                     }
                                 }
-                            },
-                        );
+                            });
+                        });
+                        crate::floating::rule(ui, t);
                         ui.add_space(t.space_xs);
-                        let aside = egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, 0.0));
-                        aside.show(ui, |ui| ui.label(Type::Hint.text("Right-click or Shift+F10: rename or delete", t.text_muted)));
+                        let cards = self.tag_filter.count(None);
+                        let shown = cards.map(|cards| cards.to_string());
+                        let untagged = self.tag_filter.untagged;
+                        let r = MenuRow { name: "Untagged", ticked: Some(untagged), detail: shown.as_deref(), ..Default::default() }.show(ui, t);
+                        say_cards(&r, cards, "");
+                        keep(&r);
+                        if r.clicked() {
+                            filter = Some((self.tag_filter.tags.clone(), !untagged));
+                        }
+                        ui.add_space(t.space_xs);
+                        crate::floating::rule(ui, t);
+                        ui.add_space(t.space_xs);
+                        ui.spacing_mut().interact_size.y = t.card_row_height;
+                        ui.horizontal(|ui| {
+                            ui.add_space(t.space_s);
+                            let active = self.tag_filter.active();
+                            let clear = controls::button("Clear").name("Clear tag filter").look(Look::Quiet).size(Size::Card);
+                            let clear = clear.enabled((!active).then_some("Nothing is highlighted"));
+                            let beside = clear.width(ui, t) + (t.icon_button_height + t.space_xs) * 2.0 + t.space_xs;
+                            let found = self.tag_filter.results.len();
+                            let status = match (self.tag_filter.scanning, active, self.tag_filter.current_index()) {
+                                (true, ..) => format!("Scanning… {found}"),
+                                (false, true, Some(at)) => format!("{} of {found}", at.saturating_add(1)),
+                                (false, true, None) if found == 1 => "1 match".to_owned(),
+                                (false, true, None) => format!("{found} matches"),
+                                (false, false, _) => "Tick to highlight".to_owned(),
+                            };
+                            let words = Vec2::new((ui.available_width() - beside).max(0.0), t.card_row_height);
+                            let status = ui.allocate_ui_with_layout(words, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.set_min_width(words.x);
+                                ui.add(egui::Label::new(Type::Hint.text(status, t.text_muted)).truncate())
+                            });
+                            let said = status.inner.id;
+                            ui.ctx().accesskit_node_builder(said, |node| {
+                                node.set_live(egui::accesskit::Live::Polite);
+                                node.set_live_atomic();
+                            });
+                            for (icon, label, id) in
+                                [(Icon::Up, "Previous match", "canvas.tag_filter_previous"), (Icon::Down, "Next match", "canvas.tag_filter_next")]
+                            {
+                                let r = ui.add_enabled_ui(steps, |ui| controls::icon_button(ui, t, icon, label, None, Size::Card, false)).inner;
+                                keep(&r);
+                                if r.clicked() {
+                                    action = Some(id);
+                                }
+                            }
+                            let r = clear.show(ui, t);
+                            keep(&r);
+                            if r.clicked() {
+                                filter = Some((BTreeSet::new(), false));
+                            }
+                        });
                     });
                 });
             },
@@ -489,6 +535,124 @@ mod tests {
         h.run();
         assert!(h.state().search.open, "{:?}", h.state().notice);
         assert_eq!(ctx.memory(|m| m.focused()), Some(h.state().search_input_id()));
+    }
+    /// Two tags on the sample's cards 3 and 4, with the panel open; the card and tag ids.
+    fn tagged(size: Vec2, theme: ThemeKind) -> (Harness<'static, NodeCraftApp>, [NodeId; 2], [TagId; 2]) {
+        let mut app = sample();
+        app.theme = theme;
+        let mut h = Harness::builder().with_size(size).with_max_steps(160).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        theme::apply(&h.ctx, theme);
+        let (canvas, cards) = (h.state().canvas, [3, 4].map(|n| NodeId::from_bytes([n; 16])));
+        let tags = [8, 9].map(|n| TagId::from_bytes([n; 16]));
+        for (id, title, color) in [(tags[0], "Blue skies", "blue"), (tags[1], "Orange dust", "orange")] {
+            h.state_mut().session.dispatch("tag.put", &json!({"canvas": canvas, "tag": {"id": id, "title": title, "color": color}})).unwrap();
+        }
+        h.state_mut().session.dispatch("node.tag_set", &json!({"canvas": canvas, "nodes": [cards[0]], "tag": tags[0]})).unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_open", &json!({})).unwrap();
+        h.run();
+        (h, cards, tags)
+    }
+    fn click(h: &mut Harness<'static, NodeCraftApp>, role: Role, name: &str) {
+        let at = h.get_by_role_and_label(role, name).rect().center();
+        press_at(h, at, egui::PointerButton::Primary);
+    }
+    fn type_in_find(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
+        let field = h.get_by_role_and_label(Role::TextInput, "Find a tag").rect().center();
+        press_at(h, field, egui::PointerButton::Primary);
+        h.event(egui::Event::Text(text.into()));
+        h.run();
+    }
+    #[test]
+    fn the_panel_counts_cards_finds_tags_and_says_which_match_it_is_at() {
+        for (theme, width) in [(ThemeKind::Dark, 1100.0), (ThemeKind::Light, 480.0)] {
+            let (mut h, cards, [blue, orange]) = tagged(Vec2::new(width, 760.0), theme);
+            let revision = h.state().session.revision();
+            let (blue_row, orange_row) = (format!("{blue}\nBlue skies"), format!("{orange}\nOrange dust"));
+            for (name, says) in
+                [(&*blue_row, "1 card. Shift+F10: rename or delete"), (&*orange_row, "0 cards. Shift+F10: rename or delete"), ("Untagged", "1 card")]
+            {
+                let row = h.get_by_role_and_label(Role::CheckBox, name);
+                assert_eq!(row.accesskit_node().description().as_deref(), Some(says), "{name}");
+                assert!(h.state().tag_rect().contains_rect(row.rect()), "{name}");
+            }
+            type_in_find(&mut h, "BLUE");
+            assert!(h.query_by_label(&orange_row).is_none());
+            click(&mut h, Role::CheckBox, &blue_row);
+            assert_eq!(h.state().tag_filter.results, vec![cards[0]]);
+            click(&mut h, Role::CheckBox, "Untagged");
+            assert_eq!(h.state().tag_filter.results, cards);
+            for (button, at, says) in [("Previous match", 1, "2 of 2"), ("Next match", 0, "1 of 2"), ("Next match", 1, "2 of 2"), ("Next match", 0, "1 of 2")] {
+                click(&mut h, Role::Button, button);
+                assert_eq!(h.state().tag_filter.current, Some(cards[at]));
+                let status = h.get_by_label(says);
+                assert_eq!(status.accesskit_node().live(), egui::accesskit::Live::Polite);
+            }
+            for button in ["Previous match", "Next match", "Close tags", "Clear tag filter"] {
+                let rect = h.get_by_role_and_label(Role::Button, button).rect();
+                assert!(h.state().tag_rect().contains_rect(rect), "{button}: {rect:?}");
+            }
+            click(&mut h, Role::Button, "Clear tag filter");
+            assert!(!h.state().tag_filter.active());
+            assert_eq!(h.state().session.revision(), revision, "all of that is view state");
+        }
+    }
+    #[test]
+    fn an_edit_while_finding_keeps_the_rows_their_counts_and_the_focus() {
+        let (mut h, _, [blue, _]) = tagged(Vec2::new(1100.0, 760.0), ThemeKind::Dark);
+        type_in_find(&mut h, "blue");
+        let canvas = h.state().canvas;
+        let row = format!("{blue}\nBlue skies");
+        h.get_by_role_and_label(Role::CheckBox, &row).focus();
+        h.run();
+        for n in 0..3 {
+            let title = format!("Edit {n}");
+            h.state_mut().session.dispatch("tag.put", &json!({"canvas": canvas, "tag": {"id": TagId::from_bytes([20 + n; 16]), "title": title}})).unwrap();
+            for frame in 0..6 {
+                h.step();
+                let shown = h.get_by_role_and_label(Role::CheckBox, &row);
+                assert!(shown.accesskit_node().is_focused(), "edit {n}, frame {frame}");
+                assert_eq!(shown.accesskit_node().description().as_deref(), Some("1 card. Shift+F10: rename or delete"), "edit {n}, frame {frame}");
+            }
+        }
+    }
+    #[test]
+    fn finding_nothing_says_so_through_edits_and_enter_without_matches_is_quiet() {
+        let (mut h, _, _) = tagged(Vec2::new(1100.0, 760.0), ThemeKind::Dark);
+        type_in_find(&mut h, "zebra");
+        // More cards than are counted in one frame.
+        let canvas = h.state().canvas;
+        let mut project = h.state().session.document().clone();
+        let first = project.canvases().get(&canvas).unwrap().nodes().values().next().unwrap().clone();
+        let more = (1000u128..2500).map(|n| {
+            let mut node = first.clone();
+            node.id = NodeId::from_bytes(n.to_be_bytes());
+            Change::AddNode { canvas, node }
+        });
+        nodecraft_graph::Changeset::new(more.collect()).apply(&mut project).unwrap();
+        let filter = &mut h.state_mut().tag_filter;
+        for revision in 100..130 {
+            filter.tick(&project, canvas, revision);
+            assert!(filter.listing() && filter.lists_nothing(), "revision {revision}");
+        }
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().notice.is_none(), "{:?}", h.state().notice);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find a tag").is_focused());
+    }
+    #[test]
+    fn the_find_field_steps_through_matches_and_escape_closes_the_panel() {
+        let (mut h, cards, _) = tagged(Vec2::new(1100.0, 760.0), ThemeKind::Dark);
+        click(&mut h, Role::CheckBox, "Untagged");
+        type_in_find(&mut h, "nothing is called this");
+        assert!(h.query_by_label("No tag is called that").is_some());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().tag_filter.current, Some(cards[1]));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().tag_filter.open && h.state().tag_filter.active());
     }
     #[test]
     fn palette_ids_are_secure_and_entropy_failure_leaves_document_intact() {
@@ -609,8 +773,10 @@ mod tests {
         h.hover_at(pos);
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
-            h.run();
+            // A tooltip that is due keeps `run` going until the press is too long for a click.
+            h.step();
         }
+        h.run();
     }
     fn sample() -> NodeCraftApp {
         let base = NodeCraftApp::headless().unwrap();

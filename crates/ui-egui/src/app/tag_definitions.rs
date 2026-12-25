@@ -36,7 +36,8 @@ impl Words {
         let twin = beside.into_iter().flatten().filter_map(|at| canvas.tags().get(order.get(at)?)).any(|other| crate::tags::label(&other.title) == title);
         let id = tag.id.to_string();
         let end: String = if twin { id.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect() } else { String::new() };
-        let detail = [state, end.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        // The state is last, where the rows' numbers stand below each other.
+        let detail = [end.as_str(), state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         Self { say: format!("{id}\n{title}"), title, detail }
     }
 
@@ -207,8 +208,9 @@ mod tests {
         h.hover_at(pos);
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run();
+            h.step();
         }
+        h.run();
         h.get_by_role_and_label(Role::Button, button).click();
         h.run();
     }
