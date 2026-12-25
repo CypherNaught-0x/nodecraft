@@ -818,7 +818,7 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
         let hint = |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on, !open || names_a_charge(why)));
         let mut why = cause.map_or_else(|| why.to_owned(), hint);
         if open && !names_a_charge(&why) {
-            why = format!("{why} {}", super::card_states::MAYBE);
+            why = format!("{} {}", super::card_states::sentence(&why), super::card_states::MAYBE);
         }
         return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
     }

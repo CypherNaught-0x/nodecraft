@@ -40,6 +40,9 @@ struct Shop {
     loses: Arc<Mutex<BTreeSet<String>>>,
     /// What it says of those, unless that the answer was cut off.
     says: Option<&'static str>,
+    /// Takes every job, and works on it until it refuses to say how it is doing.
+    queues: bool,
+    refuses: Arc<std::sync::atomic::AtomicBool>,
     /// Model, key and account of each request.
     sent: Arc<Mutex<Vec<(String, String, String)>>>,
     account: String,
@@ -76,6 +79,8 @@ impl Provider for Shop {
         self.sent.lock().unwrap().push((job.model.clone(), job.idempotency_key.clone(), self.account.clone()));
         let answer = if self.loses.lock().unwrap().contains(&job.model) {
             Err(ProviderError::new(Fault::Malformed, self.says.unwrap_or("the answer was cut off")))
+        } else if self.queues {
+            Ok(Submission::Queued(JobHandle { remote_id: job.idempotency_key.clone(), data: serde_json::Value::Null }))
         } else if job.model.ends_with("text") {
             Ok(Submission::Finished(Completed::new(vec![Output::Text("A dune at dusk".into())])))
         } else {
@@ -85,7 +90,12 @@ impl Provider for Shop {
         Box::pin(async move { answer })
     }
     fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
-        Box::pin(async { Err(ProviderError::new(Fault::NotFound, "no such job")) })
+        let answer = match (self.queues, self.refuses.load(Ordering::SeqCst)) {
+            (false, _) => Err(ProviderError::new(Fault::NotFound, "no such job")),
+            (true, false) => Ok(JobProgress::Running { fraction: None, message: None, partial: None }),
+            (true, true) => Err(ProviderError::new(Fault::Auth, "the key was refused")),
+        };
+        Box::pin(async move { answer })
     }
     fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
         Box::pin(async { Ok(()) })
@@ -620,4 +630,22 @@ fn a_released_charge_takes_the_advice_on_its_result_along() {
         desk.press(&[N], RunKind::Generate);
         assert_eq!((desk.shop.billed(), desk.h.state().run_confirm.is_none()), (2, true), "{says}");
     }
+}
+
+/// A job of the last session whose result can't be fetched: the hover adds that it may be billed, as a sentence
+/// of its own.
+#[test]
+fn the_hover_says_why_and_that_it_may_be_billed_in_two_sentences() {
+    let mut desk = Desk::new(Shop { queues: true, ..Shop::new(true, &[]) }, false);
+    LATER_MS.set(LATER_MS.get() + 5_000);
+    desk.h.state_mut().press_run(vec![N], RunKind::Generate).unwrap();
+    // It is followed after a restart once the journal has its handle.
+    let (shop, journal) = (desk.shop.clone(), desk.dir.path().join("runs.json"));
+    let saved = |key: &str| std::fs::read_to_string(&journal).is_ok_and(|saved| saved.replace(' ', "").contains(&format!("\"remote_id\":\"{key}\"")));
+    desk.until(|_| shop.sent.lock().unwrap().first().is_some_and(|(_, key, _)| saved(key)));
+    let mut desk = desk.closed(|_| shop.refuses.store(true, Ordering::SeqCst));
+    desk.until(|app| idle(app) && app.runs.as_ref().unwrap().failure(C, N).is_some());
+    let app = desk.h.state();
+    let hover = crate::app::queue_panel::card_status(app.runs.as_ref().unwrap(), C, N, app.theme.tokens()).unwrap().why.unwrap();
+    assert!(hover.starts_with("Couldn't get its result") && hover.ends_with("when NodeCraft next starts. It may still be billed."), "{hover}");
 }
