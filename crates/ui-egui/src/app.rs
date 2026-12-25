@@ -815,6 +815,15 @@ pub struct NodeCraftApp {
     library: library_view::LibraryView,
     element_library: element_library_view::ElementLibraryView,
 }
+/// The time now, for [`nodecraft_engine::settings::KeySettings::note_changed`].
+fn now_ms() -> u64 {
+    // The browser has no clock here, and no second window that shares its settings.
+    #[cfg(target_arch = "wasm32")]
+    return 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
 impl NodeCraftApp {
     /// Cancel one owner at a time: noodle, input order, marquee, then selection.
     fn cancel_canvas_gesture(&mut self) {
@@ -3356,9 +3365,10 @@ impl NodeCraftApp {
         if let Some(confirm) = &mut self.run_confirm {
             confirm.keys_changed();
         }
+        let settings = self.provider_settings();
         let Some(runs) = &mut self.runs else { return };
         let forgotten = runs.forget_adapters(&mut self.session);
-        runs.keys_changed(&mut self.session, accounts);
+        runs.keys_changed(accounts, &settings);
         if let Err(error) = forgotten {
             self.notice = self.notices.error(error.message);
         }
@@ -3386,6 +3396,13 @@ impl NodeCraftApp {
             self.save_accounts(changes);
             if !changed_elsewhere.is_empty() {
                 self.forget_key_adapters(&changed_elsewhere);
+                let (now, note) = (now_ms(), |keys: &mut nodecraft_engine::settings::KeySettings, now| {
+                    changed_elsewhere.iter().for_each(|account| keys.note_changed(account, now));
+                });
+                note(&mut self.key_accounts, now);
+                if let Some(store) = &mut self.store {
+                    store.update(|settings| note(&mut settings.keys, now));
+                }
             }
             if self.keys.is_waiting() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -3431,6 +3448,7 @@ impl NodeCraftApp {
         }
         // A key found by a check may not take a place held for a new account still being saved.
         let reserved = self.keys.reserved();
+        let now = now_ms();
         let apply = |keys: &mut nodecraft_engine::settings::KeySettings| {
             let mut refused: Vec<String> = Vec::new();
             for change in &changes {
@@ -3448,6 +3466,8 @@ impl NodeCraftApp {
                     AccountChange::Forget(account) => keys.forget(account),
                 }
             }
+            // The other windows read these keys again.
+            replaced.iter().for_each(|account| keys.note_changed(account, now));
             refused
         };
         let before = self.key_accounts.clone();

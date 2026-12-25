@@ -85,7 +85,7 @@ mod unfinished;
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use agent_chat::{AgentChat, ChatEnd, agent_chat_has_price};
 pub use bought_again::LastRuns;
-pub(crate) use bought_again::MayPayAgain;
+pub(crate) use bought_again::{Again, MayPayAgain};
 pub use held::{HeldAction, HeldOutputs, HeldView};
 pub use left::{VariationsLeft, made_as_it_is};
 pub use news::{NewsKind, RunNews};
@@ -686,7 +686,7 @@ impl RunHost {
         let mut elsewhere = Vec::new();
         for mut entry in journal.submitted {
             self.makings.restored((entry.project, entry.canvas), &entry.key, entry.recipe.as_ref());
-            if entry.is_elsewhere() {
+            if entry.elsewhere && entry.is_lost() {
                 elsewhere.push(entry);
                 continue;
             }
@@ -716,7 +716,7 @@ impl RunHost {
             );
         }
         for entry in elsewhere {
-            self.give_up_unasked(entry);
+            self.give_up_unasked(entry, give_up::ANOTHER_KEY);
         }
         self.journal_changed = true;
         self.publish_following();
@@ -747,6 +747,7 @@ impl RunHost {
     pub fn resume(&mut self, session: &Session, binding: &RegisteredProvider) {
         #[cfg(test)]
         self.resumes.preparation_hook(self.preparation_hook.clone());
+        self.leave_elsewhere(binding.target(), give_up::KeyNow::Holds(binding.keys().mark()));
         let project = session.document().id();
         let (ready, waiting): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.parked).into_iter().partition(|entry| entry.project == project && entry.target == *binding.target());
@@ -755,8 +756,8 @@ impl RunHost {
         for entry in ready {
             // Stopped before it is known to have been sent: sending it now would be a new job.
             // Nor is anything left to send of one whose reply was lost: only its key, for its card's next run.
-            if entry.handle.remote_id.is_empty() && (entry.stopped || entry.staged.is_none()) {
-                self.give_up_unasked(entry);
+            if entry.is_lost() && (entry.stopped || entry.staged.is_none()) {
+                self.give_up_unasked(entry, "");
                 continue;
             }
             let up_to = bounded(session, entry.target.adapter(), &entry.model);
@@ -768,18 +769,30 @@ impl RunHost {
         self.publish_following();
     }
 
+    /// `target` has no key any more, or not yet again: no launch waits for a request to it whose reply was
+    /// lost. Its card's next run looks which key there is then.
+    pub fn without_key(&mut self, target: &nodecraft_types::ProviderTarget) {
+        self.leave_elsewhere(target, give_up::KeyNow::Removed);
+        self.publish_following();
+    }
+
+    /// The endpoints that requests whose reply was lost wait for, in whichever project.
+    pub fn waiting_for_replies(&self) -> BTreeSet<nodecraft_types::ProviderTarget> {
+        self.parked.iter().filter(|entry| entry.is_lost()).map(|entry| entry.target.clone()).collect()
+    }
+
     /// Ends a restored job that nobody asks for by itself: one that was stopped before the provider was
-    /// known to have it, or whose provider's key was replaced since. It may have been sent before the
+    /// known to have it, or that wasn't sent with the key in use now, `why` telling so. It may have been sent before the
     /// restart, so its charge stays unresolved, and it is kept until a person decides that charge, whether
     /// or not its price is known: running its card again asks for it under its old key instead of buying
     /// another, or says that it buys another. It is shown once. It was looked at and kept on purpose, so the
     /// launches it has waited start over.
-    fn give_up_unasked(&mut self, mut entry: Submitted) {
+    fn give_up_unasked(&mut self, mut entry: Submitted, why: &str) {
         entry.launches = 0;
         self.journal_changed = true;
-        settle_unresolved(&self.budget, &entry);
-        if !entry.ended && entry.is_elsewhere() && !entry.stopped {
-            self.give_up(entry.clone(), "its provider's key was replaced since it was sent");
+        leave_open(&self.budget, &entry);
+        if !entry.ended && entry.elsewhere && !entry.stopped {
+            self.give_up(entry.clone(), why);
         } else if !entry.ended {
             self.given_up.push(give_up::GivenUp { entry: entry.clone(), why: give_up::Why::Stopped });
         }
@@ -978,7 +991,7 @@ impl RunHost {
             let Some(template) = lock(&templates).get(&job).cloned() else {
                 return Err("it wasn't sent, because NodeCraft couldn't save it first".into());
             };
-            let entry = Submitted { key: sent.base.to_owned(), generation: sent.generation, staged: Some(staged.clone()), ..template };
+            let entry = Submitted { key: sent.base.to_owned(), generation: sent.generation, sent_with: sent.with, staged: Some(staged.clone()), ..template };
             shared.staging.insert((seq, job), entry);
             let Some(store) = shared.store() else { return Ok(()) };
             let journal = Journal { version: JOURNAL_VERSION, usage: lock(&log).clone(), submitted: shared.saved() };
@@ -1803,6 +1816,26 @@ fn settle_unresolved(budget: &JobBudget, entry: &Submitted) {
     let _ = log.settle_target(&entry.target, &key, cost, Charge::Unresolved);
 }
 
+/// [`settle_unresolved`] for one nobody asks for any more. Without a known price it had nothing in the log if
+/// NodeCraft stopped while it was sent: it is noted now, or its card's next run would buy it again unwarned.
+fn leave_open(budget: &JobBudget, entry: &Submitted) {
+    settle_unresolved(budget, entry);
+    if entry.is_lost() && entry.is_paid() && entry.estimate.is_none() {
+        let job = nodecraft_exec::cost::UnpricedJob {
+            at_ms: (budget.wall_clock_ms)(),
+            session: budget.session.clone(),
+            node: entry.node,
+            provider: entry.target.adapter().to_owned(),
+            instance: entry.target.instance(),
+            project: Some(entry.project),
+            model: entry.model.clone(),
+            idempotency_key: entry.sent_key(),
+            outcome: nodecraft_exec::cost::UnpricedOutcome::Unknown,
+        };
+        lock(&budget.log).note_lost(&entry.target, job);
+    }
+}
+
 /// Whether the catalog's price for `provider`'s `model` is the most it can cost.
 fn bounded(session: &Session, provider: &str, model: &str) -> bool {
     session.generation_catalog().is_ok_and(|generation| {
@@ -2161,7 +2194,8 @@ fn prepare(
             if recalled.is_none() {
                 unfinished::leave_decided(active, budget, spec);
             }
-            let asked_before = recalled.as_ref().is_some_and(|job| job.entry.handle.remote_id.is_empty());
+            // The key it was sent with, where its reply was lost: it is asked for with that one alone.
+            let asked_before = recalled.as_ref().filter(|job| job.entry.is_lost()).map(|job| job.entry.sent_with);
             let (launches, answered) = recalled.as_ref().map_or((0, 0), |job| (job.entry.launches, job.entry.answered));
             let (handle, staged) = recalled
                 .as_ref()
@@ -2203,7 +2237,8 @@ fn prepare(
                 staged: None,
                 stopped: false,
                 ended: false,
-                key_replaced: false,
+                sent_with: asked_before.flatten(),
+                elsewhere: false,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
                 technique: (node != step).then(|| crate::run_journal::InTechnique { item: active.run.item_of(spec.id) }),
@@ -2224,8 +2259,11 @@ fn prepare(
             lock(&active.templates).insert(spec.id, template);
             active.preparation.register(spec.id, Arc::clone(&active.asset_source), outputs.clone());
             active.runner.provider.register(spec.id, queued);
-            if asked_before {
-                active.runner.provider.sent_earlier(spec.id, &spec.idempotency_key, 0);
+            if let Some(sent_with) = asked_before
+                && !active.runner.provider.sent_earlier(spec.id, &spec.idempotency_key, 0, sent_with)
+            {
+                active.runner.provider.forget(spec.id);
+                return Err(give_up::ANOTHER_KEY.into());
             }
             active.provider_jobs.insert(spec.id);
         }
@@ -2458,7 +2496,7 @@ fn note_submitted(active: &mut Active) {
         let Some(template) = lock(&active.templates).get(&job).cloned() else { continue };
         // Followed by its handle from here on, not sent again; its staged copy goes once the
         // handle is saved.
-        active.journal.insert(job, Submitted { key, generation, handle, ..template });
+        active.journal.insert(job, Submitted { key, generation, handle, sent_with: None, ..template });
         active.journal_changed = true;
     }
 }

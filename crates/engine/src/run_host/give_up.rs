@@ -2,6 +2,7 @@
 //! plugin's grant is gone. Each ends like any other job that failed after it was sent: listed, told on its
 //! card, its charge open until a person settles it, and said to be so.
 use super::*;
+use crate::key_marks::{KeyMark, Whose};
 
 /// A restored job that ended, until the next pump tells it.
 pub(super) struct GivenUp {
@@ -13,6 +14,31 @@ pub(super) enum Why {
     /// A person stopped it before.
     Stopped,
     Failed(String),
+}
+
+/// Why a request whose reply was lost isn't asked for again with the key in use now.
+pub(super) const ANOTHER_KEY: &str = "its provider's key or address was changed since it was sent";
+const UNKNOWN_KEY: &str = "NodeCraft can't tell whether it was sent from the account whose key is in use now";
+const NO_KEY: &str = "its provider's key was removed since it was sent";
+
+/// The key a provider has now.
+#[derive(Clone, Copy)]
+pub(super) enum KeyNow {
+    /// With its mark, if there is one.
+    Holds(Option<KeyMark>),
+    Removed,
+}
+
+/// Why `entry` can't be asked for with `key`; `None` when it can.
+pub(super) fn not_asked(entry: &Submitted, key: KeyNow) -> Option<&'static str> {
+    match key {
+        KeyNow::Removed => entry.is_lost().then_some(NO_KEY),
+        KeyNow::Holds(mark) => match entry.whose(mark) {
+            Whose::Same => None,
+            Whose::Another => Some(ANOTHER_KEY),
+            Whose::Unknown => Some(UNKNOWN_KEY),
+        },
+    }
 }
 
 /// What the failure of a restored job has to say of its charge. Call once the runner has let go of it,
@@ -36,9 +62,28 @@ pub(super) fn with_charge(budget: &JobBudget, entry: &Submitted, reason: String)
 }
 
 impl RunHost {
+    /// Lets go of the requests to `target` that wait although their reply was lost and `key` isn't the one
+    /// they were sent with, whichever project they are of: nothing can settle them but a person, who may do
+    /// so at once.
+    pub(super) fn leave_elsewhere(&mut self, target: &nodecraft_types::ProviderTarget, key: KeyNow) {
+        let mut gone = Vec::new();
+        for entry in std::mem::take(&mut self.parked) {
+            match not_asked(&entry, key).filter(|_| entry.target == *target) {
+                Some(why) => gone.push((entry, why)),
+                None => self.parked.push(entry),
+            }
+        }
+        // Quotes say what becomes of them.
+        lock(&self.journal).reconciled |= !gone.is_empty();
+        for (mut entry, why) in gone {
+            entry.elsewhere = true;
+            self.give_up_unasked(entry, why);
+        }
+    }
+
     /// Gives up on a restored job: nothing asks for it any more. The next pump tells it ([`Self::tell_given_up`]).
     pub(super) fn give_up(&mut self, entry: Submitted, why: &str) {
-        settle_unresolved(&self.budget, &entry);
+        leave_open(&self.budget, &entry);
         self.followed.lose(&entry);
         self.given_up.push(GivenUp { entry, why: Why::Failed(format!("it couldn't be followed after a restart: {why}")) });
         self.journal_changed = true;

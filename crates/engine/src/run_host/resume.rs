@@ -4,7 +4,7 @@
 //! polled from the handle that brings. When it ends its charge
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
 //! be (see [`super::RunHost::resume`]): a batch's item in a partial result (#1239).
-use super::give_up::with_charge;
+use super::give_up::{ANOTHER_KEY, with_charge};
 use super::held::{self, Held};
 use super::made::{Came, Made};
 use super::unfinished::GIVEN_UP;
@@ -140,8 +140,9 @@ impl Resumes {
             runner.forget(id);
             return Err(Box::new((entry, error.message)));
         }
-        if entry.handle.remote_id.is_empty() {
-            runner.sent_earlier(id, &entry.key, entry.generation);
+        if entry.is_lost() && !runner.sent_earlier(id, &entry.key, entry.generation, entry.sent_with) {
+            runner.forget(id);
+            return Err(Box::new((entry, ANOTHER_KEY.into())));
         }
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
@@ -230,7 +231,7 @@ impl Resumes {
         for (id, handle) in submitted {
             if let Some((entry, _)) = self.live.get_mut(&id) {
                 entry.handle = handle;
-                entry.staged = None;
+                (entry.staged, entry.sent_with) = (None, None);
                 handled = true;
             }
         }

@@ -88,8 +88,8 @@ fn a_job_that_failed_at_its_provider_meanwhile_says_that_it_may_have_been_charge
     }
 }
 
-/// A request whose reply was lost, saved as it is while it is out, and marked since its provider's key was
-/// replaced: nobody was told yet that it ended.
+/// A request whose reply was lost, saved as it is while it is out, and noted to be another account's since a
+/// launch found another key: nobody was told yet that it ended.
 fn lost_to_a_replaced_key(ended: bool, stopped: bool) -> (Keeper, MemoryJournal, UsageLog) {
     let (keeper, journal) = (Keeper::default(), MemoryJournal::default());
     let mut f = fixture_on(&keeper, "a fox");
@@ -97,7 +97,7 @@ fn lost_to_a_replaced_key(ended: bool, stopped: bool) -> (Keeper, MemoryJournal,
     keeper.set("a fox", Mode::LoseReply);
     failure(&run(&mut f));
     let mut saved = journal.saved().unwrap();
-    (saved.submitted[0].ended, saved.submitted[0].stopped, saved.submitted[0].key_replaced) = (ended, stopped, true);
+    (saved.submitted[0].ended, saved.submitted[0].stopped, saved.submitted[0].elsewhere) = (ended, stopped, true);
     journal.save(&saved).unwrap();
     keeper.set("a fox", Mode::Answer);
     (keeper, journal, log(&f))
@@ -136,7 +136,10 @@ fn a_lost_request_of_a_replaced_key_waits_for_no_provider_and_no_project() {
                 assert!(notices.is_empty(), "{case}: it was told before: {notices:?}");
             } else {
                 let reason = failure(&notices);
-                assert!(reason.contains("its provider's key was replaced since it was sent") && reason.ends_with("; it may have been charged"), "{reason}");
+                assert!(
+                    reason.contains("its provider's key or address was changed since it was sent") && reason.ends_with("; it may have been charged"),
+                    "{reason}"
+                );
             }
             assert!(f.host.pump(&mut f.session).is_empty(), "{case}: it is told once");
             // The next launch finds it as this one left it, however many there are.
@@ -171,17 +174,25 @@ fn a_decision_right_after_the_launch_is_taken_and_a_stopped_one_is_told_once() {
 /// Its provider's key is replaced or removed while it waits for its provider or its project.
 #[test]
 fn a_key_replaced_while_a_lost_request_waits_ends_the_wait() {
-    for elsewhere in [false, true] {
+    for (elsewhere, removed) in [(false, false), (false, true), (true, false), (true, true)] {
         let (keeper, journal, charges) = lost_to_a_replaced_key(true, false);
         let mut saved = journal.saved().unwrap();
-        saved.submitted[0].key_replaced = false;
+        saved.submitted[0].elsewhere = false;
         journal.save(&saved).unwrap();
         let mut f = without_its_provider(&keeper, &journal, charges.clone(), elsewhere);
         f.host.pump(&mut f.session);
-        f.host.keys_replaced(&mut f.session, &["openai".to_owned()]);
+        assert_eq!(f.host.waiting_for_replies().into_iter().collect::<Vec<_>>(), [f.binding.target().clone()]);
+        f.host.without_key(&nodecraft_types::ProviderTarget::new("openai", None).unwrap());
         assert!(f.host.has_waiting() && decide(&mut f, "released").is_err(), "another provider's key changes nothing");
-        f.host.keys_replaced(&mut f.session, &["mock".to_owned()]);
-        assert!(!f.host.has_waiting());
+        let keeper = keeper.with_key_of(1);
+        if removed {
+            let target = f.binding.target().clone();
+            f.host.without_key(&target);
+        }
+        use_key(&mut f, 1);
+        let binding = f.binding.clone();
+        f.host.resume(&f.session, &binding);
+        assert!(!f.host.has_waiting() && f.host.waiting_for_replies().is_empty());
         if elsewhere {
             decide(&mut f, "released").unwrap();
             continue;
@@ -195,7 +206,7 @@ fn a_key_replaced_while_a_lost_request_waits_ends_the_wait() {
             }
             f.host.pump(&mut f.session);
             let quote = f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [PAINTER]})).unwrap();
-            assert_eq!(quote["may_pay_again"], json!([{"node": PAINTER, "requests": 1}]), "restart {restart}");
+            assert_eq!(quote["may_pay_again"], json!([{"node": PAINTER, "requests": 1}]), "restart {restart}, removed {removed}");
         }
         run(&mut f);
         assert_eq!((keeper.sent().len(), statuses(&f)), (2, vec![Charge::Unresolved, Charge::Actual]));

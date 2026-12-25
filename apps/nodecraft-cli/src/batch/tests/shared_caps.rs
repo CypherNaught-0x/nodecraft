@@ -38,21 +38,28 @@ fn paints() -> MockProvider {
 /// Bills every request, and says so on stderr. The reply about a prompt that starts with "lost" doesn't come
 /// back, and it would bill a key it knows again.
 #[derive(Default)]
-struct Lossy(std::sync::atomic::AtomicUsize);
+struct Lossy {
+    billed: std::sync::atomic::AtomicUsize,
+    /// The idempotency keys it was sent.
+    keys: std::sync::Mutex<Vec<String>>,
+    /// Says that it would not bill a key it knows again.
+    knows_keys: bool,
+}
 const BILLED: &str = "the provider billed it";
 impl nodecraft_providers::Provider for Lossy {
     fn id(&self) -> &str {
         "fal"
     }
     fn retry_ambiguous_submit(&self) -> bool {
-        false
+        self.knows_keys
     }
     fn submit<'a>(
         &'a self,
         job: &'a nodecraft_providers::ProviderJob,
     ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::Submission, nodecraft_providers::ProviderError>> {
         use nodecraft_providers::{Completed, ErrorKind as Kind, JobInput, Output, ProviderError, Submission};
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.billed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.keys.lock().unwrap().push(job.idempotency_key.clone());
         eprintln!("{BILLED}");
         let lost = job.inputs.iter().any(|input| matches!(input, JobInput::Text { text, .. } if text.starts_with("lost")));
         Box::pin(async move {
@@ -115,7 +122,7 @@ fn a_request_an_earlier_program_lost_is_warned_of_before_it_is_bought_again() {
     // The row after the lost one doesn't make up for it: they are the parts of one run.
     let report = run(out.path(), settings.path(), &[vec!["lost fox"], vec!["an owl"]], false, provider.clone()).unwrap();
     assert_eq!((&report["rows"][0]["status"], &report["rows"][1]["status"]), (&json!("failed"), &json!("done")), "{report}");
-    assert_eq!(provider.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(provider.billed.load(std::sync::atomic::Ordering::SeqCst), 2);
 
     let before = files(settings.path());
     let (quote, text) = quoted(settings.path());
@@ -140,6 +147,30 @@ fn a_request_an_earlier_program_lost_is_warned_of_before_it_is_bought_again() {
     // It has its result now, so nothing is owed any more.
     let (quote, text) = quoted(settings.path());
     assert!(quote["may_pay_again"] == json!([]) && !text.contains("charged again"), "{text}");
+}
+
+/// The provider's key is another one by the next run, as when it was changed in the app or the keychain. A
+/// program of its own never asks under a key an earlier one used: whichever account is asked, it buys anew,
+/// says so first, and each request that may have been charged counts once.
+#[test]
+fn what_was_lost_with_another_key_is_never_asked_for_under_the_old_one() {
+    for knows_keys in [false, true] {
+        let settings = tempfile::tempdir().unwrap();
+        save_caps(settings.path(), "total_usd_cents = 500");
+        let accounts = [0, 1].map(|_| Arc::new(Lossy { knows_keys, ..Lossy::default() }));
+        let out = tempfile::tempdir().unwrap();
+        run(out.path(), settings.path(), &[vec!["lost fox"]], false, accounts[0].clone()).unwrap();
+        assert_eq!(spent(settings.path()), PICTURE, "it may have been charged");
+        let (quote, text) = quoted(settings.path());
+        assert!(quote["may_pay_again"][0]["requests"] == 1 && text.contains(WARNED), "{text}");
+        let out = tempfile::tempdir().unwrap();
+        let report = run(out.path(), settings.path(), &[vec!["fox"]], false, accounts[1].clone()).unwrap();
+        assert_eq!(report["rows"][0]["status"], "done", "{report}");
+        // Within its run a provider that knows keys is asked a few times more under the same one.
+        let jobs = accounts.each_ref().map(|account| account.keys.lock().unwrap().iter().cloned().collect::<std::collections::BTreeSet<_>>());
+        assert!(jobs.each_ref().map(|keys| keys.len()) == [1, 1] && jobs[0] != jobs[1], "{jobs:?}");
+        assert_eq!(spent(settings.path()), 2 * PICTURE, "one charge for each");
+    }
 }
 
 /// What a child process does; nothing in an ordinary test run.

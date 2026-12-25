@@ -105,8 +105,12 @@ fn going(accounts: &Arc<Accounts>) -> (Chain, Arc<Keyed>) {
     (f, keys)
 }
 
+fn door(key: &'static str, account: char, accounts: &Arc<Accounts>) -> Result<Arc<dyn Provider>, String> {
+    Ok(Arc::new(Door(key, account, Arc::clone(accounts))))
+}
+
 fn replace(keys: &Keyed, key: &'static str, account: char, accounts: &Arc<Accounts>) {
-    keys.renewed(keys.replaced(), Ok(Arc::new(Door(key, account, Arc::clone(accounts)))));
+    keys.renewed(keys.replaced(), door(key, account, accounts));
 }
 
 fn sent(accounts: &Accounts) -> Vec<(&'static str, char)> {
@@ -126,13 +130,13 @@ fn a_later_step_of_a_run_waits_for_the_new_key_and_goes_out_with_it() {
     let change = keys.replaced();
     accounts.open.store(true, Ordering::SeqCst);
     f.until(|f| f.results([FIRST]) == [1]);
-    keys.renewed(earlier, Ok(Arc::new(Door("between", 'A', Arc::clone(&accounts)))));
+    keys.renewed(earlier, door("between", 'A', &accounts));
     for _ in 0..50 {
         f.notices.extend(f.host.pump(&mut f.session));
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(sent(&accounts), [("first", 'A')], "nothing goes out while the new key is read");
-    keys.renewed(change, Ok(Arc::new(Door("second", 'B', Arc::clone(&accounts)))));
+    keys.renewed(change, door("second", 'B', &accounts));
     f.done();
     assert_eq!(sent(&accounts), [("first", 'A'), ("second", 'B')]);
     assert_eq!((f.results([FIRST, SECOND]), spent(&f)), ([1, 1], 2 * PRICE), "{:?}", f.notices);
@@ -217,7 +221,7 @@ fn a_request_that_may_have_been_taken_is_sent_again_to_the_same_account() {
 fn a_removed_key_sends_nothing_more_and_costs_nothing_more() {
     let accounts = Arc::new(Accounts::default());
     let (mut f, keys) = going(&accounts);
-    keys.renewed(keys.replaced(), Err("Mock needs an API key".into()));
+    keys.renewed(keys.replaced(), Err::<Arc<dyn Provider>, _>("Mock needs an API key".into()));
     accounts.open.store(true, Ordering::SeqCst);
     f.done();
     assert_eq!((sent(&accounts), f.results([FIRST, SECOND]), spent(&f)), (vec![("first", 'A')], [1, 0], PRICE), "{:?}", f.notices);

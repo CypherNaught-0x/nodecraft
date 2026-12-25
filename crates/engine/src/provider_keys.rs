@@ -6,11 +6,10 @@
 //! has the new one ([`Keyed::renewed`]). A request that wasn't sent yet waits for that, and isn't sent at
 //! all where there is none. A job the provider has is followed with the key it was sent with, and with the
 //! others once that one is refused: which of them the provider takes isn't known here.
-use crate::plugin_runtime::is_plugin;
+use crate::key_marks::{KeyMark, Made, Whose};
 use crate::provider_setup;
 use crate::secrets::Account;
 use crate::settings::ProviderSettings;
-use nodecraft_plugin::id::PLUGIN_PREFIX;
 use nodecraft_providers::{CancelSignal, Clock, Completed, ErrorKind, Provider, RunFailure, RunLimits, RunUpdate};
 use std::{
     future::poll_fn,
@@ -34,14 +33,6 @@ pub fn uses_account(slot: &str, settings: &ProviderSettings, account: &str) -> b
     })
 }
 
-/// Whether what `adapter` was sent so far may be at an account it has no key of any more, now that the keys
-/// of `accounts` were replaced or removed. Where that can't be told apart, for a plugin, it may.
-pub(crate) fn concerns(accounts: &[String], adapter: &str) -> bool {
-    let settings = ProviderSettings::default();
-    let uses = |account: &String| if is_plugin(adapter) { account.starts_with(PLUGIN_PREFIX) } else { uses_account(adapter, &settings, account) };
-    accounts.iter().any(uses)
-}
-
 /// Most adapters kept to follow jobs with. A job that is being followed holds its own as well.
 const MAX_KEYS: usize = 8;
 
@@ -57,7 +48,7 @@ enum Now {
 
 struct Inner {
     /// Newest last, never empty.
-    adapters: Vec<Arc<dyn Provider>>,
+    adapters: Vec<Made>,
     now: Now,
     /// How often the key changed: an adapter built before the last time is out of date.
     changes: u64,
@@ -73,8 +64,8 @@ impl std::fmt::Debug for Keyed {
 }
 
 impl Keyed {
-    pub fn new(adapter: Arc<dyn Provider>) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Inner { adapters: vec![adapter], now: Now::Ready, changes: 0 })))
+    pub fn new(adapter: impl Into<Made>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Inner { adapters: vec![adapter.into()], now: Now::Ready, changes: 0 })))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -83,13 +74,25 @@ impl Keyed {
 
     /// The adapter with the newest key there is.
     pub fn newest(&self) -> Option<Arc<dyn Provider>> {
-        self.lock().adapters.last().cloned()
+        self.lock().adapters.last().map(|made| Arc::clone(&made.provider))
     }
 
-    /// Whether `adapter` has the key that holds now.
-    pub(crate) fn holds(&self, adapter: &Arc<dyn Provider>) -> bool {
+    /// The mark of the key that holds now; none while it is being read, and where there is no key.
+    pub(crate) fn mark(&self) -> Option<KeyMark> {
         let inner = self.lock();
-        matches!(inner.now, Now::Ready) && inner.adapters.last().is_some_and(|newest| Arc::ptr_eq(newest, adapter))
+        inner.adapters.last().filter(|_| matches!(inner.now, Now::Ready)).and_then(|made| made.key)
+    }
+
+    /// The mark of the key that `adapter`, one of those here, has.
+    pub(crate) fn mark_of(&self, adapter: &Arc<dyn Provider>) -> Option<KeyMark> {
+        self.lock().adapters.iter().find(|made| Arc::ptr_eq(&made.provider, adapter)).and_then(|made| made.key)
+    }
+
+    /// The newest adapter that can be asked for a request sent with the key `sent_with`, although its reply
+    /// was lost: one with that very key, or of a server that knows its jobs whatever the key.
+    pub(crate) fn that_sent(&self, sent_with: Option<KeyMark>) -> Option<Arc<dyn Provider>> {
+        let same = |made: &&Made| Whose::of(sent_with, made.key) == Whose::Same;
+        self.lock().adapters.iter().rev().find(same).map(|made| Arc::clone(&made.provider))
     }
 
     /// Its key changed: nothing more is sent until [`Self::renewed`] is told the number this returns.
@@ -104,13 +107,16 @@ impl Keyed {
 
     /// The adapter built after change number `change`, or why there is none. One for an earlier change
     /// than the last is out of date already.
-    pub fn renewed(&self, change: u64, adapter: Result<Arc<dyn Provider>, String>) {
+    pub fn renewed(&self, change: u64, adapter: Result<impl Into<Made>, String>) {
         let mut inner = self.lock();
         if inner.changes != change {
             return;
         }
         let now = match adapter {
             Ok(adapter) => {
+                let mut adapter = adapter.into();
+                // The key changed, and nobody here knows from what to what.
+                adapter.key = adapter.key.filter(|key| *key != KeyMark::NONE);
                 inner.adapters.push(adapter);
                 if inner.adapters.len() > MAX_KEYS {
                     inner.adapters.remove(0);
@@ -133,7 +139,7 @@ impl Keyed {
             {
                 let mut inner = self.lock();
                 match &mut inner.now {
-                    Now::Ready => return Poll::Ready(inner.adapters.last().cloned().map(Ok)),
+                    Now::Ready => return Poll::Ready(inner.adapters.last().map(|made| Ok(Arc::clone(&made.provider)))),
                     Now::Gone(reason) => return Poll::Ready(Some(Err(reason.clone()))),
                     Now::Renewing(waiting) => {
                         if !waiting.iter().any(|waker| waker.will_wake(cx.waker())) {
@@ -163,7 +169,7 @@ impl Keyed {
     ) -> Result<Completed, RunFailure> {
         let Some(handle) = refused.unfinished().filter(|_| refused.error.kind == ErrorKind::Auth).cloned() else { return Err(refused) };
         let _ = self.to_send(cancel).await;
-        let others: Vec<_> = self.lock().adapters.iter().rev().filter(|adapter| !Arc::ptr_eq(adapter, asked)).cloned().collect();
+        let others: Vec<_> = self.lock().adapters.iter().rev().map(|made| Arc::clone(&made.provider)).filter(|adapter| !Arc::ptr_eq(adapter, asked)).collect();
         let mut stopped = None;
         for adapter in others {
             // Whether this one said that the job waits or runs: another account may call it failed or

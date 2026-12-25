@@ -649,10 +649,13 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     let resumable = owned(&mut run_plan.resumable(canvas));
     let may_pay_again = resources
         .get::<crate::run_host::MayPayAgain>()
-        .map(|again| again.json(that_cost(&priced).map(|step| (step, expanded.owner(step))), MAX_LISTED))
+        .map(|again| again.json(that_cost(&priced).map(|step| (step, expanded.owner(step))), &c.routing.routing, MAX_LISTED))
         .unwrap_or_else(|| json!([]));
-    let asked_again =
-        resources.get::<crate::run_host::MayPayAgain>().map(|again| owned(&mut that_cost(&priced).filter(|step| again.asks_again(*step)))).unwrap_or_default();
+    let asked_again = resources
+        .get::<crate::run_host::MayPayAgain>()
+        .map(|again| again.asked_again(that_cost(&priced).map(|step| (step, expanded.owner(step))), &c.routing.routing))
+        .unwrap_or_default();
+    let asked_again: Vec<NodeId> = asked_again.into_iter().take(MAX_LISTED).collect();
     let later = run_plan.steps.iter().filter(|step| step.jobs.is_none()).map(|step| step.node).collect();
     let provisional = owned(&mut admission.provisional.iter().copied());
     let quoted = owned(&mut quoted.into_iter());
@@ -774,7 +777,7 @@ pub struct PreparedRun {
     media: u64,
     /// How many requests it buys again that an earlier run may have been charged for (`may_pay_again` of
     /// `run.quote`).
-    pays_again: u64,
+    pays_again: crate::run_host::Again,
     project: nodecraft_types::ProjectId,
 }
 impl PreparedRun {
@@ -835,7 +838,12 @@ impl PreparedRun {
     }
     /// How many requests the run buys again that may already have been charged.
     pub fn pays_again(&self) -> u64 {
-        self.pays_again
+        self.pays_again.requests.into()
+    }
+
+    /// How many of them were perhaps sent from another account than the one in use: nobody knows.
+    pub fn account_unknown(&self) -> u64 {
+        self.pays_again.account_unknown.into()
     }
     /// How many jobs of unknown price the run may admit.
     pub fn unpriced_jobs(&self) -> u64 {
@@ -1005,7 +1013,8 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::Conflict, reason));
     }
     let bound = accept.token.clone();
-    let pays_again = c.resources.get::<crate::run_host::MayPayAgain>().map_or(0, |again| again.count(that_cost(&quote)));
+    let sends = that_cost(&quote).map(|step| (step, expanded.inner.get(&step).copied().unwrap_or(step)));
+    let pays_again = c.resources.get::<crate::run_host::MayPayAgain>().map(|again| again.count(sends, &c.routing.routing)).unwrap_or_default();
     Ok(Effect::PreparedRun {
         prepared: Box::new(PreparedRun {
             admitted,
@@ -1237,7 +1246,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: quote_schema,
-            params_doc: "{canvas, mode: selected|with_upstream|from_here|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId, variations?: {NodeId: count}, if_outdated?: [NodeId]} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, may_pay_again, asked_again, quoted, up_to, usual, reused, waiting, waiting_total, alike, reads, requests, requests_complete, blocked?, token}. `nodes` is used by selected, with_upstream and from_here. `from_here` (run.from_here) runs the named cards and everything after them that has to be made again, and nothing before them. `variations` runs at most that many of a card's variations, each a new result, for making only those an earlier run didn't: {NodeId: count} for cards in `nodes`, with selected and with_upstream. `if_outdated`, with the same two, names cards in `nodes` that run only when a card they read runs too, or their result is out of date, part-made or missing; otherwise they keep it and are listed in `reused`. It is for the cards between two others, which would feed the later one an old result if they were left out. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input. These two and `from_here` list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reads` lists [{node, from, state}] for results of cards the run doesn't run (first 500): `missing` (`from` has none, which blocks the run), `bypassed` (`from` is bypassed with nothing to pass on, which blocks it too) and, with from_here, `outdated` (used as it is although it is out of date). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project, and those in `if_outdated` that keep theirs: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `usual` lists [{node, model, jobs, currency, each}] for nodes without a price: `each` is the most one of the last jobs of that model cost here, or null when none did. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `may_pay_again` lists [{node, requests}] for nodes whose last run sent requests that may have been charged and brought no result, and that this run doesn't ask for again but sends anew, at a charge of their own: look for them in the provider account first, or settle them (usage.unresolved). `asked_again` lists the nodes whose last run sent such requests too, but that this run asks for again under the key they had, which buys nothing twice. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
+            params_doc: "{canvas, mode: selected|with_upstream|from_here|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId, variations?: {NodeId: count}, if_outdated?: [NodeId]} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, may_pay_again, asked_again, quoted, up_to, usual, reused, waiting, waiting_total, alike, reads, requests, requests_complete, blocked?, token}. `nodes` is used by selected, with_upstream and from_here. `from_here` (run.from_here) runs the named cards and everything after them that has to be made again, and nothing before them. `variations` runs at most that many of a card's variations, each a new result, for making only those an earlier run didn't: {NodeId: count} for cards in `nodes`, with selected and with_upstream. `if_outdated`, with the same two, names cards in `nodes` that run only when a card they read runs too, or their result is out of date, part-made or missing; otherwise they keep it and are listed in `reused`. It is for the cards between two others, which would feed the later one an old result if they were left out. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input. These two and `from_here` list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reads` lists [{node, from, state}] for results of cards the run doesn't run (first 500): `missing` (`from` has none, which blocks the run), `bypassed` (`from` is bypassed with nothing to pass on, which blocks it too) and, with from_here, `outdated` (used as it is although it is out of date). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project, and those in `if_outdated` that keep theirs: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `usual` lists [{node, model, jobs, currency, each}] for nodes without a price: `each` is the most one of the last jobs of that model cost here, or null when none did. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `may_pay_again` lists [{node, requests}] for nodes whose last run sent requests that may have been charged and brought no result, and that this run doesn't ask for again but sends anew, at a charge of their own: look for them in the provider account first, or settle them (usage.unresolved). `account_unknown`, when there, says for how many of them nobody knows whether they were sent from the account whose key is in use now. `asked_again` lists the nodes whose last run sent such requests too, but that this run asks for again under the key they had, which buys nothing twice. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
             enabled: enabled_quote,
             run: run_quote,
         },

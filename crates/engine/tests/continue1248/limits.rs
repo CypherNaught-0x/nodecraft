@@ -2,6 +2,9 @@
 //! of jobs is known before anything is sent, a run that stopped at its limit goes on with what is missing,
 //! and a technique's next run uses what the last one paid for. The provider counts what it bills.
 use super::*;
+use nodecraft_engine::key_marks::{KeyMark, Made};
+use nodecraft_engine::provider_keys::Keyed;
+use nodecraft_engine::provider_routing::RegisteredProvider;
 use nodecraft_engine::run_jobs::{JobState, is_limit_stop};
 use nodecraft_nodes::generation::TEXT_KIND;
 use nodecraft_providers::{
@@ -200,18 +203,31 @@ fn limited_by(meter: Meter, pricing: &str, told: bool) -> Limited {
         let into = canvas(&s).nodes()[&TOLD].inputs[0].name.clone();
         wire(&mut s, (FOX, "out"), (TOLD, &into), 0);
     }
-    let canvases = s.document().canvases();
-    let inner: Vec<NodeId> = nodecraft_exec::technique::expand(canvases, &canvases[&C], s.kinds()).unwrap().inner.keys().copied().collect();
-    let mut routing = ProviderRouting::new();
-    let binding = routing.bind_default(Arc::new(meter.clone())).unwrap();
-    for card in inner.iter().chain([&READER, &FILM]) {
-        routing.select(*card, "mock", binding.target()).unwrap();
-    }
+    let routing = routed(&s, &meter, 0);
     s.set_provider_routing(routing).unwrap();
     Limited { s, host, meter, budget }
 }
 
+/// Every card on `meter`, asked with the key called `key`.
+fn routed(s: &Session, meter: &Meter, key: u32) -> ProviderRouting {
+    let canvases = s.document().canvases();
+    let inner: Vec<NodeId> = nodecraft_exec::technique::expand(canvases, &canvases[&C], s.kinds()).unwrap().inner.keys().copied().collect();
+    let adapter: Arc<dyn Provider> = Arc::new(meter.clone());
+    let keys = Keyed::new(Made::new(Arc::clone(&adapter), Some(KeyMark::numbered(key))));
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind(RegisteredProvider::default_instance(adapter).unwrap().with_keys(keys)).unwrap();
+    for card in inner.iter().chain([&READER, &FILM]) {
+        routing.select(*card, "mock", binding.target()).unwrap();
+    }
+    routing
+}
+
 impl Limited {
+    /// Another key of its provider is in use from here on.
+    fn another_key(&mut self) {
+        let routing = routed(&self.s, &self.meter, 1);
+        self.s.set_provider_routing(routing).unwrap();
+    }
     /// Runs `nodes` as their quote says, up to `stop_at`, and answers how many jobs were billed.
     fn run(&mut self, nodes: &[NodeId], stop_at: Option<u64>) -> usize {
         let before = self.meter.billed();

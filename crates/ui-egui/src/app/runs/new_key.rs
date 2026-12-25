@@ -1,13 +1,11 @@
 //! A key replaced while runs go on (#1264): what they send from then on goes out with the new one, as
 //! a new run does. The adapter is built again on the provider thread, and until it is there nothing is
 //! sent with it ([`Keyed`]); jobs that were sent before are followed all the same.
-use super::{Board, For, PluginGrant, ProviderSettings, Runs, is_plugin};
-use nodecraft_engine::Session;
+use super::{Board, For, Made, PluginGrant, ProviderSettings, Runs, is_plugin, slot_of};
 use nodecraft_engine::provider_keys::{self, Keyed};
 use nodecraft_engine::provider_setup::{Readiness, slot_adapter};
-use nodecraft_providers::Provider;
-use nodecraft_types::ErrorKind;
-use std::collections::BTreeMap;
+use nodecraft_types::{ErrorKind, ProviderTarget};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 /// An adapter that was built, and what it was built from. Runs may hold it after it is forgotten.
@@ -35,6 +33,9 @@ pub(super) struct NewKeys {
     unasked: Vec<Renewal>,
     asked: BTreeMap<u64, Renewal>,
     next: u64,
+    /// Where requests whose reply was lost wait, with a key that changed since: it is looked at again, whichever
+    /// project is open.
+    pub(super) look_again: BTreeSet<ProviderTarget>,
 }
 
 fn grant_of(plugins: &Board, slot: &str) -> Option<PluginGrant> {
@@ -65,9 +66,14 @@ impl Runs {
     }
 
     /// The keys of `accounts` were replaced or removed: runs that go on get adapters with the keys that
-    /// hold now.
-    pub(in crate::app) fn keys_changed(&mut self, session: &mut Session, accounts: &[String]) {
-        self.host.keys_replaced(session, accounts);
+    /// hold now. Whether that is another key is known once it was read ([`nodecraft_engine::key_marks`]).
+    pub(in crate::app) fn keys_changed(&mut self, accounts: &[String], settings: &ProviderSettings) {
+        // Which account a plugin's is, is known for its adapters alone.
+        let uses = |target: &ProviderTarget| {
+            let slot = slot_of(target, settings);
+            is_plugin(target.adapter()) || slot.is_some_and(|slot| accounts.iter().any(|account| provider_keys::uses_account(&slot, settings, account)))
+        };
+        self.new_keys.look_again.extend(self.host.waiting_for_replies().into_iter().filter(uses));
         let built = std::mem::take(&mut self.new_keys.built);
         for built in built {
             // Kept when a run holds it, or the setup does for one to come.
@@ -93,20 +99,20 @@ impl Runs {
                     self.new_keys.asked.insert(id, renewal);
                 }
                 Err(error) if error.kind == ErrorKind::Busy => self.new_keys.unasked.push(renewal),
-                Err(error) => keys.renewed(renewal.change, Err(error.message)),
+                Err(error) => keys.renewed(renewal.change, Err::<Made, _>(error.message)),
             }
         }
     }
 
     /// The provider thread's answer to the one asked for as `id`.
-    pub(super) fn key_made(&mut self, id: u64, result: Result<Arc<dyn Provider>, Readiness>) {
+    pub(super) fn key_made(&mut self, id: u64, result: Result<Made, Readiness>) {
         let Some(renewal) = self.new_keys.asked.remove(&id) else { return };
         let Some(keys) = renewal.keys.upgrade() else { return };
         let adapter = slot_adapter(&renewal.slot);
         let made = match result {
             // Never one built under another grant than its jobs were agreed to under.
             Ok(_) if is_plugin(&renewal.slot) && grant_of(&self.plugins, &renewal.slot) != renewal.grant => Err("its plugin changed while it ran".to_owned()),
-            Ok(provider) if provider.id() == adapter => Ok(provider),
+            Ok(made) if made.provider().id() == adapter => Ok(made),
             Ok(_) => Err("the adapter reports a different id".to_owned()),
             Err(why) => Err(why.message(adapter).unwrap_or_default()),
         };

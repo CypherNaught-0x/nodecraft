@@ -3,17 +3,47 @@
 //! knows with the job it has, or because NodeCraft stopped asking. `run.quote` says so before anything is
 //! sent, and so does what the in-canvas agent asks a person to approve. What the host still keeps to ask for
 //! again ([`super::unfinished`]) isn't bought twice: the quote only names its card, since whether it was
-//! billed is open.
+//! billed is open. But where its reply was lost, that takes the very key it was sent with, so each quote
+//! compares that with the one in use ([`crate::key_marks`]).
+use crate::key_marks::{KeyMark, Whose};
+use crate::provider_routing::ProviderRouting;
 use crate::run_journal::Submitted;
 use nodecraft_exec::cost::{Charge, UnpricedOutcome, UsageLog};
-use nodecraft_types::{NodeId, ProjectId, ProviderInstanceId};
+use nodecraft_types::{NodeId, ProjectId, ProviderInstanceId, ProviderTarget};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How the usage log names a request: adapter, instance and key.
 type Request<'a> = (&'a str, Option<ProviderInstanceId>, &'a str);
 
 /// [`LastRun`] while it is read.
-type Read<'a> = (u64, &'a str, BTreeSet<Request<'a>>, bool);
+type Read<'a> = (u64, &'a str, BTreeSet<Request<'a>>, Vec<&'a Kept>);
+
+/// A request that is kept to be asked for again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Kept {
+    target: ProviderTarget,
+    /// Its reply was lost: see [`Submitted::whose`].
+    lost: bool,
+    sent_with: Option<KeyMark>,
+    elsewhere: bool,
+}
+
+impl Kept {
+    /// Whether a run routed by `routing` asks for it, or buys it again.
+    fn whose(&self, routing: &ProviderRouting) -> Whose {
+        if !self.lost {
+            return Whose::Same;
+        }
+        match routing.find_parts(self.target.adapter(), self.target.instance()) {
+            Ok(binding) if binding.keys().that_sent(self.sent_with).is_some() => Whose::Same,
+            Ok(binding) => Whose::of(self.sent_with, binding.keys().mark()),
+            // Nothing can start before its provider is there, and the price is worked out again then.
+            Err(_) if !self.elsewhere => Whose::Same,
+            Err(_) if self.sent_with.is_some() => Whose::Another,
+            Err(_) => Whose::Unknown,
+        }
+    }
+}
 
 /// The run a request was made for: everything before the job's number in its key, or its session where the
 /// runs of that are one ([`crate::spending::ONE_RUN`]).
@@ -28,8 +58,8 @@ struct LastRun {
     at_ms: u64,
     run: String,
     open: BTreeSet<(String, Option<ProviderInstanceId>, String)>,
-    /// Whether others are kept to be asked for again under the key they had.
-    asked_again: bool,
+    /// The others, which are kept to be asked for again under the key they had.
+    kept: Vec<Kept>,
 }
 
 /// The last run of each step, by project, as usage logs tell it: what an earlier run left has been bought
@@ -41,11 +71,11 @@ impl LastRuns {
     /// Those in the log of another program, which has `ended` or not: what one that ended had out may have
     /// been billed too.
     pub fn of(log: &UsageLog, ended: bool) -> Self {
-        Self::read(log, None, ended, &BTreeSet::new())
+        Self::read(log, None, ended, &BTreeMap::new())
     }
 
     /// Those in `log`, of `project` alone if given. The requests `kept` to be asked for again aren't open.
-    fn read(log: &UsageLog, project: Option<ProjectId>, ended: bool, kept: &BTreeSet<Request<'_>>) -> Self {
+    fn read(log: &UsageLog, project: Option<ProjectId>, ended: bool, kept: &BTreeMap<Request<'_>, Kept>) -> Self {
         let charged = log.entries().chain(log.pending()).map(|entry| {
             let request: Request<'_> = (&entry.provider, entry.instance, &entry.idempotency_key);
             let open = entry.status == Charge::Unresolved || ended && entry.status == Charge::Estimate;
@@ -60,22 +90,22 @@ impl LastRuns {
         let mut last: BTreeMap<(ProjectId, NodeId), Read<'_>> = BTreeMap::new();
         for (project, node, at, run, request, open) in requests {
             let Some(project) = project else { continue };
-            let known = last.entry((project, node)).or_insert_with(|| (at, run, BTreeSet::new(), false));
+            let known = last.entry((project, node)).or_insert_with(|| (at, run, BTreeSet::new(), Vec::new()));
             if known.1 != run {
-                *known = (at, run, BTreeSet::new(), false);
+                *known = (at, run, BTreeSet::new(), Vec::new());
             }
             known.0 = at;
-            if open && kept.contains(&request) {
-                known.3 = true;
-            } else if open {
-                known.2.insert(request);
+            match kept.get(&request).filter(|_| open) {
+                Some(kept) => known.3.push(kept),
+                None if open => drop(known.2.insert(request)),
+                None => {}
             }
         }
-        let owned = |(at_ms, run, open, asked_again): Read<'_>| LastRun {
+        let owned = |(at_ms, run, open, kept): Read<'_>| LastRun {
             at_ms,
             run: run.to_owned(),
             open: open.into_iter().map(|(adapter, instance, key)| (adapter.to_owned(), instance, key.to_owned())).collect(),
-            asked_again,
+            kept: kept.into_iter().cloned().collect(),
         };
         Self(last.into_iter().map(|(step, run)| (step, owned(run))).collect())
     }
@@ -99,48 +129,97 @@ impl LastRuns {
     }
 }
 
-/// The steps of the open project whose last run left such requests, and how many.
-pub(crate) struct MayPayAgain {
-    again: BTreeMap<NodeId, u32>,
-    /// Those whose last run left requests that may have been billed and are asked for again under the key
-    /// they had: nothing is bought twice, but whether they were billed is open all the same.
-    asked_again: BTreeSet<NodeId>,
+/// The steps of the open project whose last run left such requests.
+pub(crate) struct MayPayAgain(BTreeMap<NodeId, Left>);
+
+/// What the last run of a step left: how many that nobody asks for again, and those that are kept.
+struct Left {
+    at_ms: u64,
+    open: u32,
+    kept: Vec<Kept>,
+}
+
+/// What a run buys again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Again {
+    pub(crate) requests: u32,
+    /// How many of them may be at the account that is in use, or at another: nobody knows.
+    pub(crate) account_unknown: u32,
+}
+
+impl Again {
+    fn add(&mut self, more: Self) {
+        self.requests = self.requests.saturating_add(more.requests);
+        self.account_unknown = self.account_unknown.saturating_add(more.account_unknown);
+    }
 }
 
 impl MayPayAgain {
     /// What `log`, and the logs of other programs, say of the open project's steps, `kept` being the saved
-    /// jobs that are still asked for here. What another program could still ask for, this one can't.
+    /// jobs that may still be asked for here. What another program could still ask for, this one can't.
     pub(super) fn of<'a>(log: &UsageLog, project: ProjectId, kept: impl Iterator<Item = &'a Submitted>, elsewhere: &LastRuns) -> Self {
-        let kept: Vec<_> = kept.map(|entry| (&entry.target, entry.sent_key())).collect();
-        let kept = kept.iter().map(|(target, key)| (target.adapter(), target.instance(), key.as_str())).collect();
+        let kept: Vec<_> = kept.map(|entry| (entry, entry.sent_key())).collect();
+        let of = |entry: &Submitted| Kept { target: entry.target.clone(), lost: entry.is_lost(), sent_with: entry.sent_with, elsewhere: entry.elsewhere };
+        let kept = kept.iter().map(|(entry, key)| ((entry.target.adapter(), entry.target.instance(), key.as_str()), of(entry))).collect();
         let mut last = LastRuns::read(log, Some(project), false, &kept);
         last.add(LastRuns(elsewhere.0.iter().filter(|((of, _), _)| *of == project).map(|(step, run)| (*step, run.clone())).collect()));
-        let asked_again = last.0.iter().filter(|(_, run)| run.asked_again).map(|((_, node), _)| *node).collect();
-        let open = last.0.into_iter().map(|((_, node), run)| (node, u32::try_from(run.open.len()).unwrap_or(u32::MAX)));
-        Self { again: open.filter(|(_, open)| *open > 0).collect(), asked_again }
+        let left = |run: LastRun| Left { at_ms: run.at_ms, open: u32::try_from(run.open.len()).unwrap_or(u32::MAX), kept: run.kept };
+        Self(last.0.into_iter().map(|((_, node), run)| (node, left(run))).collect())
     }
 
-    /// Whether `step` asks again, under the key it had, for something that may have been billed.
-    pub(crate) fn asks_again(&self, step: NodeId) -> bool {
-        self.asked_again.contains(&step)
+    /// `steps`, given with the card each belongs to, and the card of each technique as well: what NodeCraft was
+    /// told of it after a restart is noted under that, not under its step. A later run of its steps makes up
+    /// for it.
+    fn with_cards(&self, steps: impl Iterator<Item = (NodeId, NodeId)>) -> BTreeSet<(NodeId, NodeId)> {
+        let mut steps: BTreeSet<_> = steps.collect();
+        let mut cards: BTreeMap<NodeId, u64> = BTreeMap::new();
+        for (step, card) in steps.iter().filter(|(step, card)| step != card) {
+            let latest = cards.entry(*card).or_default();
+            *latest = (*latest).max(self.0.get(step).map_or(0, |left| left.at_ms));
+        }
+        let open = cards.into_iter().filter(|(card, latest)| self.0.get(card).is_some_and(|left| left.at_ms >= *latest));
+        steps.extend(open.map(|(card, _)| (card, card)));
+        steps
     }
 
-    /// How many of them a run that sends something for `steps` buys again.
-    pub(crate) fn count(&self, steps: impl Iterator<Item = NodeId>) -> u64 {
-        let steps: BTreeSet<_> = steps.collect();
-        steps.iter().filter_map(|step| self.again.get(step)).fold(0, |all, open| all.saturating_add(u64::from(*open)))
+    /// The cards of `steps`, given like that, for which a run routed by `routing` asks again for something that
+    /// may have been billed, under the key it had: nothing is bought twice, but whether it was billed is open
+    /// all the same.
+    pub(crate) fn asked_again(&self, steps: impl Iterator<Item = (NodeId, NodeId)>, routing: &ProviderRouting) -> BTreeSet<NodeId> {
+        let asks = |step: &NodeId| self.0.get(step).is_some_and(|left| left.kept.iter().any(|kept| kept.whose(routing) == Whose::Same));
+        self.with_cards(steps).into_iter().filter(|(step, _)| asks(step)).map(|(_, card)| card).collect()
     }
 
-    /// For `steps`, given with the card each belongs to: `[{node, requests}]`, once for each card.
-    pub(crate) fn json(&self, steps: impl Iterator<Item = (NodeId, NodeId)>, most: usize) -> serde_json::Value {
-        let mut cards: BTreeMap<NodeId, u32> = BTreeMap::new();
-        for (step, card) in steps {
-            if let Some(open) = self.again.get(&step) {
-                let requests = cards.entry(card).or_default();
-                *requests = requests.saturating_add(*open);
+    fn of_step(&self, step: NodeId, routing: &ProviderRouting) -> Again {
+        let Some(left) = self.0.get(&step) else { return Again::default() };
+        let mut again = Again { requests: left.open, account_unknown: 0 };
+        for whose in left.kept.iter().map(|kept| kept.whose(routing)).filter(|whose| *whose != Whose::Same) {
+            again.add(Again { requests: 1, account_unknown: u32::from(whose == Whose::Unknown) });
+        }
+        again
+    }
+
+    /// What a run that sends something for `steps`, given like that and routed by `routing`, buys again.
+    pub(crate) fn count(&self, steps: impl Iterator<Item = (NodeId, NodeId)>, routing: &ProviderRouting) -> Again {
+        let mut all = Again::default();
+        self.with_cards(steps).into_iter().for_each(|(step, _)| all.add(self.of_step(step, routing)));
+        all
+    }
+
+    /// The same as `[{node, requests, account_unknown?}]`, once for each card.
+    pub(crate) fn json(&self, steps: impl Iterator<Item = (NodeId, NodeId)>, routing: &ProviderRouting, most: usize) -> serde_json::Value {
+        let mut cards: BTreeMap<NodeId, Again> = BTreeMap::new();
+        for (step, card) in self.with_cards(steps) {
+            let again = self.of_step(step, routing);
+            if again.requests > 0 {
+                cards.entry(card).or_default().add(again);
             }
         }
-        cards.into_iter().take(most).map(|(node, requests)| serde_json::json!({"node": node, "requests": requests})).collect()
+        let said = |(node, again): (NodeId, Again)| match again.account_unknown {
+            0 => serde_json::json!({"node": node, "requests": again.requests}),
+            unknown => serde_json::json!({"node": node, "requests": again.requests, "account_unknown": unknown}),
+        };
+        cards.into_iter().take(most).map(said).collect()
     }
 }
 
@@ -176,8 +255,9 @@ mod tests {
         log
     }
 
-    fn open(own: &UsageLog, elsewhere: &LastRuns) -> u64 {
-        MayPayAgain::of(own, PROJECT, std::iter::empty(), elsewhere).count([CARD, CARD].into_iter())
+    fn open(own: &UsageLog, elsewhere: &LastRuns) -> u32 {
+        let routing = ProviderRouting::new();
+        MayPayAgain::of(own, PROJECT, std::iter::empty(), elsewhere).count([(CARD, CARD), (CARD, CARD)].into_iter(), &routing).requests
     }
 
     #[test]
@@ -186,7 +266,8 @@ mod tests {
         let lost = log(&[(5, "cli-1", "a:1", Unresolved), (5, "cli-1", "a:2", Actual)]);
         let theirs = LastRuns::of(&lost, true);
         assert_eq!(open(&UsageLog::default(), &theirs), 1);
-        assert_eq!(MayPayAgain::of(&UsageLog::default(), ProjectId::from_bytes([4; 16]), std::iter::empty(), &theirs).count([CARD].into_iter()), 0);
+        let another = MayPayAgain::of(&UsageLog::default(), ProjectId::from_bytes([4; 16]), std::iter::empty(), &theirs);
+        assert_eq!(another.count([(CARD, CARD)].into_iter(), &ProviderRouting::new()), Again::default());
         // The same log taken into this program's own counts once.
         assert_eq!(open(&lost, &theirs), 1);
         assert_eq!(open(&log(&[(4, "app", "b:1", Actual)]), &theirs), 1, "an earlier run says nothing of it");
@@ -201,6 +282,23 @@ mod tests {
         let mut all = theirs;
         all.add(LastRuns::of(&log(&[(9, "cli-2", "c:1", Actual)]), true));
         assert_eq!(open(&UsageLog::default(), &all), 0);
+    }
+
+    /// What a launch finds of a technique's step is noted under the card, and what a run sends under the step.
+    #[test]
+    fn what_is_noted_under_a_techniques_card_counts_until_its_steps_ran_again() {
+        let step = NodeId::from_bytes([9; 16]);
+        let routing = ProviderRouting::new();
+        let noted = |of_card: u64, of_step: Option<u64>| {
+            let left = |at_ms, open| Left { at_ms, open, kept: Vec::new() };
+            let of_step = of_step.map(|at_ms| (step, left(at_ms, 0)));
+            let again = MayPayAgain(std::iter::once((CARD, left(of_card, 1))).chain(of_step).collect());
+            let listed = again.json([(step, CARD)].into_iter(), &routing, 10);
+            let count = again.count([(step, CARD)].into_iter(), &routing).requests;
+            assert_eq!(listed, if count == 0 { serde_json::json!([]) } else { serde_json::json!([{"node": CARD, "requests": count}]) });
+            count
+        };
+        assert_eq!((noted(5, None), noted(5, Some(4)), noted(5, Some(6))), (1, 1, 0));
     }
 
     #[test]

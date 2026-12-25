@@ -97,7 +97,7 @@ fn sync_state(store: Arc<MemoryStore>, accounts: &[&str]) -> State {
     State {
         panel: KeysPanel { open: true, ..KeysPanel::default() },
         session: session(services),
-        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect() },
+        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect(), ..Default::default() },
         changes: vec![],
         results: None,
         completed: vec![],
@@ -449,7 +449,7 @@ fn worker_state(store: Arc<dyn SecretStore>, accounts: &[&str]) -> State {
     State {
         panel: KeysPanel { open: true, ..KeysPanel::default() },
         session: session(services),
-        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect() },
+        settings: KeySettings { accounts: accounts.iter().map(|a| (*a).to_owned()).collect(), ..Default::default() },
         changes: vec![],
         results: Some(results),
         completed: vec![],
@@ -839,7 +839,7 @@ fn a_full_list_refuses_a_new_account_on_screen_before_writing() {
 
 #[test]
 fn rows_for_accounts_that_are_not_remembered_stay_bounded() {
-    let settings = KeySettings { accounts: vec!["openai".into(), "fal".into()] };
+    let settings = KeySettings { accounts: vec!["openai".into(), "fal".into()], ..Default::default() };
     let mut panel = KeysPanel::default();
     panel.load(&settings);
     let busy = Account::new("busy").unwrap();
@@ -880,7 +880,7 @@ fn panel_track_overdue(panel: &mut KeysPanel, id: u64, account: &Account) {
 
 #[test]
 fn an_unlisted_row_found_to_have_no_key_is_dropped() {
-    let settings = KeySettings { accounts: vec!["fal".into()] };
+    let settings = KeySettings { accounts: vec!["fal".into()], ..Default::default() };
     let mut panel = KeysPanel::default();
     panel.load(&settings);
     let openai = Account::new("openai").unwrap();

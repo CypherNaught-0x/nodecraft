@@ -12,6 +12,8 @@ use nodecraft_engine::{
     commands::{Registry, Resources, Services},
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
+    key_marks::{KeyMark, Made},
+    provider_keys::Keyed,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_host::{RunHost, RunNotice},
     run_journal::{JournalStore, MemoryJournal},
@@ -23,7 +25,7 @@ use nodecraft_exec::{
 };
 use nodecraft_graph::{Canvas, Change, Position, Project};
 use nodecraft_nodes::generation::VIDEO_KIND;
-use nodecraft_providers::{BoxFuture, Http, HttpMethod, HttpRequest, HttpResponse, ProviderError, higgsfield::Higgsfield, secrets::Secret};
+use nodecraft_providers::{BoxFuture, Http, HttpMethod, HttpRequest, HttpResponse, Provider, ProviderError, higgsfield::Higgsfield, secrets::Secret};
 use nodecraft_types::{CanvasId, Currency, EdgeId, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -183,8 +185,13 @@ fn wire_inputs(f: &mut Session) {
     }
 }
 
-/// A launch: a new session on `project_from` (or a new project), a new host restoring `journal`.
 fn launch(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Option<Project>) -> Fixture {
+    launch_with(transport, journal, project_from, 0)
+}
+
+/// A launch: a new session on `project_from` (or a new project), a new host restoring `journal`, and the
+/// provider's key called `account` in use.
+fn launch_with(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Option<Project>, account: u32) -> Fixture {
     // The card's price is made a bound, to see that it stays one across a restart.
     let builtin = nodecraft_catalog::Catalog::builtin().unwrap();
     let models = builtin.models().cloned().map(|mut model| {
@@ -221,9 +228,12 @@ fn launch(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Opt
     host.open_journal(Box::new(journal.clone())).unwrap();
     let mut services = Services::default();
     host.register(&mut services).unwrap();
+    host.register_resolution(&mut services).unwrap();
     let mut routing = ProviderRouting::new();
     let key = Secret::new("fixture-key-id-0001:fixture-secret-not-real-0001").unwrap();
-    let binding = routing.bind_default(Arc::new(Higgsfield::new(key, transport.clone()))).unwrap();
+    let adapter: Arc<dyn Provider> = Arc::new(Higgsfield::new(key, transport.clone()));
+    let keys = Keyed::new(Made::new(Arc::clone(&adapter), Some(KeyMark::numbered(account))));
+    let binding = routing.bind(RegisteredProvider::default_instance(adapter).unwrap().with_keys(keys)).unwrap();
     routing.select(CARD, "higgsfield", binding.target()).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
@@ -326,6 +336,62 @@ fn a_request_cut_off_mid_send_is_sent_again_unchanged_after_a_restart_and_charge
     assert_eq!(log.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Actual], "charged once");
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
+}
+
+/// Its key was changed before the next launch, by whomever, or the journal doesn't say which it was: sent
+/// again, the request could be a second job at another account. So a person hears of it, the launch sends
+/// nothing, and the card's next run is a job of its own, with a charge of its own, and says so first.
+#[test]
+fn a_request_cut_off_mid_send_is_not_sent_by_itself_once_its_key_isnt_known_to_be_the_one_in_use() {
+    for (account, marked) in [(1, true), (0, false), (1, false)] {
+        for unpriced in [false, true] {
+            let case = format!("key {account}, marked {marked}, unpriced {unpriced}");
+            let transport = Arc::new(Transport { unpriced, ..Transport::default() });
+            let journal = MemoryJournal::default();
+            let project = kill_mid_send(&transport, &journal);
+            let mut saved = journal.saved().unwrap();
+            assert!(saved.submitted[0].sent_with.is_some(), "{case}: its mark is saved before it goes out");
+            if !marked {
+                saved.submitted[0].sent_with = None;
+                let text = serde_json::to_string(&saved).unwrap();
+                assert!(!text.contains("sent_with") && !text.contains("elsewhere"), "as an earlier version saved it: {text}");
+                saved = serde_json::from_str(&text).unwrap();
+            }
+            journal.save(&saved).unwrap();
+
+            let mut second = launch_with(&transport, &journal, Some(project), account);
+            let binding = second.binding.clone();
+            second.host.resume(&second.session, &binding);
+            let notices = second.host.pump(&mut second.session);
+            let [RunNotice::Failed { reason, .. }] = notices.as_slice() else { panic!("{case}: {notices:?}") };
+            let why = if marked {
+                "its provider's key or address was changed since it was sent"
+            } else {
+                "NodeCraft can't tell whether it was sent from the account"
+            };
+            assert!(reason.contains(why) && reason.ends_with("; it may have been charged"), "{case}: {reason}");
+            assert!(!second.host.is_busy() && !second.host.has_waiting(), "{case}");
+            assert_eq!(transport.submits().len(), 1, "{case}: nothing is sent by itself");
+            let open = |f: &mut Fixture| f.session.dispatch("usage.unresolved", &json!({})).unwrap()["total"].clone();
+            let counted = if unpriced { json!(0) } else { json!(1) };
+            assert_eq!(open(&mut second), counted, "{case}");
+
+            let quote = second.session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [CARD]})).unwrap();
+            let mut again = json!({"node": CARD, "requests": 1});
+            if !marked {
+                again["account_unknown"] = json!(1);
+            }
+            assert_eq!((&quote["may_pay_again"], &quote["asked_again"]), (&json!([again]), &json!([])), "{case}");
+            start(&mut second);
+            pump_until(&mut second, "the card never finished", |f| !f.host.is_busy());
+            let [first, anew] = transport.submits().try_into().unwrap();
+            assert!(key(&anew).is_some() && key(&first) != key(&anew), "{case}: a job of its own");
+            assert_eq!(open(&mut second), counted, "{case}: what the first may have cost stays open");
+            let charges = second.budget.log.lock().unwrap().entries().map(|e| (e.status, e.cost.micros)).collect::<Vec<_>>();
+            let expected = vec![(Charge::Unresolved, 3_405_000), (Charge::Actual, 3_405_000)];
+            assert_eq!(charges, if unpriced { vec![] } else { expected }, "{case}: each counted once");
+        }
+    }
 }
 
 #[test]

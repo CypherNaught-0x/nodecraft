@@ -202,23 +202,6 @@ impl RunHost {
         taken
     }
 
-    /// The keys of `accounts` were replaced or removed. A request whose reply was
-    /// lost before is asked for under the key it had, and another account doesn't know that: its card's
-    /// next run buys a new one, with a charge of its own, and `run.quote` says so.
-    pub fn keys_replaced(&mut self, session: &mut Session, accounts: &[String]) {
-        let recalled = self.runs.iter_mut().flat_map(|active| active.recalled.values_mut().map(|job| &mut job.entry));
-        let followed = self.resumes.live.values_mut().map(|(entry, _)| entry);
-        self.journal_changed |= lock(&self.journal).keys_replaced(accounts, recalled.chain(followed).chain(&mut self.parked));
-        // Nothing waits for its project or its provider any more: a person may decide its charge at once.
-        let (elsewhere, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.parked).into_iter().partition(Submitted::is_elsewhere);
-        self.parked = waiting;
-        for entry in elsewhere {
-            self.give_up_unasked(entry);
-        }
-        self.publish_following();
-        self.refresh_budget(session);
-    }
-
     /// Puts the budget, and what others spent, where quotes read them.
     pub(super) fn refresh_budget(&self, session: &mut Session) {
         session.swap_resource(Some(self.spent_elsewhere()));
@@ -227,7 +210,7 @@ impl RunHost {
         let again = {
             let shared = lock(&self.journal);
             let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
-            let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed).filter(|entry| !entry.is_elsewhere());
+            let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed);
             MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept, &elsewhere)
         };
         session.swap_resource(Some(again));

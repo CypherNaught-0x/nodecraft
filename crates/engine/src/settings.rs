@@ -530,6 +530,10 @@ impl CanvasSettings {
 pub struct KeySettings {
     /// Read through [`KeySettings::accounts`], which drops invalid and duplicate names.
     pub accounts: Vec<String>,
+    /// When an app window last saved or removed the key of an account, in milliseconds since 1970, so that
+    /// the other windows read it again. It says nothing about the key.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub changed: std::collections::BTreeMap<String, u64>,
 }
 
 impl KeySettings {
@@ -583,6 +587,24 @@ impl KeySettings {
             }
         }
         taken.len() < Self::MAX_ACCOUNTS
+    }
+
+    /// Notes that the key of `account` was saved or removed at `now_ms`.
+    pub fn note_changed(&mut self, account: &str, now_ms: u64) {
+        let known: Vec<String> = self.accounts().iter().map(|a| a.as_str().to_owned()).collect();
+        self.changed.retain(|name, _| name == account || known.contains(name));
+        let at = self.changed.entry(account.to_owned()).or_default();
+        // Told apart from the last one, whatever the clock says.
+        *at = now_ms.max(at.saturating_add(1));
+    }
+
+    /// The accounts whose key is another one than it was with `before`, or may be.
+    pub fn changed_since(&self, before: &Self) -> Vec<String> {
+        let (old, new) = (before.accounts(), self.accounts());
+        let listed = old.iter().filter(|account| !new.contains(account)).chain(new.iter().filter(|account| !old.contains(account)));
+        let noted = self.changed.iter().filter(|(name, at)| before.changed.get(*name) != Some(*at)).map(|(name, _)| name.clone());
+        let changed: std::collections::BTreeSet<String> = listed.map(|account| account.as_str().to_owned()).chain(noted).collect();
+        changed.into_iter().collect()
     }
 
     /// Removes `account` from the list.
@@ -1113,7 +1135,10 @@ mod tests {
 
     #[test]
     fn key_accounts_are_names_only_and_bounded() {
-        let mut keys = KeySettings { accounts: vec!["openai".into(), "OpenAI".into(), "openai".into(), "comfyui:gpu:8188".into(), "has space".into()] };
+        let mut keys = KeySettings {
+            accounts: vec!["openai".into(), "OpenAI".into(), "openai".into(), "comfyui:gpu:8188".into(), "has space".into()],
+            ..Default::default()
+        };
         let names: Vec<String> = keys.accounts().iter().map(|a| a.as_str().to_owned()).collect();
         assert_eq!(names, ["openai", "comfyui:gpu:8188"], "invalid and duplicate names are dropped");
         let anthropic = crate::secrets::Account::new("anthropic").unwrap();
@@ -1122,7 +1147,7 @@ mod tests {
         assert_eq!(keys.accounts().len(), 3);
         keys.forget(&anthropic);
         assert_eq!(keys.accounts().len(), 2);
-        let mut many = KeySettings { accounts: (0..100).map(|i| format!("p{i}")).collect() };
+        let mut many = KeySettings { accounts: (0..100).map(|i| format!("p{i}")).collect(), ..Default::default() };
         assert_eq!(many.accounts().len(), KeySettings::MAX_ACCOUNTS);
         assert!(!many.remember(&anthropic));
         assert!(!many.accounts().contains(&anthropic), "the list is full");
@@ -1135,7 +1160,7 @@ mod tests {
     #[test]
     fn key_capacity_counts_writes_in_flight_and_allows_replacements() {
         let account = |name: &str| crate::secrets::Account::new(name).unwrap();
-        let names = |n: usize| KeySettings { accounts: (0..n).map(|i| format!("p{i}")).collect() };
+        let names = |n: usize| KeySettings { accounts: (0..n).map(|i| format!("p{i}")).collect(), ..Default::default() };
         let max = KeySettings::MAX_ACCOUNTS;
         // One short of full: exactly one new account fits, and is then remembered.
         let mut keys = names(max - 1);

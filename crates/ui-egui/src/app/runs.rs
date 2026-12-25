@@ -16,6 +16,7 @@ use super::notices::{self, NoticeKind};
 use nodecraft_engine::{
     Session,
     jobs::JobBudget,
+    key_marks::{KeyMarks, Made},
     plugin_providers::GrantCheck,
     plugin_runtime::{PluginSnapshot, is_plugin},
     provider_routing::ProviderRouting,
@@ -128,13 +129,20 @@ enum For {
 
 /// An adapter asked for, and what building it gave.
 type Ask = (For, String, ProviderSettings);
-type Made = (Ask, Result<Arc<dyn Provider>, Readiness>);
-/// Builds one adapter; the app's reads the keychain ([`provider_setup::make`]), tests pass mocks.
+type Answer = (Ask, Result<Made, Readiness>);
+/// Builds one adapter; the app's reads the keychain ([`provider_setup::make`]).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness> + Send>;
+type MakeMarked = Box<dyn Fn(&str, &ProviderSettings) -> Result<Made, Readiness> + Send>;
 /// In the browser adapters are built on the page's one thread.
 #[cfg(target_arch = "wasm32")]
-pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness>>;
+type MakeMarked = Box<dyn Fn(&str, &ProviderSettings) -> Result<Made, Readiness>>;
+/// Tests pass mocks, which mostly have no key.
+#[cfg(test)]
+pub(super) type Make = Box<dyn Fn(&str, &ProviderSettings) -> Result<Arc<dyn Provider>, Readiness> + Send>;
+#[cfg(test)]
+fn without_a_key(make: Make) -> MakeMarked {
+    Box::new(move |adapter, settings| make(adapter, settings).map(Made::from))
+}
 
 /// Builds plugin brokers (#174) on a client that reaches public addresses only, so a template
 /// can't aim a request at the person's own network.
@@ -177,18 +185,18 @@ impl PluginMaker {
 enum Maker {
     /// On a thread: the keychain may show an unlock prompt, which must never block a frame.
     #[cfg(not(target_arch = "wasm32"))]
-    Thread { asks: SyncSender<Ask>, made: Receiver<Made> },
+    Thread { asks: SyncSender<Ask>, made: Receiver<Answer> },
     /// At once, in the browser: its key store answers without a prompt. They are handed over on
     /// the next tick, as the thread's are.
     #[cfg(any(test, target_arch = "wasm32"))]
-    Inline { make: Make, made: Vec<Made> },
+    Inline { make: MakeMarked, made: Vec<Answer> },
 }
 
 impl Maker {
     #[cfg(not(target_arch = "wasm32"))]
-    fn spawn(make: Make) -> Result<Self, Error> {
+    fn spawn(make: MakeMarked) -> Result<Self, Error> {
         let (asks, inbox) = sync_channel::<Ask>(ASKS);
-        let (outbox, made) = sync_channel::<Made>(ASKS);
+        let (outbox, made) = sync_channel::<Answer>(ASKS);
         std::thread::Builder::new()
             .name("nodecraft-providers".into())
             .spawn(move || {
@@ -207,12 +215,12 @@ impl Maker {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn spawn(make: Make) -> Result<Self, Error> {
+    fn spawn(make: MakeMarked) -> Result<Self, Error> {
         Ok(Self::inline(make))
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    fn inline(make: Make) -> Self {
+    fn inline(make: MakeMarked) -> Self {
         Self::Inline { make, made: Vec::new() }
     }
 
@@ -233,7 +241,7 @@ impl Maker {
         }
     }
 
-    fn made(&mut self) -> Vec<Made> {
+    fn made(&mut self) -> Vec<Answer> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Thread { made, .. } => made.try_iter().collect(),
@@ -379,6 +387,8 @@ pub(super) struct Runs {
     epoch: u64,
     /// The adapters that runs may go on with, for when their key changes.
     new_keys: new_key::NewKeys,
+    /// What tells later whether a request was sent with the key in use then.
+    marks: KeyMarks,
     /// The run waiting for its adapters.
     waiting: Option<Waiting>,
     /// Why the last run of a card failed, until it runs again.
@@ -438,6 +448,20 @@ pub(super) struct Runs {
     plugins_known: bool,
 }
 
+/// Where the adapter for `target` is kept. A ComfyUI job goes back to the server it was sent to (#864); one
+/// sent before servers had names, to the default server. A server since removed leaves its jobs waiting.
+fn slot_of(target: &nodecraft_types::ProviderTarget, settings: &ProviderSettings) -> Option<String> {
+    let adapter = target.adapter();
+    Some(match (adapter, target.instance()) {
+        ("comfyui", Some(instance)) => {
+            let server = settings.comfy_servers().into_iter().find(|server| provider_setup::comfy_instance(&server.name) == Some(instance))?;
+            provider_setup::comfy_slot(&server.name)
+        }
+        ("comfyui", None) => settings.default_comfy().map_or_else(|| adapter.to_owned(), |server| provider_setup::comfy_slot(&server.name)),
+        _ => adapter.to_owned(),
+    })
+}
+
 /// The session's plugins as the provider thread last saw them.
 type Board = Arc<Mutex<Arc<PluginSnapshot>>>;
 /// How brokers recheck their grant, shared with the provider thread.
@@ -460,16 +484,21 @@ impl Runs {
         let board = Board::default();
         let grants = Grants::new(Mutex::new(GrantCheck::this_window()));
         let plugins = PluginMaker::new(Arc::clone(&board), Arc::clone(&grants));
-        let mut runs = Self::with_maker(
+        let marks = KeyMarks::default();
+        let marking = marks.clone();
+        let mut runs = Self::on(
             services,
-            Box::new(move |adapter, settings| {
-                if is_plugin(adapter) {
-                    return plugins.make(adapter, keys.as_ref());
-                }
-                let env = HostEnv { keys: keys.as_ref(), http: http.clone(), settings, now_ms: now_ms.clone(), progress: progress.clone() };
-                provider_setup::make(adapter, &env)
-            }),
+            Maker::spawn(Box::new(move |adapter, settings| {
+                marking.make(adapter, settings, keys.as_ref(), |keys| {
+                    if is_plugin(adapter) {
+                        return plugins.make(adapter, keys);
+                    }
+                    let env = HostEnv { keys, http: http.clone(), settings, now_ms: now_ms.clone(), progress: progress.clone() };
+                    provider_setup::make(adapter, &env)
+                })
+            }))?,
         )?;
+        runs.marks = marks;
         runs.plugins = board;
         runs.plugin_grants = grants;
         #[cfg(not(target_arch = "wasm32"))]
@@ -508,14 +537,31 @@ impl Runs {
     }
 
     /// [`Self::new`] with adapters built by `make`.
+    #[cfg(test)]
     pub(super) fn with_maker(services: &mut nodecraft_engine::commands::Services, make: Make) -> Result<Self, Error> {
-        Self::on(services, Maker::spawn(make)?)
+        Self::on(services, Maker::spawn(without_a_key(make))?)
+    }
+
+    /// The same, reading keys from `keys` as [`Self::new`] does; `inline` as the browser does.
+    #[cfg(test)]
+    pub(super) fn with_keys(
+        services: &mut nodecraft_engine::commands::Services,
+        inline: bool,
+        keys: Arc<dyn SecretStore>,
+        make: impl Fn(&str, &dyn SecretStore) -> Result<Arc<dyn Provider>, Readiness> + Send + 'static,
+    ) -> Result<Self, Error> {
+        let marks = KeyMarks::default();
+        let marking = marks.clone();
+        let make: MakeMarked = Box::new(move |adapter, settings| marking.make(adapter, settings, keys.as_ref(), |keys| make(adapter, keys)));
+        let mut runs = Self::on(services, if inline { Maker::inline(make) } else { Maker::spawn(make)? })?;
+        runs.marks = marks;
+        Ok(runs)
     }
 
     /// [`Self::with_maker`] building adapters at once, as the browser does.
     #[cfg(test)]
     pub(super) fn with_inline_maker(services: &mut nodecraft_engine::commands::Services, make: Make) -> Result<Self, Error> {
-        Self::on(services, Maker::inline(make))
+        Self::on(services, Maker::inline(without_a_key(make)))
     }
 
     /// Gives `keys.test` checks `http`, as [`Self::new`] gives them the runs' client.
@@ -561,6 +607,7 @@ impl Runs {
             asked: BTreeSet::new(),
             epoch: 0,
             new_keys: Default::default(),
+            marks: KeyMarks::default(),
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
@@ -669,6 +716,11 @@ impl Runs {
     pub(super) fn open_journal(&mut self, path: std::path::PathBuf) {
         let held = path.with_file_name("held");
         let mut problems = Vec::new();
+        // Before the first adapter is made. Without it a request whose reply was lost is only never asked for
+        // by itself after a restart.
+        if let Some(Err(error)) = path.parent().map(|dir| self.marks.keep_in(dir)) {
+            log::warn!("run journal: {}", error.message);
+        }
         self.journal_lost = !path.exists();
         if let Err(error) = self.host.open_journal(Box::new(FileJournal::at(path))) {
             self.journal_lost = true;
@@ -715,7 +767,11 @@ impl Runs {
             return;
         }
         let project = session.document().id();
-        for target in self.host.waiting_targets(project) {
+        let looked_at = self.host.waiting_for_replies();
+        self.new_keys.look_again.retain(|target| looked_at.contains(target));
+        let mut targets = self.host.waiting_targets(project);
+        targets.extend(self.new_keys.look_again.iter().cloned());
+        for target in targets {
             let adapter = target.adapter().to_owned();
             if is_plugin(&adapter) {
                 // A plugin's broker is built from its grant, which is known once the store is read.
@@ -734,23 +790,20 @@ impl Runs {
                     continue;
                 }
             }
-            // A ComfyUI job goes back to the server it was sent to (#864); one sent before servers
-            // had names, to the default server. A server since removed leaves its jobs waiting.
-            let slot = match (adapter.as_str(), target.instance()) {
-                ("comfyui", Some(instance)) => {
-                    let server = settings.comfy_servers().into_iter().find(|server| provider_setup::comfy_instance(&server.name) == Some(instance));
-                    let Some(server) = server else { continue };
-                    provider_setup::comfy_slot(&server.name)
-                }
-                ("comfyui", None) => settings.default_comfy().map_or_else(|| adapter.clone(), |server| provider_setup::comfy_slot(&server.name)),
-                _ => adapter.clone(),
-            };
+            let Some(slot) = slot_of(&target, settings) else { continue };
             match self.setup.readiness(&slot) {
                 Some(Readiness::Ready) => match self.setup.registered(&slot, target.instance()) {
-                    Some(Ok(binding)) => self.host.resume(session, &binding),
+                    Some(Ok(binding)) => {
+                        self.host.resume(session, &binding);
+                        self.new_keys.look_again.remove(&target);
+                    }
                     Some(Err(error)) => log::warn!("can't resume jobs on {adapter}: {}", error.message),
                     None => {}
                 },
+                Some(Readiness::NeedsKey { .. }) => {
+                    self.host.without_key(&target);
+                    self.new_keys.look_again.remove(&target);
+                }
                 Some(_) => {}
                 None => {
                     // Asked again on a later frame if the thread is busy.
@@ -1687,7 +1740,8 @@ mod plugin_maker_tests {
             staged: None,
             stopped: false,
             ended: false,
-            key_replaced: false,
+            sent_with: None,
+            elsewhere: false,
             plugin: None,
             request: None,
             technique: None,

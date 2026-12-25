@@ -24,8 +24,9 @@ charged" of a charge a person had released while the card still said "It may sti
 - **A job of an earlier session ends like any other.** One that can't be followed any more is listed as a
   failed job, keeps its card out of a bulk retry and says that it may have been charged, whichever way it
   was given up: that it can't be used any more, that its plugin may not ask, that thirty launches went by
-  without its project or its provider, or that its provider's key was replaced. Before, a refused one said nothing about money, and none was listed. One whose provider
-  reports that it failed says so too, as long as the log has its charge open.
+  without its project or its provider, or that its provider's key or address was changed. Before, a refused one
+  said nothing about money, and none was listed. One whose provider reports that it failed says so too, as long as
+  the log has its charge open.
 - **A result that arrived is owed, whatever became of it here.** If it no longer fits its card, or came as the
   job was cancelled, it is held and its job counts as billed, also where its price was never known. It
   isn't an open question that a person would have to settle.
@@ -89,18 +90,49 @@ charged" of a charge a person had released while the card still said "It may sti
   settles anything: another account answers that it knows no such job, and then the job still may have been
   charged.
 - **A request whose reply was lost goes only to the account it was sent to,** within its run: under another one
-  its idempotency key means nothing, and it would be bought twice. A later run has the new key alone, and nobody
-  here knows whether both are of one account. So it doesn't ask for such a request: it sends a new one under a
-  key of its own, `run.quote` says so before, and the usage log has a charge for each. Under the old key the two
-  would have been one entry. What was sent before the replacement is marked in the journal
-  (`Submitted::key_replaced`), so a restart knows it too, sends nothing by itself and says why. What is sent with
-  the new key is asked for as ever. If both keys are of one account after all, the result of the old request is
-  bought a second time; the warning comes first. A ComfyUI server knows its jobs whatever the key, so nothing changes there.
+  its idempotency key means nothing, and it would be bought twice. After the run it is asked for only if the key in
+  use is the very one it was sent with. Otherwise a new one is sent under a key of its own, `run.quote` says so
+  before, and the usage log has a charge for each. Under the old key the two would have been one entry. If both
+  keys are of one account after all, the result of the old request is bought a second time; the warning comes
+  first. That is also so after new temporary AWS credentials and after another address was set for the provider:
+  another server doesn't know the request. Someone's own ComfyUI server knows its jobs whatever its token, so
+  nothing changes there.
+- **Which key that was is saved with each request.** Each window used to note that it had replaced a key, so one
+  that another window or the command line changed, or that was simply another one at the next start, went
+  unnoticed: the request went to the new account without a warning, by itself after a crash, and two possible
+  charges counted as one. Now the journal has a mark of the key beside the request (`Submitted::sent_with`,
+  `crates/engine/src/key_marks.rs`), and whoever resumes, asks for or warns of it compares that with the mark of
+  the key in use. Saving the same key again changes nothing, and a key that is put back is the first one again.
+  The mark covers all that an adapter read from the key store when it was built (AWS has up to four secrets, a
+  local proxy may have none) and the address a person set.
+- **No key can be read from a mark, or tried on it.** It is 64 bits of a BLAKE3 hash keyed with 32 random bytes of
+  this installation. A plain hash, or one with a salt that is written beside it, would let whoever gets the journal
+  try keys on it. The secret is made at the first start and kept as `key-marks.secret`, readable by this user
+  alone, in the app's private `recovery` folder. It isn't in the keychain, which can ask the person or be locked
+  just when a journal is read. Someone who can read that folder as this user could compare a key they already have
+  with a mark; they could ask the keychain as well. The mark is written into the journal alone: never into a project, a session
+  that is shared, an export, the common spending record, a log, an error or what a command or MCP answers, and it
+  prints as nothing. The browser keeps no journal, so its secret is gone with the page.
+- **Where nobody knows, a person is asked.** A request saved by an earlier version has no mark, nor has one whose
+  key couldn't be read. A launch never sends it by itself; its card's next run buys it anew, and the question
+  says that NodeCraft can't tell whether it was sent from the account in use (`account_unknown` in `run.quote`).
+  If the secret is lost, no old mark fits any more, and every such request counts as another account's. A batch
+  item whose key only its partial result kept is bought anew as well while the log has its charge open, for
+  nothing says which key it was sent with. Older journals are read as before. 0.6.0 could already not read a
+  journal with the requests this version keeps, and moves it aside.
+- **A request without a known price that a crash cut off is noted too.** The launch that gives it up writes into
+  the log that it may have been billed. Before, nothing did, so its card's next run bought it again unwarned.
+- **A window learns of a key another one saved as soon as it is used again.** The settings say when each account's
+  key was last saved or removed (`[keys] changed`; nothing about the key), because a replaced key changed nothing
+  there before. Until then the window goes on with the key it has. A key changed by `nodecraft-cli` or in the keychain itself is found
+  when an adapter is next built, at the latest at the next start. That costs nothing twice: the comparison is with
+  the key that is really used.
 - **Such a request waits for nobody.** Nothing is asked for it any more, so it isn't kept waiting for its provider
   or its project to be there again: they may never be, and until then the decision on its charge was refused, it
   counted in the caps as running and an update couldn't be finished. The launch, or the replacement itself,
-  settles it as unresolved and tells once of one that nobody was told of. It stays in the journal for its card's
-  next run and the warning before it, for as long as nobody decided on the charge.
+  settles it as unresolved as soon as the key was compared, and tells once of one that nobody was told of. It
+  stays in the journal for its card's next run and the warning before it, for as long as nobody decided on the
+  charge.
 - **What may have been charged is said once in a place.** A failure can say so by itself, the note on what is left
   of it and the advice for its cause can as well, and the account of charges does too. `run_jobs::names_a_charge`
   tells whether a text already does; the card, the queue, the notices and the sheet then add only what is new. An

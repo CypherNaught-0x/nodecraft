@@ -528,7 +528,7 @@ fn a_lost_request_is_told_of_the_cards_that_run_whatever_is_bypassed() {
     let again = json!([{"node": FILM, "requests": 1}]);
     for replaced in [false, true] {
         if replaced {
-            f.host.keys_replaced(&mut f.s, &["mock".to_owned()]);
+            f.another_key();
         }
         let told = if replaced { (true, again.clone(), json!([])) } else { (true, json!([]), json!([FILM])) };
         for bypassed in [true, false] {

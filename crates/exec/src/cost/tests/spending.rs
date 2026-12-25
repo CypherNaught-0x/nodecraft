@@ -104,6 +104,45 @@ fn a_job_without_a_price_is_noted_and_never_counted_as_money() {
     assert!(!log.note_unpriced(&other, UnpricedOutcome::Unknown), "nor does another log's");
 }
 
+/// What a session that ended left out is noted by the next one, without a reservation.
+#[test]
+fn a_lost_job_is_noted_once_and_only_while_nothing_else_is_known_of_it() {
+    let fal = target("fal");
+    let lost = |key: &str| UnpricedJob {
+        at_ms: 5,
+        session: "now".into(),
+        node: id(7),
+        provider: "fal".into(),
+        instance: None,
+        project: Some(A),
+        model: "fal.sound".into(),
+        idempotency_key: key.into(),
+        outcome: UnpricedOutcome::Unknown,
+    };
+    let mut log = UsageLog::default();
+    assert!(log.note_lost(&fal, lost("a")) && log.note_lost(&fal, lost("a")));
+    assert_eq!((log.unpriced().count(), log.entries().count()), (1, 0));
+    assert_eq!(serde_json::from_value::<UsageLog>(saved(&log)).unwrap(), log);
+    // An amount recorded for it later takes its place, and it isn't noted beside that.
+    log.record(charge("a", 6, Charge::Actual)).unwrap();
+    let charged = log.entries().next().unwrap().clone();
+    let of = target(&charged.provider);
+    let again = UnpricedJob { provider: charged.provider, ..lost("a") };
+    assert!(!log.note_lost(&of, again));
+    // Nor is one a person decided about.
+    reserve(&mut log, "b", 1, "fal", "fal.sound", usd(500_000));
+    log.settle("fal", "b", usd(500_000), Charge::Unresolved).unwrap();
+    let token = log.unresolved_charges().first().unwrap().token;
+    let released = BillingDecision { provider: "fal".into(), instance: None, idempotency_key: "b".into(), token, resolution: Resolution::Released, note: None };
+    log.resolve_unresolved(&released, 2).unwrap();
+    assert!(!log.note_lost(&fal, lost("b")));
+    // Texts a saved log would be refused for, and another provider's job.
+    for refused in [lost(""), UnpricedJob { session: String::new(), ..lost("c") }, UnpricedJob { model: "m".repeat(MAX_TEXT + 1), ..lost("c") }] {
+        assert!(!log.note_lost(&fal, refused));
+    }
+    assert!(!log.note_lost(&target("runway"), lost("c")));
+}
+
 #[test]
 fn the_newest_jobs_without_a_price_are_kept_and_the_rest_counted() {
     let mut log = UsageLog::default();

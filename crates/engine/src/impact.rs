@@ -213,6 +213,9 @@ impl Impact {
                         format!("Buys {requests} again that may already have been charged. {they} {were} sent in the last run and brought no result"),
                         false,
                     );
+                    if prepared.account_unknown() > 0 {
+                        said.line("It isn't known whether that was with the account whose key is in use now".to_owned(), false);
+                    }
                 }
                 Self::Run(RunImpact {
                     ceiling: prepared.ceiling()?,

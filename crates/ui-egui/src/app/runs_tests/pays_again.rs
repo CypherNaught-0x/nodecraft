@@ -90,6 +90,10 @@ impl Provider for Shop {
     }
 }
 
+/// Whose account a lost request was sent from, as the question tells it.
+const KNOWN: &str = "another one's";
+const UNKNOWN: &str = "nobody knows";
+
 /// How a key is saved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Way {
@@ -101,16 +105,18 @@ enum Way {
 /// Dune alone, or the chain. `mock` and `other` are one shop with the key of their account.
 fn window(shop: &Shop, way: Way, store: &Arc<MemoryStore>, journal: &std::path::Path, opened: Option<Project>, chain: bool) -> Harness<'static, NodeCraftApp> {
     let (made, keys) = (shop.clone(), Arc::clone(store));
-    let make: Make = Box::new(move |adapter, _| match keys.get(&Account::new(adapter).unwrap()).unwrap() {
-        Some(key) => Ok(Arc::new(Shop { account: key.expose().to_owned(), id: Some(adapter.into()), ..made.clone() })),
+    let make = move |adapter: &str, keys: &dyn SecretStore| match keys.get(&Account::new(adapter).unwrap()).unwrap() {
+        Some(key) => {
+            let shop: Arc<dyn Provider> = Arc::new(Shop { account: key.expose().to_owned(), id: Some(adapter.into()), ..made.clone() });
+            Ok(shop)
+        }
         None => Err(Readiness::NeedsKey { account: adapter.into() }),
-    });
+    };
     let service: Arc<dyn SecretStore> = store.clone();
     let mut h = scene_on_with_keys(
         &format!("{}{FREE}", models()),
         "mock-square",
-        if way == Way::Browser { Runs::with_inline_maker } else { Runs::with_maker },
-        make,
+        |services| Runs::with_keys(services, way == Way::Browser, keys, make),
         |project, kinds| match opened {
             Some(opened) => *project = opened,
             None if chain => lay("mock-writer", 20.0, project, kinds),
@@ -168,9 +174,14 @@ impl Desk {
         Self { h, shop, store, dir, way, chain }
     }
     fn restart(self) -> Self {
+        self.closed(|_| {})
+    }
+    /// Closed, and opened again after `meanwhile` had the journal.
+    fn closed(self, meanwhile: impl FnOnce(&std::path::Path)) -> Self {
         let Self { h, shop, store, dir, way, chain } = self;
         let project = h.state().session.document().clone();
         drop(h);
+        meanwhile(&dir.path().join("runs.json"));
         let h = window(&shop, way, &store, &dir.path().join("runs.json"), Some(project), chain);
         Self { h, shop, store, dir, way, chain }
     }
@@ -212,9 +223,12 @@ impl Desk {
     }
     /// Saves a new key for `name`, in the keys panel or by a command from elsewhere.
     fn save_key(&mut self, name: &str, panel: bool) {
-        let set = json!({"account": name, "key": NEW_KEY});
+        self.save(name, NEW_KEY, panel);
+    }
+    fn save(&mut self, name: &str, key: &str, panel: bool) {
+        let set = json!({"account": name, "key": key});
         if panel && self.way == Way::Desktop {
-            self.store.set(&account(name), &Secret::new(NEW_KEY).unwrap()).unwrap();
+            self.store.set(&account(name), &Secret::new(key).unwrap()).unwrap();
         } else {
             self.h.state_mut().session.dispatch("keys.set", &set).unwrap();
         }
@@ -225,6 +239,34 @@ impl Desk {
             self.until(|app| !app.runs.as_ref().unwrap().has_cached_adapters());
         }
         self.h.run_steps(4);
+    }
+    /// How many charges Spending asks a person to decide.
+    fn undecided(&mut self) -> u64 {
+        self.h.state_mut().session.dispatch("usage.unresolved", &json!({})).unwrap()["total"].as_u64().unwrap()
+    }
+    /// What Spending counts: what the shop billed for sure, and what it may have.
+    fn counted(&mut self) -> usize {
+        let session = &mut self.h.state_mut().session;
+        let log = session.swap_resource::<nodecraft_engine::run_cmds::UsageSnapshot>(None).unwrap();
+        let counted = log.0.entries().count();
+        session.swap_resource(Some(log));
+        counted
+    }
+    /// Runs the card whose request was lost: the question names `warning` and what it buys comes with a
+    /// charge of its own, while the first stays open. Without `warning` it gets the job back it paid for.
+    fn get_it(&mut self, warning: Option<&str>, case: &str) {
+        self.press(&[N], RunKind::Generate);
+        let unknown = self.count("NodeCraft can't tell whether it was sent from the account whose key you use now.");
+        assert_eq!((self.warned(), unknown), warning.map_or(((0, 1), 0), |warning| ((1, 0), usize::from(warning == UNKNOWN))), "{case}");
+        assert_eq!((self.shop.billed(), self.undecided(), self.counted()), (1, 1, 1), "{case}: nothing was sent yet");
+        self.shop.lose(&[]);
+        self.accept();
+        let sent = self.shop.sent.lock().unwrap().clone();
+        assert_eq!((sent.len(), sent[0].1 == sent[1].1), (2, warning.is_none()), "{case}");
+        let jobs = if warning.is_some() { 2 } else { 1 };
+        assert_eq!((self.shop.billed(), self.undecided(), self.counted()), (jobs, jobs as u64 - 1, jobs), "{case}");
+        self.press(&[N], RunKind::Generate);
+        assert!(self.h.state().run_confirm.is_none(), "{case}: small runs start again");
     }
     fn model(&mut self, card: NodeId, model: &str) {
         let session = &mut self.h.state_mut().session;
@@ -342,6 +384,126 @@ fn after_a_replaced_key_a_lost_request_is_bought_again_only_after_the_question()
                 assert!(sent[0].1 != sent[1].1 && sent[1].2 == NEW_KEY, "{case}: with the new key, as a charge of its own");
             }
         }
+    }
+}
+
+/// Takes the mark of its key off the saved request, as an earlier version saved it.
+fn unmarked(journal: &std::path::Path) {
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(journal).unwrap()).unwrap();
+    saved["submitted"][0].as_object_mut().unwrap().remove("sent_with").unwrap();
+    std::fs::write(journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_question_about_an_account_nobody_knows() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let mut desk = Desk::new(Shop::new(true, &["mock-image"]), false);
+    desk.press(&[N], RunKind::Generate);
+    desk = desk.closed(unmarked);
+    desk.press(&[N], RunKind::Generate);
+    desk.h.set_pixels_per_point(2.0).step();
+    desk.h.set_size(Vec2::new(1200.0, 850.0)).step();
+    std::thread::sleep(Duration::from_millis(300));
+    desk.h.step();
+    crate::app::appearance::look_tests::save_both(&mut desk.h, std::path::Path::new(&folder), "paying-again-account-unknown");
+}
+
+/// Nobody told this program that the key was changed: another one did, or it was done in the keychain itself.
+/// What it finds at its next start is compared with what the request was sent with.
+#[test]
+fn a_lost_request_is_bought_again_only_after_the_question_when_the_next_start_finds_another_key() {
+    for (key, marked, warning) in [(NEW_KEY, true, Some(KNOWN)), (OLD_KEY, true, None), (NEW_KEY, false, Some(UNKNOWN)), (OLD_KEY, false, Some(UNKNOWN))] {
+        let case = format!("{key}, marked {marked}");
+        let mut desk = Desk::new(Shop::new(true, &["mock-image"]), false);
+        desk.press(&[N], RunKind::Generate);
+        desk.store.set(&account("mock"), &Secret::new(key).unwrap()).unwrap();
+        desk = desk.closed(|journal| {
+            let text = std::fs::read_to_string(journal).unwrap();
+            assert!(text.contains("sent_with") && !text.contains(OLD_KEY) && !text.contains(NEW_KEY), "{text}");
+            if !marked {
+                unmarked(journal);
+            }
+        });
+        desk.until(idle);
+        assert_eq!(desk.shop.asked().len(), 1, "{case}: a launch sends nothing by itself");
+        desk.get_it(warning, &case);
+    }
+}
+
+/// The secret the marks are made with is gone, as when the folder was partly restored from a backup.
+#[test]
+fn a_lost_request_is_never_taken_for_this_accounts_when_the_secret_of_the_marks_is_lost() {
+    let mut desk = Desk::new(Shop::new(true, &["mock-image"]), false);
+    desk.press(&[N], RunKind::Generate);
+    desk = desk.closed(|journal| std::fs::remove_file(journal.with_file_name(nodecraft_engine::key_marks::SECRET_FILE)).unwrap());
+    desk.get_it(Some(KNOWN), "a new secret");
+}
+
+/// The key that is there is saved once more, or put back after another one: it is the account the request was
+/// sent to, so nothing is bought twice and nothing is said of it.
+#[test]
+fn a_key_saved_again_or_put_back_still_asks_for_what_was_sent_with_it() {
+    for way in [Way::Desktop, Way::Browser] {
+        for (keys, restarted) in [(&[OLD_KEY][..], false), (&[OLD_KEY], true), (&[NEW_KEY, OLD_KEY], false), (&[NEW_KEY, OLD_KEY], true)] {
+            let case = format!("{way:?}, {} saved, restarted {restarted}", keys.len());
+            let mut desk = Desk::on(Shop::new(true, &["mock-image"]), false, way);
+            desk.press(&[N], RunKind::Generate);
+            for key in keys {
+                desk.save("mock", key, true);
+                if restarted {
+                    desk = desk.restart();
+                }
+                desk.press(&[N], RunKind::Generate);
+                assert_eq!(desk.warned(), if *key == OLD_KEY { (0, 1) } else { (1, 0) }, "{case}");
+            }
+            desk.get_it(None, &case);
+        }
+    }
+}
+
+/// Two windows of one installation: the other one saves a key, and this one hears of it when it is used again.
+/// Where it can't hear of it, as when the keychain itself was changed, it goes on with the key it has, whose
+/// account knows the request.
+#[test]
+fn a_key_another_window_replaced_counts_as_soon_as_this_one_is_used_again() {
+    use nodecraft_engine::settings::{Location, SettingsStore};
+    let settings = |dir: &std::path::Path| -> SettingsStore { nodecraft_engine::settings::open(Location::Dir(dir.to_path_buf())).0 };
+    for (key, seen, open) in [(NEW_KEY, true, false), (NEW_KEY, true, true), (NEW_KEY, false, false), (OLD_KEY, true, false)] {
+        let case = format!("{key}, seen {seen}, a question open {open}");
+        let shared = tempfile::tempdir().unwrap();
+        let mut first = settings(shared.path());
+        first.update(|kept| {
+            kept.providers.install_salt = "salt".into();
+            kept.keys.remember(&account("mock"));
+            // What a window follows when the other one saves.
+            kept.runs = RunSettings { start_without_asking: true, at_most_usd_cents: 100 };
+        });
+        first.flush().unwrap();
+        let mut desk = Desk::new(Shop::new(true, &["mock-image"]), false);
+        if seen {
+            desk.h.state_mut().store = Some(settings(shared.path()));
+        }
+        desk.press(&[N], RunKind::Generate);
+        if open {
+            desk.press(&[N], RunKind::Generate);
+            assert_eq!(desk.warned(), (0, 1), "{case}");
+        }
+
+        let mut other = Desk { store: Arc::clone(&desk.store), ..Desk::new(desk.shop.clone(), false) };
+        other.h.state_mut().store = Some(settings(shared.path()));
+        other.save("mock", key, true);
+        other.h.state_mut().store.as_mut().unwrap().flush().unwrap();
+        if seen {
+            for on in [false, true] {
+                desk.h.event(egui::Event::WindowFocused(on));
+                desk.h.input_mut().focused = on;
+                desk.h.run_steps(4);
+            }
+            assert!(desk.h.state().run_confirm.is_none(), "{case}: a price from before is taken back");
+        }
+        assert_eq!(desk.shop.asked().len(), 1, "{case}: nothing is sent by itself");
+        desk.get_it((seen && key == NEW_KEY).then_some(KNOWN), &case);
     }
 }
 

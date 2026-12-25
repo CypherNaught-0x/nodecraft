@@ -114,14 +114,13 @@ fn scene_on(
     make: Make,
     edit: impl FnOnce(&mut Project, &nodecraft_nodes::Registry),
 ) -> Harness<'static, NodeCraftApp> {
-    scene_on_with_keys(catalog, model, build, make, edit, |_| (None, None))
+    scene_on_with_keys(catalog, model, |services| build(services, make), edit, |_| (None, None))
 }
 
 fn scene_on_with_keys(
     catalog: &str,
     model: &str,
-    build: fn(&mut Services, Make) -> Result<Runs, nodecraft_types::Error>,
-    make: Make,
+    build: impl FnOnce(&mut Services) -> Result<Runs, nodecraft_types::Error>,
     edit: impl FnOnce(&mut Project, &nodecraft_nodes::Registry),
     keys: impl FnOnce(&mut Services) -> (Option<nodecraft_engine::secrets::KeyResults>, Option<Arc<key_changes::KeyChanges>>),
 ) -> Harness<'static, NodeCraftApp> {
@@ -146,7 +145,7 @@ fn scene_on_with_keys(
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
     let mut services = Services::default();
-    let runs = build(&mut services, make).unwrap();
+    let runs = build(&mut services).unwrap();
     let (key_results, key_changes) = keys(&mut services);
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     runs.install(&mut session);
@@ -1183,8 +1182,7 @@ fn key_scene_with_store(reject: bool) -> ((Harness<'static, NodeCraftApp>, KeyRe
     let h = scene_on_with_keys(
         MOCK_IMAGE,
         "mock-square",
-        Runs::with_maker,
-        make,
+        |services| Runs::with_maker(services, make),
         |_, _| {},
         move |services| {
             let (worker, results) = KeyWorker::spawn(worker_store).unwrap();
@@ -1278,8 +1276,7 @@ fn browser_key_scene(reject: bool) -> ((Harness<'static, NodeCraftApp>, KeyReads
     let h = scene_on_with_keys(
         MOCK_IMAGE,
         "mock-square",
-        Runs::with_inline_maker,
-        make,
+        |services| Runs::with_inline_maker(services, make),
         |_, _| {},
         move |services| {
             register_key_service(services, Arc::new(key_changes::ObservedStore::new(service_store, Arc::clone(&observed_changes)))).unwrap();

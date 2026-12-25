@@ -13,6 +13,8 @@ use nodecraft_engine::{
     commands::{Registry, Resources, Services},
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
+    key_marks::{KeyMark, Made},
+    provider_keys::Keyed,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_cmds::RunCatalog,
     run_host::{RunHost, RunNotice},
@@ -193,6 +195,8 @@ struct Keeper {
     one_at_a_time: Arc<std::sync::atomic::AtomicBool>,
     /// What it says an answered job cost, in micro-dollars.
     says_cost: Arc<Mutex<Option<u64>>>,
+    /// Whose key this adapter has: an account knows what it was sent itself, and nothing of another's.
+    account: u32,
 }
 
 impl Keeper {
@@ -210,6 +214,20 @@ impl Keeper {
     fn polls(&self) -> usize {
         self.jobs.lock().unwrap().values().map(|held| held.polls).sum()
     }
+    /// The same provider, asked with the key of `account`.
+    fn with_key_of(&self, account: u32) -> Self {
+        Self { account, ..self.clone() }
+    }
+    /// It with the mark of its key, as an app window builds it.
+    fn binding(&self) -> RegisteredProvider {
+        let adapter: Arc<dyn Provider> = Arc::new(self.clone());
+        let made = Made::new(Arc::clone(&adapter), Some(KeyMark::numbered(self.account)));
+        RegisteredProvider::default_instance(adapter).unwrap().with_keys(Keyed::new(made))
+    }
+    /// What its account calls the job sent under `key`.
+    fn job_of(&self, key: &str) -> String {
+        if self.account == 0 { key.to_owned() } else { format!("{}/{key}", self.account) }
+    }
     /// The same provider as a later launch meets it. The session that quit keeps polling the old
     /// one here, where its process never ends, so it can't use up this one's outage.
     fn after_a_quit(&self) -> Self {
@@ -223,6 +241,7 @@ impl Keeper {
             ignores_keys: Arc::clone(&self.ignores_keys),
             one_at_a_time: Arc::clone(&self.one_at_a_time),
             says_cost: Arc::clone(&self.says_cost),
+            account: self.account,
         }
     }
     fn sent(&self) -> Vec<String> {
@@ -282,7 +301,7 @@ impl Provider for Keeper {
         job: &'a ProviderJob,
         context: &'a nodecraft_providers::SubmitContext,
     ) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        let known = self.jobs.lock().unwrap().contains_key(&job.idempotency_key);
+        let known = self.jobs.lock().unwrap().contains_key(&self.job_of(&job.idempotency_key));
         if !known || self.mode(&prompt_of(job)) != Mode::LoseThenRefuse {
             return self.submit(job);
         }
@@ -299,6 +318,7 @@ impl Provider for Keeper {
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         let key = job.idempotency_key.clone();
         self.sent.lock().unwrap().push(key.clone());
+        let key = self.job_of(&key);
         self.seeds.lock().unwrap().push(job.params.get("seed").and_then(serde_json::Value::as_u64));
         let prompt = prompt_of(job);
         if self.mode(&prompt) == Mode::Mute {
@@ -461,13 +481,26 @@ fn fixture_with(keeper: &Keeper, project: Project, usage: UsageLog, catalog: Cat
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     host.register_resolution(&mut services).unwrap();
-    let mut routing = ProviderRouting::new();
-    let binding = routing.bind_default(Arc::new(keeper.clone())).unwrap();
-    routing.select(PAINTER, "mock", binding.target()).unwrap();
+    let (routing, binding) = routed(&keeper);
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
     Fixture { session, host, keeper, budget, binding, runtime }
+}
+
+fn routed(keeper: &Keeper) -> (ProviderRouting, RegisteredProvider) {
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind(keeper.binding()).unwrap();
+    routing.select(PAINTER, "mock", binding.target()).unwrap();
+    (routing, binding)
+}
+
+/// The key of `account` is in use from here on, wherever it was changed: the app builds its adapters anew.
+fn use_key(f: &mut Fixture, account: u32) {
+    f.keeper = f.keeper.with_key_of(account);
+    let (routing, binding) = routed(&f.keeper);
+    f.session.set_provider_routing(routing).unwrap();
+    f.binding = binding;
 }
 
 /// Quotes and accepts a run of the painter.
@@ -938,10 +971,10 @@ fn a_batch_item_turned_away_keeps_its_key_in_the_partial_result() {
     run(&mut f);
     let (_, kept) = missing_owl(&f);
     assert_eq!(kept.len(), 1);
-    // Later launches, which have only the partial result to go by.
+    // Later launches, which have only the partial result to go by, as on another computer.
     for _ in 0..2 {
-        let (keeper, usage) = (f.keeper.clone(), f.budget.log.lock().unwrap().clone());
-        f = fixture_with(&keeper, f.session.document().clone(), usage, catalog(PER_CALL), 1);
+        let keeper = f.keeper.clone();
+        f = fixture_with(&keeper, f.session.document().clone(), UsageLog::default(), catalog(PER_CALL), 1);
         run(&mut f);
         assert_eq!(missing_owl(&f), (Missing::Failed, kept.clone()), "the refusal says nothing about the owl's job");
     }
@@ -1388,10 +1421,9 @@ fn owl_followed_and_hen_not(mute: bool) -> (Fixture, Vec<Lost>) {
     (f, before)
 }
 
-/// A later launch, with only the project and the usage log of `f`.
+/// A later launch, with only the project of `f`, as on another computer.
 fn relaunch_seeded(f: &Fixture) -> Fixture {
-    let usage = f.budget.log.lock().unwrap().clone();
-    fixture_with(&f.keeper, f.session.document().clone(), usage, seeded_catalog(), 1)
+    fixture_with(&f.keeper, f.session.document().clone(), UsageLog::default(), seeded_catalog(), 1)
 }
 
 /// After `stop`, the owl finishes all the same (its provider refuses to stop it) while the hen

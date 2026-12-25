@@ -15,6 +15,7 @@
 //!
 //! Reading keys can show a keychain prompt: hosts call [`ProviderSetup::ensure`] (and [`build`])
 //! off the UI thread, and only for the adapters a run needs.
+use crate::key_marks::Made;
 use crate::provider_keys::Keyed;
 use crate::provider_routing::{ProviderRouting, RegisteredProvider};
 use crate::secrets::{Account, Secret, SecretError, SecretStore};
@@ -490,7 +491,7 @@ pub struct ProviderSetup {
 
 /// A setup with every adapter `catalog` names built by `maker` (the host's is [`make`]). This
 /// reads every key; hosts prefer [`ProviderSetup::ensure`] for the adapters a run uses.
-pub fn build(catalog: &Catalog, mut maker: impl FnMut(&str) -> Result<Arc<dyn Provider>, Readiness>) -> ProviderSetup {
+pub fn build<M: Into<Made>>(catalog: &Catalog, mut maker: impl FnMut(&str) -> Result<M, Readiness>) -> ProviderSetup {
     let mut setup = ProviderSetup::default();
     let adapters: std::collections::BTreeSet<&str> = catalog.models().map(|m| m.provider.as_str()).collect();
     for adapter in adapters {
@@ -501,12 +502,12 @@ pub fn build(catalog: &Catalog, mut maker: impl FnMut(&str) -> Result<Arc<dyn Pr
 
 impl ProviderSetup {
     /// Builds `adapter` with `maker` unless it was tried before; how ready it is.
-    pub fn ensure(&mut self, adapter: &str, maker: impl FnOnce(&str) -> Result<Arc<dyn Provider>, Readiness>) -> &Readiness {
+    pub fn ensure<M: Into<Made>>(&mut self, adapter: &str, maker: impl FnOnce(&str) -> Result<M, Readiness>) -> &Readiness {
         if !self.readiness.contains_key(adapter) {
-            let ready = match maker(adapter) {
-                Ok(provider) if provider.id() == slot_adapter(adapter) => {
-                    let keys = Keyed::new(Arc::clone(&provider));
-                    self.adapters.insert(adapter.to_owned(), (provider, keys));
+            let ready = match maker(adapter).map(Into::into) {
+                Ok(made) if made.provider.id() == slot_adapter(adapter) => {
+                    let provider = Arc::clone(&made.provider);
+                    self.adapters.insert(adapter.to_owned(), (provider, Keyed::new(made)));
                     Readiness::Ready
                 }
                 Ok(_) => Readiness::Failed("the adapter reports a different id".into()),

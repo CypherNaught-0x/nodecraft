@@ -44,7 +44,7 @@ macro_rules! every_key {
 every_key! {
     appearance: AppearanceSettings { theme, motion, interface_size }
     canvas: CanvasSettings { scroll, zoom_speed, minimap }
-    keys: KeySettings { accounts }
+    keys: KeySettings { accounts, changed }
     providers: ProviderSettings {
         comfyui, comfyui_default, litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, install_salt,
     }
@@ -212,6 +212,11 @@ impl SettingsStore {
         let mut mine = self.get().clone();
         merge_recent(&mut mine.projects, &self.base.projects, &theirs.projects);
         merge_list(&mut mine.keys.accounts, &self.base.keys.accounts, &theirs.keys.accounts);
+        // Both may have saved a key, each of another account.
+        for (account, at) in &theirs.keys.changed {
+            let mine = mine.keys.changed.entry(account.clone()).or_default();
+            *mine = (*mine).max(*at);
+        }
         take_theirs(&mut mine, &self.base, &theirs);
         let before = self.get();
         // Without it ComfyUI is off, and a new one would forget which runs were this install's.

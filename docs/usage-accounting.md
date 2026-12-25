@@ -278,10 +278,13 @@ unresolved for a person to decide.
 
 A request whose reply was lost has no handle. A provider that answers a key it knows with the job it
 has is asked under that key by the card's next run, after a restart too. At any other provider the
-next run buys it again, under a key and a charge of its own, and so it does once the provider's key was
-replaced, for the old request may be at another account. A request that a replaced key left behind doesn't wait
+next run buys it again, under a key and a charge of its own, and so it does once the provider's API key or address
+is another one than the request was sent with, for it may be at another account. The journal keeps a mark of that
+key with each request, from which the key can't be told, and every launch and quote compares it with the one in
+use, so it doesn't matter who changed the key and when. A request saved by an earlier version has none: it isn't
+known which account has it, and the question says so. A request of another key doesn't wait
 for its provider or its project any more: its charge can be decided at once, and it is kept only for the warning.
-`run.quote` lists such cards in `may_pay_again`, and in `asked_again` those whose requests are asked for under the
+`run.quote` lists such cards in `may_pay_again` (with `account_unknown` where nobody can tell), and in `asked_again` those whose requests are asked for under the
 key they had, which buys nothing twice. The price question says so before anything is sent, and so do
 `nodecraft-cli quote`, `run` and `batch`, which read it from the common spending record. The in-canvas agent waits
 for a person's yes, in auto mode too

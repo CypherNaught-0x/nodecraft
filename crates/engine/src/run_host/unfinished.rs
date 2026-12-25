@@ -17,8 +17,10 @@
 use super::{Active, Shared, lock};
 use crate::Session;
 use crate::jobs::JobBudget;
+use crate::key_marks::Whose;
+use crate::provider_routing::RegisteredProvider;
 use crate::run_journal::{MAX_ANSWERS, PluginGrant, Submitted};
-use nodecraft_exec::cost::Charge;
+use nodecraft_exec::cost::{Charge, UnpricedJob, UnpricedOutcome};
 use nodecraft_exec::scheduler::{JobId, JobSpec as Scheduled};
 use nodecraft_types::{Blake3, CanvasId, NodeId, ProjectId, ProviderTarget};
 
@@ -156,21 +158,6 @@ impl Shared {
         self.unfinished.push(job);
     }
 
-    /// The keys of `accounts` were replaced ([`crate::provider_keys::concerns`]): marks the requests sent before
-    /// with no handle to follow them by, for [`Submitted::is_elsewhere`]. What is sent from now on isn't.
-    /// Whether there was one.
-    pub(super) fn keys_replaced<'a>(&'a mut self, accounts: &[String], others: impl Iterator<Item = &'a mut Submitted>) -> bool {
-        let mut any = false;
-        let kept = self.unfinished.iter_mut().map(|job| &mut job.entry).chain(self.staging.values_mut()).chain(&mut self.submitted);
-        for entry in kept.chain(others) {
-            if entry.handle.remote_id.is_empty() && !entry.key_replaced && crate::provider_keys::concerns(accounts, entry.target.adapter()) {
-                entry.key_replaced = true;
-                any = true;
-            }
-        }
-        any
-    }
-
     /// Remembers that a card was stopped with the kept requests `of_card` picks. One that no handle
     /// came back for may never have arrived, so a restart must not send it by itself. Following a job
     /// by its handle sends nothing, so that goes on unless the job itself was stopped. Whether there
@@ -188,31 +175,48 @@ impl Shared {
 }
 
 /// Gives `spec` a key of its own when a partial result kept the key of a job that isn't asked for any more,
-/// so its item is bought again like a card alone: one whose charge a person decided, or whose provider's
-/// key was replaced ([`Submitted::is_elsewhere`]).
+/// so its item is bought again like a card alone: one whose charge a person decided, or that wasn't sent
+/// with the key in use now, as far as anybody knows ([`can_ask`]). Asked under its key, another account would
+/// sell it again, and the usage log would have one charge for both. Call after [`recall`].
 pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut Scheduled) {
     let Ok(binding) = active.run.binding(spec.id) else { return };
-    let is = |job: &Unfinished| job.entry.is_elsewhere() && job.entry.target == *binding.target() && job.entry.key == spec.idempotency_key;
-    let elsewhere = lock(&active.shared).unfinished.iter().any(is);
-    if (elsewhere || lock(&budget.log).is_decided(binding.target(), &spec.idempotency_key))
-        && let Some(key) = active.run.job_afresh(spec.id)
-    {
+    let (target, key) = (binding.target(), &spec.idempotency_key);
+    let kept = lock(&active.shared).unfinished.iter().find(|job| job.entry.target == *target && job.entry.key == *key).map(|job| can_ask(binding, &job.entry));
+    let gone = {
+        let log = lock(&budget.log);
+        let unknown = |job: &UnpricedJob| {
+            (job.outcome, job.idempotency_key.as_str(), job.provider.as_str(), job.instance)
+                == (UnpricedOutcome::Unknown, key.as_str(), target.adapter(), target.instance())
+        };
+        // One that may have been charged and isn't kept was sent by an earlier version, or its journal is
+        // gone: nobody knows with which key.
+        let open = || log.charge_target(target, key).is_some_and(|charge| charge.status == Charge::Unresolved) || log.unpriced().any(unknown);
+        log.is_decided(target, key) || !kept.unwrap_or_else(|| !open())
+    };
+    if gone && let Some(key) = active.run.job_afresh(spec.id) {
         spec.idempotency_key = key;
     }
+}
+
+/// Whether `binding` can be asked for `entry`: by its handle, or because one of its adapters has the key it was
+/// sent with. A run holds those that were replaced since it began, too.
+fn can_ask(binding: &RegisteredProvider, entry: &Submitted) -> bool {
+    !entry.is_lost() || binding.keys().that_sent(entry.sent_with).is_some()
 }
 
 /// Finds the job `spec` was already asked for as, for `node`'s card, and makes `spec` that job:
 /// under its key and with its seeds. It is kept no longer; [`let_go`] puts it back if the job
 /// ends without the provider having been asked.
 pub(super) fn recall(session: &Session, active: &mut Active, budget: &JobBudget, node: NodeId, spec: &mut Scheduled) -> Option<Unfinished> {
-    let target = active.run.binding(spec.id).ok()?.target().clone();
+    let binding = active.run.binding(spec.id).ok()?.clone();
+    let target = binding.target().clone();
     let asks = active.run.job_asks(spec.id)?.clone();
     let project = active.project;
     let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
     let mut shared = lock(&active.shared);
     shared.unfinished.retain(|job| job.undecided(budget));
     let run = &mut active.run;
-    let same = |job: &Unfinished| job.entry.target == target && job.entry.plugin == plugin && job.entry.project == project && !job.entry.is_elsewhere();
+    let same = |job: &Unfinished| job.entry.target == target && job.entry.plugin == plugin && job.entry.project == project && can_ask(&binding, &job.entry);
     let asked = |job: &Unfinished| job.entry.request.as_ref().filter(|asked| asks.matches(asked)).map(|asked| asked.drawn.clone());
     // The very job a partial result kept the key of, or one that asked for the same for the same
     // card. Free work is simply done again.
@@ -292,9 +296,9 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         active.journal_changed = true;
         return template.is_paid().then_some(Left::GivenUp);
     }
-    // A ComfyUI server knows its jobs whichever key it was asked with.
-    let elsewhere = billed.handle.is_none()
-        && (recalled.as_ref().is_some_and(|job| job.entry.key_replaced) || !billed.bills_again && active.runner.provider.sent_with_an_old_key(job));
+    let (sent_with, now) = active.runner.provider.sent_with(job);
+    let sent_with = sent_with.or_else(|| recalled.as_ref().and_then(|job| job.entry.sent_with));
+    let elsewhere = billed.handle.is_none() && Whose::of(sent_with, now) != Whose::Same;
     if billed.resend && !elsewhere {
         active.run.job_may_be_billed(job, &billed.key);
     }
@@ -318,7 +322,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     }
     let handle = billed.handle.unwrap_or_else(|| template.handle.clone());
     let mut kept = Unfinished {
-        entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, key_replaced: elsewhere, ..template },
+        entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, sent_with, elsewhere, ..template },
         saved: false,
         run: active.seq,
     };

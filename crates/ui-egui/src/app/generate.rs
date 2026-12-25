@@ -248,6 +248,8 @@ pub(super) struct Quote {
     resumable: bool,
     /// Requests of the cards' last runs that may have been charged, brought no result and are bought anew.
     pay_again: u64,
+    /// For how many of them nobody knows whether they were sent from the account in use now.
+    account_unknown: u64,
     /// Cards whose last run's requests may have been charged and are asked for again, not bought again.
     asked_again: Vec<NodeId>,
     /// Steps priced by their provider before running (#663).
@@ -438,11 +440,16 @@ fn paid_waits(held: usize, reuse: bool) -> String {
 }
 
 /// What is said before a run buys what may already have been paid for: its provider can't be asked for it.
-fn pays_again(requests: u64) -> String {
+fn pays_again(requests: u64, account_unknown: u64) -> String {
     let (what, it, is) = if requests == 1 { ("1 request".to_owned(), "it", "is") } else { (format!("{requests} requests"), "them", "are") };
     let they = if requests == 1 { "It" } else { "They" };
+    let whose = match (requests, account_unknown) {
+        (_, 0) => String::new(),
+        (1, _) => " NodeCraft can't tell whether it was sent from the account whose key you use now.".to_owned(),
+        _ => " NodeCraft can't tell whether they were all sent from the account whose key you use now.".to_owned(),
+    };
     format!(
-        "{what} of the last run may already have been charged, without bringing a result. {they} {is} sent anew here, and charged again. Look for {it} in your account at the provider first."
+        "{what} of the last run may already have been charged, without bringing a result.{whose} {they} {is} sent anew here, and charged again. Look for {it} in your account at the provider first."
     )
 }
 
@@ -518,8 +525,11 @@ impl Quote {
             unpriced_jobs = unpriced_jobs.checked_add(step.get("jobs").and_then(Json::as_u64).unwrap_or(1))?;
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
-        let again = value.get("may_pay_again").and_then(Json::as_array).into_iter().flatten();
-        let pay_again = again.filter_map(|card| card.get("requests")?.as_u64()).fold(0, u64::saturating_add);
+        let again = |key: &str| {
+            let cards = value.get("may_pay_again").and_then(Json::as_array).into_iter().flatten();
+            cards.filter_map(|card| card.get(key)?.as_u64()).fold(0, u64::saturating_add)
+        };
+        let (pay_again, account_unknown) = (again("requests"), again("account_unknown"));
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
         let nodes = |key: &str| -> Vec<NodeId> {
             value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect()
@@ -547,6 +557,7 @@ impl Quote {
             listed,
             resumable,
             pay_again,
+            account_unknown,
             asked_again: nodes("asked_again"),
             quoted,
             up_to,
@@ -1063,7 +1074,7 @@ impl NodeCraftApp {
                     remark(ui, &t, Tone::Warning, ALIKE);
                 }
                 if quote.pay_again > 0 {
-                    remark(ui, &t, Tone::Warning, pays_again(quote.pay_again));
+                    remark(ui, &t, Tone::Warning, pays_again(quote.pay_again, quote.account_unknown));
                 }
                 if quote.resumable {
                     ui.label("A batch is priced for every item. Items it finished before aren't charged again if its inputs come out the same.");

@@ -31,6 +31,7 @@ use nodecraft_exec::cost::{
 
 mod accounting;
 mod restore;
+use crate::key_marks::KeyMark;
 use crate::spending::{Outside, SharedSpending, Wait};
 pub use accounting::{AccountingFailure, AccountingRetry, AccountingRetryError, CompletionAccounting, CompletionDelivery};
 use nodecraft_types::{Money, NodeId};
@@ -62,6 +63,8 @@ pub struct Sent<'a> {
     pub generation: u32,
     /// The scheduler's attempt, 1 for the first: what a streamed piece of text belongs to.
     pub attempt: u32,
+    /// The mark of the key it was sent with, where that is known.
+    pub with: Option<KeyMark>,
 }
 
 /// Start of every error for a job the budgets refused; such jobs are never retried.
@@ -959,19 +962,24 @@ impl ProviderRunner {
     }
 
     /// `id`, which is registered, was sent under `base` by an earlier run or session, and no handle came back:
-    /// it is asked for with the key that holds now, whichever replaces that one before its turn comes.
-    /// Another account wouldn't know it, and sell it again.
-    pub fn sent_earlier(&self, id: JobId, base: &str, generation: u32) {
+    /// it is asked for with the key it was `sent_with`, whichever replaces that one before its turn comes.
+    /// Another account wouldn't know it, and sell it again. `false`, and nothing is noted, where nobody has
+    /// that key.
+    pub(crate) fn sent_earlier(&self, id: JobId, base: &str, generation: u32, sent_with: Option<KeyMark>) -> bool {
         let mut s = self.lock();
-        let Some((provider, registration)) = s.jobs.get(&id).and_then(|job| Some((job.provider.keys().newest()?, Arc::clone(&job.identity)))) else { return };
+        let known = s.jobs.get(&id).and_then(|job| Some((job.provider.keys().that_sent(sent_with)?, Arc::clone(&job.identity))));
+        let Some((provider, registration)) = known else { return false };
         s.sent_by.insert(id, SentBy { key: sent_key(base, generation), registration, provider, before: true });
+        true
     }
 
-    /// Whether the key `id` was sent with was replaced since. Ask before [`Self::forget`].
-    pub fn sent_with_an_old_key(&self, id: JobId) -> bool {
+    /// The mark of the key `id` was last sent with, and of the one that holds now. Ask before
+    /// [`Self::forget`].
+    pub(crate) fn sent_with(&self, id: JobId) -> (Option<KeyMark>, Option<KeyMark>) {
         let s = self.lock();
-        let job = s.sent_by.get(&id).zip(s.jobs.get(&id));
-        job.is_some_and(|(sent, job)| !job.provider.keys().holds(&sent.provider))
+        let Some(job) = s.jobs.get(&id) else { return (None, None) };
+        let keys = job.provider.keys();
+        (s.sent_by.get(&id).and_then(|sent| keys.mark_of(&sent.provider)), keys.mark())
     }
 
     /// Keeps `id` from sending another request: an attempt that would send one ends as cancelled
@@ -1299,6 +1307,7 @@ impl JobRunner for ProviderRunner {
                         None => return Outcome::Cancelled,
                     },
                 };
+                let with = queued.provider.keys().mark_of(&provider);
                 if guard.metadata.is_none()
                     && let (Some(budget), Some(price)) = (&budget, queued.charged_price())
                 {
@@ -1385,7 +1394,8 @@ impl JobRunner for ProviderRunner {
                         drop(s);
                         note_sent(budget.as_ref(), guard.metadata.as_ref());
                     }
-                    on_update(job_id, Sent { key: &key, base: &start.idempotency_key, generation, target: &provider_id, attempt: start.attempt }, update);
+                    let sent = Sent { key: &key, base: &start.idempotency_key, generation, target: &provider_id, attempt: start.attempt, with };
+                    on_update(job_id, sent, update);
                 };
                 if handle.is_none()
                     && let Some(write_ahead) = &write_ahead
@@ -1416,8 +1426,9 @@ impl JobRunner for ProviderRunner {
                     (None, None) => {
                         let stager = stage.clone().map(|stage| {
                             let (job, key, base, target, attempt) = (job_id, key.clone(), start.idempotency_key.clone(), provider_id.clone(), start.attempt);
-                            Arc::new(move |staged: &StagedSubmit| stage(job, Sent { key: &key, base: &base, generation, target: &target, attempt }, staged))
-                                as Arc<nodecraft_providers::Stager>
+                            Arc::new(move |staged: &StagedSubmit| {
+                                stage(job, Sent { key: &key, base: &base, generation, target: &target, attempt, with }, staged)
+                            }) as Arc<nodecraft_providers::Stager>
                         });
                         nodecraft_providers::run_to_completion_staged(provider.as_ref(), &queued.job, stager, &signal, &clock, limits, &mut record).await
                     }
