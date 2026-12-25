@@ -407,7 +407,11 @@ impl Agent {
             (_, Mode::Assist) => false,
             (Impact::Edit(_) | Impact::Host(_), Mode::Auto) => true,
             (Impact::Run(run), Mode::Auto) => {
-                !run.partial && run.unpriced_jobs == 0 && run.ceiling.iter().all(|(currency, amount)| *amount <= self.remaining(currency))
+                // What may be paid for twice is a person's to decide, however little it costs.
+                !run.partial
+                    && run.unpriced_jobs == 0
+                    && run.pays_again == 0
+                    && run.ceiling.iter().all(|(currency, amount)| *amount <= self.remaining(currency))
             }
         }
     }

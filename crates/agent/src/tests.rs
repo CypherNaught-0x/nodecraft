@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 const USD: Currency = Currency::USD;
 
 /// `look` reads, `change` edits (and makes `connect` possible), `host` asks the host, `spend`
-/// runs at `{usd, partial, unpriced}`, `broken` can't be judged.
+/// runs at `{usd, partial, unpriced, again}`, `broken` can't be judged.
 #[derive(Default)]
 struct Fake {
     calls: Vec<(String, Value)>,
@@ -39,6 +39,7 @@ impl Toolbox for Fake {
                 ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]),
                 partial: input["partial"].as_bool().unwrap_or(false),
                 unpriced_jobs: input["unpriced"].as_u64().unwrap_or(0),
+                pays_again: input["again"].as_u64().unwrap_or(0),
                 effects: Effects::default(),
             })),
             "connect" if self.added => Ok(Impact::Edit(Effects::default())),
@@ -47,6 +48,7 @@ impl Toolbox for Fake {
                 ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]),
                 partial: false,
                 unpriced_jobs: 0,
+                pays_again: 0,
                 effects: Effects::default(),
             })),
             "late" => Err(Error::new(ErrorKind::Conflict, "the run changed since its quote; quote again")),
@@ -369,7 +371,7 @@ fn auto_runs_within_the_budget_and_asks_beyond_it() {
 
 #[test]
 fn auto_asks_for_runs_of_unknown_price_or_without_a_budget() {
-    for input in [json!({"usd": 1, "partial": true}), json!({"usd": 0, "unpriced": 1})] {
+    for input in [json!({"usd": 1, "partial": true}), json!({"usd": 0, "unpriced": 1}), json!({"usd": 1, "again": 1})] {
         let mut tools = Fake::default();
         let mut a = agent(Mode::Auto);
         let (ticket, _) = ask(&mut a, &tools, "run");

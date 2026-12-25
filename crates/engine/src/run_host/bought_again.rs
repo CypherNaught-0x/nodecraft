@@ -1,7 +1,7 @@
 //! What a card's next run would pay for although its last one may already have: requests that may have been
 //! billed, brought no result and aren't asked for again, because their provider doesn't answer a key it
 //! knows with the job it has, or because NodeCraft stopped asking. `run.quote` says so before anything is
-//! sent. What the host still keeps to ask for again ([`super::unfinished`]) isn't bought twice, so nothing is
+//! sent, and so does what the in-canvas agent asks a person to approve. What the host still keeps to ask for again ([`super::unfinished`]) isn't bought twice, so nothing is
 //! said about it here.
 use crate::run_journal::Submitted;
 use nodecraft_exec::cost::{Charge, UnpricedOutcome, UsageLog};
@@ -51,6 +51,12 @@ impl MayPayAgain {
     pub(super) fn of<'a>(log: &UsageLog, project: ProjectId, kept: impl Iterator<Item = &'a Submitted>) -> Self {
         let kept: Vec<_> = kept.map(|entry| (&entry.target, entry.sent_key())).collect();
         Self::read(log, project, &kept.iter().map(|(target, key)| (target.adapter(), target.instance(), key.as_str())).collect())
+    }
+
+    /// How many of them a run that sends something for `steps` buys again.
+    pub(crate) fn count(&self, steps: impl Iterator<Item = NodeId>) -> u64 {
+        let steps: BTreeSet<_> = steps.collect();
+        steps.iter().filter_map(|step| self.0.get(step)).fold(0, |all, open| all.saturating_add(u64::from(*open)))
     }
 
     /// For `steps`, given with the card each belongs to: `[{node, requests}]`, once for each card.

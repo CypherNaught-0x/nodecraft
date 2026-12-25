@@ -36,7 +36,8 @@ const ASSIST: &str = "You are in assist mode: the person sees each change and ru
 If they decline, ask what they would like instead.";
 
 const AUTO: &str = "You are in auto mode: your changes happen as you make them, and runs start without asking while they stay within \
-the person's budget. A run over the budget waits for their approval.";
+the person's budget. A run over the budget waits for their approval, and so does one that buys again what may already have been charged \
+(`may_pay_again` in its price): tell them before you propose it.";
 
 /// The system prompt for `mode`, followed by the toolbox's own instructions.
 pub(crate) fn system(mode: Mode, tools: &str) -> String {

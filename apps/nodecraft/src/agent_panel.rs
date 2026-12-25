@@ -764,7 +764,7 @@ fn step_details(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
 fn waiting_text(planned: &[&ToolStep]) -> String {
     let mut out = if planned.len() == 1 { "A step waits for your approval".to_owned() } else { format!("{} steps wait for your approval", planned.len()) };
     let mut cost = BTreeMap::new();
-    let (mut runs, mut unknown, mut removes) = (false, false, false);
+    let (mut runs, mut unknown, mut removes, mut again) = (false, false, false, 0u64);
     for step in planned {
         match &step.impact {
             Some(Impact::Run(run)) => {
@@ -774,6 +774,7 @@ fn waiting_text(planned: &[&ToolStep]) -> String {
                     *sum = sum.saturating_add(*micros);
                 }
                 unknown |= run.partial || run.unpriced_jobs > 0;
+                again = again.saturating_add(run.pays_again);
             }
             Some(Impact::Edit(effects) | Impact::Host(effects)) => removes |= effects.lines.iter().any(|line| line.removes),
             Some(Impact::Read) => {}
@@ -788,6 +789,10 @@ fn waiting_text(planned: &[&ToolStep]) -> String {
         }
     }
     out.push('.');
+    if again > 0 {
+        let (requests, them) = if again == 1 { ("1 request".to_owned(), "it") } else { (format!("{again} requests"), "them") };
+        out.push_str(&format!(" That buys {requests} again that may already have been charged. Look for {them} in your account at the provider first."));
+    }
     if removes {
         out.push_str(" Some of it removes or replaces something.");
     }
@@ -827,6 +832,9 @@ fn impact_text(impact: &Impact) -> String {
             let mut out = amounts(&run.ceiling).map_or_else(|| "runs".to_owned(), |most| format!("runs, up to {most}"));
             if run.unpriced_jobs > 0 || run.partial {
                 out.push_str(", part of the price unknown");
+            }
+            if run.pays_again > 0 {
+                out.push_str(", may charge a second time");
             }
             out
         }

@@ -555,10 +555,9 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         |nodes: &mut dyn Iterator<Item = NodeId>| nodes.map(|id| expanded.owner(id)).collect::<BTreeSet<_>>().into_iter().take(MAX_LISTED).collect::<Vec<_>>();
     let estimated = owned(&mut priced.estimated());
     let resumable = owned(&mut run_plan.resumable(canvas));
-    let costs = priced.steps.iter().filter(|step| !step.runs_nothing() && !matches!(step.total(), Ok(None)));
     let may_pay_again = resources
         .get::<crate::run_host::MayPayAgain>()
-        .map(|again| again.json(costs.map(|step| (step.node, expanded.owner(step.node))), MAX_LISTED))
+        .map(|again| again.json(that_cost(&priced).map(|step| (step, expanded.owner(step))), MAX_LISTED))
         .unwrap_or_else(|| json!([]));
     let later = run_plan.steps.iter().filter(|step| step.jobs.is_none()).map(|step| step.node).collect();
     let provisional = owned(&mut admission.provisional.iter().copied());
@@ -593,6 +592,11 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         "token": token,
     });
     Ok(Priced { response, totals, complete: priced.is_complete(), allowed, token })
+}
+
+/// The steps of `priced` that send something and aren't known to be free.
+fn that_cost(priced: &nodecraft_exec::cost::Quote) -> impl Iterator<Item = NodeId> + '_ {
+    priced.steps.iter().filter(|step| !step.runs_nothing() && !matches!(step.total(), Ok(None))).map(|step| step.node)
 }
 
 fn priced_in(c: &Context<'_>, p: &RunParams) -> Result<Priced, Error> {
@@ -672,6 +676,9 @@ pub struct PreparedRun {
     bound: String,
     /// The media files it brings into the project at least.
     media: u64,
+    /// How many requests it buys again that an earlier run may have been charged for (`may_pay_again` of
+    /// `run.quote`).
+    pays_again: u64,
     project: nodecraft_types::ProjectId,
 }
 impl PreparedRun {
@@ -729,6 +736,10 @@ impl PreparedRun {
     /// The caller accepted a price that is partly unknown.
     pub fn partial(&self) -> bool {
         self.accept.partial
+    }
+    /// How many requests the run buys again that may already have been charged.
+    pub fn pays_again(&self) -> u64 {
+        self.pays_again
     }
     /// How many jobs of unknown price the run may admit.
     pub fn unpriced_jobs(&self) -> u64 {
@@ -898,6 +909,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::Conflict, reason));
     }
     let bound = accept.token.clone();
+    let pays_again = c.resources.get::<crate::run_host::MayPayAgain>().map_or(0, |again| again.count(that_cost(&quote)));
     Ok(Effect::PreparedRun {
         prepared: Box::new(PreparedRun {
             admitted,
@@ -910,6 +922,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
             reused,
             bound,
             media,
+            pays_again,
             project: c.document.id(),
         }),
     })
