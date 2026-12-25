@@ -223,7 +223,7 @@ fn row_folder(out: &Path, count: usize) -> Result<Vec<PathBuf>, Error> {
 fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut crate::quote::Maker<'_>, spend: &Spend) -> Result<Value, Error> {
     let out = args.options.out.as_deref().map(Path::new).map(crate::run::out_folder).transpose()?;
     // The rows' spending is one session's, of this batch alone.
-    let batch = format!("cli-batch-{}", crate::session_id());
+    let batch = format!("{}{}", nodecraft_engine::spending::ONE_RUN, crate::session_id());
     if let Some((code, micros)) = &args.max_total {
         let currency = Currency::try_from(code.clone()).map_err(|_| invalid("invalid total currency"))?;
         spend.cap_launch(Money { currency, micros: *micros });
@@ -234,6 +234,8 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
     let mut all_complete = true;
     let mut up_to = false;
     let mut refusal = None;
+    // The rows run the same cards, so the row with the most says it for all.
+    let mut again = Value::Null;
     for (index, row) in bindings.iter().enumerate() {
         let mut session = session(target, row, runner.services()?)?;
         let wanted = targets(&session, target)?;
@@ -252,12 +254,19 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
         {
             refusal.get_or_insert(error);
         }
+        let requests =
+            |quote: &Value| quote["may_pay_again"].as_array().into_iter().flatten().filter_map(|node| node["requests"].as_u64()).fold(0, u64::saturating_add);
+        if again.is_null() || requests(&quote) > requests(&again) {
+            again = json!({"may_pay_again": quote["may_pay_again"]});
+        }
         quotes.push(json!({"row":index.saturating_add(1),"allowed":quote["allowed"],"complete":quote["complete"],"up_to":crate::quote::up_to(&quote),"totals":quote["totals"],"steps":quote["steps_total"]}));
     }
     total_limit(&totals, all_complete, &args.max_total)?;
     if args.quote_only {
-        return Ok(json!({"quoted":true,"complete":all_complete,"up_to":up_to,"totals_micros":totals,"rows":quotes}));
+        return Ok(json!({"quoted":true,"complete":all_complete,"up_to":up_to,"totals_micros":totals,"may_pay_again":again["may_pay_again"],"rows":quotes}));
     }
+    // Without `--yes` too: what is agreed to next is this.
+    runner.warn(&again);
     if let Some(error) = refusal {
         return Err(error);
     }
@@ -343,6 +352,9 @@ pub fn command(arguments: &[String]) -> ExitCode {
 fn text_report(report: &Value) -> String {
     let most = if report["up_to"] == true { "up to " } else { "" };
     let mut text = if report["quoted"] == true { format!("Batch quote (micros by currency): {most}{}\n", report["totals_micros"]) } else { String::new() };
+    if let Some(again) = crate::quote::pays_again(report) {
+        text.push_str(&format!("{again}\n"));
+    }
     for row in report["rows"].as_array().into_iter().flatten() {
         text.push_str(&format!("Row {}: {}\n", row["row"], row["status"].as_str().unwrap_or("quoted")));
         if row["steps"].is_array() {

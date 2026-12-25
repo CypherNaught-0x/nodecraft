@@ -47,10 +47,21 @@ charged" of a charge a person had released while the card still said "It may sti
 - **A provider that ignores keys can't be asked, so the next run buys again, and says so first.**
   Sending the old key there would run and bill the job once more while the log shows one charge. The card
   says that the request may have been charged and that running it again buys a new one, and `run.quote`
-  lists such cards in `may_pay_again` with how many requests of their last run are meant. The price question, the
-  CLI's preview and agents get it from there. It covers every request that may have been charged, brought
+  lists such cards in `may_pay_again` with how many requests of their last run are meant. The price question
+  gets it from there. It covers every request that may have been charged, brought
   no result and isn't asked for again, whatever the reason, also after a restart (it is read off the usage
   log), and ends when a person settles the charge or the card has run again.
+- **The in-canvas agent never decides that by itself.** What a run may pay for a second time is part of what
+  the command would do (`RunImpact::pays_again`). It is a line of what a person approves, and in auto mode
+  such a run waits for a yes like one without a known price, however little it costs. A model that only reads
+  `may_pay_again` might not mention it.
+- **`nodecraft-cli` learns it from the other programs.** Each command is a program of its own with an empty
+  log, so by itself it would never know. `quote`, `run` and `batch` read what every program last sent for a card
+  from the common spending record: the logs of those that ended or still run, and the app's journal. That
+  changes nothing there. `run` and `batch` say it on stderr before anything is sent, also when they then stop
+  for want of `--yes`. What can't be read is said too, never taken for nothing. The rows of a batch are the parts of one
+  run, so a later row doesn't make up for a lost one. A job that a program still has out isn't counted, and the
+  standalone MCP server, which prices but starts no run, doesn't look.
 - **A run keeps its own files, so opening another project doesn't break it.** The media of the open project
   go when another takes its place, or the same one is opened again, and the next step of a Technique then
   failed before anything was sent, although it was paid up to there. A run now has the project's media as

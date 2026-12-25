@@ -35,6 +35,98 @@ fn paints() -> MockProvider {
     MockProvider::new("fal", [("fal-ai/ideogram/v3".into(), MockModel::new(MockOutput::Image))])
 }
 
+/// Bills every request, and says so on stderr. The reply about a prompt that starts with "lost" doesn't come
+/// back, and it would bill a key it knows again.
+#[derive(Default)]
+struct Lossy(std::sync::atomic::AtomicUsize);
+const BILLED: &str = "the provider billed it";
+impl nodecraft_providers::Provider for Lossy {
+    fn id(&self) -> &str {
+        "fal"
+    }
+    fn retry_ambiguous_submit(&self) -> bool {
+        false
+    }
+    fn submit<'a>(
+        &'a self,
+        job: &'a nodecraft_providers::ProviderJob,
+    ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::Submission, nodecraft_providers::ProviderError>> {
+        use nodecraft_providers::{Completed, ErrorKind as Kind, JobInput, Output, ProviderError, Submission};
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        eprintln!("{BILLED}");
+        let lost = job.inputs.iter().any(|input| matches!(input, JobInput::Text { text, .. } if text.starts_with("lost")));
+        Box::pin(async move {
+            if lost {
+                return Err(ProviderError::new(Kind::Network, "the connection dropped"));
+            }
+            let png = picture("a fox");
+            Ok(Submission::Finished(Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: png.into() }])))
+        })
+    }
+    fn poll<'a>(
+        &'a self,
+        _: &'a nodecraft_providers::JobHandle,
+    ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::JobProgress, nodecraft_providers::ProviderError>> {
+        Box::pin(async { Err(nodecraft_providers::ProviderError::new(nodecraft_providers::ErrorKind::NotFound, "no such job")) })
+    }
+    fn cancel<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> nodecraft_providers::BoxFuture<'a, Result<(), nodecraft_providers::ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// What `quote` says in a program of its own: the quote, and the same in words.
+fn quoted(settings: &Path) -> (Value, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = paid_config(dir.path());
+    let (target, rows) = prompted(dir.path(), &config, &[vec!["fox"]]);
+    let mut session = session(&target, &rows[0], Services::default()).unwrap();
+    let wanted = targets(&session, &target).unwrap();
+    crate::quote::prepare(&mut session, target.canvas, &wanted, &mut |_| Ok(Arc::new(paints()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+    crate::run::show_caps_in(&mut session, Ok(settings.to_path_buf()));
+    let quote = crate::quote::quote(&mut session, target.canvas, &wanted).unwrap();
+    let text = crate::quote::quote_text(&session, target.canvas, &quote);
+    (quote, text)
+}
+
+const WARNED: &str = "1 request of the last run may already have been charged without bringing a result. It is sent anew, and charged again: look in your account at the provider first";
+
+fn files(settings: &Path) -> std::collections::BTreeSet<std::ffi::OsString> {
+    std::fs::read_dir(settings.join("spending")).unwrap().map(|entry| entry.unwrap().file_name()).collect()
+}
+
+/// Each `run` is a program of its own, and the next one learns from the common record what the last one may
+/// have been charged for (#1264): a price says so, and a run before it sends anything.
+#[test]
+fn a_request_an_earlier_program_lost_is_warned_of_before_it_is_bought_again() {
+    let settings = tempfile::tempdir().unwrap();
+    save_caps(settings.path(), "total_usd_cents = 500");
+    assert_eq!(quoted(settings.path()).0["may_pay_again"], json!([]));
+    let out = tempfile::tempdir().unwrap();
+    let provider = Arc::new(Lossy::default());
+    // The row after the lost one doesn't make up for it: they are the parts of one run.
+    let report = run(out.path(), settings.path(), &[vec!["lost fox"], vec!["an owl"]], false, provider.clone()).unwrap();
+    assert_eq!((&report["rows"][0]["status"], &report["rows"][1]["status"]), (&json!("failed"), &json!("done")), "{report}");
+    assert_eq!(provider.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let before = files(settings.path());
+    let (quote, text) = quoted(settings.path());
+    assert_eq!(quote["may_pay_again"][0]["requests"], 1, "{quote}");
+    assert!(text.contains(WARNED), "{text}");
+    assert_eq!(files(settings.path()), before, "a price changes nothing");
+
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "batch::tests::shared_caps::child", "--nocapture"]).env(CHILD, settings.path()).env("NODECRAFT_TEST_PAYS_AGAIN", "1");
+    let output = command.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let (warned, billed) = (said.find(WARNED), said.find(BILLED));
+    assert!(warned.is_some() && warned < billed, "before anything is sent: {said}");
+    assert_eq!(spent(settings.path()), 3 * PICTURE, "the lost one goes on counting");
+    // It has its result now, so nothing is owed any more.
+    let (quote, text) = quoted(settings.path());
+    assert!(quote["may_pay_again"] == json!([]) && !text.contains("charged again"), "{text}");
+}
+
 /// What a child process does; nothing in an ordinary test run.
 #[test]
 fn child() {
@@ -42,6 +134,10 @@ fn child() {
     let dir = tempfile::tempdir().unwrap();
     if std::env::var_os("NODECRAFT_TEST_NEVER_DONE").is_some() {
         run(dir.path(), &settings, &[vec!["slow owl"]], false, Arc::new(ByPrompt::default())).unwrap();
+        return;
+    }
+    if std::env::var_os("NODECRAFT_TEST_PAYS_AGAIN").is_some() {
+        run(dir.path(), &settings, &[vec!["fox"]], false, Arc::new(Lossy::default())).unwrap();
         return;
     }
     let mock = paints();
@@ -90,6 +186,8 @@ fn a_killed_program_keeps_counting_what_it_had_sent() {
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(spent(dir.path()), PICTURE, "it may have been charged");
+    let (quote, text) = quoted(dir.path());
+    assert!(quote["may_pay_again"][0]["requests"] == 1 && text.contains(WARNED), "{text}");
     let out = tempfile::tempdir().unwrap();
     let mock = paints();
     let refused = run(out.path(), dir.path(), &[vec!["fox"]], false, Arc::new(mock.clone())).unwrap_err();

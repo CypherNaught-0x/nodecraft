@@ -16,6 +16,8 @@ const PAUSE: u64 = 50;
 #[derive(Default)]
 pub(super) struct Shown {
     outside: Outside,
+    /// The last runs of other programs, whose requests may have been charged without a result.
+    last_runs: super::LastRuns,
     told: Option<Outside>,
     /// The log changed since it was told.
     changed: bool,
@@ -66,6 +68,16 @@ impl RunHost {
         self.hear_caps();
         match shared.hold(Wait::Short).and_then(|record| record.others()) {
             Ok(outside) => lock(&self.shown).outside = outside,
+            Err(error) => shared.trouble(&error.message),
+        }
+    }
+
+    /// Hears what other programs sent last for each card, so that a price says what may already have been
+    /// charged there. Once for each opened project: it reads whole logs.
+    pub(super) fn hear_last_runs(&self) {
+        let Some(shared) = self.shared() else { return };
+        match shared.last_runs() {
+            Ok(last_runs) => lock(&self.shown).last_runs = last_runs,
             Err(error) => shared.trouble(&error.message),
         }
     }
@@ -204,11 +216,12 @@ impl RunHost {
     pub(super) fn refresh_budget(&self, session: &mut Session) {
         session.swap_resource(Some(self.spent_elsewhere()));
         refresh(session, &self.budget);
+        let elsewhere = lock(&self.shown).last_runs.clone();
         let again = {
             let shared = lock(&self.journal);
             let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
             let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed).filter(|entry| !entry.is_elsewhere());
-            MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept)
+            MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept, &elsewhere)
         };
         session.swap_resource(Some(again));
     }

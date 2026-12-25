@@ -123,6 +123,17 @@ pub fn up_to(quote: &Value) -> bool {
     quote["up_to"].as_array().is_some_and(|nodes| !nodes.is_empty())
 }
 
+/// What a run at `quote` pays for although an earlier one may already have, if anything.
+pub fn pays_again(quote: &Value) -> Option<String> {
+    let again: u64 = quote["may_pay_again"].as_array().into_iter().flatten().filter_map(|node| node["requests"].as_u64()).fold(0, u64::saturating_add);
+    let said = match again {
+        0 => return None,
+        1 => "1 request of the last run may already have been charged without bringing a result. It is sent anew, and charged again".to_owned(),
+        _ => format!("{again} requests of the last run may already have been charged without bringing a result. They are sent anew, and charged again"),
+    };
+    Some(format!("{said}: look in your account at the provider first"))
+}
+
 /// A quote in words. Node titles come from `session`'s canvas.
 pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String {
     let graph = session.document().canvases().get(&canvas);
@@ -173,14 +184,8 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
             "Some nodes ask for several variations with a fixed seed: a model that follows its seed returns the same result each time, and each is charged\n",
         );
     }
-    let again: u64 = quote["may_pay_again"].as_array().into_iter().flatten().filter_map(|node| node["requests"].as_u64()).fold(0, u64::saturating_add);
-    if again > 0 {
-        let said = if again == 1 {
-            "1 request of the last run may already have been charged without bringing a result. It is sent anew, and charged again".to_owned()
-        } else {
-            format!("{again} requests of the last run may already have been charged without bringing a result. They are sent anew, and charged again")
-        };
-        out.push_str(&format!("{said}: look in your account at the provider first\n"));
+    if let Some(again) = pays_again(quote) {
+        out.push_str(&format!("{again}\n"));
     }
     if quote["resumable"].as_array().is_some_and(|nodes| !nodes.is_empty()) {
         out.push_str("Some batches may run only the items they lack, so this total is an upper bound\n");

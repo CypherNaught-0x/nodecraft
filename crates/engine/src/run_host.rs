@@ -84,6 +84,7 @@ mod unfinished;
 
 pub use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
 pub use agent_chat::{AgentChat, ChatEnd, agent_chat_has_price};
+pub use bought_again::LastRuns;
 pub(crate) use bought_again::MayPayAgain;
 pub use held::{HeldAction, HeldOutputs, HeldView};
 pub use left::{VariationsLeft, made_as_it_is};
@@ -1188,6 +1189,7 @@ impl RunHost {
         session.swap_resource(Some(MappingEditGuard { inbox: self.inbox.clone(), running: self.mapping_running.clone() }));
         self.publish_following();
         self.hear();
+        self.hear_last_runs();
         self.refresh_budget(session);
     }
 

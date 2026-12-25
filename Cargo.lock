@@ -3410,6 +3410,7 @@ dependencies = [
  "nodecraft-agent",
  "nodecraft-automation",
  "nodecraft-engine",
+ "nodecraft-exec",
  "nodecraft-providers",
  "nodecraft-types",
  "nodecraft-ui-egui",

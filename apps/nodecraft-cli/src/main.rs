@@ -736,6 +736,8 @@ fn run(path: &std::path::Path, options: &Options) -> ExitCode {
         runner.install(session);
         let estimate = options.estimate.then(|| estimates::for_targets(&mut runner, session, canvas, &targets)).transpose()?;
         let quoted = quote::quote(session, canvas, &targets)?;
+        // Without `--yes` too: what is agreed to next is this.
+        runner.warn(&quoted);
         let ran = runner.run_within(session, canvas, &targets, &quoted, run::Consent { spend: options.yes }, None)?;
         // First: these have no other copy, whatever happens to the rest.
         let held = run::keep(session, canvas, &ran.held, out.as_deref());

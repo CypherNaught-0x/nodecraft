@@ -278,6 +278,8 @@ unresolved for a person to decide.
 
 A request whose reply was lost has no handle. A provider that answers a key it knows with the job it
 has is asked under that key by the card's next run, after a restart too. At any other provider the
-next run buys it again; `run.quote` lists such cards in `may_pay_again`, and the price question, the
-CLI's preview and agents say so before anything is sent
+next run buys it again, under a key and a charge of its own, and so it does once the provider's key was
+replaced, for the old request may be at another account. `run.quote` lists such cards in `may_pay_again`. The
+price question says so before anything is sent, and so do `nodecraft-cli quote`, `run` and `batch`, which read
+it from the common spending record. The in-canvas agent waits for a person's yes, in auto mode too
 (`docs/decisions/2026-12-24-one-verdict-on-what-a-job-cost.md`).

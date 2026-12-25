@@ -14,6 +14,12 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record;
 
+pub use crate::run_host::LastRuns;
+
+/// How the name of a session begins whose runs are the parts of one, such as the rows of a batch: a later
+/// row says nothing of what became of an earlier one.
+pub const ONE_RUN: &str = "cli-batch-";
+
 type Totals = BTreeMap<Currency, Money>;
 
 /// What programs spent: everything, and each project's own part of it.
@@ -87,6 +93,11 @@ pub trait SharedSpending: Send + Sync {
     /// The caps that hold now, given those the host was last told; an error refuses paid work.
     fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
         Ok(now.clone())
+    }
+    /// What other programs sent last for each card, as far as they still know it. The app takes the logs of
+    /// programs that ended into its own, so it needs none. Changes nothing, and an error means it isn't known.
+    fn last_runs(&self) -> Result<LastRuns, Error> {
+        Ok(LastRuns::default())
     }
     /// Keeps `problem` for whoever runs the program: spending wasn't written down.
     fn trouble(&self, problem: &str);
