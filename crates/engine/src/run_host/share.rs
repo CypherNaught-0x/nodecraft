@@ -73,7 +73,7 @@ impl RunHost {
     }
 
     /// Hears what other programs sent last for each card, so that a price says what may already have been
-    /// charged there. Once for each opened project: it reads whole logs.
+    /// charged there. For each opened project, and when this program took a log over: it reads whole logs.
     pub(super) fn hear_last_runs(&self) {
         let Some(shared) = self.shared() else { return };
         match shared.last_runs() {
@@ -168,7 +168,7 @@ impl RunHost {
         } else {
             (shown.changed, shown.failed) = (false, 0);
         }
-        match record.others() {
+        let news = match record.others() {
             Ok(outside) if outside != shown.outside => {
                 shown.outside = outside;
                 true
@@ -178,7 +178,14 @@ impl RunHost {
                 shared.trouble(&error.message);
                 taken
             }
+        };
+        drop(shown);
+        drop(record);
+        // What it holds is in this program's own log now, where a person may decide on it.
+        if taken {
+            self.hear_last_runs();
         }
+        news
     }
 
     /// Takes the logs of programs that ended into this one's: saved first, then told, and only then

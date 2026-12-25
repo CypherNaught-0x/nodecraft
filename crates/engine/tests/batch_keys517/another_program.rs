@@ -124,3 +124,64 @@ fn a_lost_item_no_program_here_knows_is_asked_for_under_the_key_it_kept() {
     assert_eq!((other.keeper.sent().last(), other.keeper.billed()), (Some(&key), 2), "the owl's job is the one already paid for");
     assert_eq!(charges(&other.budget.log.lock().unwrap()).0, [key].into());
 }
+
+/// The other way round: a second window lost the owl and still runs when the app opens the project. The app reads
+/// that window's log too. Once it has taken it over, what a person decides about the charge ends the warning.
+#[test]
+fn a_lost_item_a_running_window_has_open_is_bought_anew_by_the_app_with_a_warning() {
+    for pricing in [PER_CALL, BY_USAGE] {
+        let settings = tempfile::tempdir().unwrap();
+        let mut window = fixture_of(catalog(pricing));
+        window.host.share_spending(Arc::new(SpendingRecord::window(settings.path()).unwrap()));
+        window.keeper.set("an owl", Mode::LoseReply);
+        run(&mut window);
+        window.keeper.set("an owl", Mode::Answer);
+        window.host.pump(&mut window.session);
+        let (_, keys) = missing_owl(&window);
+
+        let journal = app_journal(settings.path());
+        let project = window.session.document().clone();
+        let mut app = fixture_with(&window.keeper.with_key_of(1), project, UsageLog::default(), catalog(pricing), 1);
+        app.host.open_journal(Box::new(FileJournal::at(journal.clone()))).unwrap();
+        app.host.share_app_spending(settings.path(), &journal, false).unwrap();
+        app.host.install(&mut app.session);
+        assert_eq!(again(&mut app), json!([{"node": PAINTER, "requests": 1}]), "{pricing}");
+        run(&mut app);
+        let sent = app.keeper.sent();
+        assert!(sent.len() == 3 && !keys.contains(&sent[2]), "{pricing}: {sent:?}");
+        assert_eq!(app.keeper.billed(), 3, "{pricing}");
+
+        window.host.shut_down();
+        drop(window);
+        pump_until(&mut app, &format!("{pricing}: the log was never taken over"), |app| charges(&app.budget.log.lock().unwrap()).0.len() == 3);
+        assert_eq!(charges(&app.budget.log.lock().unwrap()), (sent.into_iter().collect(), 1), "{pricing}");
+    }
+}
+
+/// What the app read of a running window is that window's until it ends. Then it is in the app's own log, and a
+/// charge that a person releases there is warned of no more.
+#[test]
+fn a_charge_taken_over_from_a_window_and_released_is_no_longer_warned_of() {
+    let settings = tempfile::tempdir().unwrap();
+    let mut window = fixture_on(&Keeper::default(), "an owl");
+    window.keeper.ignores_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+    window.host.share_spending(Arc::new(SpendingRecord::window(settings.path()).unwrap()));
+    window.keeper.set("an owl", Mode::LoseReply);
+    run(&mut window);
+    window.host.pump(&mut window.session);
+
+    let journal = app_journal(settings.path());
+    let mut app = fixture_with(&window.keeper, window.session.document().clone(), UsageLog::default(), catalog(PER_CALL), 1);
+    app.host.open_journal(Box::new(FileJournal::at(journal.clone()))).unwrap();
+    app.host.share_app_spending(settings.path(), &journal, false).unwrap();
+    app.host.install(&mut app.session);
+    assert_eq!(again(&mut app), json!([{"node": PAINTER, "requests": 1}]));
+
+    window.host.shut_down();
+    drop(window);
+    pump_until(&mut app, "the log was never taken over", |app| charges(&app.budget.log.lock().unwrap()).0.len() == 1);
+    assert_eq!(again(&mut app), json!([{"node": PAINTER, "requests": 1}]), "once, though it is known from both");
+    decide(&mut app, "released").unwrap();
+    app.host.pump(&mut app.session);
+    assert_eq!(again(&mut app), json!([]));
+}

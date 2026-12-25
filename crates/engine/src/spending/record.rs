@@ -472,11 +472,9 @@ impl SharedSpending for SpendingRecord {
         }
     }
     fn last_runs(&self) -> Result<LastRuns, Error> {
-        if matches!(self.role, Role::App) {
-            return Ok(LastRuns::default());
-        }
         let _held = self.peek()?;
-        let mut all = self.app_last_runs()?;
+        // The app has its own at hand. It takes over the logs of programs that ended, but not of those that run.
+        let mut all = if matches!(self.role, Role::App) { LastRuns::default() } else { self.app_last_runs()? };
         for id in self.programs()? {
             let unknown = |name: String, why: String| unreadable(&name, why);
             let running = runs(&self.file(&id, ALIVE)).map_err(|why| unknown(format!("{id}{ALIVE}"), why))?;

@@ -248,6 +248,11 @@ fn what_others_sent_last_is_read_from_their_logs_and_the_apps_journal() {
         all
     };
     assert_eq!(mine.last_runs().unwrap(), with(false), "it still runs, so what it has out isn't lost");
+    let journal = app_journal(dir.path());
+    let running = SpendingRecord::app(dir.path(), &journal, &Outside::default(), false).unwrap();
+    let log = LastRuns::of(&log_of(&[("cli:1", 10), ("cli:2", 10)]), false);
+    assert_eq!(running.last_runs().unwrap(), log, "the app has its own at hand, and needs those of the others");
+    drop(running);
     drop(theirs);
     assert_eq!(mine.last_runs().unwrap(), with(true));
     assert_eq!(SpendingRecord::look_back(dir.path()).unwrap(), with(true));

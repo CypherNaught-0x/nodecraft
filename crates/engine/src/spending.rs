@@ -94,8 +94,8 @@ pub trait SharedSpending: Send + Sync {
     fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
         Ok(now.clone())
     }
-    /// What other programs sent last for each card, as far as they still know it. The app takes the logs of
-    /// programs that ended into its own, so it needs none. Changes nothing, and an error means it isn't known.
+    /// What other programs sent last for each card, as far as they still know it. Changes nothing, and an error
+    /// means it isn't known.
     fn last_runs(&self) -> Result<LastRuns, Error> {
         Ok(LastRuns::default())
     }
